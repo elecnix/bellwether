@@ -250,8 +250,9 @@ test('freeing a child on another machine writes its record there, and the relay 
   assert.ok(space.events.filter((entry) => entry.childId === CHILD_ID).every((entry) => entry.event === 'peer-message'), 'no event but the peer\'s message reached the parent');
 });
 
-test('a parent whose pane another machine adopted still reaches the child it freed there', async (t) => {
+test('a pair freed across machines, with an adoption claim on the parent\'s pane, still exchanges a peer message', async (t) => {
   const space = await room(t);
+  // The live failure had this shape: the child ran on the other machine, and the parent's own pane carried an adoption claim from a parent elsewhere.
   adoptParentPane(space);
   const child = await farSession(t, space);
 

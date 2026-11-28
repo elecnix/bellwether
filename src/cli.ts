@@ -933,7 +933,15 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<nu
   }
   const waiting = listForwards();
   const refused = waiting.filter((entry) => entry.refused).length;
-  if (waiting.length) console.log(`  info  relay outbox: ${waiting.length - refused} report(s) wait for a parent's daemon to collect them${refused ? `, ${refused} refused` : ''} (${relayOutboxDir()})`);
+  if (refused) console.log(`  info  relay outbox: ${refused} report(s) refused, and not sent again (${relayOutboxDir()})`);
+  // A parent whose record marks the child exited never dials this machine, so
+  // nobody collects what waits for it here (issue #310). Name the parent, and
+  // what an operator can do about it.
+  const parents = new Map<string, number>();
+  for (const entry of waiting) if (!entry.refused) parents.set(entry.parentId, (parents.get(entry.parentId) ?? 0) + 1);
+  for (const [parentId, count] of parents) {
+    console.log(`  info  relay outbox: ${count} report(s) for parent ${parentId} wait, because that parent's daemon holds no live child here and so never dials this machine. A link this machine holds to that machine carries them; otherwise adopt the pane again there with agent_adopt. (${relayOutboxDir()})`);
+  }
   // Each retirement a child here asked for, which the parent's daemon that holds its record has not taken (issue #227).
   const retirements = retireWaitLines();
   for (const line of retirements) console.log(`  ${line}`);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSite, PAGES } from '../../scripts/build-site.ts';
+import { buildSite, PAGES, WITHHELD } from '../../scripts/build-site.ts';
 import { bylineVersion } from '../../scripts/site-version.ts';
 
 const out = mkdtempSync(join(tmpdir(), 'bellwether-site-'));
@@ -19,6 +19,7 @@ test('the site has one HTML file per page, in reading order, and nothing else', 
     'docs/authority.md',
     'docs/remote-machines.md',
     'docs/load.md',
+    'docs/burst.md',
     'docs/moving.md',
     'docs/teleporting.md',
     'docs/parent-teleport.md',
@@ -131,4 +132,13 @@ test('a build whose pages lose the byline fails instead of publishing a site the
   const template = join(root, 'site/template.html');
   writeFileSync(template, readFileSync(template, 'utf8').replace('{{content}}', ''));
   assert.throws(() => buildSite({ outDir: join(root, '_site'), root }), /index\.html: the byline names no version, not \d+\.\d+\.\d+ from package\.json/);
+});
+
+test('every page under docs/ is either published or named as withheld', () => {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() ? walk(join(dir, entry.name)) : entry.name.endsWith('.md') ? [join(dir, entry.name)] : []);
+  const onDisk = walk('docs').sort();
+  const declared = [...PAGES.map((p) => p.source).filter((source) => source.startsWith('docs/')), ...Object.keys(WITHHELD)].sort();
+  assert.deepEqual(onDisk, declared, 'a page belongs in PAGES or in WITHHELD, with its reason');
 });

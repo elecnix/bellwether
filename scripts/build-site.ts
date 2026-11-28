@@ -29,6 +29,7 @@ export const PAGES: readonly Page[] = [
   { source: 'docs/authority.md', output: 'authority.html' },
   { source: 'docs/remote-machines.md', output: 'remote-machines.html' },
   { source: 'docs/load.md', output: 'load.html' },
+  { source: 'docs/burst.md', output: 'burst.html' },
   { source: 'docs/moving.md', output: 'moving.html' },
   { source: 'docs/teleporting.md', output: 'teleporting.html' },
   { source: 'docs/parent-teleport.md', output: 'parent-teleport.html' },
@@ -42,6 +43,22 @@ export const PAGES: readonly Page[] = [
   { source: 'docs/upgrading.md', output: 'upgrading.html' },
   { source: 'docs/releasing.md', output: 'releasing.html' },
 ];
+
+/**
+ * Pages under docs/ that the site keeps off the rail, each with the reason.
+ * A new page belongs in PAGES or here, and a test compares this list with
+ * what is on disk, because a page in neither is how docs/burst.md missed the
+ * site while every check stayed green.
+ */
+export const WITHHELD: Readonly<Record<string, string>> = {
+  'docs/design-matrix.md': 'the matrix of requirements against design parameters, read by whoever moves a module boundary',
+  'docs/practice.md': 'one dated day of practice on the live fleet, kept as evidence rather than as a page to read forward',
+  'docs/probes.md': 'phase 0 findings: each question with the command that answered it and the verdict',
+  'docs/test-briefs/second-machine.md': 'checks a person runs by hand on two real machines before a release that changes the relay',
+  'docs/test-briefs/tier1.md': 'checks a person runs by hand before a release, not a page to read forward',
+  'docs/test-briefs/tier2.md': 'checks a person runs by hand before a release, not a page to read forward',
+  'docs/test-briefs/tier3.md': 'checks a person runs by hand before a release, not a page to read forward',
+};
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 

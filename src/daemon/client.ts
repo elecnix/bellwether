@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, type DaemonOffer } from './features.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ParentHello, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply } from './protocol.ts';
+import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock } from './lock.ts';
 import { HANDOVER_TIMEOUT_MS, decideHandOver, type DaemonIdentity } from './handover.ts';
@@ -113,6 +114,20 @@ export function defaultDaemonSocket(home: string): string {
   return path.join(home, 'daemon.sock');
 }
 
+/** A daemon's request for one recipient key, and the request the key answers. */
+export interface SecretKeyAsk {
+  nonce: string;
+  request: string;
+  name: string;
+}
+
+/** A grant this session holds, dropped: the value is gone from the record, and the file must go too. */
+export interface SecretRevoke {
+  request: string;
+  name: string;
+  reason: string;
+}
+
 export class DaemonClient {
   private connection: Connection | undefined;
   private readonly waiting = new Map<string, { tool: string; resolve: (text: string) => void; reject: (error: Error) => void; retry: () => void }>();
@@ -126,6 +141,11 @@ export class DaemonClient {
   private readonly received = new Map<string, OutboxEntry>();
   private readonly unsentReceipts: string[] = [];
   private readonly messageHandlers = new Set<(message: InboxMessage, replay: boolean) => void>();
+  private readonly secretKeyHandlers = new Set<(ask: SecretKeyAsk) => void>();
+  private readonly secretGrantHandlers = new Set<(delivery: SecretDelivery) => void>();
+  private readonly secretRevokeHandlers = new Set<(revoke: SecretRevoke) => void>();
+  /** Key requests that arrived before the adapter set its handler. */
+  private readonly heldSecretKeys: SecretKeyAsk[] = [];
   /** Messages that arrived before the adapter set its handler, which a session that accepts messages holds for it. */
   private readonly heldMessages: { message: InboxMessage; replay: boolean }[] = [];
   /** Acknowledgements written while no connection was open, sent on the next one. */
@@ -309,6 +329,29 @@ export class DaemonClient {
     this.messageHandlers.add(handler);
     for (const held of this.heldMessages.splice(0)) handler(held.message, held.replay);
     return () => this.messageHandlers.delete(handler);
+  }
+
+  /**
+   * Hear a daemon's request for a recipient key: a parent wants to seal a
+   * value to this session. The adapter makes a pair, keeps the private half,
+   * and answers with `secret_key`. A session that is no child never gets one.
+   */
+  onSecretKey(handler: (ask: SecretKeyAsk) => void): () => void {
+    this.secretKeyHandlers.add(handler);
+    for (const held of this.heldSecretKeys.splice(0)) handler(held);
+    return () => this.secretKeyHandlers.delete(handler);
+  }
+
+  /** Hear a sealed grant, or a refusal, for a request this session made. */
+  onSecretGrant(handler: (delivery: SecretDelivery) => void): () => void {
+    this.secretGrantHandlers.add(handler);
+    return () => this.secretGrantHandlers.delete(handler);
+  }
+
+  /** Hear that a grant this session holds was revoked. */
+  onSecretRevoke(handler: (revoke: SecretRevoke) => void): () => void {
+    this.secretRevokeHandlers.add(handler);
+    return () => this.secretRevokeHandlers.delete(handler);
   }
 
   /** Tell the daemon what became of a parent's message: queued in the harness, read by the model, or refused. */
@@ -676,6 +719,37 @@ export class DaemonClient {
         return;
       }
       for (const handler of this.messageHandlers) handler(message, replay);
+      return;
+    }
+    if (reply.type === 'secret-key') {
+      const ask = reply as { nonce?: unknown; request?: unknown; name?: unknown };
+      if (typeof ask.nonce !== 'string' || typeof ask.request !== 'string' || typeof ask.name !== 'string') {
+        this.warnOnce('secret-key-shape', 'the daemon asked for a key without a nonce, a request and a name; it was ignored');
+        return;
+      }
+      const wanted: SecretKeyAsk = { nonce: ask.nonce, request: ask.request, name: ask.name };
+      if (!this.secretKeyHandlers.size) {
+        this.heldSecretKeys.push(wanted);
+        return;
+      }
+      for (const handler of this.secretKeyHandlers) handler(wanted);
+      return;
+    }
+    if (reply.type === 'secret-grant') {
+      const delivery = reply.delivery;
+      if (!delivery || typeof delivery.request !== 'string' || typeof delivery.name !== 'string') {
+        this.warnOnce('secret-grant-shape', 'the daemon sent a grant without a request and a name; it was ignored');
+        return;
+      }
+      for (const handler of this.secretGrantHandlers) handler(delivery);
+      return;
+    }
+    if (reply.type === 'secret-revoke') {
+      if (typeof reply.request !== 'string' || typeof reply.name !== 'string') {
+        this.warnOnce('secret-revoke-shape', 'the daemon sent a revocation without a request and a name; it was ignored');
+        return;
+      }
+      for (const handler of this.secretRevokeHandlers) handler({ request: reply.request, name: reply.name, reason: typeof reply.reason === 'string' ? reply.reason : 'revoked by the parent' });
       return;
     }
     if (reply.type === 'status') {

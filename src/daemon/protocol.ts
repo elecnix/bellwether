@@ -8,6 +8,8 @@ import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import type { RelayRestartAnswer, RelayRestartChild } from '../core/restart.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
+import type { SecretDelivery } from '../core/secrets.ts';
+import { isSealed } from '../core/sealed.ts';
 
 export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 
@@ -529,7 +531,46 @@ export interface ResumeRequest {
   label?: string;
 }
 
-export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest;
+/**
+ * From a parent's daemon on another machine: make (or find) a secret request
+ * for a child here, and answer with the recipient key its adapter made. Added
+ * without a protocol bump: a daemon that predates it answers unknown_type, and
+ * the parent refuses the grant by name, changing nothing.
+ */
+export interface RelaySecretOpenRequest {
+  type: 'relay-secret-open';
+  id: string;
+  parentId: string;
+  childId: string;
+  request: string;
+  name: string;
+}
+
+/**
+ * From a parent's daemon on another machine: hand a sealed value, or a
+ * decline, to the child's adapter here. The answer is a result whose text is
+ * the JSON of `RelaySecretAnswer`. Added without a protocol bump.
+ */
+export interface RelaySecretRequest {
+  type: 'relay-secret';
+  id: string;
+  parentId: string;
+  childId: string;
+  delivery: SecretDelivery;
+}
+
+/** From a parent's daemon on another machine: tell the child's adapter here to drop a value. */
+export interface RelaySecretRevokeRequest {
+  type: 'relay-secret-revoke';
+  id: string;
+  parentId: string;
+  childId: string;
+  request: string;
+  name: string;
+  reason: string;
+}
+
+export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
 
 export interface HelloReply {
   type: 'hello';
@@ -704,7 +745,39 @@ export interface AncestryReply {
   answer: AncestryAnswer;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush;
+/**
+ * Ask a child's adapter for a fresh recipient key, for a parent that wants to
+ * seal a value to that child. The adapter answers with a `secret_key` call,
+ * carrying the nonce. Added without a protocol bump: an adapter that predates
+ * it ignores the line, and the parent's request then waits out its bound.
+ */
+export interface SecretKeyPush {
+  type: 'secret-key';
+  nonce: string;
+  /** The request the key answers. */
+  request: string;
+  name: string;
+}
+
+/**
+ * Hand a child's adapter a sealed value, or a parent's refusal. Only the
+ * connection whose child id made the request receives it, or else the
+ * adapter's next hello carries it again. Added without a protocol bump.
+ */
+export interface SecretGrantPush {
+  type: 'secret-grant';
+  delivery: SecretDelivery;
+}
+
+/** Tell a child's adapter to drop a value: revoke its grant, delete its file. Added without a protocol bump. */
+export interface SecretRevokePush {
+  type: 'secret-revoke';
+  request: string;
+  name: string;
+  reason: string;
+}
+
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -748,6 +821,15 @@ export interface RelayReport {
    * kept until the parent's daemon takes it (issue #242).
    */
   retireAnswer?: { requestId: string; answer: RelayRetireAnswer };
+  /**
+   * Set on an entry that asks the parent's daemon to record a secret request
+   * from a child on this machine, whose record that daemon holds (issue #209).
+   * Its status and text read as a request for input, so a parent's daemon that
+   * predates the field still shows the parent what the child asked for.
+   */
+  secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey };
+  /** Set on an entry that carries no report but what a child's adapter did with a grant, which the parent's record keeps (issue #209). */
+  secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /**
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
@@ -797,6 +879,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/** A delivery a far daemon hands a child's adapter: a sealed value, or a refusal. */
+function parseSecretDelivery(value: unknown): SecretDelivery {
+  if (!isRecord(value)) throw new ProtocolError('invalid_secret', 'a secret delivery must be an object');
+  const request = text(value['request']);
+  const name = text(value['name']);
+  const kid = text(value['kid']);
+  if (!request || !name || !kid) throw new ProtocolError('invalid_secret', 'a secret delivery needs a request, a name and a kid');
+  const until = text(value['until']);
+  const reason = text(value['reason']);
+  if (value['decline'] === true) return { request, name, kid, decline: true, ...(reason ? { reason } : {}) };
+  if (!isSealed(value['sealed'])) throw new ProtocolError('invalid_secret', 'a secret delivery carries a sealed value in the RSA-OAEP-256+A256GCM format');
+  return { request, name, kid, sealed: value['sealed'], ...(until ? { until } : {}) };
 }
 
 /** Parse one request line, or throw a ProtocolError that names the fault. */
@@ -948,6 +1044,32 @@ export function parseRequest(line: string): DaemonRequest {
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);
       return { type: 'relay-restart', id, parentId, childId, child: parsed, ...(herdrSession ? { herdrSession } : {}), ...waitTimeoutMs, ...(requestId ? { requestId } : {}) };
+    }
+    case 'relay-secret-open': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const request = text(value['request']);
+      const name = text(value['name']);
+      if (!id || !parentId || !childId || !request || !name) throw new ProtocolError('invalid_secret', 'a relay secret open needs an id, a parent id, a child id, a request and a name');
+      return { type: 'relay-secret-open', id, parentId, childId, request, name };
+    }
+    case 'relay-secret': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const delivery = parseSecretDelivery(value['delivery']);
+      if (!id || !parentId || !childId) throw new ProtocolError('invalid_secret', 'a relay secret needs an id, a parent id and a child id');
+      return { type: 'relay-secret', id, parentId, childId, delivery };
+    }
+    case 'relay-secret-revoke': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const request = text(value['request']);
+      const name = text(value['name']);
+      if (!id || !parentId || !childId || !request || !name) throw new ProtocolError('invalid_secret', 'a relay secret revoke needs an id, a parent id, a child id, a request and a name');
+      return { type: 'relay-secret-revoke', id, parentId, childId, request, name, reason: text(value['reason']) || 'revoked by the parent' };
     }
     case 'relay-status': {
       const id = text(value['id']);

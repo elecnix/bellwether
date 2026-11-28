@@ -29,6 +29,7 @@ import type { OutboxEntry } from '../../core/types.ts';
 import type { InboxMessage } from '../../daemon/protocol.ts';
 import { BELLWETHER_VERSION } from '../../core/version.ts';
 import { fallbackTools } from '../tools.ts';
+import { SecretAdapter, isSecretTool } from '../secret-tools.ts';
 import { ReceiptScan, claudeConfigDir } from './transcript.ts';
 import { bellwetherChannelFlag, currentClaudeSession, processArgv } from './launch.ts';
 
@@ -101,6 +102,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
 });
 
 let daemon: DaemonClient | undefined;
+let secrets: SecretAdapter | undefined;
 let connectFailure = 'Bellwether is not running: the daemon did not start for this session.';
 /** The first connection attempt, awaited by any tool call that arrives early. */
 let ready: Promise<void> = Promise.resolve();
@@ -112,6 +114,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
   await ready;
   if (!daemon) return { ...text(connectFailure), isError: true };
   try {
+    // The secret tools run here, where the value and the key live; everything else goes to the daemon.
+    if (secrets && isSecretTool(request.params.name)) return text(await secrets.run(request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>));
     return text(await daemon.tool(request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>));
   } catch (error) {
     return { ...text((error as Error).message), isError: true };
@@ -336,6 +340,8 @@ function quit(): void {
   burst = undefined;
   for (const timer of settleTimers.values()) clearTimeout(timer);
   settleTimers.clear();
+  secrets?.stop();
+  secrets = undefined;
   void daemon?.close();
   daemon = undefined;
   process.exit(0);
@@ -372,6 +378,13 @@ ready = (async () => {
       accepts: childId || asChannel ? ['message', 'tools'] : ['tools'],
       channel: channelFlag ?? null,
     }, { log });
+    secrets = new SecretAdapter({
+      client: daemon,
+      ...(childId ? { childId } : {}),
+      tell: (body) => notifyChannel({ content: body, meta: { kind: 'secret', from: 'bellwether' } }),
+      log,
+    });
+    secrets.start();
     daemon.onEvents((entries) => schedule(entries));
     daemon.onTools((served) => {
       log('tools changed:', served.map((tool) => tool.name).join(', '));

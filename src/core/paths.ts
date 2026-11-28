@@ -105,6 +105,21 @@ export function relayOutboxPath(receipt: string): string {
   return path.join(relayOutboxDir(), `${slug(receipt)}.json`);
 }
 
+/**
+ * Each child's grants on its own machine: one file per granted secret, named
+ * after the shell variable it sets, holding the plaintext with mode 0600. This
+ * directory is the only place a granted value is written down, and the child's
+ * adapter removes the file at the grant's ceiling or when the grant is revoked.
+ */
+export function secretsDir(childId: string): string {
+  return path.join(bellwetherHome(), 'secrets', slug(childId));
+}
+
+/** The file a grant's value is written to on the child's machine. */
+export function secretFilePath(childId: string, name: string): string {
+  return path.join(secretsDir(childId), name);
+}
+
 /** What a parent's daemon learnt about each remote host it connects to: the last drain, the last error. */
 export function relayHostsPath(): string {
   return path.join(relayDir(), 'hosts.json');

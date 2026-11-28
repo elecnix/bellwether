@@ -40,6 +40,9 @@ import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '
 import { runEnds } from '../core/incarnation.ts';
 import { transcriptFound } from '../core/turn.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
+import { SECRET_CALL_NAMES, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
+import { describeSecrets } from '../core/secrets.ts';
+import type { SecretTransport } from '../core/secrets.ts';
 
 export interface ToolContext {
   /** The parent's own herdr. */
@@ -68,6 +71,12 @@ export interface ToolContext {
   sessionReach?: (paneId: string) => SessionReach;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
+  /**
+   * The way to a child's adapter for a secret: a key request, a sealed grant,
+   * a revocation. The daemon supplies it; a test passes its own, or none when
+   * it expects the refusal.
+   */
+  secretTransport?: SecretTransport;
 }
 
 function clientFor(ctx: ToolContext, host: string): Promise<HerdrClient> {
@@ -267,6 +276,57 @@ export const parentTools: ToolDefinition[] = [
   },
 ];
 
+/** The tools a parent uses to answer a child's secret request, or to seal one for it. */
+export const secretParentTools: ToolDefinition[] = [
+  {
+    name: SECRET_GRANT_TOOL,
+    description: 'Answer a child\'s secret request by sealing a value to the key the child made for it. With source "env", this session\'s own environment supplies the value: the adapter reads it, seals it, and the daemon hands the ciphertext to the child. Pass sealed with a kid instead when you hold a ciphertext already sealed to that key, as a card answer is. The value never enters this conversation, the child record, a log or the transcript: the child\'s adapter opens it and writes it to a private file on its machine, and the child is told the path. A parent can also grant without a request, naming the child and the value. Decline with decline true and a reason.',
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child to grant the value to, by the name you gave it, its id or its pane.' },
+        request: { type: 'string', description: 'The request id from the child\'s event. Omit it when you grant without a request, or with name.' },
+        name: { type: 'string', description: 'The shell variable the child gets, such as OPENAI_API_KEY. It must be the name the request asked for. With no request, this opens one for the child.' },
+        source: { type: 'string', enum: ['env'], description: 'Where the value comes from. "env" reads it from this session\'s own environment, and only a name in the operator\'s allow-list can be read.' },
+        sealed: { type: 'object', description: 'A ciphertext already sealed to the child\'s key, as the RSA-OAEP-256+A256GCM object a card answer carries. Needs kid.' },
+        kid: { type: 'string', description: 'The id of the key sealed was sealed to, which the request recorded.' },
+        ttl_minutes: { type: 'number', description: 'How long the child may use the value: 1 to 1440 minutes, 15 by default. The child\'s adapter deletes the file at the end.' },
+        decline: { type: 'boolean', description: 'Refuse the request instead of granting it.' },
+        reason: { type: 'string', description: 'Why you declined or revoked, in one line, which the child reads.' },
+      },
+      required: ['child'],
+    },
+  },
+  {
+    name: SECRET_RECIPIENT_TOOL,
+    description: 'Open a secret request for a child and get the public key its adapter made, so a value can be sealed to it somewhere else, such as a card a person answers. The request id, the kid and the public key are public: they may enter this conversation. The value itself must never come back here as text; hand the ciphertext to secret_grant instead.',
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child the value is for, by the name you gave it, its id or its pane.' },
+        name: { type: 'string', description: 'The shell variable the child gets, such as OPENAI_API_KEY.' },
+        purpose: { type: 'string', description: 'One line saying what the value is for, which the child\'s record keeps.' },
+        ttl_minutes: { type: 'number', description: 'How long the child may ask again: 1 to 60 minutes, 10 by default.' },
+      },
+      required: ['child', 'name'],
+    },
+  },
+  {
+    name: SECRET_REVOKE_TOOL,
+    description: 'Revoke a value a child holds. The ciphertext leaves its record, and the child\'s adapter deletes the file it wrote. A child that still needs the value asks again.',
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child whose grant to revoke, by the name you gave it, its id or its pane.' },
+        request: { type: 'string', description: 'The request id of the grant. Omit it when you name the value with name.' },
+        name: { type: 'string', description: 'The shell variable of the grant to revoke.' },
+        reason: { type: 'string', description: 'Why, in one line, which the child reads.' },
+      },
+      required: ['child'],
+    },
+  },
+];
+
 /** The one tool a child gets, when its environment names a parent. */
 export const childTools: ToolDefinition[] = [
   {
@@ -295,6 +355,27 @@ export const childTools: ToolDefinition[] = [
   },
 ];
 
+/**
+ * The secret tool a session gets only when its own spawn gave it a child id:
+ * the adapter needs that id to know whose request it makes the key for. An
+ * adopted session has none, so Bellwether offers it nothing to ask with.
+ */
+export const secretChildTools: ToolDefinition[] = [
+  {
+    name: SECRET_REQUEST_TOOL,
+    description: 'Ask your parent for a secret you need, such as an API key or a token. Your adapter makes a fresh key for this one request and sends only its public half, so the answer is sealed to you alone. The value never enters this conversation: when it arrives, Bellwether writes it to a file on this machine and tells you the path, and each command reads it from there. Say what the value is for: your parent reads your purpose before it decides. The request expires in 10 minutes unless you ask for up to 60, a parent may decline, and one request takes one answer.',
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The shell variable the value should arrive as, such as OPENAI_API_KEY.' },
+        purpose: { type: 'string', description: 'One line saying what the value is for, which your parent reads before it grants.' },
+        ttl_minutes: { type: 'number', description: 'How long your parent has to answer: 1 to 60 minutes, 10 by default.' },
+      },
+      required: ['name', 'purpose'],
+    },
+  },
+];
+
 /** The tool a child Bellwether spawned gets, when its environment carries BELLWETHER_CHILD. */
 export const retireTools: ToolDefinition[] = [
   {
@@ -315,7 +396,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? retireTools : [])];
+  return [...parentTools, ...secretParentTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -333,6 +414,9 @@ export interface ToolScope {
  */
 export function servedTools(scope: ToolScope, features: readonly Feature[] = FEATURES): ToolDefinition[] {
   const named = new Set(features.filter((feature) => feature.kind === 'tool').map((feature) => feature.name));
+  // The parent's secret tools are the adapter's to run, so only a daemon that
+  // lists them sends them: a daemon from before them leaves them out, and the
+  // model is never offered one whose call its adapter cannot make.
   return toolsFor({ parent: scope.reportsTo, child: scope.childId }).filter((tool) => named.has(tool.name));
 }
 
@@ -360,16 +444,16 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...childTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 /** Every call the daemon runs: the tools, and the notices an adapter sends that no model sees. */
 export function daemonCallNames(): string[] {
-  return [...toolNames(), PROMPT_NOTICE];
+  return [...toolNames(), PROMPT_NOTICE, ...SECRET_CALL_NAMES];
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...childTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }
 
 /**
@@ -533,6 +617,22 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // The source names the harness whose adapter sent it; pi's extension, the first, sends none.
     const source = harnessNamed(optionalString(args['source']))?.harness ?? 'pi';
     return notePromptForCaller(caller, { open: args['open'] === true, title: optionalString(args['title']), kind: optionalString(args['kind']), source });
+  }
+
+  // A secret's six calls. The value itself is never among the arguments a
+  // parent's model wrote: the adapter seals it, and only ciphertext arrives.
+  if (name === SECRET_REQUEST_TOOL) return secretRequest(ctx, args, caller);
+  if (name === 'secret_open') return secretOpen(ctx, args);
+  if (name === 'secret_find') return secretFind(ctx, args);
+  if (name === 'secret_seal') return secretSeal(ctx, args);
+  if (name === 'secret_decline') return secretSeal(ctx, { ...args, decline: true });
+  if (name === SECRET_REVOKE_TOOL) return secretRevoke(ctx, args, caller);
+  if (name === SECRET_KEY_NOTICE) return secretKey(ctx, args, caller);
+  if (name === SECRET_TAKEN_NOTICE) return secretTaken(ctx, args, caller);
+  if (name === SECRET_GRANT_TOOL || name === SECRET_RECIPIENT_TOOL) {
+    // The adapter runs these, because the value lives in its process: its
+    // environment for a grant, its grant store for a revocation.
+    throw new Error(`${name} is answered by the session's own Bellwether adapter, and this daemon received it instead. Update Bellwether in the install that started this session's adapter, then call it again. Nothing was changed.`);
   }
 
   if (name === REQUEST_DEPTH_TOOL) {
@@ -710,12 +810,14 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (!record.children.length) return 'No children yet. Start one with agent_spawn.';
     const header = 'name\tkind\troute\tstate\tage\thost\tworkspace\tpane\tdepth\tunread\tcwd\tlast pane';
     const depth = record.children.flatMap((child) => describeDepth(child));
+    // A grant line names the seal and the path, and never the value.
+    const secrets = record.children.flatMap((child) => describeSecrets(child));
     const briefs = record.children.flatMap((child) => describeBrief(child));
     const messages = record.children.flatMap((child) => describeMessages(child));
     // One look at herdr says whether an exited child's workspace went with its pane.
     const view = record.children.some((child) => child.exitedAt && hostOf(child) === LOCAL_HOST) ? await herdrView(ctx.client) : undefined;
     const reports = describeLastReports(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === FREE_TOOL) {

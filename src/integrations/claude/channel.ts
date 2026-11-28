@@ -30,7 +30,7 @@ import type { InboxMessage } from '../../daemon/protocol.ts';
 import { BELLWETHER_VERSION } from '../../core/version.ts';
 import { fallbackTools } from '../tools.ts';
 import { ReceiptScan, claudeConfigDir } from './transcript.ts';
-import { currentClaudeSession, loadsBellwetherChannel, processArgv } from './launch.ts';
+import { bellwetherChannelFlag, currentClaudeSession, processArgv } from './launch.ts';
 
 const log = (...args: unknown[]): void => console.error('[bellwether]', ...args);
 
@@ -49,8 +49,11 @@ const startedAs = process.env['CLAUDE_CODE_SESSION_ID'] ?? `pid-${process.ppid}`
 let session = currentClaudeSession(claudeConfigDir(), process.ppid, startedAs);
 // Claude Code puts this server's message in its session only when a channel
 // flag on its command line loaded the server as a channel. A child's own
-// server always is one, because the spawn passes the flag.
-const asChannel = loadsBellwetherChannel(processArgv(process.ppid));
+// server always is one, because the spawn passes the flag. The entry is sent
+// in the hello, so the daemon can name it when the session takes no message
+// (issue #308).
+const channelFlag = bellwetherChannelFlag(processArgv(process.ppid));
+const asChannel = channelFlag !== undefined;
 const pane = process.env['HERDR_PANE_ID'];
 const workspace = process.env['HERDR_WORKSPACE_ID'];
 const cwd = process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd();
@@ -363,8 +366,11 @@ ready = (async () => {
       // A session that loaded this server as a channel takes its parent's
       // messages through it: a child always, and an adopted session when its
       // command line named the channel. Any session takes a new tool list,
-      // such as parent_report once a parent adopts it.
+      // such as parent_report once a parent adopts it. The channel entry goes
+      // with the hello, so a daemon that cannot push a message names the flag
+      // it found (issue #308).
       accepts: childId || asChannel ? ['message', 'tools'] : ['tools'],
+      channel: channelFlag ?? null,
     }, { log });
     daemon.onEvents((entries) => schedule(entries));
     daemon.onTools((served) => {

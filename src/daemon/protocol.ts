@@ -163,6 +163,15 @@ export interface ParentHello {
    * daemon that predates one ignores it and never pushes it.
    */
   accepts?: string[];
+  /**
+   * For a Claude Code session, the channel entry its command line carried
+   * that loaded Bellwether, such as `plugin:bellwether@owner` or
+   * `server:bellwether`. Null when the command line named none. Absent when
+   * its adapter is too old to read its command line for one. Added without a
+   * protocol bump, so a daemon names the fact it has and reports the rest as
+   * unreported (issue #308).
+   */
+  channel?: string | null;
 }
 
 /** One tool as a session offers it to its model: the daemon's definition, which the adapter passes on unchanged. */
@@ -948,12 +957,13 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const optional = (key: string): string | undefined => (typeof parent[key] === 'string' && parent[key] ? (parent[key] as string) : undefined);
   const maxDepth = typeof parent['maxDepth'] === 'number' && Number.isInteger(parent['maxDepth']) ? parent['maxDepth'] : undefined;
   const accepts = Array.isArray(parent['accepts']) ? parent['accepts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+  const channel = parent['channel'] === null ? null : optional('channel');
   return {
     type: 'hello',
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }) },
   };
 }
 

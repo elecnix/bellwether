@@ -3,15 +3,57 @@
 // loads the server as a development channel, whose confirmation the spawn
 // answers along with the folder-trust question.
 import path from 'node:path';
+import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
 import { locateClaudeTranscript } from '../transcript.ts';
+import { BELLWETHER_VERSION } from '../version.ts';
 import { modelFlag } from './shared.ts';
-import type { HarnessEntry } from './types.ts';
+import type { AdapterFacts, HarnessEntry } from './types.ts';
 
 /** The flag that loads the child's server as a channel, so its events reach the session. */
 export const CLAUDE_CHANNEL_ARG = '--dangerously-load-development-channels=server:bellwether';
+
+/**
+ * The first Bellwether adapter whose Claude Code server carries channel
+ * messages in a session Bellwether did not start (issue #195, release 0.1.9).
+ * An older server says hello without `message` in `accepts`, so the daemon
+ * types into its pane, and a reader who is told that should see this number.
+ */
+export const CLAUDE_CHANNEL_MIN = '0.1.9';
+
+/** The flags that would make a session take channel messages, for the command line that named none. */
+const CHANNEL_EXAMPLES = '--dangerously-load-development-channels=plugin:bellwether@elecnix-plugins or =server:bellwether';
+
+/** A fact clause as its own sentence. */
+function sentence(clause: string): string {
+  return `${clause.charAt(0).toUpperCase()}${clause.slice(1)}.`;
+}
+
+/**
+ * Why a Claude Code session's Bellwether server takes no message from the
+ * daemon, in the words a typed message's reason uses (issue #308). The
+ * sentence names the channel entry the session's command line carried, the
+ * adapter the session loads, the first adapter that carries channel messages,
+ * and then the one of those three that failed. A fact the session never
+ * reported is named as unreported, never as absent.
+ */
+export function channelGap(facts: AdapterFacts, daemonVersion: string = BELLWETHER_VERSION): string {
+  const loaded = facts.client === undefined ? 'the session did not say which Bellwether adapter it loaded' : `the session loaded Bellwether adapter ${facts.client}${facts.build ? ` (build ${facts.build})` : ''}`;
+  const minimum = `a Claude Code adapter carries channel messages only from ${CLAUDE_CHANNEL_MIN} on`;
+  const resume = `restart the session with a resume so it loads ${daemonVersion}`;
+  const old = facts.client === undefined || compareVersions(facts.client, CLAUDE_CHANNEL_MIN) < 0;
+  if (typeof facts.channel === 'string' && facts.channel) {
+    if (old) return `takes no messages: its command line named \`${facts.channel}\`, ${loaded}, and ${minimum}; ${resume}`;
+    return `takes no messages: its command line named \`${facts.channel}\`, and ${loaded}, which carries channel messages. Nothing in either explains why its copy took none, and this daemon cannot say what did`;
+  }
+  if (facts.channel === null) {
+    return `takes no messages: its command line named no channel that loads Bellwether, so Claude Code puts no server's message in the session; start it with ${CHANNEL_EXAMPLES}. ${sentence(loaded)}`;
+  }
+  if (old) return `takes no messages: ${loaded}, and ${minimum}; its adapter does not report the channel flag its command line carried, so ${resume}`;
+  return `takes no messages: ${loaded}, whose hello did not report the channel flag on its command line, so this daemon cannot say whether one named Bellwether`;
+}
 
 export const claude: HarnessEntry = {
   kind: 'claude',
@@ -58,8 +100,8 @@ export const claude: HarnessEntry = {
     via: 'claude-channel',
     adopted: {
       adapter: 'server',
-      why: "takes no messages: Claude Code puts a server's message in a session only when the session started with that server as a channel, and no channel flag on this session's command line names Bellwether, or its server predates 0.1.9",
-      reply: "Claude Code puts a server's message in a session only when the session started with that server as a channel, and no channel flag on this session's command line names Bellwether, or its server predates 0.1.9, so agent_send types into its pane.",
+      why: (facts) => channelGap(facts),
+      reply: 'Its Bellwether server takes no message from this daemon, so agent_send types into its pane and the reply names why.',
     },
   },
   conversation: { locate: locateClaudeTranscript },

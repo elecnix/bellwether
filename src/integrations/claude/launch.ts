@@ -34,24 +34,38 @@ function namesBellwether(entry: string): boolean {
 }
 
 /**
- * Whether a Claude Code command line loads the Bellwether server as a
- * channel. A flag takes its entries after `=` or as the arguments that follow
- * it up to the next flag, and each may be a comma-separated list. Nothing
- * after `--` is a flag.
+ * The channel entry on a Claude Code command line that loads Bellwether, or
+ * undefined when none does (issue #308). The daemon reports this entry in a
+ * message's reason, so it names the flag it found rather than asking a reader
+ * to check a command line. A flag takes its entries after `=` or as the
+ * arguments that follow it up to the next flag, and each may be a
+ * comma-separated list. Nothing after `--` is a flag.
  */
-export function loadsBellwetherChannel(argv: string[]): boolean {
+export function bellwetherChannelFlag(argv: string[]): string | undefined {
   let inFlag = false;
   for (const arg of argv) {
-    if (arg === '--') return false;
+    if (arg === '--') return undefined;
     if (arg.startsWith('-')) {
       const [flag, value] = arg.includes('=') ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)] : [arg, undefined];
       inFlag = CHANNEL_FLAGS.includes(flag) && value === undefined;
-      if (CHANNEL_FLAGS.includes(flag) && value?.split(',').some(namesBellwether)) return true;
+      const entry = CHANNEL_FLAGS.includes(flag) ? value?.split(',').find(namesBellwether) : undefined;
+      if (entry) return entry;
       continue;
     }
-    if (inFlag && arg.split(',').some(namesBellwether)) return true;
+    if (inFlag) {
+      const entry = arg.split(',').find(namesBellwether);
+      if (entry) return entry;
+    }
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Whether a Claude Code command line loads the Bellwether server as a
+ * channel.
+ */
+export function loadsBellwetherChannel(argv: string[]): boolean {
+  return bellwetherChannelFlag(argv) !== undefined;
 }
 
 /**

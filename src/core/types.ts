@@ -900,6 +900,14 @@ export interface ParentRecord {
   maxDepth?: number;
   /** The child id this session has in its parent's registry, from its hello. */
   childId?: string;
+  /**
+   * The address a freeing gave this session, which names its peer book on
+   * this machine and the connection its daemon serves it from (issue #347).
+   * It is the child id the session's start gave it, kept after the parent
+   * that recorded it let the session go, so a session whose hello never
+   * carried that id can still be found by the one name it now answers to.
+   */
+  peerAddress?: string;
   children: ChildRecord[];
   /** How far into the child spool this parent has read, so a restart resumes. */
   spoolOffset?: number;

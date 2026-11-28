@@ -44,7 +44,7 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
-import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, freeingRefusal, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, freeingRefusal, restorePeerAddress, type FreeHooks } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
@@ -247,11 +247,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   /**
    * The child a connected session is: the child id its start gave it, or,
    * for a session Bellwether did not start, the child id of the adoption that
-   * claims its pane, here or from a parent on another machine. An adoption
-   * made after the hello is found at once, and a stop drops it, because the
-   * claim is read each time rather than copied onto the connection.
+   * claims its pane, here or from a parent on another machine, or the address a
+   * freeing gave it. An adoption made after the hello is found at once, and a
+   * stop drops it, because the claim is read each time rather than copied onto
+   * the connection.
    */
-  const childIdOf = (entry: Attached): string | undefined => entry.parent.childId ?? adoptedParentOf(entry.parent)?.childId ?? readParent(parentIdOf(entry.parent))?.childId;
+  const childIdOf = (entry: Attached): string | undefined => {
+    const own = readParent(parentIdOf(entry.parent));
+    return entry.parent.childId ?? adoptedParentOf(entry.parent)?.childId ?? own?.childId ?? own?.peerAddress;
+  };
 
   /**
    * The identity of a call, with the child id this daemon knows the session by
@@ -261,7 +265,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const effectiveCaller = (caller: CallerIdentity, hello: ParentHello | undefined): CallerIdentity => {
     if (!hello || caller.childId) return caller;
-    const childId = adoptedParentOf(hello)?.childId ?? readParent(parentIdOf(hello))?.childId;
+    const own = readParent(parentIdOf(hello));
+    const childId = adoptedParentOf(hello)?.childId ?? own?.childId ?? own?.peerAddress;
     return childId ? { ...caller, childId } : caller;
   };
 
@@ -406,6 +411,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     inbox,
     relayFree: (host, ask) => links.free(host, ask),
     relayPeer: (host, pid, childId, message, peer) => links.message(host, pid, childId, message, { peer }),
+    relayHosts: () => links.connectedHosts(),
     forget: (owner, childId) => services.get(owner)?.forget?.(childId),
     log,
   });
@@ -1499,9 +1505,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const record = readRelayRecord(request.childId);
           if (!record || record.parentId !== request.parentId || record.retiredAt) throw new Error(`this machine holds no running child ${request.childId} for parent ${request.parentId}`);
-          // An adopted session said hello without a child id, so its own record takes the one it now has, and the claim it held here ends: it is nobody's child now.
-          const own = record.session ? listParents().find((entry) => entry.session === record.session) : undefined;
-          if (own && own.childId !== request.childId) mutateParent(own.id, (kept) => { kept.childId = request.childId; });
+          // An adopted session said hello without a child id, so its own record takes the one it now has, and the claim it held here ends: it is nobody's child now. A spawned child's relay record holds no harness session, so the freeing's own word names the session it must find (issue #347).
+          const session = request.session ?? record.session;
+          const own = session ? listParents().find((entry) => entry.session === session) : undefined;
+          if (own) mutateParent(own.id, (kept) => { kept.childId = request.childId; kept.peerAddress = request.childId; });
           const briefs = record.brief ? [{ n: 1, file: record.brief, at: record.registeredAt }] : undefined;
           const asked = request.askedBy === 'child' ? { askedBy: 'child' as const } : {};
           addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(briefs ? { briefs } : {}) });
@@ -1618,6 +1625,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (hello.childId && hello.paneId) childSaidHello(socket, hello.childId, hello.paneId, { session: hello.session, herdrSocket: hello.herdrSocket });
         // A brew upgrade with no hand-over leaves the daemon running, so each child's hello checks its own files again.
         if (hello.childId) repairTools(hello.childId);
+        // A session this machine serves keeps the address a freeing gave it, even when the record its daemon holds was written again since: its peer book names it, so its own daemon serves its connection by that address (issue #347).
+        if (!hello.childId) restorePeerAddress(session.parentId, hello.session);
         const set = subscribers.get(session.parentId) ?? new Set<net.Socket>();
         set.add(socket);
         subscribers.set(session.parentId, set);

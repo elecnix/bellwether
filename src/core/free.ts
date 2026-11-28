@@ -25,7 +25,7 @@ import { unreadBrief } from './brief-history.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
-import { addPeer, findPeer, freedOf, listPeerBooks, newPeerToken, readPeerBook, sessionAddress, tokensMatch, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
+import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sessionAddress, tokensMatch, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord } from './relay-records.ts';
@@ -59,6 +59,8 @@ export interface FreeHooks {
   relayFree?: (host: string, ask: RelayFreeAsk) => Promise<void>;
   /** A message to a freed child on another machine, over the relay link. */
   relayPeer?: PeerHooks['relayPeer'];
+  /** The machines whose relay link is open now, asked when no session here answers to a peer's address. */
+  relayHosts?: PeerHooks['relayHosts'];
   /**
    * Drop what the watcher of the parent whose registry changes holds for the
    * child: its state and its unread events. The parent is named, because a
@@ -238,7 +240,7 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   });
   // An adopted session said hello without a child id, so its own record takes the one it now has: that is how its daemon finds its peer address after the registry lets it go.
   const ownRecord = child.session ? listParents().find((entry) => entry.session === child.session?.value) : undefined;
-  if (ownRecord && ownRecord.childId !== child.id) mutateParent(ownRecord.id, (kept) => { kept.childId = child.id; });
+  if (ownRecord) mutateParent(ownRecord.id, (kept) => { kept.childId = child.id; kept.peerAddress = child.id; });
   // A far child's brief is on its own machine: the copy here was the parent's.
   if (host !== LOCAL_HOST) removeBriefCopies(child.briefs);
   hooks.forget?.(record.id, child.id);
@@ -325,6 +327,24 @@ export async function freeSelfFromParent(hooks: FreeHooks, childId: string, inpu
   );
 }
 
+/**
+ * Give a session back the address a freeing gave it, when the record its daemon
+ * serves it under no longer names it. A session that reconnects after a freeing
+ * finds its peer book there, and its daemon serves its connection by that
+ * address, so a peer on another machine reaches it (issue #347).
+ */
+export function restorePeerAddress(parentId: string, session: string | undefined): void {
+  const record = readParent(parentId);
+  if (!record || record.peerAddress) return;
+  const book = freedBookOfSession(session);
+  if (!book) return;
+  mutateParent(parentId, (kept) => {
+    kept.peerAddress = book.address;
+    // The address is the child id the start gave it, which its hello never carried.
+    if (!kept.childId) kept.childId = book.address;
+  });
+}
+
 /** Remove the parent's own copies of a far child's briefs, which sit under this machine's prompts directory. */
 function removeBriefCopies(briefs: readonly ChildBrief[] | undefined): void {
   const dir = promptsDir();
@@ -338,7 +358,19 @@ export interface PeerHooks {
   inbox?: Inbox;
   /** A message to a freed child on another machine, over the relay link, with the pair's token. */
   relayPeer?: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => Promise<RelayMessageAnswer>;
+  /** The machines whose relay link is open now, asked when no session here answers to the address (issue #347). */
+  relayHosts?: () => string[];
+  /** How long the fan-out to those machines may take before a machine that has not answered is named as such. Default `PEER_FANOUT_MS`. */
+  fanoutMs?: number;
 }
+
+/**
+ * How long a peer message waits for the machines whose link is open, across the
+ * whole fan-out (issue #347). A machine can be reachable and still not answer,
+ * and a `peer_send` must answer either way, so the wait ends and the refusal
+ * names the machines that stayed quiet.
+ */
+export const PEER_FANOUT_MS = 15_000;
 
 /** Who sends a peer message: the sender's address, its registry id here, and its name. */
 export interface PeerSelf {
@@ -351,6 +383,65 @@ export interface PeerSelf {
 function sessionOf(entry: PeerEntry): ChildRecord {
   const at = new Date().toISOString();
   return { id: entry.address, name: entry.name, kind: entry.kind ?? 'claude', harness: entry.kind ?? 'claude', paneId: '', host: entry.host ?? LOCAL_HOST, ...acquired('spawn'), ...firstPlacement({ at }), lastStatus: 'idle', ...firstTurn({ at }), depth: 1 };
+}
+
+/**
+ * Ask each machine whose link is open to put the message in the session of the
+ * address, and take the first that does. A peer whose entry names this machine
+ * but whose session runs elsewhere is reached this way, with the token the
+ * entry holds, rather than refused by a daemon that never held it (issue #347).
+ * A machine that holds no such child refuses, and the next one is asked. The
+ * whole fan-out shares one deadline, and a machine that has not answered by
+ * then takes its place in the refusal with the words "did not answer", so a
+ * quiet machine never passes for one that answered (issue #347).
+ */
+async function relayWherever(
+  hooks: PeerHooks,
+  entry: PeerEntry,
+  self: PeerSelf,
+  message: InboxMessage,
+): Promise<{ answer: RelayMessageAnswer; host: string } | { why: string[] }> {
+  const send = hooks.relayPeer;
+  if (!send || !hooks.relayHosts) return { why: [] };
+  const hosts = hooks.relayHosts().filter((host) => host !== (entry.host ?? LOCAL_HOST));
+  if (!hosts.length) return { why: [] };
+  const ms = hooks.fanoutMs ?? PEER_FANOUT_MS;
+  type Attempt = { host: string; answer: RelayMessageAnswer } | { host: string; why: string };
+  const attempts = hosts.map(async (host): Promise<Attempt> => {
+    try {
+      return { host, answer: await send(host, self.registryId, entry.address, message, { from: self.address, token: entry.token }) };
+    } catch (error) {
+      return { host, why: (error as Error).message };
+    }
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<'expired'>((resolve) => {
+    timer = setTimeout(() => resolve('expired'), ms);
+  });
+  const why: string[] = [];
+  const live = new Set(attempts.map((_, at) => at));
+  try {
+    while (live.size) {
+      const races: Promise<{ at: number; result: Attempt } | 'expired'>[] = [
+        ...[...live].map((at): Promise<{ at: number; result: Attempt }> => (attempts[at] as Promise<Attempt>).then((result) => ({ at, result }))),
+        expired,
+      ];
+      const settled = await Promise.race(races);
+      if (settled === 'expired') break;
+      live.delete(settled.at);
+      if ('answer' in settled.result) {
+        if (settled.result.answer.delivered) return { answer: settled.result.answer, host: settled.result.host };
+        why.push(`machine ${settled.result.host}: ${settled.result.answer.reason}`);
+      } else {
+        why.push(`machine ${settled.result.host}: ${settled.result.why}`);
+      }
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  // A machine still out when the deadline passed is named, never dropped: a refusal that leaves one out reads as though it had answered.
+  for (const at of live) why.push(`machine ${hosts[at]}: did not answer within ${Math.round(ms / 100) / 10} s`);
+  return { why };
 }
 
 /**
@@ -368,23 +459,39 @@ export async function peerSend(hooks: PeerHooks, self: PeerSelf, to: string, tex
   const at = new Date().toISOString();
   const message: InboxMessage = { id, from: from ?? `your peer ${self.name} (${self.address})`, text, at };
   if (entry.relation === 'freed-child') {
-    let answer: RelayMessageAnswer;
+    let answer: RelayMessageAnswer | undefined;
+    let how = entry.host ?? LOCAL_HOST;
     if ((entry.host ?? LOCAL_HOST) === LOCAL_HOST) {
-      try {
-        verifyPeer(entry.address, self.address, entry.token);
-      } catch (error) {
-        throw new Error(`${entry.name} did not get the message: ${(error as Error).message}. Nothing was sent.`);
+      // This machine checks the pair's token against the target's book, which only it holds when the target runs here.
+      if (readPeerBook(entry.address)) {
+        try {
+          verifyPeer(entry.address, self.address, entry.token);
+        } catch (error) {
+          throw new Error(`${entry.name} did not get the message: ${(error as Error).message}. Nothing was sent.`);
+        }
+        if (!hooks.inbox) throw new Error(`No Bellwether daemon carries this call, so ${entry.name}'s session cannot be reached.`);
+        answer = await hooks.inbox(self.registryId, sessionOf(entry), message);
       }
-      if (!hooks.inbox) throw new Error(`No Bellwether daemon carries this call, so ${entry.name}'s session cannot be reached.`);
-      answer = await hooks.inbox(self.registryId, sessionOf(entry), message);
+      // No session here answers to that address: the freed child may run on a machine this daemon holds open, whose own book checks the token.
+      if (!answer?.delivered) {
+        const elsewhere = await relayWherever(hooks, entry, self, message);
+        if ('answer' in elsewhere) {
+          answer = elsewhere.answer;
+          how = elsewhere.host;
+        } else {
+          const why = answer ? answer.reason.replace(/[.\s]+$/, '') : `this machine holds no peer record for ${entry.address}`;
+          const asked = elsewhere.why.length ? ` The machines whose link is open answered: ${elsewhere.why.join('; ')}.` : ' No relay link to the machine that holds it is open.';
+          throw new Error(`${entry.name}'s session did not take the message: ${why}.${asked} Nothing was typed, because a peer's pane is not yours.`);
+        }
+      }
     } else {
       if (!hooks.relayPeer) throw new Error(`${entry.name} runs on machine ${entry.host}, and this session holds no relay link to reach it.`);
       answer = await hooks.relayPeer(entry.host as string, self.registryId, entry.address, message, { from: self.address, token: entry.token });
     }
     // A peer's pane is not the sender's to type into, so a message the session did not take stops here.
-    if (!answer.delivered) throw new Error(`${entry.name}'s session did not take the message: ${answer.reason}. Nothing was typed, because a peer's pane is not yours.`);
+    if (!answer?.delivered) throw new Error(`${entry.name}'s session did not take the message: ${answer?.reason ?? 'no session answered'}. Nothing was typed, because a peer's pane is not yours.`);
     if (answer.unanswered) return `Sent to ${entry.name}: pushed to ${entry.name}'s session as message ${id}, which ${answer.unanswered.replace(/^its session /, '')}. Nothing was typed.`;
-    return `Sent to ${entry.name}: ${entry.name}'s session took it as message ${id}${answer.via && answer.via !== 'session' ? `, through ${answer.via}` : ''}.`;
+    return `Sent to ${entry.name}: ${entry.name}'s session took it as message ${id}${answer.via && answer.via !== 'session' ? `, through ${answer.via}` : ''}${how !== LOCAL_HOST ? ` on machine ${how}` : ''}.`;
   }
   // To a former parent on this machine: its daemon takes the message as an event for that session's next turn.
   if ((entry.host ?? '') !== LOCAL_HOST || !entry.registryId) throw new Error(`${entry.name} runs on another machine, and a message to it waits in this machine's relay outbox, which this call could not reach.`);

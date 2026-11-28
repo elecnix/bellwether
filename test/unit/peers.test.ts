@@ -3,7 +3,9 @@
 // contacts, against a scratch home.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addPeer, findPeer, freedRefusal, newPeerToken, peerDoctorLines, readPeerBook, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
+import { restorePeerAddress, peerSend } from '../../src/core/free.ts';
+import { addPeer, findPeer, freedBookOfSession, freedRefusal, newPeerToken, peerDoctorLines, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
+import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 test('the target\'s record decides: the matching token passes, and any other is refused', (t) => {
@@ -46,4 +48,101 @@ test('doctor names each freeing from the owner\'s side, and a freed agent\'s ref
   assert.ok(book);
   assert.match(freedRefusal('parent_report', book), /writer was freed by boss at 2026-11-28T00:00:00\.000Z.*peer_send to parent-p/s);
   assert.doesNotMatch(JSON.stringify(lines), new RegExp(token), 'doctor never prints a token');
+});
+
+test('a session that never learnt its child id is found by the address its freeing gave it', (t) => {
+  isolate(t, 'bellwether-peers-');
+  const at = '2026-11-28T00:00:00.000Z';
+  addPeer(
+    { address: 'child-a', name: 'writer' },
+    { address: 'parent-p', name: 'boss', token: newPeerToken(), since: at, relation: 'former-parent', registryId: 'parent-p' },
+    { at, by: 'parent-p', byName: 'boss', name: 'writer', kind: 'pi', session: 'sess-1' },
+  );
+  // The session's own record on its machine, written from a hello that named no child id.
+  const record = saveParent(emptyParent('pi', 'sess-1', '/work'));
+  assert.deepEqual(sessionAddresses(readParent(record.id), undefined, record.id), [record.id], 'the registry id is the only name the record carries');
+
+  assert.equal(freedBookOfSession('sess-1')?.address, 'child-a');
+  assert.equal(freedBookOfSession('another-session'), undefined);
+  restorePeerAddress(record.id, 'sess-1');
+  const healed = readParent(record.id);
+  assert.equal(healed?.peerAddress, 'child-a');
+  assert.equal(healed?.childId, 'child-a', 'the address is the child id the start gave it');
+  assert.deepEqual(sessionAddresses(healed), ['child-a', record.id]);
+  assert.equal(readPeerBook(sessionAddresses(healed)[0] as string)?.name, 'writer', 'the first name that holds a book is the one a peer_send reads');
+
+  // A record that already names its address keeps it, and a session with no freeing on this machine gains nothing.
+  restorePeerAddress(record.id, 'another-session');
+  assert.equal(readParent(record.id)?.peerAddress, 'child-a');
+  const other = saveParent(emptyParent('pi', 'sess-2', '/work'));
+  restorePeerAddress(other.id, 'sess-2');
+  assert.equal(readParent(other.id)?.peerAddress, undefined);
+});
+
+test('the machines whose link is open are asked for a freed child this one holds no session for', async (t) => {
+  isolate(t, 'bellwether-peers-');
+  // The freeing wrote both books, and this machine holds the child's too, because the child was here when its parent freed it.
+  const token = newPeerToken();
+  addPeer({ address: 'parent-p', name: 'boss' }, { address: 'child-a', name: 'writer', token, since: 'now', relation: 'freed-child' });
+  addPeer({ address: 'child-a', name: 'writer' }, { address: 'parent-p', name: 'boss', token, since: 'now', relation: 'former-parent', registryId: 'parent-p' });
+  const asked: string[] = [];
+  const reply = await peerSend(
+    {
+      inbox: async () => ({ delivered: false, reason: 'no session of writer that takes messages is connected to this machine\'s Bellwether daemon' }),
+      relayHosts: () => ['child-box', 'other-box'],
+      relayPeer: async (host, _parentId, childId) => {
+        asked.push(`${host} ${childId}`);
+        return host === 'child-box' ? { delivered: true, via: 'claude-channel' } : { delivered: false, reason: 'this machine holds no running child child-a' };
+      },
+    },
+    { address: 'parent-p', registryId: 'parent-p', name: 'boss' },
+    'child-a',
+    'Still there?',
+  );
+  assert.match(reply, /^Sent to writer: writer's session took it as message m-[0-9a-f]+, through claude-channel on machine child-box\.$/);
+  // Every machine is asked at once, because a quiet one must not hold up the machine that holds the peer.
+  assert.deepEqual(asked.sort(), ['child-box child-a', 'other-box child-a'], 'each machine whose link is open is asked for the one address');
+});
+
+test('an address no book on this machine holds is refused only after every open link was asked', async (t) => {
+  isolate(t, 'bellwether-peers-');
+  addPeer({ address: 'parent-p', name: 'boss' }, { address: 'child-a', name: 'writer', token: newPeerToken(), since: 'now', relation: 'freed-child' });
+  const asked: string[] = [];
+  await assert.rejects(
+    peerSend(
+      {
+        inbox: async () => ({ delivered: false, reason: 'no session of writer that takes messages is connected to this machine\'s Bellwether daemon' }),
+        relayHosts: () => ['other-box'],
+        relayPeer: async (host) => {
+          asked.push(host);
+          return { delivered: false, reason: 'this machine holds no running child child-a' };
+        },
+      },
+      { address: 'parent-p', registryId: 'parent-p', name: 'boss' },
+      'child-a',
+      'Still there?',
+    ),
+    /writer's session did not take the message: this machine holds no peer record for child-a\. The machines whose link is open answered: machine other-box: this machine holds no running child child-a.*Nothing was typed/s,
+  );
+  assert.deepEqual(asked, ['other-box'], 'the refusal says which machines were asked');
+});
+
+test('a machine that never answers takes its place in the refusal, and one that does still delivers', async (t) => {
+  isolate(t, 'bellwether-peers-');
+  addPeer({ address: 'parent-p', name: 'boss' }, { address: 'child-a', name: 'writer', token: newPeerToken(), since: 'now', relation: 'freed-child' });
+  const quiet = { relayHosts: () => ['quiet-box', 'child-box'], fanoutMs: 60, relayPeer: (host: string) => (host === 'child-box' ? Promise.resolve({ delivered: true as const, via: 'claude-channel' }) : new Promise<never>(() => {})) };
+  const started = Date.now();
+  assert.match(
+    await peerSend({ ...quiet }, { address: 'parent-p', registryId: 'parent-p', name: 'boss' }, 'child-a', 'Still there?'),
+    /^Sent to writer: writer's session took it as message m-[0-9a-f]+, through claude-channel on machine child-box\.$/,
+  );
+  assert.ok(Date.now() - started < 5_000, 'the machine that answered ends the wait, whatever a quiet one does');
+
+  // The quiet machine alone: the call returns at the deadline, and names it with the words "did not answer".
+  const refused = Date.now();
+  await assert.rejects(
+    peerSend({ relayHosts: () => ['quiet-box'], fanoutMs: 60, relayPeer: () => new Promise<never>(() => {}) }, { address: 'parent-p', registryId: 'parent-p', name: 'boss' }, 'child-a', 'Still there?'),
+    /this machine holds no peer record for child-a\. The machines whose link is open answered: machine quiet-box: did not answer within 0\.1 s\. Nothing was typed/s,
+  );
+  assert.ok(Date.now() - refused < 5_000, 'the fan-out ends at its deadline rather than hanging the call');
 });

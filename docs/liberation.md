@@ -52,9 +52,13 @@ Each side knows only the addresses its own record lists. No call lists another a
 
 `peer_send` reads the session's peer book from disk before it refuses, so a restart or an upgrade does not take the relationship away. A session can go by more than one address: a freeing writes the book under its registry id, while an adoption of its pane gives its adapter another child id. The call tries each of them, and sends from the book that lists the target, because the target's own record stores that same address for the pair.
 
+A freeing also gives the session an address it keeps when its adapter's hello had no child id. The daemon writes that address on the session's own registry record as `peerAddress`. A session that reconnects after its daemon rewrites the record finds the address again in the peer book that the freeing wrote on its machine. When no session on the caller's machine answers to the address, `peer_send` asks every machine whose relay link is open before it refuses, and the refusal lists the answer from each one. So a pair still exchanges messages when the freed child runs on a machine of its own.
+
 ## The peer token
 
 At freeing, the parent's daemon draws a random 256-bit token for the pair, and each side's record stores it. Each message includes its sender's address and the token, and the target's daemon checks that token against the copy its record stores for that sender. A message with a missing or wrong token gets dropped.
+
+When the daemon cannot serve an address itself, it offers the message to each machine whose link is open, and every one of them checks the token against its own record for the pair and refuses a pair that record does not list.
 
 This design follows the sealed relay that [#209](https://github.com/elecnix/bellwether/issues/209) proposes, where holding an address also requires the token.
 

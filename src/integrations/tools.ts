@@ -1105,6 +1105,7 @@ function freeHooks(ctx: ToolContext): FreeHooks {
     ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
     ...(remote?.free ? { relayFree: (host: string, ask: Parameters<NonNullable<typeof remote.free>>[1]) => (remote.free as NonNullable<typeof remote.free>)(host, ask) } : {}),
     ...(remote?.peerMessage ? { relayPeer: (...given: Parameters<NonNullable<typeof remote.peerMessage>>) => (remote.peerMessage as NonNullable<typeof remote.peerMessage>)(...given) } : {}),
+    ...(remote?.peerHosts ? { relayHosts: () => (remote.peerHosts as NonNullable<typeof remote.peerHosts>)() } : {}),
     forget: (parentId, childId) => (ctx.freed ? ctx.freed(parentId, childId) : ctx.watcher.forget(childId)),
     ...(ctx.log ? { log: ctx.log } : {}),
   };

@@ -53,6 +53,9 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
+/** The pull request that brought secrets sealed to a child's per-request key (issue #209). */
+const PR_SECRETS = 316;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -184,7 +187,7 @@ const BASE: readonly Feature[] = [
     secret_grant: 'The parent seals a value to a request\'s key, taking the value from its own environment or from a ciphertext that a card produced.',
     secret_recipient: 'The parent reads a child\'s recipient key, so a card can seal a value to that key.',
     secret_revoke: 'The parent revokes a granted value, which leaves its record and deletes the child\'s file.',
-  }),
+  }, [PR_SECRETS]),
   // The six calls an adapter and the daemon trade over a secret. No model
   // sees them; an older daemon answers unknown_tool, and the adapter's tool
   // says what went wrong.
@@ -195,17 +198,17 @@ const BASE: readonly Feature[] = [
     secret_decline: 'The parent\'s adapter refuses a request, with its reason.',
     secret_key: 'The child\'s adapter answers a key request with the public half of a fresh pair.',
     secret_taken: 'The child\'s adapter reports the path where it wrote the value, or why the ciphertext did not open.',
-  }),
+  }, [PR_SECRETS]),
   // A far daemon that predates them answers unknown_type, and the parent refuses the grant by name, changing nothing.
   ...brought('request', 4, '0.1.11', {
     'relay-secret-open': 'The daemon on a child\'s machine answers a key request from the parent\'s daemon with the key that the child\'s adapter made.',
     'relay-secret': 'Sealed ciphertext crosses to the machine where the child runs, so its adapter can write the plaintext there.',
     'relay-secret-revoke': 'A revocation crosses to the machine where the child runs, and that machine deletes the file.',
-  }),
+  }, [PR_SECRETS]),
   ...brought('argument', 4, '0.1.11', {
     'relay-report.secretRequest': 'A request from a child on another machine waits in that machine\'s relay outbox for the daemon that keeps its record.',
     'relay-report.secretTaken': 'The path where the child\'s adapter wrote the value crosses back to the machine that keeps its record, and so does the reason a ciphertext failed.',
-  }),
+  }, [PR_SECRETS]),
   // A daemon that predates it answers unknown_type, and `bellwether resume` names the release that brought it.
   ...brought('request', 4, '0.1.10', {
     resume: '`bellwether resume <session>` brings back a session that has lost its pane, from its own record, and reports the pane and tab it opened.',

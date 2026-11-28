@@ -270,7 +270,7 @@ A request is in one of seven phases:
 | failed | The act closed the pane and the session did not come back | none |
 | in doubt | The connection dropped before the far machine's answer arrived | its time plus `IN_DOUBT_BOUND_MS` |
 
-A transition into waiting takes the bound as an argument, so the typecheck refuses a request without one. `bellwether doctor` prints each request in flight with its bound and its owner, and fails any request that runs past its bound.
+A transition into waiting takes the bound as an argument, so the typecheck refuses a request without one. `bellwether doctor` prints each request in flight with its bound and its owner, and fails any request that runs past its bound, except one whose parent has no session connected. Such a request shows as `info`, because no action a reader takes closes it, and the prune gives it up once its bound has passed (issue [#338](https://github.com/elecnix/bellwether/issues/338)). The prune leaves a crossing under way alone, and a restart whose answer is in doubt too, because the daemon and the relay link handle both.
 
 ### Step 5, the retirement family
 

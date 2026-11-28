@@ -61,7 +61,7 @@ The record also lists the children that were working and the messages delivered 
 
 Every request ends by its deadline, whatever it waits for (issue #220). An act refused after the turn ended, such as a pane that now runs another session, records `restartStalled` with the refusal, and `restart.log` records `outcome: refused`. A daemon that finds a request with no pane on its record gives up on it at once.
 
-An older daemon could leave a request with no wait on its record. The next call replaces that request. `bellwether doctor` prints a `warn` line for each restart that gave up, with its pane and request time, until the session restarts. Each request still in flight gets a `request:` line with its deadline and the code that ends it, and a `fail` line once it passes that deadline. A request that nothing waits on also has a deadline: its own time plus the five-minute wait.
+An older daemon could leave a request with no wait on its record. The next call replaces that request. `bellwether doctor` prints a `warn` line for each restart that gave up, with its pane and request time, until the session restarts. Each request still in flight gets a `request:` line with its deadline and the code that ends it, and a `fail` line once it passes that deadline. A request that nothing waits on also has a deadline: its own time plus the five-minute wait. Doctor reports a request as `info` when its parent's session has ended, and the next prune gives it up, so a release gate no longer stops on it (issue #338). The daemon logs a line when it gives the request up.
 
 That reply includes the new pane, the tab and the session id, so the caller can report them instead of "restart requested".
 
@@ -200,7 +200,9 @@ The daemon keeps a parent record while any of these is true:
 - a session of that parent has a connection to the daemon;
 - one of its children has not exited;
 - its outbox contains an unread event, or its spool contains a report the parent has not read;
-- it asked for a restart, or one of its children is partway through retirement.
+- it asked for a restart, or one of its children is partway through retirement, and a session of that parent stays connected to the daemon, because that session's service is what ends such a request.
+
+The prune gives up a request whose bound passed once its parent's session ended (issue #338). With no service behind it, that request kept the record from ever going stale and made doctor fail on every run. The prune writes the reason on the record, with a line in `retire.log` for a retirement, and logs the request with the bound nobody met. A crossing under way stays as it is, and so does a restart whose answer is in doubt, because the daemon that runs the crossing and the relay link that keeps the answer stay outside any session.
 
 When none of them is true, the record goes with its outbox and spool, once it has been quiet for its period:
 
@@ -218,7 +220,8 @@ Logs rotate at 1 MiB: `retire.log`, `move.log` and `restart.log` each move to `<
 ```
   info  state: 65 parent records, 42 stale; 6 briefs, 6 MCP configurations; 3 outbox files holding 0 unread events; 3 spool files
   info  logs: retire.log 1 KiB, each moved to <name>.1 past 1 MiB
-  info  prune: last ran 2026-11-27T09:00:00.000Z, removed 42 parent records
+  info  prune: last ran 2026-11-27T09:00:00.000Z, removed 42 parent records, gave up 1 request
+  info  request: retire of reassign-probe (child e0f465b4 of claude-code-e1cce4d7), acted since 2026-11-27T20:50:23.130Z, outlived its bound 2026-11-27T21:50:23.130Z. No session of that parent is connected, so nothing will ever end it: its owner was the watcher's retirement, which runs once herdr no longer lists pane w74:p30. The next prune gives it up.
 ```
 
-Stale means the next prune would remove it. Doctor's prune line comes from `~/.bellwether/hygiene.json`. Parents with a running child each get a line of their own, while the rest appear in the count.
+Stale means the next prune would remove it. Doctor's prune line comes from `~/.bellwether/hygiene.json`. Parents with a running child each get a line of their own, while the rest appear in the count. Doctor prints such a request once, as that `info` line, and the prune gives it up at its next run.

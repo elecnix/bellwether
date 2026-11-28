@@ -252,3 +252,55 @@ test('doctor prints the authority it uses for each live child, and fails on a pa
   assert.match(result.stdout, new RegExp(`fail  authority: Pane w1:p2 on this machine is held by two sources of authority that disagree: the registry of parent ${parent.id} on this machine, as child c-hand \\(hand-started\\) on session S-pane, and the adoption claim of parent pi-far-parent on another machine, as child c-far \\(far-held\\) on session S-pane\\. Bellwether does not pick one\\.`), result.stdout);
   assert.notEqual(result.status, 0, 'a conflict between two sources of authority fails doctor');
 });
+
+test('doctor reports a retirement no session can run as information, so the release gate does not stop on it (issue #338)', async (t) => {
+  const space = isolate(t, 'bellwether-doctor-orphan-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  // A child whose pane herdr reported gone three hours ago, and a retirement its session never ran: that session ended yesterday.
+  const exitedAt = new Date(Date.now() - 3 * 3_600_000).toISOString();
+  const parent = emptyParent('claude-code', 'S-gone', '/work');
+  parent.children.push({
+    id: 'c-orphan',
+    name: 'reassign-probe',
+    kind: 'claude',
+    harness: 'claude-code',
+    ...firstRun({ paneId: 'w1:p30', host: LOCAL_HOST, cwd: '/work', status: 'idle' }),
+    startedAt: exitedAt,
+    statusChangedAt: exitedAt,
+    lastBusyAt: exitedAt,
+    depth: 1,
+    exitedAt,
+    retireRequestedAt: exitedAt,
+    retireIntent: { worktree: '/work', repo: '/work/.git', branch: 'fake-branch', head: 'f'.repeat(40) },
+  });
+  saveParent(parent);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin(space.root, { machines: [] })}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const ORPHAN_LINE = /^ {2}info {2}request: retire of reassign-probe \(child c-orphan of claude-code-S-gone\), acted since \S+, outlived its bound \S+\. No session of that parent is connected, so nothing will ever end it: its owner was the watcher's retirement, which runs once herdr no longer lists pane w1:p30\. The next prune gives it up\.$/m;
+
+  // With no daemon at all no session is connected either, and the line is information rather than a failure a gate can never pass.
+  const withoutDaemon = await run(['doctor'], env);
+  assert.match(withoutDaemon.stdout, ORPHAN_LINE, withoutDaemon.stdout);
+  assert.doesNotMatch(withoutDaemon.stdout, /^ {2}fail {2}request:/m, 'and no request line fails the gate');
+  assert.equal(withoutDaemon.status, 0, withoutDaemon.stdout);
+
+  // A daemon from this install, with no session of that parent connected: doctor can say the owner is gone.
+  const daemon = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, 'daemon'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  daemon.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+  const exited = new Promise<void>((resolve) => daemon.on('close', () => resolve()));
+  t.after(async () => {
+    daemon.kill('SIGTERM');
+    await exited;
+  });
+  const deadline = Date.now() + 10_000;
+  while (!stderr.includes('listening on') && Date.now() < deadline) await delay(20);
+
+  const result = await run(['doctor'], env);
+
+  const requests = result.stdout.split('\n').filter((line) => line.includes('request:'));
+  assert.equal(requests.length, 1, result.stdout);
+  assert.match(requests[0] ?? '', ORPHAN_LINE);
+  assert.doesNotMatch(result.stdout, /^ {2}fail {2}request:/m, 'and no request line fails the gate');
+  assert.equal(result.status, 0, result.stdout);
+});

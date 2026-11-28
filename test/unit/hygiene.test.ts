@@ -9,7 +9,9 @@ import test from 'node:test';
 import { CHILDLESS_PARENT_IDLE_MS, ORPHAN_FILE_GRACE_MS, PARENT_WITH_CHILDREN_IDLE_MS, childFileVerdict, describeState, parentVerdict, pruneState, readLastPrune, rotateLogs, type ChildFileFacts, type ParentFacts } from '../../src/core/hygiene.ts';
 import { Outbox } from '../../src/core/outbox.ts';
 import { mcpConfigPath, outboxPath, promptPath, registryPath, relayChildPath, spoolPath } from '../../src/core/paths.ts';
-import { emptyParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { restartPhase, teleportPhase } from '../../src/core/requests.ts';
+import { retirementPending, retireLogPath } from '../../src/core/retire.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
@@ -189,6 +191,75 @@ test('a log past its cap moves to <name>.1 and starts again with a line that say
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('the pass gives up a retirement no session can run, keeps one a connected session can still run, and says why', () => {
+  const root = scratch();
+  const old = NOW - 2 * HOUR;
+  const retiring = (id: string, far = false): ChildRecord => ({
+    ...child(id, old),
+    retireRequestedAt: iso(old),
+    retireIntent: { worktree: `/tmp/${id}-worktree`, repo: '/tmp/fake-repo', branch: 'fake-branch', head: 'f'.repeat(40), ...(far ? { far: [{ host: 'fake-box', worktree: `/tmp/${id}-far` }] } : {}) },
+  });
+  const orphan = record('dead-session', [retiring('fake-orphan', true)], old);
+  const owned = record('live-session', [retiring('fake-live-retirement')], old);
+  persist(orphan);
+  persist(owned);
+  const lines: string[] = [];
+
+  const summary = pruneState({ connected: new Set([owned.id]), now: NOW, log: (line) => lines.push(line) });
+
+  const after = readParent(orphan.id)?.children[0] as ChildRecord;
+  assert.equal(retirementPending(after), false, 'the request is over');
+  assert.equal(after.retireOutcome, 'refused');
+  assert.match(after.retireReason ?? '', /no session that could run it was connected once it outlived its bound 2026-11-27T11:00:00\.000Z/, 'the reason names the bound nobody met');
+  assert.equal(after.retireIntent?.far?.[0]?.outcome, 'refused', 'the worktree on the other machine is no longer waited for');
+  assert.match(lines.join('\n'), new RegExp(`^prune: retirement of fake-orphan \\(child fake-orphan of ${orphan.id}\\): gave it up, because no session that could run it was connected`, 'm'));
+  assert.equal(summary.givenUp, 1);
+  assert.equal(retirementPending(readParent(owned.id)?.children[0] as ChildRecord), true, 'a connected session still owns its request');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('the pass gives up a restart and a teleport no session can end, which doctor then reports without failing', () => {
+  const root = scratch();
+  const old = NOW - 2 * HOUR;
+  const late = iso(NOW - HOUR);
+  const stuck = { ...child('fake-stuck'), restartRequestedAt: iso(old), restartWait: { paneId: 'w1:p1', until: late } };
+  const asked = { ...child('fake-asked'), teleportRequest: { at: iso(old), machine: 'fake-box', wait: { paneId: 'w1:p2', until: late } } };
+  const parent = { ...record('dead-again', [stuck, asked], old), restartRequestedAt: iso(old), restartWait: { paneId: 'w1:p0', until: late } };
+  persist(parent);
+  const lines: string[] = [];
+
+  pruneState({ connected: new Set(), now: NOW, log: (line) => lines.push(line) });
+
+  const after = readParent(parent.id) as ParentRecord;
+  assert.equal(restartPhase(after), 'stalled', "the session's own restart is over");
+  assert.match(after.restartStalled?.reason ?? '', /no session that could run it was connected once it outlived its bound/);
+  const stuckAfter = after.children.find((entry) => entry.id === 'fake-stuck') as ChildRecord;
+  assert.equal(restartPhase(stuckAfter), 'stalled', "the child's restart is over");
+  const askedAfter = after.children.find((entry) => entry.id === 'fake-asked') as ChildRecord;
+  assert.equal(teleportPhase(askedAfter), 'stalled', 'the teleport is over');
+  assert.match(askedAfter.teleportStalled?.reason ?? '', /nothing would ever carry it out/);
+  assert.match(lines.join('\n'), /^prune: restart of session pi-dead-again: gave it up, because no session/m);
+  assert.match(lines.join('\n'), /^prune: restart of fake-stuck \(child fake-stuck of pi-dead-again\): gave it up/m);
+  assert.match(lines.join('\n'), /^prune: teleport of fake-asked \(child fake-asked of pi-dead-again\): gave it up/m);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a dry run counts the requests it would give up and changes no record', () => {
+  const root = scratch();
+  const old = NOW - 2 * HOUR;
+  const retiring = { ...child('fake-dry', old), retireRequestedAt: iso(old), retireIntent: { worktree: '/tmp/fake-dry-worktree', repo: '/tmp/fake-repo', branch: 'fake-branch', head: 'f'.repeat(40) } };
+  const parent = record('dry', [retiring], old);
+  persist(parent);
+  const before = fs.readFileSync(registryPath(parent.id), 'utf8');
+
+  const summary = pruneState({ connected: new Set(), now: NOW, dryRun: true });
+
+  assert.equal(summary.givenUp, 1, 'the preview says what the next pass would do');
+  assert.equal(fs.readFileSync(registryPath(parent.id), 'utf8'), before, 'and writes nothing');
+  assert.equal(fs.existsSync(retireLogPath()), false, 'not even the retirement log');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('doctor counts the records, the stale ones, the briefs and the last prune', () => {
   const root = scratch();
   persist(record('live-parent', [child('fake-live')], NOW - 8 * DAY));
@@ -202,5 +273,15 @@ test('doctor counts the records, the stale ones, the briefs and the last prune',
   const after = describeState({ connected: new Set(), now: NOW });
   assert.match(after[0] ?? '', /1 parent record, 0 stale; 1 briefs/);
   assert.match(after.at(-1) ?? '', /prune: last ran 2026-11-27T12:00:00.000Z, removed 1 parent records, 1 briefs/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('doctor names the requests the last prune gave up', () => {
+  const root = scratch();
+  const old = NOW - 2 * HOUR;
+  persist(record('orphan', [{ ...child('fake-orphan', old), retireRequestedAt: iso(old), retireIntent: { worktree: '/tmp/fake-worktree', repo: '/tmp/fake-repo', branch: 'fake-branch', head: 'f'.repeat(40) } }], old));
+  pruneState({ connected: new Set(), now: NOW });
+  const state = describeState({ connected: new Set(), now: NOW });
+  assert.match(state.at(-1) ?? '', /prune: last ran 2026-11-27T12:00:00.000Z, removed nothing, gave up 1 request/);
   fs.rmSync(root, { recursive: true, force: true });
 });

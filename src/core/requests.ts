@@ -401,6 +401,20 @@ export interface InFlight {
   until: string;
   /** What ends it: the code that acts on it, or the event it waits for. */
   owner: string;
+  /**
+   * Whether a session's service is what arms, acts on and ends it. A crossing
+   * belongs to the daemon that runs it, and a restart in doubt to the relay
+   * link, so neither is given up when no session is connected (issue #338).
+   */
+  sessionOwned: boolean;
+  /**
+   * Whether a session that could end it is connected to the daemon. The
+   * parent's service is what arms, acts on and ends each session-owned request,
+   * so a request whose parent has no service has no owner left (issue #338).
+   * Absent when the caller did not say, which reads as live: doctor then fails
+   * it as before, and for a request no session owns.
+   */
+  live?: boolean;
 }
 
 function statusWords(wait: RestartWait | undefined): string {
@@ -411,33 +425,90 @@ function addMs(at: string, ms: number): string {
   return iso(Date.parse(at) + ms);
 }
 
-/** The restart in flight on a record, with its bound and owner. */
-export function restartInFlight(holder: RestartHolder, who: string, session: string): InFlight | undefined {
+/**
+ * When a restart in flight ends at the latest, and when it began. Undefined for
+ * a phase that is not in flight, and for doubt, whose bound belongs to the relay
+ * link rather than to the session's service.
+ */
+function restartDeadline(holder: RestartHolder): { since: string; until: string } | undefined {
   const phase = restartPhase(holder);
   if (phase === 'requested') {
     const since = holder.restartRequestedAt as string;
-    return { kind: 'restart', who, phase, since, until: addMs(since, RESTART_DEFER_MS), owner: `no daemon waits on it; the next service for ${session} arms it or gives it up` };
+    return { since, until: addMs(since, RESTART_DEFER_MS) };
   }
-  if (phase === 'waiting') return { kind: 'restart', who, phase, since: holder.restartRequestedAt as string, until: holder.restartWait?.until as string, owner: `the daemon's deferred restart, waiting for pane ${holder.restartWait?.paneId} to end its turn (${statusWords(holder.restartWait)})` };
+  if (phase === 'waiting') return { since: holder.restartRequestedAt as string, until: holder.restartWait?.until as string };
   if (phase === 'acted') {
     const wait = holder.restartWait as RestartWait;
-    return { kind: 'restart', who, phase, since: wait.acting ?? wait.until, until: wait.until, owner: `the restart act, closing pane ${wait.paneId} and starting the session in a new tab` };
+    return { since: wait.acting ?? wait.until, until: wait.until };
   }
   if (phase === 'in-doubt') {
     const doubt = holder.restartInDoubt as NonNullable<RestartHolder['restartInDoubt']>;
-    return { kind: 'restart', who, phase, since: doubt.at, until: addMs(doubt.at, IN_DOUBT_BOUND_MS), owner: `the relay link to ${doubt.host}, which asks the daemon there for the answer it kept; the connection ended with: ${doubt.error ?? 'no cause given'}, and the pane before the restart was ${doubt.oldPane || '(none)'}` };
+    return { since: doubt.at, until: addMs(doubt.at, IN_DOUBT_BOUND_MS) };
   }
   return undefined;
 }
 
-/** The teleport a child asked for itself, in flight, with its bound and owner. */
-export function teleportInFlight(child: ChildRecord, who: string): InFlight | undefined {
-  const phase = teleportPhase(child);
+/**
+ * The bound an orphaned restart outlived, or undefined when nothing waits on it
+ * or it is still within its bound. Doubt is not one of these: the relay link
+ * settles that, and a session ending does not stop it (issue #338).
+ */
+export function restartOrphaned(holder: RestartHolder, now: number): string | undefined {
+  const phase = restartPhase(holder);
+  if (phase !== 'requested' && phase !== 'waiting' && phase !== 'acted') return undefined;
+  const until = restartDeadline(holder)?.until;
+  return until && Date.parse(until) <= now ? until : undefined;
+}
+
+/** The restart in flight on a record, with its bound and owner. */
+export function restartInFlight(holder: RestartHolder, who: string, session: string): InFlight | undefined {
+  const phase = restartPhase(holder);
+  const deadline = restartDeadline(holder);
+  if (phase === 'requested' && deadline) return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `no daemon waits on it; the next service for ${session} arms it or gives it up` };
+  if (phase === 'waiting' && deadline) return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the daemon's deferred restart, waiting for pane ${holder.restartWait?.paneId} to end its turn (${statusWords(holder.restartWait)})` };
+  if (phase === 'acted' && deadline) {
+    return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the restart act, closing pane ${holder.restartWait?.paneId} and starting the session in a new tab` };
+  }
+  if (phase === 'in-doubt' && deadline) {
+    const doubt = holder.restartInDoubt as NonNullable<RestartHolder['restartInDoubt']>;
+    return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: `the relay link to ${doubt.host}, which asks the daemon there for the answer it kept; the connection ended with: ${doubt.error ?? 'no cause given'}, and the pane before the restart was ${doubt.oldPane || '(none)'}` };
+  }
+  return undefined;
+}
+
+/** When a teleport a child asked for ends at the latest, and when it began. A crossing under way carries its own bound in the mark. */
+function teleportDeadline(child: ChildRecord): { since: string; until: string } | undefined {
   const asked = child.teleportRequest;
   if (!asked) return undefined;
-  if (phase === 'requested') return { kind: 'teleport', who, phase, since: asked.at, until: addMs(asked.at, RESTART_DEFER_MS), owner: 'no daemon waits on it; the service of the parent that holds the record arms it when it starts' };
-  if (phase === 'waiting') return { kind: 'teleport', who, phase, since: asked.at, until: asked.wait?.until as string, owner: `the parent's deferred teleport, waiting for pane ${asked.wait?.paneId} to end its turn (${statusWords(asked.wait)})` };
-  if (phase === 'acted' && child.moving) return { kind: 'teleport', who, phase, since: asked.at, until: child.moving.until, owner: `the crossing run by daemon ${child.moving.daemon ?? '(unknown)'}` };
+  const phase = teleportPhase(child);
+  if (phase === 'requested') return { since: asked.at, until: addMs(asked.at, RESTART_DEFER_MS) };
+  if (phase === 'waiting') return { since: asked.at, until: asked.wait?.until as string };
+  if (phase === 'acted' && child.moving) return { since: asked.at, until: child.moving.until };
+  return undefined;
+}
+
+/**
+ * The bound an orphaned teleport outlived, or undefined when nothing waits on it
+ * or it is still within its bound. A crossing under way is left alone: the
+ * daemon that runs it marks the child moving, and the next daemon finishes or
+ * undoes it wherever the session stayed or went.
+ */
+export function teleportOrphaned(child: ChildRecord, now: number): string | undefined {
+  const phase = teleportPhase(child);
+  if (phase !== 'requested' && phase !== 'waiting') return undefined;
+  const until = teleportDeadline(child)?.until;
+  return until && Date.parse(until) <= now ? until : undefined;
+}
+
+/** The teleport a child asked for itself, in flight, with its bound and owner. */
+export function teleportInFlight(child: ChildRecord, who: string): InFlight | undefined {
+  const asked = child.teleportRequest;
+  const deadline = teleportDeadline(child);
+  if (!asked || !deadline) return undefined;
+  const phase = teleportPhase(child);
+  if (phase === 'requested') return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: 'no daemon waits on it; the service of the parent that holds the record arms it when it starts' };
+  if (phase === 'waiting') return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the parent's deferred teleport, waiting for pane ${asked.wait?.paneId} to end its turn (${statusWords(asked.wait)})` };
+  if (phase === 'acted' && child.moving) return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: `the crossing run by daemon ${child.moving.daemon ?? '(unknown)'}` };
   return undefined;
 }
 
@@ -445,31 +516,44 @@ export function teleportInFlight(child: ChildRecord, who: string): InFlight | un
 export function crossingInFlight(child: ChildRecord, who: string): InFlight | undefined {
   const mark = child.moving;
   if (!mark || teleportPhase(child) === 'acted') return undefined;
-  return { kind: 'crossing', who, phase: 'acted', since: mark.since, until: mark.until, owner: `the ${mark.verb ?? 'move'} run by daemon ${mark.daemon ?? '(unknown)'}, at step ${mark.stage ?? 'unknown'}; a daemon that starts after it stopped finishes or undoes it` };
+  return { kind: 'crossing', who, phase: 'acted', since: mark.since, until: mark.until, sessionOwned: false, owner: `the ${mark.verb ?? 'move'} run by daemon ${mark.daemon ?? '(unknown)'}, at step ${mark.stage ?? 'unknown'}; a daemon that starts after it stopped finishes or undoes it` };
 }
 
-/** Every request in flight on the parents' records. */
-export function requestsInFlight(parents: readonly ParentRecord[], extra: (child: ChildRecord, who: string) => InFlight | undefined = () => undefined): InFlight[] {
+/**
+ * Every request in flight on the parents' records. With `connected`, each item
+ * says whether a session that could end it is connected, which decides whether
+ * doctor fails a late one or reports it as information (issue #338).
+ */
+export function requestsInFlight(parents: readonly ParentRecord[], extra: (child: ChildRecord, who: string) => InFlight | undefined = () => undefined, connected?: ReadonlySet<string>): InFlight[] {
   const found: InFlight[] = [];
   for (const parent of parents) {
-    const own = restartInFlight(parent, `session ${parent.id}`, `session ${parent.id}`);
+    const live = connected ? connected.has(parent.id) : undefined;
+    const mark = <T extends InFlight>(item: T | undefined): T | undefined => (item && item.sessionOwned && live !== undefined ? { ...item, live } : item);
+    const own = mark(restartInFlight(parent, `session ${parent.id}`, `session ${parent.id}`));
     if (own) found.push(own);
     for (const child of parent.children) {
       const who = `${child.name} (child ${child.id} of ${parent.id})`;
-      for (const item of [restartInFlight(child, who, `session ${parent.id}`), teleportInFlight(child, who), crossingInFlight(child, who), extra(child, who)]) if (item) found.push(item);
+      for (const item of [restartInFlight(child, who, `session ${parent.id}`), teleportInFlight(child, who), crossingInFlight(child, who), extra(child, who)]) {
+        const liveItem = mark(item);
+        if (liveItem) found.push(liveItem);
+      }
     }
   }
   return found;
 }
 
-/** One doctor line per request in flight: `info` within its bound, `fail` once it outlived it. */
+/**
+ * One doctor line per request in flight: `info` within its bound, `fail` once it
+ * outlived it. A request no session could end is `info` too: nothing a reader
+ * does closes it, and the next prune gives it up (issue #338).
+ */
 export function requestLines(items: readonly InFlight[], now = Date.now()): string[] {
   return items.map((item) => {
     const over = Date.parse(item.until) <= now;
     const head = `request: ${item.kind} of ${item.who}, ${item.phase} since ${item.since}`;
-    return over
-      ? `fail  ${head}, outlived its bound ${item.until}. Its owner, ${item.owner}, never ended it. Run agent_list for the child, then ask again or restart the daemon, which arms or gives up each request it finds.`
-      : `info  ${head}, ends by ${item.until}. Owner: ${item.owner}.`;
+    if (!over) return `info  ${head}, ends by ${item.until}. Owner: ${item.owner}.`;
+    if (item.live === false) return `info  ${head}, outlived its bound ${item.until}. No session of that parent is connected, so nothing will ever end it: its owner was ${item.owner}. The next prune gives it up.`;
+    return `fail  ${head}, outlived its bound ${item.until}. Its owner, ${item.owner}, never ended it. Run agent_list for the child, then ask again or restart the daemon, which arms or gives up each request it finds.`;
   });
 }
 

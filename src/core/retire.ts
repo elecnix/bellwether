@@ -507,6 +507,58 @@ export function retirementPending(child: ChildRecord): boolean {
 /** How long a retirement may stay unfinished once the pane is gone, before doctor fails it. The watcher runs it at the close, and a far answer comes back over the relay. */
 export const RETIRE_ACT_BOUND_MS = 60 * 60_000;
 
+/** When a retirement the pane has released ends at the latest, or undefined while the pane stays. */
+function retireBound(child: ChildRecord): string | undefined {
+  return child.exitedAt ? new Date(Date.parse(child.exitedAt) + RETIRE_ACT_BOUND_MS).toISOString() : undefined;
+}
+
+/**
+ * Why a retirement no session could run is given up with (issue #338). It says
+ * what did not happen, so the worktree is not mistaken for one retirement
+ * judged and left in place.
+ */
+function givenUpReason(until: string): string {
+  return `no session that could run it was connected once it outlived its bound ${until}, so nothing would ever remove the worktree. Retire it again from a live session, or remove it by hand once its work is safe.`;
+}
+
+/**
+ * The bound an orphaned retirement outlived, or undefined while it is still
+ * within it or nothing asks for it. The watcher of the parent's service is what
+ * reaps a child, so a request whose service is gone has nobody left to remove
+ * the worktree (issue #338).
+ */
+export function retirementOrphaned(child: ChildRecord, now: number): string | undefined {
+  if (!retirementPending(child) || !child.exitedAt) return undefined;
+  const until = retireBound(child) as string;
+  return Date.parse(until) <= now ? until : undefined;
+}
+
+/**
+ * Give up a retirement whose bound passed while nothing that could run it
+ * stayed. Nothing is removed: the outcome records a refusal with the reason, so
+ * `agent_list` and doctor say the worktree stays in place and why, and each
+ * worktree on another machine that never answered is marked the same way. The
+ * prune calls this once per child, and logs the line.
+ */
+export function retirementGivenUp(parentId: string, child: ChildRecord, now: number, options: { recordOutcome?: boolean } = {}): string | undefined {
+  const until = retirementOrphaned(child, now);
+  if (!until) return undefined;
+  const reason = givenUpReason(until);
+  const entry = writableRetirement(child);
+  entry.retireOutcome = 'refused';
+  entry.retireReason = reason;
+  for (const far of entry.retireIntent?.far ?? []) {
+    if (far.outcome) continue;
+    far.outcome = 'refused';
+    far.refusal = `${far.worktree} on ${far.host} stays in place: ${reason}`;
+  }
+  // A dry run reads what the pass would do from the copy it changed, and writes nothing, to retire.log included.
+  if (options.recordOutcome !== false) {
+    appendRetireLog({ parent: parentId, child: child.id, name: child.name, outcome: 'refused', givenUp: true, ...(entry.retireIntent?.worktree ? { worktree: entry.retireIntent.worktree } : {}), ...(entry.retireIntent?.branch ? { branch: entry.retireIntent.branch } : {}), reason });
+  }
+  return reason;
+}
+
 /**
  * A retirement in flight, for doctor: requested, and the pane it waited for is
  * gone, with no outcome yet or a far machine's answer still out. Before the
@@ -517,7 +569,7 @@ export function retirementInFlight(child: ChildRecord, who: string): InFlight | 
   if (!retirementPending(child) || !child.exitedAt) return undefined;
   const waiting = child.retireIntent?.far?.filter((entry) => !entry.outcome).map((entry) => `${entry.worktree} on ${entry.host}`) ?? [];
   const owner = waiting.length && child.retireOutcome ? `the daemon on each far machine, whose answer for ${waiting.join(' and ')} waits in its relay outbox` : `the watcher's retirement, which runs once herdr no longer lists pane ${child.paneId || '(none)'}`;
-  return { kind: 'retire', who, phase: 'acted', since: child.exitedAt, until: new Date(Date.parse(child.exitedAt) + RETIRE_ACT_BOUND_MS).toISOString(), owner };
+  return { kind: 'retire', who, phase: 'acted', since: child.exitedAt, until: retireBound(child) as string, sessionOwned: !(waiting.length && child.retireOutcome), owner };
 }
 
 export interface ReapDeps {

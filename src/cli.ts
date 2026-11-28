@@ -273,8 +273,9 @@ async function doctor(): Promise<number> {
   const lostRestarts = restartFailureLines(listParents());
   for (const line of lostRestarts) console.log(`  ${line}`);
   failures += lostRestarts.length;
-  // Every request in flight, with its bound and its owner, and a fail line for one that outlived its bound (step 4 of docs/design-matrix.md).
-  const requests = requestLines(requestsInFlight(listParents(), retirementInFlight));
+  // Every request in flight, with its bound and its owner. A request no session could end is information: the next prune gives it up (issue #338). A live daemon that lists its sessions says which are connected, and with no daemon at all none is, because a session holds a socket connection to it.
+  const sessionsLive = listed ? connected : daemonLive ? undefined : new Set<string>();
+  const requests = requestLines(requestsInFlight(listParents(), retirementInFlight, sessionsLive));
   for (const line of requests) console.log(`  ${line}`);
   failures += requests.filter((line) => line.startsWith('fail')).length;
   // Why a self-restart gave up without running (issue #188).

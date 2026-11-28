@@ -12,7 +12,9 @@ import { startDaemon, type ParentService, type ServiceFactory } from '../../src/
 import { readLastPrune } from '../../src/core/hygiene.ts';
 import { Outbox } from '../../src/core/outbox.ts';
 import { parentsDir, promptPath, registryPath } from '../../src/core/paths.ts';
-import { emptyParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { listParents, emptyParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { requestLines, requestsInFlight } from '../../src/core/requests.ts';
+import { retirementInFlight, retirementPending } from '../../src/core/retire.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 
 const HOUR = 60 * 60_000;
@@ -109,6 +111,46 @@ test('after twenty sessions end, the daemon prunes their records, and the live o
     assert.equal(Outbox.load(unreadId).pending().length, 1);
     await until(() => readLastPrune()?.at === new Date(clock).toISOString());
     await connected.close();
+  } finally {
+    await daemon.close();
+    if (previousHome === undefined) delete process.env['BELLWETHER_HOME'];
+    else process.env['BELLWETHER_HOME'] = previousHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a retirement request whose session has ended is given up by the next prune, and doctor stops failing it', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-hygiene-'));
+  const previousHome = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = root;
+  let clock = Date.now();
+  const daemon = await startDaemon({ socketPath: path.join(root, 'daemon.sock'), home: root, factory: recordingFactory, idleCheckMs: 10, idleMs: 60 * DAY, pruneEveryMs: 1, pruneDelayMs: 0, now: () => clock });
+  try {
+    const client = await DaemonClient.connect(hello('gone-session'), { home: root, spawn: false });
+    const id = client.parentId;
+    // A child whose pane herdr reported gone two hours ago, with a retirement
+    // request the watcher of this session would have run. The session ends
+    // before that happens, so nothing is left that reads the record again.
+    const exitedAt = new Date(clock - 2 * HOUR).toISOString();
+    const retiring: ChildRecord = {
+      ...child('fake-retiring', true),
+      exitedAt,
+      retireRequestedAt: exitedAt,
+      retireIntent: { worktree: '/tmp/fake-retiring-worktree', repo: '/tmp/fake-repo', branch: 'fake-branch', head: 'f'.repeat(40) },
+    };
+    upsertChild(id, retiring);
+    assert.equal(retirementPending(readParent(id)?.children[0] as ChildRecord), true, 'the request waits on the session that is about to end');
+    await client.close();
+
+    // An hour on, its bound has passed and no session of that parent is connected.
+    clock += 2 * HOUR;
+    await until(() => readParent(id)?.children[0]?.retireOutcome === 'refused');
+
+    const after = readParent(id)?.children[0] as ChildRecord;
+    assert.equal(retirementPending(after), false, 'the pass gave the request up');
+    assert.match(after.retireReason ?? '', /no session that could run it was connected/);
+    assert.equal(retirementInFlight(after, 'fake-retiring (child fake-retiring of gone-session)'), undefined, 'doctor has no request to report');
+    assert.deepEqual(requestLines(requestsInFlight(listParents(), retirementInFlight, new Set())), [], 'and nothing fails the release gate');
   } finally {
     await daemon.close();
     if (previousHome === undefined) delete process.env['BELLWETHER_HOME'];

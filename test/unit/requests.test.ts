@@ -262,6 +262,26 @@ test('#220: a request with nothing waiting on it still has a deadline, and docto
   assert.match(line ?? '', /^fail  request: restart of session lead, requested since 2026-11-28T02:38:18\.961Z, outlived its bound 2026-11-28T02:43:18\.961Z/);
 });
 
+test('#338: a request no session could end is information, because nothing a reader does closes it', () => {
+  const parent = { id: 'lead', restartRequestedAt: '2026-11-28T02:38:18.961Z', children: [] } as unknown as ParentRecord;
+  const late = Date.parse('2026-11-28T08:00:00.000Z');
+  const [orphan] = requestLines(requestsInFlight([parent], undefined, new Set()), late);
+  assert.match(
+    orphan ?? '',
+    /^info  request: restart of session lead, requested since 2026-11-28T02:38:18\.961Z, outlived its bound 2026-11-28T02:43:18\.961Z\. No session of that parent is connected, so nothing will ever end it: its owner was no daemon waits on it; the next service for session lead arms it or gives it up\. The next prune gives it up\.$/,
+  );
+  // While a session of that parent is connected, its service is what ends the request, so doctor still fails it.
+  const [live] = requestLines(requestsInFlight([parent], undefined, new Set(['lead'])), late);
+  assert.match(live ?? '', /^fail  request: restart of session lead/);
+});
+
+test('#338: a crossing and a restart in doubt are never given up for want of a session, because a daemon and the relay link own them', () => {
+  const crossing = { id: 'p', children: [child({ moving: mark() })] } as unknown as ParentRecord;
+  assert.match(requestLines(requestsInFlight([crossing], undefined, new Set()), T0 + 16 * 60_000)[0] ?? '', /^fail  request: crossing/);
+  const doubt = { id: 'p', children: [child({ restartInDoubt: { host: 'box', requestId: 'r-1', at: at(0), oldPane: 'w1:p0', error: 'the connection reset', launch: {} } })] } as unknown as ParentRecord;
+  assert.match(requestLines(requestsInFlight([doubt], undefined, new Set()), T0 + 2 * 60 * 60_000)[0] ?? '', /^fail  request: restart of worker/);
+});
+
 test('#228: an act that refuses after the wait ends the request with its reason, so nothing is left without an owner', () => {
   const holder = waiting();
   waitStatusSeen(holder.restartWait, 'idle', at(100));

@@ -13,7 +13,9 @@ import path from 'node:path';
 import { keepsBriefs } from './brief-history.ts';
 import { Outbox } from './outbox.ts';
 import { bellwetherHome, claudeSettingsDir, mcpDir, outboxDir, outboxPath, promptsDir, registryPath, relayChildPath, spoolDir, spoolPath } from './paths.ts';
-import { listParents } from './registry.ts';
+import { listParents, saveParent } from './registry.ts';
+import { restartOrphaned, restartStalled, teleportOrphaned, teleportStalled } from './requests.ts';
+import { retirementGivenUp } from './retire.ts';
 import type { ParentRecord } from './types.ts';
 
 const HOUR_MS = 60 * 60_000;
@@ -222,6 +224,8 @@ export interface PruneSummary {
   /** Outbox and spool files removed with their parent, or found with no parent and nothing unread. */
   outboxes: { total: number; removed: number };
   spools: { total: number; removed: number };
+  /** Requests the pass gave up because no session that could end one was connected (issue #338). */
+  givenUp: number;
   rotated: string[];
 }
 
@@ -256,6 +260,50 @@ export interface PruneOptions {
   log?: (message: string) => void;
 }
 
+/** Why the prune gives up a restart or a teleport whose service has gone (issue #338). */
+function orphanReason(what: 'restart' | 'teleport', until: string): string {
+  const act = what === 'restart' ? 'act on it' : 'carry it out';
+  return `no session that could run it was connected once it outlived its bound ${until}, so nothing would ever ${act}.`;
+}
+
+/**
+ * End every request on a record whose parent has no session connected and whose
+ * bound passed (issue #338). The parent's service is what arms, acts on and ends
+ * each of them, so with no service nothing would ever end one: it would keep the
+ * record from ever being pruned, and doctor would fail it forever. A request
+ * whose owner is a daemon or the relay link stays, because a session ending
+ * does not stop it. The transitions change the record in memory, and the caller
+ * saves it. A dry run reads the outcome from that copy and writes nothing.
+ */
+function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): string[] {
+  const lines: string[] = [];
+  const at = new Date(now).toISOString();
+  const own = restartOrphaned(record, now);
+  if (own) {
+    const reason = orphanReason('restart', own);
+    restartStalled(record, reason, at);
+    lines.push(`prune: restart of session ${record.id}: gave it up, because ${reason}`);
+  }
+  for (const child of record.children) {
+    const who = `${child.name} (child ${child.id} of ${record.id})`;
+    const restart = restartOrphaned(child, now);
+    if (restart) {
+      const reason = orphanReason('restart', restart);
+      restartStalled(child, reason, at);
+      lines.push(`prune: restart of ${who}: gave it up, because ${reason}`);
+    }
+    const teleport = teleportOrphaned(child, now);
+    if (teleport) {
+      const reason = orphanReason('teleport', teleport);
+      teleportStalled(child, reason, child.teleportRequest?.wait?.paneId, at);
+      lines.push(`prune: teleport of ${who}: gave it up, because ${reason}`);
+    }
+    const retirement = retirementGivenUp(record.id, child, now, { recordOutcome: !dryRun });
+    if (retirement) lines.push(`prune: retirement of ${who}: gave it up, because ${retirement}`);
+  }
+  return lines;
+}
+
 /**
  * Remove every parent record the rule condemns, with its outbox and spool,
  * then every brief and MCP configuration whose child is gone, then each
@@ -270,7 +318,17 @@ export function pruneState(options: PruneOptions): PruneSummary {
   let parentsRemoved = 0;
   let outboxesRemoved = 0;
   let spoolsRemoved = 0;
+  let givenUp = 0;
   for (const record of parents) {
+    // A request no session can end goes first: it neither holds the record nor fails doctor forever.
+    if (!options.connected.has(record.id)) {
+      const lines = giveUpOrphaned(record, now, Boolean(options.dryRun));
+      if (lines.length) {
+        for (const line of lines) log(line);
+        givenUp += lines.length;
+        if (!options.dryRun) saveParent(record);
+      }
+    }
     const verdict = parentVerdict(parentFacts(record, options.connected), now);
     if (!verdict.prune) {
       kept.push(record);
@@ -324,6 +382,7 @@ export function pruneState(options: PruneOptions): PruneSummary {
     mcpConfigs: { total: files.filter((entry) => entry.kind === 'mcp').length, removed: mcpRemoved },
     outboxes: { total: names(outboxDir(), '.json').length + (options.dryRun ? 0 : outboxesRemoved), removed: outboxesRemoved },
     spools: { total: names(spoolDir(), '.jsonl').length + (options.dryRun ? 0 : spoolsRemoved), removed: spoolsRemoved },
+    givenUp,
     rotated,
   };
   if (!options.dryRun) {
@@ -384,7 +443,7 @@ export function describeState(options: { connected: ReadonlySet<string>; now: nu
       [last.outboxes.removed, 'outbox files'],
       [last.spools.removed, 'spool files'],
     ].filter(([count]) => count) as [number, string][];
-    lines.push(`info  prune: last ran ${last.at}, removed ${removed.length ? removed.map(([count, what]) => `${count} ${what}`).join(', ') : 'nothing'}${last.rotated.length ? `, rotated ${last.rotated.join(', ')}` : ''}`);
+    lines.push(`info  prune: last ran ${last.at}, removed ${removed.length ? removed.map(([count, what]) => `${count} ${what}`).join(', ') : 'nothing'}${last.givenUp ? `, gave up ${last.givenUp} request${last.givenUp === 1 ? '' : 's'}` : ''}${last.rotated.length ? `, rotated ${last.rotated.join(', ')}` : ''}`);
   }
   return lines;
 }

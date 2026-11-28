@@ -430,6 +430,24 @@ test('a child frees itself from its parent, and its former parent hears of it on
   assert.doesNotMatch(ownList, new RegExp(`${SIBLING.id}|${SIBLING.name}`), 'it learns nothing of its former sibling');
 });
 
+test('a parent frees an adopted session, which hears once and keeps its peer address', async (t) => {
+  const space = await room(t, [ADOPTED, SIBLING]);
+  const reply = await space.parent.tool('agent_free', { child: ADOPTED.name, reason: 'the hand-started one is done' });
+  assert.match(reply, new RegExp(`hand-made is free.*address ${ADOPTED.id}`, 's'));
+  const parent = readParent(space.parentId);
+  assert.deepEqual(parent?.children.map((child) => child.id), [SIBLING.id]);
+  assert.equal(parent?.freed?.[0]?.freedBy, space.parentId, 'the parent asked');
+  assert.equal(readPeerBook(ADOPTED.id)?.freed?.askedBy, undefined);
+  assert.equal(readParent(parentId('claude-code', ADOPTED.session as string))?.childId, ADOPTED.id, 'its own record took the child id');
+  const notice = await until('the freeing notice', () => kid(space, ADOPTED.id).messages.find((message) => /freed by/.test(message.text)));
+  assert.match(notice.text, new RegExp(`peer_send to ${space.parentId}`));
+  assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
+  // It still reaches its former parent, with the token the pair shares.
+  assert.match(await kid(space, ADOPTED.id).client.tool('peer_send', { to: space.parentId, text: 'Noted, and free.' }), /Sent to/);
+  const back = await until('the reply on the former parent', () => space.events.find((entry) => entry.event === 'peer-message' && /Noted, and free\./.test(entry.text)));
+  assert.equal(back.childId, ADOPTED.id);
+});
+
 test('a child cannot free its sibling by naming it, and nothing changes', async (t) => {
   const space = await room(t, [WRITER, SIBLING]);
   const writer = kid(space, WRITER.id).client;

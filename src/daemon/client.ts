@@ -3,6 +3,7 @@
 // replays the events the session missed while it was away.
 import fs from 'node:fs';
 import net from 'node:net';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -546,6 +547,11 @@ export class DaemonClient {
       socket.once('error', fail);
       socket.once('connect', () => {
         socket.off('error', fail);
+        // A daemon that exits or drains resets the socket. This listener stays for the
+        // connection's whole life, so a reset that lands while the hello waits for its
+        // answer is a logged failure to connect, not an uncaught event in the session's
+        // process (issue #283).
+        socket.on('error', (error: Error) => this.log(`daemon connection: ${error.message}`));
         socket.setEncoding('utf8');
         resolve({ socket, buffer: '' });
       });
@@ -558,12 +564,25 @@ export class DaemonClient {
    * and skipped, and what follows the answer stays in the buffer for attach.
    */
   private ask(connection: Connection, line: string): Promise<DaemonReply> {
+    const socket = connection.socket;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        connection.socket.off('data', onData);
+      // Every way the answer fails takes this connection's handshake listeners with it:
+      // a reset or a close while the hello waits rejects now, rather than reaching no
+      // listener (issue #283).
+      const settle = (finish: () => void): void => {
+        socket.off('data', onData);
+        socket.off('error', onError);
+        socket.off('close', onClose);
+        clearTimeout(timer);
+        finish();
+      };
+      const timer = setTimeout(() => settle(() => {
+        socket.destroy();
         reject(new Error('the daemon did not answer in time'));
-      }, START_TIMEOUT_MS);
+      }), START_TIMEOUT_MS);
       timer.unref?.();
+      const onError = (error: Error): void => settle(() => reject(error));
+      const onClose = (): void => settle(() => reject(new Error('the daemon closed the connection before answering the hello')));
       const onData = (chunk: string): void => {
         connection.buffer += chunk;
         for (let index = connection.buffer.indexOf('\n'); index >= 0; index = connection.buffer.indexOf('\n')) {
@@ -581,14 +600,14 @@ export class DaemonClient {
             this.warnOnce(`type-${String(reply.type)}`, `the daemon sent ${JSON.stringify(reply.type)} before answering the hello; this client does not know it and ignored it`);
             continue;
           }
-          connection.socket.off('data', onData);
-          clearTimeout(timer);
-          resolve(reply);
+          settle(() => resolve(reply));
           return;
         }
       };
-      connection.socket.on('data', onData);
-      connection.socket.write(line);
+      socket.on('data', onData);
+      socket.on('error', onError);
+      socket.on('close', onClose);
+      socket.write(line);
     });
   }
 
@@ -596,9 +615,7 @@ export class DaemonClient {
     this.connection = connection;
     this.sentWatches = new Set();
     connection.socket.on('data', (chunk: string) => this.read(connection, chunk));
-    // A daemon that exits or drains resets the socket. The close below
-    // reconnects, so the error is logged rather than thrown in the session's process.
-    connection.socket.on('error', (error: Error) => this.log(`daemon connection: ${error.message}`));
+    // open() keeps the error listener that logs a reset, and the close below reconnects.
     connection.socket.on('close', () => {
       if (this.connection === connection) this.connection = undefined;
       if (connection.abandoned) return;
@@ -746,17 +763,15 @@ export function startingMarker(home: string): string {
 export async function startDaemonProcess(home: string, socketPath: string, entry?: string): Promise<void> {
   fs.mkdirSync(home, { recursive: true });
   const marker = startingMarker(home);
-  if (takeStartingMarker(marker)) {
-    // Another client may have finished starting one between this client's failed connect and its marker.
-    if (await canConnect(socketPath)) {
-      removeOwnMarker(marker);
-      return;
-    }
-    spawnDaemon(home, socketPath, entry);
+  const token = takeStartingMarker(marker);
+  if (token !== undefined) {
     try {
+      // Another client may have finished starting one between this client's failed connect and its marker.
+      if (await canConnect(socketPath)) return;
+      spawnDaemon(home, socketPath, entry);
       await waitForSocket(socketPath);
     } finally {
-      fs.rmSync(marker, { force: true });
+      removeOwnMarker(marker, token);
     }
     return;
   }
@@ -811,11 +826,12 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
   fs.mkdirSync(home, { recursive: true });
   const marker = startingMarker(home);
   const timeoutMs = options.timeoutMs ?? HANDOVER_TIMEOUT_MS;
-  if (!takeStartingMarker(marker)) {
+  const token = takeStartingMarker(marker);
+  if (token === undefined) {
     await waitWhileMarkerHeld(marker, Date.now() + timeoutMs);
     return {};
   }
-  const refresh = setInterval(() => refreshMarker(marker), 5_000);
+  const refresh = setInterval(() => refreshMarker(marker, token), 5_000);
   refresh.unref?.();
   try {
     const old = readLock(home);
@@ -830,7 +846,7 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
     return notice ? { notice } : {};
   } finally {
     clearInterval(refresh);
-    removeOwnMarker(marker);
+    removeOwnMarker(marker, token);
   }
 }
 
@@ -855,47 +871,61 @@ async function waitWhileMarkerHeld(marker: string, deadline: number): Promise<vo
   while (markerHeldByOther(marker) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
+/**
+ * Whether the marker names a start or hand-over that this client must wait
+ * for. A token names the one client that took the marker, so two clients in
+ * one process still wait for each other: a pid alone cannot tell them apart,
+ * and a client that mistook another hand-over for its own started an older
+ * daemon while the newer one was on its way (issue #283). A marker from a
+ * release before the token falls back to the pid rule.
+ */
 function markerHeldByOther(marker: string): boolean {
   const holder = readMarker(marker);
-  return Boolean(holder && holder.pid !== process.pid && alive(holder.pid) && Date.now() - holder.at < 30_000);
+  if (!holder || !alive(holder.pid) || Date.now() - holder.at >= 30_000) return false;
+  return holder.token !== undefined || holder.pid !== process.pid;
 }
 
-function refreshMarker(marker: string): void {
+function refreshMarker(marker: string, token: string): void {
   const holder = readMarker(marker);
-  if (holder?.pid !== process.pid) return;
+  if (holder?.token !== token) return;
   try {
-    fs.writeFileSync(marker, `${JSON.stringify({ pid: process.pid, at: Date.now() })}\n`, { mode: 0o600 });
+    fs.writeFileSync(marker, `${JSON.stringify({ pid: process.pid, at: Date.now(), token })}\n`, { mode: 0o600 });
   } catch {
     // A marker that cannot be refreshed goes stale, and another client takes it over.
   }
 }
 
-function removeOwnMarker(marker: string): void {
+function removeOwnMarker(marker: string, token: string): void {
   const holder = readMarker(marker);
-  if (!holder || holder.pid === process.pid) fs.rmSync(marker, { force: true });
+  if (!holder || holder.token === token) fs.rmSync(marker, { force: true });
 }
 
-function takeStartingMarker(marker: string): boolean {
+/**
+ * Take the marker, and return the token that names this client's hold on it,
+ * or undefined when another start or hand-over holds it. The token, not the
+ * pid, decides whose marker it is.
+ */
+function takeStartingMarker(marker: string): string | undefined {
+  const token = randomUUID();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(marker, 'wx', 0o600);
-      fs.writeSync(fd, `${JSON.stringify({ pid: process.pid, at: Date.now() })}\n`);
+      fs.writeSync(fd, `${JSON.stringify({ pid: process.pid, at: Date.now(), token })}\n`);
       fs.closeSync(fd);
-      return true;
+      return token;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const holder = readMarker(marker);
-      if (holder && holder.pid !== process.pid && alive(holder.pid) && Date.now() - holder.at < 30_000) return false;
+      if (markerHeldByOther(marker)) return undefined;
       fs.rmSync(marker, { force: true });
     }
   }
-  return false;
+  return undefined;
 }
 
-function readMarker(marker: string): { pid: number; at: number } | undefined {
+function readMarker(marker: string): { pid: number; at: number; token?: string } | undefined {
   try {
-    const parsed = JSON.parse(fs.readFileSync(marker, 'utf8')) as { pid?: number; at?: number };
-    return typeof parsed.pid === 'number' ? { pid: parsed.pid, at: parsed.at ?? 0 } : undefined;
+    const parsed = JSON.parse(fs.readFileSync(marker, 'utf8')) as { pid?: number; at?: number; token?: string };
+    return typeof parsed.pid === 'number' ? { pid: parsed.pid, at: parsed.at ?? 0, ...(typeof parsed.token === 'string' ? { token: parsed.token } : {}) } : undefined;
   } catch {
     return undefined;
   }

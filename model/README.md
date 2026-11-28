@@ -36,9 +36,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `RouteToWatcher` | A pane's reports reach the parent whose record names it | Breaks: `FarAdopt`, `SessionChange`, `WatcherExit`, `SessionChange`; **holds** in `ClaimsSettled` |
 | `NoPaneTwoParents` | No pane is watched by two parents | Breaks: `FarAdopt`, `SessionChange`, `LocalAdopt`, in both configurations |
 | `PaneOneLiveChild` | A pane holds at most one live child | Breaks, same trace |
-| `IdStableBySession` | A child's id does not change while its session is the same | Breaks in both configurations |
-| `IdStableInPane` | A child's id does not change while its pane is the same | Breaks in both configurations |
-| `OneSessionPerId` | One child id names one session | Breaks in both configurations |
+| `IdStableBySession` | In one hold by adoption, a child's id does not change while its session stays the same | **Holds** in `ClaimsSettled`, 290,739 states; no breach within 4G in `Claims` |
+| `IdStableInPane` | In one hold by adoption, a child's id does not change while its pane and session stay the same | **Holds** in `ClaimsSettled`, 290,739 states; no breach within 4G in `Claims` |
+| `OneSessionPerId` | In one hold by adoption, one child id names one session | **Holds** in `ClaimsSettled`, 290,739 states; no breach within 4G in `Claims` |
 | `SessionOnePane` | A session runs in at most one pane | Breaks: `LocalAdopt`, `SessionChange`, `ResumeCheck`, `SessionChange`, `ResumeStart`; **holds** in `ClaimsSettled` |
 | `FarClaimCurrent` | A far claim names the pane that holds the session | Breaks: `FarAdopt`, `SessionChange`, in both configurations |
 | `RouteUnambiguous` | One pane's reports go to one parent | Breaks: `FarAdopt`, `SessionChange`, `WatcherExit`, `ResumeCheck`, `ResumeStart`; **holds** in `ClaimsSettled` |
@@ -58,9 +58,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `CopyAccounted` | A crossing either keeps each file it writes on the destination or names it in a mark | Breaks: `CStart`, `CImport`, `Stop` |
 | `LeftPlaceRecorded` | A finished crossing records the place it left | **Holds**, 239 states |
 
-Thirteen configurations hold. Each one shows what a breach depends on:
+Sixteen configurations hold. Each one shows what a breach depends on:
 
-- `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg` and `ClaimsSettled-SessionOnePane.cfg` need none of the three outside conditions.
+- `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
 - `LifecycleLocal-RecordNamesPane.cfg` holds for a restart on the parent's machine.
 - `DeliveryNoStrayNoResend-TakenMeansTurn.cfg` and `DeliveryNoStray-TakenMeansTurn.cfg` need a session that never reports a stray `working`, with one copy or two.
@@ -98,9 +98,9 @@ A resumed adopted child can now take new sessions, so the ghosts take far more v
 | `PaneOneLiveChild` | Breaks | Breaks | Needs none | **Model stricter**, as `NoPaneTwoParents`. |
 | `NoPaneTwoParentsCurrent` | Breaks | Breaks | Needs none | **Code wrong, during an outage, for a started child only.** Since #257, a far parent sends each adopted claim again when its relay comes up (`Reconfirm`), and a refusal ends the child. The settled breach that remains needs a far parent's started child: `ResumeCheck` and `ResumeStart` for `f1`, its harness ends, the session runs again by hand in that pane, and `LocalAdopt` takes it. During an outage `f1` never sees the harness end, and its record matches the pane again. The pane's machine knows that the child's adapter connection closed, but nothing asks it once the relay is back. |
 | `PaneOneLiveChildCurrent` | Breaks | Breaks | Needs none | **Code wrong**, with the same cause as `NoPaneTwoParentsCurrent`. |
-| `IdStableBySession` | Breaks | Breaks | Needs none | **Invariant open for discussion since #256.** A resumed adopted child now counts as a started child, and its id follows its process across a `/clear`. The breach that remains needs that step: `LocalAdopt`, the harness quits, a resume, a `/clear`, the first session resumed by hand in another pane, `LocalAdopt` there. The child id now stands for the process in the first pane, so the session in the second pane gets a new id. Ruling out resumed adopted children, the invariant holds. |
-| `IdStableInPane` | Breaks | Breaks | Needs none | **Open for discussion since #256**, through the same step as `IdStableBySession`. |
-| `OneSessionPerId` | Breaks | Breaks | Needs none | **Open for discussion since #256.** The breach needs a resumed adopted child that took a second session as a started child, and then another pane adopts that second session. The record tracks one session at a time, but over its life the id covers two. With resuming an adopted child ruled out, the invariant holds. |
+| `IdStableBySession` | No breach within 4G | **Holds**, 290,739 states | Needs none | **The wording narrowed at #286, and the code follows it.** The ghosts count one hold by adoption. A start ends the hold, so a later hold may give the session another id. The settled configuration holds. The full one reaches the 4G ceiling without a breach. The old wording required the session's first id to hold for the session's whole life, which a resumed adopted child legitimately broke. What the new wording no longer catches: a session that a start moved off one id, and a later hold put on another id. |
+| `IdStableInPane` | No breach within 4G | **Holds**, 290,739 states | Needs none | **The wording narrowed at #286, through the same hold as `IdStableBySession`.** A later hold records the id it gives the pane and session. The old wording required the first id ever given to hold, so it also caught a new id after a start, which the code now allows. |
+| `OneSessionPerId` | No breach within 4G | **Holds**, 290,739 states | Needs none | **The wording narrowed at #286.** In one hold by adoption, an id stands for one session. A start ends the hold, and the id then follows the process across a `/clear` to another session. The old wording called that second session a breach, which #256 made the code do. What the new wording no longer catches: an id that stood for one session under adoption and another after a start, when no later hold adopts it again. |
 | `RouteToWatcher` | Breaks | **Holds**, 127,767 states under `VIEW NoGhosts` | `CleanupFails` breaks it. No breach in 200 s with `HandResumes` or `AnswersLost` alone | **Code wrong only while a failed cleanup waits for its retry.** Since #258 the watcher records a failed `relay-cleanup` and runs it again, on its tick until a deadline and on each relay connection. The breach needs the relay to stay down from the exit until the session runs in that pane again. The model has no step that forces the retry, so the breach stays reachable there. A started child no longer leaves this residue, because its hold ends with its connection. |
 | `RouteUnambiguous` | Breaks | **Holds**, 127,767 states under `VIEW NoGhosts` | `CleanupFails` breaks it, through the same residue. `HandResumes` breaks it after the session runs in two panes | **Code wrong after a failed cleanup**, with the same cause as `RouteToWatcher`. Before issue #244, the settled configuration also broke through `ComeBack`. |
 | `SessionOnePane` | Breaks | **Holds**, 127,767 states under `VIEW NoGhosts` | `HandResumes` breaks it. No breach in 200 s with `CleanupFails` alone | **Not a code defect.** A person resumes the session by hand between the resume's check and its start. The code takes the session's lock, which a person's shell doesn't take. |
@@ -116,6 +116,16 @@ These invariants now count only adopted claims, since `relay` also records the s
 - `RouteToWatcher`: it applies to an adopted claim only.
 
 Before issue #244, every record in `relay` was an adopted claim. For every state reachable in the earlier model, each invariant says what it said before.
+
+The three id invariants changed at #286, and a reviewer should read them first:
+
+- `IdStableBySession` reads `idsBySess`: the ids whose open hold by adoption gave a session.
+- `IdStableInPane` reads `idsByPane`: the ids whose open hold by adoption gave a pane and a session.
+- `OneSessionPerId` reads `sessOfId`: the session of each id's open hold by adoption. A start clears the child's entries.
+
+The code paths the new wording covers are the ones that hold a child by adoption or end that hold: `adoptPane` and `backInPane` in `src/core/adopt.ts`, `resumableAdoption` and `Earlier`, the far adoption through `claimPane`, and the resume that sets `launchedAt` and makes `heldByAdoption` false, through `runStarts` in `src/core/incarnation.ts`. Within one hold, a re-adoption keeps the id, and the record names the session and pane the hold gave it. A start ends that hold, and the next hold records its own id.
+
+The wording deliberately stops covering the step #256 added: an id that stood for one session under adoption can stand for another after the child's harness starts, and the session it left can later get a second id. The old wording called both a breach, because it tied the id to the session for the id's whole life. The model now says the id follows the process once the parent starts the child, as the adapter carries it.
 
 ## Lifecycle, delivery, release and crossing at f3fe3a7
 

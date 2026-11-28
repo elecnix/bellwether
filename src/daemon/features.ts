@@ -57,7 +57,7 @@ const PR_FREE = 282;
 const PR_SECRETS = 316;
 
 /** The pull request that made a revocation wait for the delete it can see (issue #321). */
-const PR_REVOKE = 0;
+const PR_REVOKE = 324;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.

@@ -229,6 +229,27 @@ test("a parent restarts its child on another machine: same child id, a new pane,
   assert.equal(after.exitedAt, undefined);
 });
 
+test("a freed child's former parent restarts nothing over the relay that outlived the freeing", async (t) => {
+  const space = await room(t);
+  const before = child();
+  const reply = await space.parent.tool('agent_free', { child: NAME });
+  assert.match(reply, new RegExp(`first-mate is free.*address ${CHILD_ID}`, 's'));
+  assert.ok(!readParent(PARENT_ID)?.children.some((entry) => entry.id === CHILD_ID), "the child left the parent's registry");
+
+  // The former parent's own tools refuse the child. This asks the daemon that holds the child's record directly, as a session that kept the link would.
+  const answer = await space.links.restart('child-box', {
+    parentId: PARENT_ID,
+    childId: CHILD_ID,
+    child: { name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, ...(before.tabId ? { tabId: before.tabId } : {}), ...(before.cwd ? { cwd: before.cwd } : {}), depth: 1, session: { kind: 'id', value: SESSION } },
+  });
+  assert.equal(answer.restarted, false);
+  assert.match(answer.restarted ? '' : answer.reason, new RegExp(`first-mate was freed by ${PARENT_ID} at .*a restart is refused.*peer_send to ${CHILD_ID}`, 's'));
+  assert.equal(calls(space.far, 'tab.create').length, 0, 'no tab opened on the child machine');
+  assert.equal(calls(space.far, 'tab.close').length + calls(space.far, 'pane.close').length, 0, 'nothing closed on the child machine');
+  assert.deepEqual(harnessStarts(space.far), [], 'no harness started');
+  assert.ok(space.world.panes.has(PANE), 'the child still runs in its pane');
+});
+
 /** A daemon on the child's machine from 0.1.9: it serves the relay and answers anything newer with unknown_type. */
 async function olderDaemon(socketPath: string): Promise<() => Promise<void>> {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });

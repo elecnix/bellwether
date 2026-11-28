@@ -15,6 +15,8 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { promptPath, spoolPath } from '../../src/core/paths.ts';
 import { peerBookPath, peerDoctorLines, readPeerBook } from '../../src/core/peers.ts';
+import { addRequest, recordGrant, revokeGrant } from '../../src/core/secrets.ts';
+import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
 import { emptyParent, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -459,4 +461,34 @@ test('a child cannot free its sibling by naming it, and nothing changes', async 
   assert.equal(readParent(space.parentId)?.children.length, 2, 'nothing changed');
   assert.equal(readPeerBook(SIBLING.id), undefined);
   assert.equal(readPeerBook(WRITER.id), undefined);
+});
+
+test('a freed child is refused by name by each call that would act as its parent here', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  await space.parent.tool('agent_free', { child: 'writer' });
+  const refusal = new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's');
+  // The ways a parent acts on a child, against this machine's registry, which keeps the freeing.
+  await assert.rejects(space.parent.tool('agent_read', { child: 'writer' }), refusal);
+  await assert.rejects(space.parent.tool('agent_restart', { target: 'writer' }), refusal);
+  await assert.rejects(space.parent.tool('agent_stop', { child: 'writer' }), refusal);
+
+  // Freeing ends supervision, not the conversation: the pair still reach each other, and this daemon checks the token.
+  assert.match(await space.parent.tool('peer_send', { to: WRITER.id, text: 'One question.' }), /Sent to writer: writer's session took it/);
+  await until('the peer message in the freed child\'s session', () => kid(space, WRITER.id).messages.find((message) => message.text === 'One question.'));
+});
+
+test('freeing waits for a live secret grant to be closed, because the record that closes it leaves with the child', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  const keys = await newSealKeys();
+  const now = Date.now();
+  const request = addRequest(space.parentId, WRITER.id, { name: 'BENCH_TOKEN', purpose: 'the shared bench', requestedBy: 'child', kid: keys.kid, publicKey: keys.publicKey, now });
+  recordGrant(space.parentId, WRITER.id, { request, kid: keys.kid, sealed: await sealValue(keys.publicKey, 'test-grant-value-4d2b'), source: 'sealed', until: now + 900_000, by: 'the parent', at: now });
+
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), /holds a live secret grant .*BENCH_TOKEN.*secret_revoke/s);
+  assert.ok(readParent(space.parentId)?.children.some((entry) => entry.id === WRITER.id), 'the child is still a child');
+  assert.equal(readPeerBook(WRITER.id), undefined, 'no freeing was recorded');
+
+  // Closing the grant allows the freeing, so the grant is what held it.
+  revokeGrant(space.parentId, WRITER.id, request.id, 'the bench is done', Date.now());
+  assert.match(await space.parent.tool('agent_free', { child: 'writer' }), /writer is free/);
 });

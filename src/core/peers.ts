@@ -60,6 +60,11 @@ export interface FreedSelf {
   name: string;
   kind: string;
   cwd?: string;
+  /**
+   * The harness session it ran in, so a request that names only a session — a
+   * transcript read — finds its freeing here (issue #322).
+   */
+  session?: string;
   /** The briefs its former parent held, which go with it. */
   briefs?: ChildBrief[];
   /** Set when the freed agent asked for its own freeing. */

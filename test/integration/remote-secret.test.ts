@@ -11,7 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { bellwetherHome, secretFilePath } from '../../src/core/paths.ts';
 import { RELAY_SCHEMA, listForwards, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
-import { sealValue } from '../../src/core/sealed.ts';
+import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { formatRequest } from '../../src/daemon/protocol.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
@@ -115,4 +115,53 @@ test('a key request with no adapter of that child connected says so, and records
   t.after(() => daemon.close());
   const opened = await ask(socketPath, { type: 'relay-secret-open', parentId: PARENT_ID, childId: CHILD_ID, request: 'sr_far00003', name: NAME });
   assert.match(opened.error ?? '', /no Bellwether adapter of child child-far is connected|holds no running child/);
+});
+
+test('a freed child\'s former parent gets no key, hands over no grant, revokes nothing and asks nothing of its pane', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-far-secret-');
+  const fake = await startFakeHerdr({ respond: () => ({ result: {} }) });
+  t.after(() => fake.stop());
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: 'bench', kind: 'pi', parentId: PARENT_ID, registeredAt: new Date().toISOString() });
+  const socketPath = path.join(home, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false });
+  const child = await DaemonClient.connect({ harness: 'pi', session: 'session-far', cwd: root, host: os.hostname(), paneId: 'w9:p1', depth: 1, herdrSocket: fake.socketPath, childId: CHILD_ID, reportsTo: PARENT_ID, accepts: ['message', 'tools'] }, { socketPath, home, spawn: false });
+  const said: string[] = [];
+  const secrets = new SecretAdapter({ client: child, childId: CHILD_ID, home, tell: (text) => void said.push(text), log: () => {} });
+  secrets.start();
+  t.after(async () => {
+    secrets.stop();
+    await child.close();
+    await daemon.close();
+  });
+
+  // The freeing, as the parent's daemon sends it: the child's machine keeps the mark and the peer entry.
+  const freed = await ask(socketPath, { type: 'relay-free', parentId: PARENT_ID, childId: CHILD_ID, token: 'c'.repeat(64), by: PARENT_ID, byName: 'the parent', at: new Date().toISOString() });
+  assert.equal(freed.text, 'freed', freed.error);
+
+  const refusal = new RegExp(`bench was freed by ${PARENT_ID} at .*peer_send to ${CHILD_ID}`, 's');
+  // No key: the child's adapter is connected, and still makes nothing for a session that freed it.
+  const opened = await ask(socketPath, { type: 'relay-secret-open', parentId: PARENT_ID, childId: CHILD_ID, request: 'sr_freed001', name: NAME });
+  assert.match(opened.error ?? '', new RegExp(`${refusal.source.replace('.*peer_send', '.*a key request is refused.*peer_send')}`, 's'));
+  assert.deepEqual(said, [], 'the adapter was never asked for a key');
+
+  // No grant: nothing is written for the child, and nothing waits on its relay record.
+  const keys = await newSealKeys();
+  const handed = await ask(socketPath, { type: 'relay-secret', parentId: PARENT_ID, childId: CHILD_ID, delivery: { request: 'sr_freed002', name: NAME, kid: keys.kid, sealed: await sealValue(keys.publicKey, 'test-ungranted-value-9a1c'), until: new Date(Date.now() + 900_000).toISOString() } });
+  const answer = JSON.parse(handed.text ?? '{}') as { delivered?: boolean; reason?: string };
+  assert.equal(answer.delivered, false);
+  assert.match(answer.reason ?? '', /a sealed grant is refused/);
+  assert.equal(fs.existsSync(secretFilePath(CHILD_ID, NAME)), false, 'no file was written on the child\'s machine');
+  assert.equal(readRelayRecord(CHILD_ID)?.secretGrants?.length ?? 0, 0, 'the relay record keeps no grant');
+
+  // No revoke: the machine answers that it deleted nothing.
+  const revoked = await ask(socketPath, { type: 'relay-secret-revoke', parentId: PARENT_ID, childId: CHILD_ID, request: 'sr_freed001', name: NAME, reason: 'the freeing' });
+  const dropped = JSON.parse(revoked.text ?? '{}') as { dropped?: boolean; reason?: string };
+  assert.equal(dropped.dropped, false);
+  assert.match(dropped.reason ?? '', /a revoke is refused/);
+
+  // No question about the pane: this machine holds no child of that parent.
+  const confirmed = await ask(socketPath, { type: 'relay-confirm', parentId: PARENT_ID, childId: CHILD_ID, paneId: 'w9:p1' });
+  const hold = JSON.parse(confirmed.text ?? '{}') as { state?: string; reason?: string };
+  assert.equal(hold.state, 'unheld');
+  assert.match(hold.reason ?? '', /was freed by/);
 });

@@ -20,7 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runEnds } from '../../src/core/incarnation.ts';
 import { RelayAnswerLost } from '../../src/core/relay-answer.ts';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
-import { RELAY_SCHEMA, listForwards, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { RELAY_SCHEMA, listForwards, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { keepRetirement, reapChild } from '../../src/core/retire.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
@@ -247,4 +247,24 @@ test("an answer lost on the way back waits in the far machine's relay outbox, an
   assert.equal(childOf('c-lost')?.retireOutcome, 'removed');
   assert.ok(!fs.existsSync(w.far));
   await until(() => inHome(w.childHome, () => listForwards()).length === 0, 'the far machine to drop its kept answer', 20_000, () => inHome(w.childHome, () => listForwards()));
+});
+
+test("a freed child's former parent retires nothing over the relay that outlived the freeing", async (t) => {
+  const w = world(t);
+  const local = fakeGit();
+  farChild(w, 'c-freed');
+  const links = await parentDaemon(w, local);
+  await until(() => links.state('child-box')?.status === 'connected', 'the parent to connect to child-box');
+
+  // The freeing, as the parent's daemon sends it: the child's own machine keeps the mark.
+  await links.free('child-box', { parentId: PARENT_ID, childId: 'c-freed', token: 'a'.repeat(64), by: PARENT_ID, byName: 'the parent', at: new Date().toISOString() });
+  assert.equal(inHome(w.childHome, () => readRelayRecord('c-freed'))?.freed?.by, PARENT_ID);
+
+  // The former parent's own tools refuse the child. This asks the daemon that holds the child's record directly, as a session that kept the link would.
+  const answer = await links.retire('child-box', { parentId: PARENT_ID, childId: 'c-freed', dir: w.far, requestId: 'r-freed' });
+  assert.equal(answer.outcome, 'refused', JSON.stringify(answer));
+  assert.match(answer.outcome === 'refused' ? answer.reason : '', new RegExp(`child-c-freed was freed by ${PARENT_ID} at .*a retirement is refused.*peer_send to c-freed`, 's'));
+  assert.ok(fs.existsSync(w.far), 'the worktree stays');
+  assert.match(git(w.repo, 'branch', '--list', 'feat-x'), /feat-x/, 'and its branch stays');
+  assert.deepEqual(local.calls, [], "the parent's own git touched nothing");
 });

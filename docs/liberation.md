@@ -22,7 +22,7 @@ agent_free child=<own child id>
 - The child's briefs leave the parent's record and go to the child's own record.
 - A report from the child, whether from its tool or its shell, goes nowhere, and the daemon tells the child why.
 - `agent_list` leaves the child out of its table and lists it under `Freed`, with who asked for the freeing and when. The roster line leaves the child out too. The registry keeps the child under `freed`, recording its id, its name, when it left, who freed it and why.
-- `agent_send`, `agent_read`, `agent_stop`, `agent_restart`, `agent_move` and a resume through `agent_spawn` refuse the child by name and give its address.
+- `agent_send`, `agent_read`, `agent_stop`, `agent_restart`, `agent_move`, the secret tools and a resume through `agent_spawn` refuse the child by name and give its address.
 
 Freeing is permanent. No call takes a freed child back, and neither side can free the other twice.
 
@@ -73,6 +73,10 @@ On the child's side, the machine keeps only its relay record, so it writes the r
 
 The request rides in a field of a relay entry, and an older daemon would read the entry as the report its text describes, freeing nothing. So the child's machine sends the entry only to a daemon that states protocol 5 when it subscribes. For an older daemon it marks the request refused and names the release that serves it, and `bellwether doctor` prints that line. A daemon on protocol 4 keeps its link open.
 
+Once the record shows the freeing, the link serves the pair's messages only. On the child's machine, the daemon refuses a transcript read, a restart, a retirement, a key request, a sealed grant, a revoke and a question about the child's pane for a freed child. Each refusal says when the freeing happened, and gives the child's peer address. That answer comes from the machine that stores the record, so a session that kept the link open hears it too. From its own registry, the former parent's tools refuse the same acts.
+
+Adoption is the exception. `agent_adopt` still takes a freed child's pane, under a new child id, because that starts a new relationship rather than taking the old one back, and it leaves a freed session a way back.
+
 Messages cross the link both ways. A message from the parent includes the token, and the daemon there checks it. The child's message waits in its machine's relay outbox, as a report did, and the parent's daemon checks its token on collection.
 
 ## Refusals
@@ -84,7 +88,8 @@ Messages cross the link both ways. A message from the parent includes the token,
 - a child that is crossing to another machine;
 - a child with a restart or a teleport pending;
 - a child that has asked for retirement;
-- a child with no record that it has read its newest brief, since no one would deliver that brief afterward.
+- a child with no record that it has read its newest brief, since no one would deliver that brief afterward;
+- a child with a live secret grant, since the record that closes the grant would leave the registry with the freeing. Revoke it with `secret_revoke` first, or wait until its ceiling passes. A child ending its own supervision needs its parent to do the same.
 
 ## Freed worktrees
 

@@ -62,6 +62,9 @@ const PR_SECRETS = 316;
 /** The pull request that made a revocation wait for the delete it can see (issue #321). */
 const PR_REVOKE = 324;
 
+/** The pull request that keeps a freed child out of its former parent's supervision on the wire (issue #322). */
+const PR_FREEING_WIRE = 329;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -251,6 +254,10 @@ const BASE: readonly Feature[] = [
     'relay-report.free': 'A child on another machine asks the daemon with its parent\'s registry to free it, and that daemon writes both peer records and tells both sides.',
     'relay-free.askedBy': "A freeing that a child asked for says so on the freed child's machine, so doctor there reads who asked. A daemon that predates it records the freeing without that fact.",
   }, [PR_TWO_WAY]),
+  // A freeing records the child's harness session, so a read that names only a session is refused once the child is freed (issue #322).
+  ...brought('argument', 5, '0.1.11', {
+    'relay-free.session': 'A freeing records which harness session the child ran in. The machine that runs the child refuses a transcript read for that session after the freeing.',
+  }, [PR_FREE, PR_FREEING_WIRE]),
 ];
 
 /**

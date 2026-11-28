@@ -18,6 +18,7 @@ import { spoolPath } from '../../src/core/paths.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
 import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -85,6 +86,9 @@ function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near:
 interface Room {
   root: string;
   childHome: string;
+  /** Where the child runs on its own machine, and its HOME there, where Claude Code keeps transcripts. */
+  cwd: string;
+  userHome: string;
   far: FakeHerdr;
   links: RelayLinks;
   parent: DaemonClient;
@@ -104,7 +108,10 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
   for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome) } });
+  const userHome = path.dirname(childHome);
+  const cwd = path.join(userHome, 'work');
+  fs.mkdirSync(cwd, { recursive: true });
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome } });
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
@@ -123,10 +130,10 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
   const clientFor = async (host: string): Promise<HerdrClient> => (host === 'local' ? nearClient : (await resolve(host), farClient));
 
   const at = new Date(Date.now() - 60_000).toISOString();
-  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: adopted ? 'adopt' : 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION }, lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
+  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: adopted ? 'adopt' : 'spawn', cwd, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION }, lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   upsertChild(PARENT_ID, record);
-  inHome(childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, registeredAt: at, ...(adopted ? { adopted: true, paneId: PANE, session: SESSION } : { brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }) }));
+  inHome(childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, cwd, registeredAt: at, ...(adopted ? { adopted: true, paneId: PANE, session: SESSION } : { brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }) }));
 
   const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
@@ -150,7 +157,7 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, childHome, far, links, parent, events, ack, parentHello, socketPath, parentHome };
+  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
@@ -333,4 +340,28 @@ test('an adopted session on another machine frees itself, and that machine keeps
   const back = await until('the reply on the former parent', () => space.events.find((entry) => entry.event === 'peer-message' && /Goodbye\./.test(entry.text)));
   assert.equal(back.childId, CHILD_ID);
   assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('a freed child\'s former parent reads no transcript over the relay that outlived the freeing', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  // Claude Code wrote the session's transcript on the child's machine, where only that machine can read it.
+  const transcript = path.join(space.userHome, '.claude', 'projects', claudeProjectDir(space.cwd), `${SESSION}.jsonl`);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Parser ported.' }] } })}\n`);
+  const read = { host: 'child-box', harness: 'claude-code', session: { kind: 'id' as const, value: SESSION }, cwd: space.cwd };
+  // The control: before the freeing, the same link answers the same read.
+  assert.equal(await space.links.lastMessage(read), 'Parser ported.');
+
+  const reply = await space.parent.tool('agent_free', { child: NAME });
+  assert.match(reply, new RegExp(`first-mate is free.*address ${CHILD_ID}`, 's'));
+  await until('the freeing notice', () => child.messages.find((message) => /freed/.test(message.text)));
+
+  // After it, the request that names only the session finds the freeing on the machine that stores the record.
+  await assert.rejects(space.links.lastMessage(read), new RegExp(`first-mate was freed by ${PARENT_ID} at .*a transcript read is refused.*peer_send to ${CHILD_ID}`, 's'));
+  assert.ok(fs.existsSync(transcript), 'the transcript was not removed, only left unread on the wire');
+
+  // Freeing ends supervision, not the conversation: the pair still reach each other.
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still there?' }), /first-mate's session took it/);
+  await until('the peer message on the far machine', () => child.messages.find((message) => message.text === 'Still there?'));
 });

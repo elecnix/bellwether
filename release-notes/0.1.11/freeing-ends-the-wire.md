@@ -1,0 +1,4 @@
+---
+prs: [329]
+---
+A freed child doesn't keep a supervising parent on the wire. The daemon that holds the child's record refuses a transcript read, a restart, a retirement, a key request, a sealed grant, a revoke and a question about the child's pane for a freed child, and each refusal says when the freeing happened and gives the child's peer address. The freed mark stays after `relay-cleanup` removes the relay record. Freeing waits while a live secret grant is open on the child's record, because the record that closes it would leave with the child; revoke the grant first, or wait for its ceiling. A former parent and its freed child still exchange messages with `peer_send`, and each message includes the pair's token. Adoption keeps working: a freed child's pane can become a child again under a new id.

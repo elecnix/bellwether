@@ -1620,15 +1620,27 @@ export class Watcher {
    * clears the mark. A refusal, or the pane held for this session under
    * another id, ends the child with the reason. Any other failure leaves the
    * child as it is, marked unconfirmed for doctor, and the tick asks again,
-   * up to once a minute.
+   * up to once a minute. The answer is about the run the question named, so a
+   * record that resumed, restarted or exited meanwhile drops it, and the next
+   * tick asks about the run the record describes then (issue #307).
    */
   private async confirmClaim(child: ChildRecord): Promise<void> {
     if (!this.reclaimRemote || this.settling.has(child.id)) return;
     const retry = this.doubtRetry.get(child.id);
     if (retry && retry.at > Date.now()) return;
     this.settling.add(child.id);
+    const asked = runOf(child);
+    /** The record as it stands, when it still describes the run the question was about. */
+    const current = (): ChildRecord | undefined => {
+      const found = readParent(this.parentId)?.children.find((entry) => entry.id === child.id);
+      return found && !found.exitedAt && sameRun(found, asked) ? found : undefined;
+    };
     try {
       await this.reclaimRemote(child);
+      if (!current()) {
+        this.log(`machine ${hostOf(child)} answered about ${child.name} (child ${child.id}) in pane ${asked.paneId ?? 'no pane'}, and its record has moved since: the answer is dropped, and the next tick asks again`);
+        return;
+      }
       this.doubtRetry.delete(child.id);
       updateChild(this.parentId, child.id, (entry) => {
         claimSettled(entry);
@@ -1636,6 +1648,10 @@ export class Watcher {
       });
       this.log(`machine ${hostOf(child)} confirmed the claim on pane ${child.paneId} for ${child.name}, as child ${child.id}`);
     } catch (error) {
+      if (!current()) {
+        this.log(`machine ${hostOf(child)} answered about ${child.name} (child ${child.id}) in pane ${asked.paneId ?? 'no pane'}, and its record has moved since: the answer is dropped, and the next tick asks again`);
+        return;
+      }
       if (error instanceof ClaimRefused || error instanceof ClaimHeldElsewhere) {
         this.doubtRetry.delete(child.id);
         this.endRefusedClaim(child, error, 'claim-lost');
@@ -1769,6 +1785,16 @@ const TRANSCRIPT_LOOK_INTERVAL_MS = 60_000;
 /** A child the watcher follows: a live one, or an adopted one whose pane it watches for the harness's return. */
 function watched(child: ChildRecord): boolean {
   return !child.exitedAt || Boolean(child.awaitsResume);
+}
+
+/** The run of a child a question about its pane was asked about (issue #307). */
+function runOf(child: ChildRecord): { paneId: string | undefined; session: string | undefined; resumedAt: string | undefined } {
+  return { paneId: child.paneId, session: child.session?.value, resumedAt: child.resumedAt };
+}
+
+/** Whether the record still describes that run: the same pane, the same session, and no resume since. */
+function sameRun(child: ChildRecord, asked: ReturnType<typeof runOf>): boolean {
+  return child.paneId === asked.paneId && child.session?.value === asked.session && child.resumedAt === asked.resumedAt;
 }
 
 /** Live children grouped by the herdr host they run on. */

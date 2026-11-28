@@ -69,4 +69,4 @@ Each child record keeps a `teleports` list, newest last. An entry gives the time
 
 ## Limits
 
-A parent session can't teleport, because its registry, spool, outbox and relay connections belong to the daemon on its own machine. Teleporting a parent would hand that daemon's registry to another daemon, a design question of its own ([#235](https://github.com/elecnix/bellwether/issues/235)).
+A parent session can't teleport, because its registry, spool, outbox and relay connections belong to the daemon on its own machine. Teleporting a parent would hand that daemon's state to another daemon. [Parent teleport](parent-teleport.md) gives the two owners that could take it. It gives what each one costs, and ends with a recommendation ([#235](https://github.com/elecnix/bellwether/issues/235)).

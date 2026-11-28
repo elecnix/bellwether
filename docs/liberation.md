@@ -50,6 +50,8 @@ A message to a freed child enters its session the way a parent's message does. I
 
 Each side knows only the addresses its own record lists. No call lists another agent's peers, and a freed child cannot list its former siblings. When a caller gives an address it doesn't hold, the refusal lists only that caller's own contacts.
 
+`peer_send` reads the session's peer book from disk before it refuses, so a restart or an upgrade does not take the relationship away. A session can go by more than one address: a freeing writes the book under its registry id, while an adoption of its pane gives its adapter another child id. The call tries each of them, and sends from the book that lists the target, because the target's own record stores that same address for the pair.
+
 ## The peer token
 
 At freeing, the parent's daemon draws a random 256-bit token for the pair, and each side's record stores it. Each message includes its sender's address and the token, and the target's daemon checks that token against the copy its record stores for that sender. A message with a missing or wrong token gets dropped.

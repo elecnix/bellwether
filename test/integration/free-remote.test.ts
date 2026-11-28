@@ -25,7 +25,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient, daemonSessions } from '../../src/daemon/client.ts';
 import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
-import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
+import { startDaemon, type Daemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
@@ -99,6 +99,22 @@ interface Room {
   parentHello: ParentHello;
   socketPath: string;
   parentHome: string;
+  /** Stop the daemon and start another on the same home and socket, as an upgrade's hand-over does. */
+  restart: () => Promise<void>;
+}
+
+/** The peer address an adoption of the parent's own pane gives its adapter, which is not its registry address. */
+const ADOPTED_AS = '0ddba11ad0ddba11';
+const ADOPTER = 'claude-code-elsewhere';
+
+/**
+ * Another machine's parent adopted the parent's own pane, as one had in the
+ * live run where peer_send refused. The adapter says hello with that pane and
+ * no child id, so the daemon names it by the adoption's child id, and its peer
+ * book stays under its registry address (issue #337).
+ */
+function adoptParentPane(space: Room): void {
+  inHome(space.parentHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: ADOPTED_AS, name: 'watcher', kind: 'claude', parentId: ADOPTER, cwd: '/work', registeredAt: new Date().toISOString(), adopted: true, paneId: 'w1:p1', session: 'the-parent' }));
 }
 
 async function room(t: test.TestContext, adopted = false): Promise<Room> {
@@ -138,7 +154,13 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
   const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
   const parentHello: ParentHello = { harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath };
-  const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
+  let daemon: Daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
+  const restart = async (): Promise<void> => {
+    await daemon.close();
+    daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
+    // Let the client see the old connection close, so its reconnect is not mistaken for an answer to a later call.
+    await until('the parent client to reconnect after the restart', async () => (await daemonSessions(socketPath)).sessions.some((entry) => entry.parentId === PARENT_ID));
+  };
   const parent = await DaemonClient.connect(parentHello, { socketPath, home: parentHome, spawn: false });
   const events: OutboxEntry[] = [];
   const ack = { on: true };
@@ -157,7 +179,7 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome };
+  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, restart };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
@@ -226,6 +248,35 @@ test('freeing a child on another machine writes its record there, and the relay 
   await assert.rejects(child.client.tool('parent_report', { status: 'done', text: 'done' }), /freed/);
   await until('the far session\'s tool list without parent_report', () => !child.client.tools().some((tool) => tool.name === 'parent_report'));
   assert.ok(space.events.filter((entry) => entry.childId === CHILD_ID).every((entry) => entry.event === 'peer-message'), 'no event but the peer\'s message reached the parent');
+});
+
+test('a parent whose pane another machine adopted still reaches the child it freed there', async (t) => {
+  const space = await room(t);
+  adoptParentPane(space);
+  const child = await farSession(t, space);
+
+  const reply = await space.parent.tool('agent_free', { child: NAME });
+  assert.match(reply, new RegExp(`address ${CHILD_ID}`), 'the freeing reports the child as a peer');
+  assert.equal(readPeerBook(PARENT_ID)?.peers.find((entry) => entry.address === CHILD_ID)?.host, 'child-box');
+
+  // The adapter's child id names the adoption, not the peer book. The book is still the session's own.
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still reachable?' }), /first-mate's session took it/);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still reachable?'));
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('a freed child stays reachable after the daemon restarts', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice', () => child.messages.find((message) => /freed/.test(message.text)));
+
+  // The new daemon learns the adoption of the parent's own pane from the adapter's next hello.
+  adoptParentPane(space);
+  await space.restart();
+
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'After the restart.' }), /first-mate's session took it/);
+  await until('the message after the restart', () => child.messages.find((message) => message.text === 'After the restart.'));
 });
 
 test('the far machine refuses a message for a freed child that carries no token, or the wrong one', async (t) => {

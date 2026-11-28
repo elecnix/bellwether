@@ -42,7 +42,7 @@ import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
-import { addPeer, findPeer, freedOf, sessionAddress, verifyPeer } from '../core/peers.ts';
+import { addPeer, findPeer, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, freeingRefusal, type FreeHooks } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
@@ -1010,8 +1010,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * waits in the relay outbox under the parent's registry id, as a report
    * did, with the pair's token. A message to anyone else is the tool's.
    */
-  const relayPeerSend = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
-    const book = freedOf(caller.childId);
+  const relayPeerSend = async (args: Record<string, unknown>, caller: CallerIdentity, hello: ParentHello | undefined): Promise<string | undefined> => {
+    // The adapter can name this session by an adoption's child id, while its book is kept under its own child id (issue #337).
+    const own = hello ? readParent(parentIdOf(hello)) : undefined;
+    const held = ownedPeerBook(sessionAddresses(own, caller.childId, own?.id));
+    const book = held?.book.freed ? held.book : undefined;
     const to = typeof args['to'] === 'string' ? args['to'].trim() : '';
     const entry = findPeer(book, to);
     if (!book || !entry || entry.relation !== 'former-parent' || entry.host || !entry.registryId) return undefined;
@@ -1498,6 +1501,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const briefs = record.brief ? [{ n: 1, file: record.brief, at: record.registeredAt }] : undefined;
           const asked = request.askedBy === 'child' ? { askedBy: 'child' as const } : {};
           addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(briefs ? { briefs } : {}) });
+          // A freeing succeeds here only when this machine's book names the pair, so the child can reach its former parent (issue #337).
+          const paired = readPeerBook(record.childId)?.peers.find((peer) => peer.address === request.by);
+          if (!paired || !tokensMatch(request.token, paired.token)) throw new Error(`Freeing ${record.name} stopped before the pair could be armed: the peer record this machine wrote for it does not name ${request.byName} (${request.by}).`);
           updateRelayRecord(request.childId, (kept) => {
             kept.freed = { at: request.at, by: request.by, ...asked };
             delete kept.adopted;
@@ -1679,7 +1685,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
           const caller = effectiveCaller(request.caller ?? {}, hello);
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, caller) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, caller, hello) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

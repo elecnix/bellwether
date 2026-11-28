@@ -28,7 +28,7 @@ import { crossingState } from '../core/recover-crossing.ts';
 import { compareVersions } from '../core/move-plan.ts';
 import { requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
 import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
-import { freedOf, freedRefusal, readPeerBook, sessionAddress, type PeerBook } from '../core/peers.ts';
+import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel } from '../core/routes.ts';
 import { parseWorkspaces, releaseWorkspace, workspaceColumn, workspaceName } from '../core/workspace.ts';
@@ -618,17 +618,23 @@ function describeLastReports(children: readonly ChildRecord[]): string[] {
 export async function runBellwetherTool(ctx: ToolContext, name: string, args: Record<string, unknown>, caller: CallerIdentity = {}): Promise<string> {
   // Checked first, so a tool from a newer client gets a refusal the client can name, not a complaint about its arguments.
   if (!daemonCallNames().includes(name)) throw new UnknownTool(name);
+  const record = readParent(ctx.parentId);
+  // A session can go by an adoption's child id, which is not the address its peer book is kept under (issue #337).
+  const addresses = sessionAddresses(record, caller.childId, ctx.parentId);
+  const ownBook = ownedPeerBook(addresses);
   // A freed agent has no parent to report to, to grant its depth or to retire it (issue #262).
-  const freedSelf = freedOf(caller.childId);
+  const freedSelf = ownBook?.book.freed ? ownBook.book : undefined;
   if (freedSelf && (name === 'parent_report' || name === REQUEST_DEPTH_TOOL || name === RETIRE_TOOL)) throw new Error(freedRefusal(name, freedSelf));
 
   if (name === PEER_SEND_TOOL) {
     const to = optionalString(args['to']);
     const text = optionalString(args['text']);
     if (!to || !text) throw new Error('peer_send needs both to and text');
-    const own = readParent(ctx.parentId);
-    const address = own ? sessionAddress(own, caller.childId) : (caller.childId ?? ctx.parentId);
-    const selfName = readPeerBook(address)?.name ?? address;
+    // Read the book under every address that names this session before refusing, so a miss in one is not a false statement (issue #337).
+    const holding = peerBookHolding(addresses, to);
+    const book = holding?.book ?? ownBook?.book;
+    const address = holding?.address ?? ownBook?.address ?? caller.childId ?? ctx.parentId;
+    const selfName = book?.name ?? address;
     return peerSend(freeHooks(ctx), { address, registryId: ctx.parentId, name: selfName }, to, text);
   }
 
@@ -703,7 +709,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     );
   }
 
-  const record = readParent(ctx.parentId);
   if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}. Start a session with the Bellwether extension loaded.`);
 
   // A session that names a child it freed is told the address to use, whichever tool it asks for (issue #262).
@@ -843,7 +848,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   if (name === 'agent_list') {
     const freedLines = describeFreed(record.freed ?? []);
     // A session that is itself freed has no children; it reads what it is and where its former parent is.
-    const self = freedOf(caller.childId);
+    const self = freedSelf;
     const selfLine = self ? freedSelfLine(self) : undefined;
     const tail = [...(freedLines.length ? ['', ...freedLines] : []), ...(selfLine ? ['', selfLine] : [])];
     if (!record.children.length) return ['No children yet. Start one with agent_spawn.', ...tail].join('\n');
@@ -863,7 +868,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_free needs a child');
     // A freed agent keeps its own children, so agent_free stays available for them, and not for its former parent.
-    const own = caller.childId ? freedOf(caller.childId) : undefined;
+    const own = freedSelf;
     const former = own?.peers.find((peer) => peer.relation === 'former-parent');
     if (own && (target === former?.address || target === former?.name || target === own.freed?.by)) throw new Error(alreadyFree(own));
     // A child is free to end its own supervision, naming its parent's address or its own (issue #262).

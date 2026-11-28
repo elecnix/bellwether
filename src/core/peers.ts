@@ -153,6 +153,45 @@ export function findPeer(book: PeerBook | undefined, to: string): PeerEntry | un
   return named.length === 1 ? named[0] : undefined;
 }
 
+/**
+ * The addresses that can name one session's own peer book: the child id its
+ * spawn or an adoption gave it, and its registry id. A freeing writes the
+ * book under the session's registry address, while an adapter can name the
+ * session by an adoption's child id (issue #337).
+ */
+export function sessionAddresses(record: Pick<ParentRecord, 'id' | 'childId'> | undefined, ...named: (string | undefined)[]): string[] {
+  const addresses: string[] = [];
+  for (const address of [...named, record?.childId, record?.id]) {
+    if (address && !addresses.includes(address)) addresses.push(address);
+  }
+  return addresses;
+}
+
+/** The peer book a session goes by, under the first of its addresses that has one. */
+export function ownedPeerBook(addresses: readonly (string | undefined)[]): { address: string; book: PeerBook } | undefined {
+  for (const address of addresses) {
+    if (!address) continue;
+    const book = readPeerBook(address);
+    if (book) return { address, book };
+  }
+  return undefined;
+}
+
+/**
+ * The address whose book holds an entry for `to`, read before any refusal. The
+ * book that holds the target is also the address that target's own record
+ * keeps for this session, so its token is the one to send (issue #337).
+ */
+export function peerBookHolding(addresses: readonly (string | undefined)[], to: string): { address: string; book: PeerBook; entry: PeerEntry } | undefined {
+  for (const address of addresses) {
+    if (!address) continue;
+    const book = readPeerBook(address);
+    const entry = findPeer(book, to);
+    if (book && entry) return { address, book, entry };
+  }
+  return undefined;
+}
+
 /** The refusal for an address the caller does not hold, naming only the caller's own contacts. */
 export function unknownPeer(book: PeerBook | undefined, to: string): string {
   if (!book?.peers.length) return `You hold no address "${to}". You hold no peer addresses: an address comes only from a freeing, which gives a parent and its freed child each other's.`;

@@ -1,9 +1,16 @@
-// Routes: a launcher wrapper that runs a harness and routes it. A route is
-// this machine's configuration, not the child's, so it lives in the operator's
-// own config directory: `~/.config/bellwether/routes.json`, or the file that
-// BELLWETHER_ROUTES names. The Bellwether home holds state the daemon writes
-// and prunes; a route is a setting a person writes once per machine, beside
-// the launcher it describes, and it must outlive a wiped home.
+// Routes: a launcher wrapper that runs a harness and routes it. A route is a
+// machine's configuration, not the child's, so it lives in the operator's own
+// config directory on that machine: `~/.config/bellwether/routes.json`, or the
+// file that BELLWETHER_ROUTES names. The Bellwether home holds state the daemon
+// writes and prunes; a route is a setting a person writes once per machine,
+// beside the launcher it describes, and it must outlive a wiped home.
+//
+// A route name is resolved by the machine that will run the child, which is
+// the machine whose file describes a launcher that exists there. The parent
+// that asks sends the name and never the definition, so a parent can only run
+// a launcher the child's own operator installed. resolveRouteOn picks the
+// file; on another machine it asks that machine over SSH, through the far
+// end's `bellwether relay-route`.
 //
 // A route declares the launcher's argv prefix, where the tier goes, which
 // tiers it accepts and the default one, and how a key file reaches the
@@ -16,6 +23,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { LOCAL_HOST } from './machine.ts';
 import type { ChildRoute } from './types.ts';
 
 /** How a key file reaches a route's launcher. The file's path travels, never its contents. */
@@ -67,7 +75,7 @@ const DEFAULT_HARNESSES = ['claude', 'pi', 'codex'];
 const NAME = /^[a-z][a-z0-9_-]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** The routes file on this machine. */
+/** The routes file on the machine this runs on. */
 export function routesPath(env: NodeJS.ProcessEnv = process.env): string {
   const override = env['BELLWETHER_ROUTES'];
   if (override) return override;
@@ -142,7 +150,7 @@ export function readRoutes(file: string = routesPath()): RoutesFile {
   return { file, routes: checked };
 }
 
-/** What a spawn, resume or restart asked for. */
+/** What a spawn, resume or restart asked for, on the machine that runs the child. */
 export interface RouteRequest {
   /** The child's name, for messages. */
   name: string;
@@ -151,10 +159,10 @@ export interface RouteRequest {
   via?: string;
   /** The model, which on a route names a tier. */
   model?: string;
-  /** A file that holds the key the route's launcher runs under. */
+  /** A file that holds the key the route's launcher runs under, as that machine names it. */
   keyFile?: string;
-  /** The host the child starts on. A route is this machine's. */
-  host?: string;
+  /** The machine whose routes file answers, for a message on one other than this. */
+  machine?: string;
   /** What the refusal says did not happen: started, by default, or resumed or restarted. */
   verb?: string;
 }
@@ -167,17 +175,77 @@ export interface ResolvedRoute {
   harnessModel?: string;
 }
 
+/** A resolution, with the definition that answers for it and the machine whose file gave it. */
+export interface PlacedRoute extends ResolvedRoute {
+  /** The route's definition, which a resolution on this machine reads and another machine sends back. */
+  config?: RouteConfig;
+  /** The machine whose routes file answered, and that file, with the names it defines, for a message. */
+  machine: string;
+  file: string;
+  names: string[];
+}
+
+/** Ask the machine that will run the child what its own routes file says. Runs there, over SSH. */
+export type FarRoute = (machine: string, request: RouteRequest) => Promise<PlacedRoute>;
+
+/** What a resume or restart asks to change about how a child starts. */
+export interface RouteChange {
+  /** A route name, `none` to leave a route, or undefined to keep the child's. */
+  via?: string;
+  /** The tier on a route, or the harness's model on a bare start. */
+  model?: string;
+  /** A key file for the route, as the machine that runs the child names it. Without one, a child that stays on its route keeps the key file it had. */
+  keyFile?: string;
+  /** The pi provider for a bare pi start. */
+  provider?: string;
+  /**
+   * The child's read set beside its working directory and the Bellwether
+   * home, replacing the one it had. An empty list clears it. Undefined keeps it.
+   */
+  reads?: string[];
+}
+
 function routeNames(routes: RoutesFile): string {
   const names = Object.keys(routes.routes);
   return names.length ? `Routes defined there: ${names.join(', ')}.` : 'That file defines no routes.';
 }
 
-/** Why a route name resolves to nothing: no routes file, a file with no routes, or a file without that one. */
-function unknownRoute(via: string, routes: RoutesFile): string {
-  if (routes.missing) return `via ${via} names a route, and the routes file ${routes.file} does not exist. Create it with a route named ${via} (docs/routes.md gives the fields), or pass via ${BARE} for a bare start.`;
+/**
+ * Why a route name resolves to nothing: no routes file, a file with no routes,
+ * or a file without that one. A machine is named only when the answer comes
+ * from one other than this machine, because a parent reading the refusal needs
+ * to know whose file it should edit.
+ */
+function unknownRoute(via: string, routes: RoutesFile, machine?: string): string {
   const names = Object.keys(routes.routes);
+  if (machine) {
+    if (routes.missing) return `route ${via} is not defined on machine ${machine}; that machine has no routes file ${routes.file}. Create it there with a route named ${via} (docs/routes.md gives the fields), or pass via ${BARE} for a bare start.`;
+    if (!names.length) return `route ${via} is not defined on machine ${machine}; its routes file ${routes.file} defines none. Add a route named ${via} there, or pass via ${BARE} for a bare start.`;
+    return `route ${via} is not defined on machine ${machine}; its routes are ${names.join(', ')}. Add ${via} to ${routes.file} on ${machine}, or pass via ${BARE} for a bare start.`;
+  }
+  if (routes.missing) return `via ${via} names a route, and the routes file ${routes.file} does not exist. Create it with a route named ${via} (docs/routes.md gives the fields), or pass via ${BARE} for a bare start.`;
   if (!names.length) return `via ${via} names a route, and the routes file ${routes.file} defines none. Add a route named ${via} there, or pass via ${BARE} for a bare start.`;
   return `via ${via} names no route in ${routes.file}. Routes defined there: ${names.join(', ')}. Pass one of them, add ${via} to that file, or pass via ${BARE} for a bare start.`;
+}
+
+/** The first words of every refusal here. */
+function lead(request: Pick<RouteRequest, 'name' | 'verb'>): string {
+  return `${request.name} was not ${request.verb ?? 'started'}:`;
+}
+
+/**
+ * This machine's routes, for a request. A broken routes file stops a start
+ * that names a route, and the error names the file. A bare start goes on
+ * without it, because it needs the file only to catch a tier passed without via.
+ */
+export function routesFor(via: string | undefined): RoutesFile {
+  try {
+    return readRoutes();
+  } catch (error) {
+    if (via && via !== BARE) throw error;
+    if (error instanceof RoutesFileError) return { file: '', routes: {} };
+    throw error;
+  }
 }
 
 /** The route whose tiers name this model, if any. */
@@ -190,34 +258,70 @@ function routeOfTier(routes: RoutesFile, model: string): string | undefined {
  * refusal happens before a record or a tab exists.
  */
 export function resolveRoute(request: RouteRequest, routes: RoutesFile): ResolvedRoute {
-  const { name, kind, model, keyFile } = request;
+  const { kind, model, keyFile } = request;
   const via = request.via?.trim() || undefined;
-  const lead = `${name} was not ${request.verb ?? 'started'}:`;
   if (!via || via === BARE) {
-    if (keyFile) throw new Error(`${lead} key_file needs via, a route whose launcher takes a key; a bare start has no launcher to give it to. Add via with a route, or drop key_file.`);
+    if (keyFile) throw new Error(`${lead(request)} key_file needs via, a route whose launcher takes a key; a bare start has no launcher to give it to. Add via with a route, or drop key_file.`);
     const tierOf = model ? routeOfTier(routes, model) : undefined;
     if (model && tierOf) {
       throw new Error(via === BARE
-        ? `${lead} model ${model} is a tier of route ${tierOf}, and via ${BARE} starts ${kind} bare, which does not know that tier. Pass via ${tierOf}, or drop via ${BARE}.`
-        : `${lead} model ${model} is a tier of route ${tierOf}, not a model ${kind} knows. Add via ${tierOf}.`);
+        ? `${lead(request)} model ${model} is a tier of route ${tierOf}, and via ${BARE} starts ${kind} bare, which does not know that tier. Pass via ${tierOf}, or drop via ${BARE}.`
+        : `${lead(request)} model ${model} is a tier of route ${tierOf}, not a model ${kind} knows. Add via ${tierOf}.`);
     }
     return model ? { harnessModel: model } : {};
   }
   const route = routes.routes[via];
-  if (!route) throw new Error(`${lead} ${unknownRoute(via, routes)}`);
-  if ((request.host ?? 'local') !== 'local') throw new Error(`${lead} route ${via} describes this machine's launcher, and ${name} would run on machine ${request.host}. Drop via, or define the route on that machine and start the child from there.`);
+  if (!route) throw new Error(`${lead(request)} ${unknownRoute(via, routes, request.machine)}`);
   const harnesses = route.harnesses ?? DEFAULT_HARNESSES;
-  if (!harnesses.includes(kind)) throw new Error(`${lead} route ${via} runs ${harnesses.join(', ')}, not ${kind}. Drop via, or pass a kind the route runs.`);
+  if (!harnesses.includes(kind)) throw new Error(`${lead(request)} route ${via} runs ${harnesses.join(', ')}, not ${kind}. Drop via, or pass a kind the route runs.`);
   if (model && route.tiers && !route.tiers.includes(model)) {
     const fallback = route.defaultTier ? ` Drop model to run on its default tier ${route.defaultTier},` : ' Drop model,';
-    throw new Error(`${lead} model ${model} is not a tier of route ${via}, which takes ${route.tiers.join(', ')}.${fallback} or drop via to run ${model} bare.`);
+    throw new Error(`${lead(request)} model ${model} is not a tier of route ${via}, which takes ${route.tiers.join(', ')}.${fallback} or drop via to run ${model} bare.`);
   }
   if (keyFile) {
-    if (!route.key) throw new Error(`${lead} route ${via} declares no key, so it cannot take key_file. Drop key_file, or add key to the route in ${routes.file}.`);
-    checkKeyFile(name, keyFile, request.verb);
+    if (!route.key) throw new Error(`${lead(request)} route ${via} declares no key, so it cannot take key_file. Drop key_file, or add key to the route in ${routes.file}.`);
+    checkKeyFile(request.name, keyFile, request.verb);
   }
   const tier = model ?? route.defaultTier;
   return { route: { name: via, ...(tier ? { tier } : {}), ...(keyFile ? { keyFile: path.resolve(expandHome(keyFile)) } : {}) } };
+}
+
+/**
+ * Resolve a request against this machine's own file, for a caller that runs
+ * where the child will run, and hand back the definition that answered.
+ */
+export function resolveRouteHere(request: RouteRequest, machine?: string): PlacedRoute {
+  const routes = routesFor(request.via?.trim() || undefined);
+  const resolved = resolveRoute({ ...request, ...(machine ? { machine } : {}) }, routes);
+  return {
+    ...resolved,
+    ...(resolved.route ? { config: routeConfig(routes, resolved.route, request.name) } : {}),
+    machine: LOCAL_HOST,
+    file: routes.file,
+    names: Object.keys(routes.routes),
+  };
+}
+
+/**
+ * Resolve a request on the machine that will run the child. A child placed on
+ * this machine reads this machine's file. One placed on another machine asks
+ * that machine, which reads its own, so a route named here means the launcher
+ * an operator installed there, and nothing the parent holds can change what
+ * runs. A request that names no route starts bare wherever it runs, and then
+ * no routes file is read at all: a bare child needs no launcher.
+ */
+export async function resolveRouteOn(host: string, request: RouteRequest, far?: FarRoute): Promise<PlacedRoute> {
+  const via = request.via?.trim() || undefined;
+  if (host === LOCAL_HOST) return resolveRouteHere(request);
+  if (!via || via === BARE) {
+    // A tier that names one of this machine's routes is not a refusal here:
+    // this machine's file says nothing about the models the child's own
+    // machine knows, and the far end refuses a tier it does not have.
+    if (request.keyFile) throw new Error(`${lead(request)} key_file needs via, a route whose launcher takes a key; a bare start has no launcher to give it to. Add via with a route, or drop key_file.`);
+    return { ...(request.model ? { harnessModel: request.model } : {}), machine: host, file: '', names: [] };
+  }
+  if (!far) throw new Error(`${lead(request)} route ${via} resolves on machine ${host}, where ${request.name} will run, and this session holds no connection to that machine.`);
+  return { ...(await far(host, { ...request, via })), machine: host };
 }
 
 function expandHome(file: string): string {
@@ -299,6 +403,12 @@ export function routeConfig(routes: RoutesFile, route: ChildRoute, name: string)
   return config;
 }
 
+/** The definition a resolution carries, which a route from another machine sends back with it. */
+export function placedConfig(placed: PlacedRoute, name: string): RouteConfig {
+  if (!placed.config) throw new Error(`${name} was not started: the routes file on machine ${placed.machine} answered for route ${placed.route?.name ?? '(none)'} without its launcher, so Bellwether could not build the line that starts it. Check \`bellwether version\` there.`);
+  return placed.config;
+}
+
 /** What a child on a route sees that a bare one does not, read from the route's own config. */
 export function routeExplanation(name: string, config: RouteConfig | undefined): string {
   if (!config) return `route ${name} is not defined in this machine's routes file, so a child recorded on it cannot be restarted on it.`;
@@ -313,7 +423,7 @@ export function routeExplanation(name: string, config: RouteConfig | undefined):
  * per route that is defined or that a live child runs on, each read from the
  * route's own config.
  */
-export function describeRoutes(read: () => RoutesFile, children: { name: string; route?: ChildRoute }[]): string[] {
+export function describeRoutes(read: () => RoutesFile, children: { name: string; host?: string; route?: ChildRoute }[]): string[] {
   let routes: RoutesFile;
   try {
     routes = read();
@@ -321,16 +431,28 @@ export function describeRoutes(read: () => RoutesFile, children: { name: string;
     return [`fail  routes: ${(error as Error).message}`];
   }
   const names = Object.keys(routes.routes);
+  // A child on another machine resolves its route there, so this file cannot
+  // say whether the route exists for it, and never fails it for that.
   const used = new Map<string, string[]>();
+  const elsewhere = new Map<string, string[]>();
   for (const child of children) {
     if (!child.route) continue;
-    used.set(child.route.name, [...(used.get(child.route.name) ?? []), child.name]);
+    if ((child.host ?? LOCAL_HOST) === LOCAL_HOST) used.set(child.route.name, [...(used.get(child.route.name) ?? []), child.name]);
+    else elsewhere.set(child.route.name, [...(elsewhere.get(child.route.name) ?? []), `${child.name} (on machine ${child.host})`]);
   }
   const lines = [names.length ? `ok    routes: ${routes.file} defines ${names.join(', ')}` : routes.missing ? `info  routes: ${routes.file} does not exist, so every child starts bare` : `info  routes: ${routes.file} defines none, so every child starts bare`];
-  for (const name of new Set([...names, ...used.keys()])) {
+  for (const name of new Set([...names, ...used.keys(), ...elsewhere.keys()])) {
+    const config = routes.routes[name];
     const on = used.get(name);
-    const who = on ? ` (${on.join(', ')})` : '';
-    lines.push(`${routes.routes[name] ? 'info' : 'fail'}  route ${name}${who}: ${routeExplanation(name, routes.routes[name])}`);
+    const away = elsewhere.get(name) ?? [];
+    const also = away.length ? ` ${away.join(', ')} ${away.length === 1 ? 'also runs' : 'also run'} on it, and that machine's own routes file answers for the route.` : '';
+    if (!config) {
+      lines.push(on
+        ? `fail  route ${name} (${on.join(', ')}): ${routeExplanation(name, config)}${also}`
+        : `info  route ${name}: ${away.join(', ')} ${away.length === 1 ? 'runs' : 'run'} on it on another machine, and that machine's own routes file answers for the route.`);
+      continue;
+    }
+    lines.push(`info  route ${name}${on ? ` (${on.join(', ')})` : ''}: ${routeExplanation(name, config)}${also}`);
   }
   return lines;
 }

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { describeRoutes, launchLine, readRoutes, resolveRoute, routeExplanation, routeLabel, routeLaunch, routesPath, type RoutesFile } from '../../src/core/routes.ts';
+import { describeRoutes, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routesPath, type RoutesFile } from '../../src/core/routes.ts';
 
 const ROUTER = {
   launcher: ['example-router', '--yes'],
@@ -123,9 +123,53 @@ test('a route asked for with no routes file, or with a file that defines none, s
   assert.deepEqual(describeRoutes(() => ({ file: '/r.json', missing: true, routes: {} }), []), ['info  routes: /r.json does not exist, so every child starts bare']);
 });
 
-test('a route is refused for a harness it does not run, and for another machine', () => {
+test('a route is refused for a harness it does not run', () => {
   assert.throws(() => resolveRoute({ name: 'worker', kind: 'cline', via: 'example-router' }, routes()), /route example-router runs claude, pi, codex, not cline/);
-  assert.throws(() => resolveRoute({ name: 'worker', kind: 'claude', via: 'example-router', host: 'example-box' }, routes()), /describes this machine's launcher, and worker would run on machine example-box/);
+});
+
+test('a route on another machine is refused in that machine\'s words, naming the routes it does define', () => {
+  assert.throws(
+    () => resolveRoute({ name: 'worker', kind: 'claude', via: 'example-router', machine: 'example-box' }, { file: '/home/op/.config/bellwether/routes.json', routes: { 'example-plain': { launcher: ['example-plain'] } } }),
+    { message: 'worker was not started: route example-router is not defined on machine example-box; its routes are example-plain. Add example-router to /home/op/.config/bellwether/routes.json on example-box, or pass via none for a bare start.' },
+  );
+  assert.throws(
+    () => resolveRoute({ name: 'worker', kind: 'claude', via: 'example-router', machine: 'example-box' }, { file: '/home/op/.config/bellwether/routes.json', missing: true, routes: {} }),
+    { message: 'worker was not started: route example-router is not defined on machine example-box; that machine has no routes file /home/op/.config/bellwether/routes.json. Create it there with a route named example-router (docs/routes.md gives the fields), or pass via none for a bare start.' },
+  );
+});
+
+test('a route resolves on the machine the child runs on, and a machine with no such route is asked, not assumed', async () => {
+  // This machine's file has no say in a child that runs elsewhere: the name travels, and that machine answers.
+  const asked: { machine: string; via?: string; model?: string }[] = [];
+  const placed = await resolveRouteOn('example-box', { name: 'worker', kind: 'claude', via: 'example-router', model: 'example-fast' }, async (machine, request) => {
+    asked.push({ machine, ...(request.via ? { via: request.via } : {}), ...(request.model ? { model: request.model } : {}) });
+    return { route: { name: 'example-router', tier: 'example-fast' }, config: ROUTER, machine, file: '/home/op/.config/bellwether/routes.json', names: ['example-router'] };
+  });
+  assert.deepEqual(asked, [{ machine: 'example-box', via: 'example-router', model: 'example-fast' }]);
+  assert.deepEqual(placed.route, { name: 'example-router', tier: 'example-fast' });
+  assert.equal(placed.config?.launcher.join(' '), 'example-router --yes');
+  assert.equal(placed.machine, 'example-box');
+  assert.equal(placed.file, '/home/op/.config/bellwether/routes.json');
+  // The refusal is that machine's, and it names the routes it does have.
+  await assert.rejects(
+    resolveRouteOn('example-box', { name: 'worker', kind: 'claude', via: 'missing-there' }, async () => {
+      throw new Error('worker was not started: route missing-there is not defined on machine example-box; its routes are example-plain.');
+    }),
+    /route missing-there is not defined on machine example-box; its routes are example-plain/,
+  );
+  // With no connection to ask, the refusal says so rather than reading this machine's file.
+  await assert.rejects(resolveRouteOn('example-box', { name: 'worker', kind: 'claude', via: 'example-router' }), /resolves on machine example-box, where worker will run, and this session holds no connection to that machine/);
+});
+
+test('a bare child on another machine reads no routes file, so a tier named here cannot decide a start there', async () => {
+  // example-deep is a tier of this machine's route example-router, and a child that runs elsewhere starts bare anyway.
+  const placed = await resolveRouteOn('example-box', { name: 'worker', kind: 'pi', model: 'example-deep' }, async () => {
+    throw new Error('a bare start asks no machine for a route');
+  });
+  assert.deepEqual(placed, { harnessModel: 'example-deep', machine: 'example-box', file: '', names: [] });
+  assert.deepEqual(await resolveRouteOn('example-box', { name: 'worker', kind: 'pi', via: 'none', model: 'example-deep' }), { harnessModel: 'example-deep', machine: 'example-box', file: '', names: [] });
+  // key_file still needs a route, and that refusal never needed a file.
+  await assert.rejects(resolveRouteOn('example-box', { name: 'worker', kind: 'pi', keyFile: '/k' }), /key_file needs via, a route whose launcher takes a key/);
 });
 
 test('a key reaches the launcher from its file when the line runs, and the line never holds the key', (t) => {
@@ -175,4 +219,38 @@ test('doctor explains each route from its own config, and names the children on 
   assert.match(lines[2] ?? '', /^fail {2}route example-gone \(c\): route example-gone is not defined in this machine's routes file/);
   assert.deepEqual(describeRoutes(() => ({ file: '/r.json', routes: {} }), []), ['info  routes: /r.json defines none, so every child starts bare']);
   assert.match(describeRoutes(() => { throw new Error('broken'); }, [])[0] ?? '', /^fail {2}routes: broken/);
+});
+
+test('a resume on another machine resolves the route there, and keeps its tier and key file without being asked again', async () => {
+  const { nextLaunchFor } = await import('../../src/core/spawn.ts');
+  const asked: Record<string, unknown>[] = [];
+  const launch = await nextLaunchFor('example-box', { name: 'worker', kind: 'claude', route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' } }, {}, 'resumed', async (machine, request) => {
+    asked.push({ machine, ...request });
+    return { route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' }, config: ROUTER, machine, file: '/home/op/.config/bellwether/routes.json', names: ['example-router'] };
+  });
+  // A resume that names no route keeps the child's, and that machine answers with its own definition.
+  assert.deepEqual(asked, [{ machine: 'example-box', name: 'worker', kind: 'claude', via: 'example-router', model: 'example-fast', keyFile: '/home/op/keys/tenant.key', verb: 'resumed' }]);
+  assert.deepEqual(launch.route, { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' });
+  assert.deepEqual(launch.config, ROUTER);
+  assert.deepEqual(launch.from, { machine: 'example-box', file: '/home/op/.config/bellwether/routes.json' });
+  // `via none` leaves the route, and a pi child needs its pair named, as it does on this machine.
+  await assert.rejects(
+    nextLaunchFor('example-box', { name: 'worker', kind: 'pi', route: { name: 'example-router', tier: 'example-fast' } }, { via: 'none' }, 'resumed', async () => {
+      throw new Error('a bare start asks no machine for a route');
+    }),
+    /it ran on route example-router, and its pi session names that route's provider, which a bare pi cannot reach/,
+  );
+});
+
+test('doctor does not fail a route for a child on another machine, whose route that machine defines', () => {
+  const lines = describeRoutes(() => routes(), [
+    { name: 'here', route: { name: 'example-router' } },
+    { name: 'there', host: 'hawthorne', route: { name: 'example-router', tier: 'example-fast' } },
+    { name: 'elsewhere', host: 'hawthorne', route: { name: 'example-only-there' } },
+  ]);
+  assert.match(lines.join('\n'), /info {2}route example-router \(here\): a child on route example-router runs under `example-router --yes`.*there \(on machine hawthorne\) also runs on it/);
+  assert.match(lines.join('\n'), /info {2}route example-only-there: elsewhere \(on machine hawthorne\) runs on it on another machine, and that machine's own routes file answers for the route\./);
+  assert.ok(!lines.some((line) => line.startsWith('fail')), lines.join('\n'));
+  // A child here on a route this file dropped still fails, because a restart here could not start it again.
+  assert.match(describeRoutes(() => routes(), [{ name: 'gone', route: { name: 'example-gone' } }]).join('\n'), /fail {2}route example-gone \(gone\):/);
 });

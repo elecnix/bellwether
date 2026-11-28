@@ -40,9 +40,9 @@ A pi child can also stay up after an error it cannot recover from, such as a pro
 
 A child that doesn't show a status within 20 s is slow, not dead. The spawn succeeds and its reply says the start is unconfirmed. The watcher reports the child's exit if one follows.
 
-With `via`, a spawn starts the child behind a route. A route is a launcher wrapper that this machine's routes file defines, and `model` then names one of its tiers. `key_file` runs that launcher under the key in a file, and the record keeps only the file's path.
+With `via`, a spawn starts the child behind a route. A route is a launcher wrapper from the routes file of the machine that runs the child, so a spawn with `machine` sends only the route's name to that machine. `model` then names one of the route's tiers. `key_file` runs that launcher under the key in a file, and the record keeps only the path that machine resolved.
 
-`agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. `agent_list` shows each child's route in its `route` column, or `bare`.
+`agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. A child on another machine resolves the route there, against its own file. `agent_list` shows each child's route in its `route` column, or `bare`.
 
 [routes.md](routes.md) describes the routes file, the launch and the refusals.
 

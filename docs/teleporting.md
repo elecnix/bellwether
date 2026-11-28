@@ -53,7 +53,7 @@ Bellwether checks every condition below before it changes anything on either mac
 - a destination harness older than the one that wrote the session, as `agent_move` refuses it
 - a destination with no inbound path for the notice, such as a machine whose Bellwether predates `relay-message`. Bellwether refuses to teleport a child it cannot notify. This refusal is separate from the one for an older harness, because the repair differs.
 - an adopted child. Its parent's record and the daemon that watches its pane can disagree about it ([#219](https://github.com/elecnix/bellwether/issues/219)), and a teleport would carry that disagreement along.
-- every other refusal of `agent_move` (see [moving.md](moving.md)), including a move to the same machine, a missing recorded session, a pi pair the destination lacks, and a route on another machine
+- every other refusal of `agent_move` (see [moving.md](moving.md)), including a move to the same machine, a missing recorded session, a pi pair the destination lacks, and a route that the destination's own routes file does not define
 
 ## Recovering from a failed start
 

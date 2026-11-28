@@ -37,6 +37,7 @@ import { holdsSession, resumeChild, sessionOf, type HarnessSession, type NoticeO
 import type { Inbox } from './send.ts';
 import type { ImportResult, ProbeResult, SessionBundle } from './session-state.ts';
 import { harnessOf, herdrLink, type RegisterRemote } from './spawn.ts';
+import type { FarRoute } from './routes.ts';
 import { processInfoOf } from './start-check.ts';
 import { teleportState, type TeleportRefusalInput, type TeleportState } from './teleport-plan.ts';
 import type { ChildRecord, Crossing } from './types.ts';
@@ -83,6 +84,8 @@ export interface CarryDeps {
   knownHosts: () => Promise<string[]>;
   /** Register a child on its machine again, so its reports come back from there. */
   registerRemote?: RegisterRemote;
+  /** Ask the destination what its own routes file says, for a child that runs on a route there. */
+  resolveRemoteRoute?: FarRoute;
   /** Remove what a registration wrote on a machine the child left. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   log?: (line: string) => void;
@@ -199,6 +202,25 @@ async function probeOrRefuse(endpoint: ReturnType<EndpointFor>, request: Paramet
   }
 }
 
+/**
+ * Why the destination cannot start the child on the route it runs on, or
+ * undefined when it can. Only the route's name and its tier cross to that
+ * machine, which resolves them against its own file, so a destination that
+ * defines the route starts the child behind the launcher an operator
+ * installed there.
+ */
+export async function routeOnTarget(deps: Pick<CarryDeps, 'resolveRemoteRoute'>, child: Pick<ChildRecord, 'name' | 'kind' | 'route'>, target: string, verb: 'move' | 'teleport'): Promise<string | undefined> {
+  if (!child.route || target === LOCAL_HOST) return undefined;
+  const past = verb === 'move' ? 'moved' : 'teleported';
+  if (!deps.resolveRemoteRoute) return `${child.name} runs on route ${child.route.name}, which machine ${target} would resolve against its own routes file, and this daemon holds no connection to that machine to ask it.`;
+  try {
+    await deps.resolveRemoteRoute(target, { name: child.name, kind: child.kind, via: child.route.name, ...(child.route.tier ? { model: child.route.tier } : {}), ...(child.route.keyFile ? { keyFile: child.route.keyFile } : {}), verb: past });
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
 export async function carryChild(deps: CarryDeps, parentId: string, request: CarryRequest, policy: CarryPolicy): Promise<CarryResult> {
   const log = deps.log ?? (() => {});
   const verb = policy.verb;
@@ -228,6 +250,11 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     // 1. What can be refused from the record alone is refused before any machine is read.
     // With no session, herdr on the child's machine says whether its integration for the harness is why.
     const missing = session ? undefined : await missingIntegration(await deps.clientFor(source).catch(() => undefined), harnessFor(child.kind));
+    // A route resolves on the machine the child will run on, so the
+    // destination's own file says whether the child can resume behind it
+    // there. Refused here, before either machine is read, because a route the
+    // destination lacks would otherwise surface after the source tab closed.
+    const routeRefused = await routeOnTarget(deps, child, target, policy.verb);
     const base: TeleportRefusalInput = {
       childName: child.name,
       harness: child.harness,
@@ -239,7 +266,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       target,
       moveInFlight,
       hasSession: Boolean(session),
-      ...(child.route ? { route: child.route.name } : {}),
+      ...(routeRefused ? { routeRefused } : {}),
       ...(missing ? { missingIntegration: missing } : {}),
       ...(policy.early ? await policy.early(child, target) : {}),
     };
@@ -402,7 +429,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
         stage = 'launching';
         mark({ stage, target: { cwd: targetCwd, session: targetSession, paneId: tab.paneId, ...(tab.tabId ? { tabId: tab.tabId } : {}) } });
       };
-      const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { registerRemote: deps.registerRemote, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
+      const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
       started = resumed.child;
       notice = resumed.notice;
       stage = 'started';
@@ -440,7 +467,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
         const parent = readParent(parentId);
         try {
           if (!restored || !parent) throw new Error('the child record disappeared');
-          const back = await resumeChild(sourceClient, parent, { child: restored, session: resumable }, { registerRemote: deps.registerRemote, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs });
+          const back = await resumeChild(sourceClient, parent, { child: restored, session: resumable }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs });
           restoredPane = back.child.paneId;
           // A resume clears a retirement request, and a child that never left keeps its own.
           updateChild(parentId, child.id, (record) => keepRetirement(record, original));

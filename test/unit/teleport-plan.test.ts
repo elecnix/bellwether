@@ -83,11 +83,11 @@ test('contract 4: an adopted child is refused by name, with the issue that lifts
   assert.match(reasons[0] ?? '', /issues\/219/);
 });
 
-test('the refusals agent_move makes still apply: the same machine, no session, a harness change and a route to another machine', () => {
+test('the refusals agent_move makes still apply: the same machine, no session, a harness change and a route the destination lacks', () => {
   assert.match(teleportRefusals(ready({ target: LOCAL_HOST }))[0] ?? '', /already runs on this machine/);
   assert.match(teleportRefusals(ready({ hasSession: false }))[0] ?? '', /has no recorded session/);
   assert.match(teleportRefusals(ready({ requestedHarness: 'pi' }))[0] ?? '', /runs claude-code, and the move asked for pi/);
-  assert.match(teleportRefusals(ready({ route: 'example-router' }))[0] ?? '', /route example-router/);
+  assert.match(teleportRefusals(ready({ routeRefused: 'route example-router is not defined on machine hawthorne' }))[0] ?? '', /route example-router is not defined on machine hawthorne/);
   assert.match(teleportRefusals(ready({ harness: 'codex' }))[0] ?? '', /Bellwether moves only/);
 });
 

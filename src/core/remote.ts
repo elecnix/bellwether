@@ -21,6 +21,8 @@ import { hostOf } from './machine.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
 import type { RelayFreeAsk } from './free.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
+import type { PlacedRoute, RouteConfig, RouteRequest } from './routes.ts';
+import type { ChildRoute } from './types.ts';
 
 /** What the child's machine wrote when it registered the child. */
 export interface RemoteRegistration {
@@ -51,6 +53,13 @@ export interface RemoteRegistration {
 export interface RemoteOps {
   /** Register a child on its machine, and copy its brief there when there is one. */
   register(parent: Pick<ParentRecord, 'id'>, child: ChildRecord, brief?: string): Promise<RemoteRegistration>;
+  /**
+   * Ask a machine what its own routes file says, for a child that will run
+   * there. Only the name, the kind, the tier and the key file's path cross;
+   * that machine answers with its own launcher, so a parent can start no
+   * launcher its operator did not install there.
+   */
+  route(host: string, request: RouteRequest): Promise<PlacedRoute>;
   /** Remove the brief and MCP config the registration wrote on the child's machine. */
   cleanup(child: ChildRecord): Promise<void>;
   /** The child's last assistant message, read on its own machine, or undefined when it has none. */
@@ -138,8 +147,53 @@ export interface RemoteReader {
   message?(host: string, parentId: string, childId: string, message: InboxMessage, options?: { peer?: { from: string; token: string } }): Promise<RelayMessageAnswer>;
 }
 
+/** The arguments `bellwether relay-route` takes on the child's machine. */
+export function routeFlags(machine: string, request: RouteRequest): string[] {
+  const via = request.via?.trim();
+  if (!via) throw new Error(`${request.name} was not ${request.verb ?? 'started'}: a route on machine ${machine} needs a name to resolve there.`);
+  return ['relay-route', '--machine', machine, '--child', request.name, '--kind', request.kind, '--route', via, ...(request.model ? ['--model', request.model] : []), ...(request.keyFile ? ['--key-file', request.keyFile] : []), ...(request.verb ? ['--verb', request.verb] : [])];
+}
+
+/** What `bellwether relay-route` printed, as one JSON line, or undefined when it printed none. */
+export interface RouteAnswer {
+  ok: boolean;
+  why?: string;
+  file?: string;
+  names?: string[];
+  route?: ChildRoute;
+  config?: RouteConfig;
+}
+
+export function readRouteAnswer(stdout: string): RouteAnswer | undefined {
+  const line = stdout.trim().split('\n').filter(Boolean).pop() ?? '';
+  if (!line.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(line) as RouteAnswer;
+    return typeof parsed === 'object' && parsed !== null ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a machine's answer to a route question is, or the failure that stands in its place. */
+export function routeFromAnswer(target: string, machine: string, answer: RouteAnswer | undefined, code: number, failure: string): PlacedRoute {
+  // The far end worded its own refusal, and it names the routes that machine does have. It leads, as relay-register's errors do.
+  if (answer?.ok === false && typeof answer.why === 'string') throw new Error(answer.why);
+  if (code !== 0) throw new Error(failure);
+  if (!answer) throw new Error(`bellwether relay-route on ${target} printed no answer, so Bellwether cannot tell how machine ${machine} starts a child on that route. Check \`bellwether version\` there.`);
+  if (answer.ok !== true) throw new Error(`bellwether relay-route on ${target} answered without a result, so Bellwether cannot tell how machine ${machine} starts a child on that route. Check \`bellwether version\` there.`);
+  if (!answer.route) throw new Error(`bellwether relay-route on ${target} found no route to start a child on, so machine ${machine} cannot start one there. Check \`bellwether version\` there.`);
+  if (!answer.config) throw new Error(`bellwether relay-route on ${target} answered for route ${answer.route.name} without its launcher, so machine ${machine} cannot start a child behind it. Check \`bellwether version\` there.`);
+  return { route: answer.route, config: answer.config, machine, file: answer.file ?? '', names: Array.isArray(answer.names) ? answer.names.filter((name): name is string => typeof name === 'string') : [] };
+}
+
 export function remoteOps(resolve: MachineResolver = resolveMachine, options: SshOptions = {}, reader?: RemoteReader): RemoteOps {
   return {
+    async route(host, request) {
+      const profile = await resolve(host);
+      const result = await runRemoteBellwether(profile.target, routeFlags(host, request), options);
+      return routeFromAnswer(profile.target, host, readRouteAnswer(result.stdout), result.code, describeFailure(profile.target, result));
+    },
     async register(parent, child, brief) {
       const profile = await resolve(child.host);
       const withBrief = brief !== undefined;

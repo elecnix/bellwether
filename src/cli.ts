@@ -7,7 +7,7 @@
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
-import { describeRoutes, readRoutes } from './core/routes.ts';
+import { describeRoutes, readRoutes, resolveRouteHere } from './core/routes.ts';
 import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { workspaceColumn } from './core/workspace.ts';
@@ -266,7 +266,7 @@ async function doctor(): Promise<number> {
   for (const line of secretLines) console.log(/^(fail|warn)\s/.test(line) ? `  ${line}` : `  ok    ${line}`);
   failures += secretLines.filter((line) => line.startsWith('fail')).length;
   // Each route a child can start on, and what a child on it sees that a bare one does not.
-  const routeLines = describeRoutes(() => readRoutes(), listParents().flatMap((parent) => parent.children).filter((child) => !child.exitedAt));
+  const routeLines = describeRoutes(() => readRoutes(), listParents().flatMap((parent) => parent.children).filter((child) => !child.exitedAt).map((child) => ({ name: child.name, ...(child.host ? { host: child.host } : {}), ...(child.route ? { route: child.route } : {}) })));
   for (const line of routeLines) console.log(`  ${line}`);
   failures += routeLines.filter((line) => line.startsWith('fail')).length;
   // A restart that closed a session's pane and never brought it back (issue #185).
@@ -476,6 +476,7 @@ async function main(argv: string[]): Promise<number> {
     console.log('  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout');
     console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--brief-stdin yes]');
     console.log('  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote');
+  console.log('  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH');
     console.log('  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH');
     console.log('  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH');
     return 0;
@@ -520,6 +521,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === HOOK_COMMAND) return claudeHook(rest);
   if (command === 'relay-register') return farEnd(command, () => relayRegister(rest));
   if (command === 'relay-cleanup') return farEnd(command, () => relayCleanup(rest));
+  if (command === 'relay-route') return relayRoute(rest);
   if (command === 'relay-bridge') return relayBridge(rest);
   if ((MOVE_VERBS as readonly string[]).includes(command)) return moveVerb(command as MoveVerb);
 
@@ -803,6 +805,41 @@ function relayRegister(argv: string[]): number {
   saveRelayRecord({ schema: RELAY_SCHEMA, childId, name: values['name'] ?? childId, kind: values['kind'] ?? 'other', parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt: new Date().toISOString() });
   console.log(JSON.stringify({ record: relayChildPath(childId), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, ...(brief ? { brief } : {}), ...(tools?.mcpConfigFile ? { mcpConfig: tools.mcpConfigFile, ...(tools.claudeSettingsFile ? { claudeSettings: tools.claudeSettingsFile } : {}), toolSource: tools.toolSource } : {}), ...(tools.piExtension ? { piExtension: tools.piExtension } : {}), env, ...(dropped.length ? { envDropped: dropped } : {}) }));
   return 0;
+}
+
+/**
+ * Resolve a route against this machine's routes file, for a parent's daemon
+ * that will start the child here. A parent sends the route's name and the
+ * child's kind, tier and key file, never a launcher's definition, so what runs
+ * here is what this machine's operator installed. One JSON line goes back on
+ * standard output: the route, its launcher and this file, or the refusal with
+ * the routes this machine does have. A refusal also prints the sentence on
+ * standard error, for a person running the command by hand.
+ */
+function relayRoute(argv: string[]): number {
+  const values = exactFlags(argv, ['machine', 'child', 'kind', 'route', 'model', 'key-file', 'verb']);
+  const machine = values['machine'];
+  const name = values['child'] ?? 'The child';
+  const route = values['route'];
+  if (!route) throw new Error('relay-route needs --route');
+  try {
+    const placed = resolveRouteHere({
+      name,
+      kind: values['kind'] ?? 'other',
+      via: route,
+      ...(values['model'] ? { model: values['model'] } : {}),
+      ...(values['key-file'] ? { keyFile: values['key-file'] } : {}),
+      ...(values['verb'] ? { verb: values['verb'] } : {}),
+      ...(machine ? { machine } : {}),
+    });
+    console.log(JSON.stringify({ ok: true, file: placed.file, names: placed.names, ...(placed.route ? { route: placed.route } : {}), ...(placed.config ? { config: placed.config } : {}) }));
+    return 0;
+  } catch (error) {
+    const why = (error as Error).message;
+    console.log(JSON.stringify({ ok: false, why }));
+    console.error(`bellwether relay-route: ${why}`);
+    return 1;
+  }
 }
 
 /**

@@ -13,6 +13,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
+import { localMachineId } from '../../src/core/machine-identity.ts';
 import { goneSessionLines, herdrView } from '../../src/core/pane-fate.ts';
 import { parentId as registryId } from '../../src/core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
@@ -125,6 +126,39 @@ test('a session whose pane and workspace herdr closed is named by doctor, and re
   const after = await herdrView(rig.client);
   assert.ok(after);
   assert.deepEqual(goneSessionLines(listParents(), after, { connected: new Set(), now: Date.now(), isLocal: () => true }), [], 'doctor no longer names a session that runs');
+});
+
+// Issue #309: a Mac whose mDNS hostname followed its DHCP lease printed
+// MacBookPro-de-Nicolas-1848.local and later ...-1656.local, and a restart
+// refused a session that had not moved.
+test('a session whose record names a hostname the machine no longer has comes back, because the record carries its machine id', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = '019ac1d2-7c4f-7700-b9d6-5ed4a695d25b';
+  const file = piSessionFile(root, session);
+  const cwd = folder(root);
+  const id = saveParent(emptyParent('pi', session, cwd, { host: 'MacBookPro-de-Nicolas-1848.local', machineId: localMachineId(), paneId: 'w74:p1', workspaceId: 'w74' })).id;
+
+  const pane = await resumeSession(rig.client, id);
+  assert.ok(pane, 'the session comes back in a new pane');
+  const args = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  assert.deepEqual(args.slice(args.indexOf('--session'), args.indexOf('--session') + 2), ['--session', file], 'pi starts on the session file its record names');
+});
+
+test('a record whose machine id belongs to another machine is refused by name, even when its hostname matches this one', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = '019ac1d2-7c4f-7700-b9d6-5ed4a695d25c';
+  piSessionFile(root, session);
+  const cwd = folder(root);
+  const id = saveParent(emptyParent('pi', session, cwd, { host: hostName(), machineId: 'another-machine-id', paneId: 'w74:p1', workspaceId: 'w74' })).id;
+
+  await assert.rejects(resumeSession(rig.client, id), (error: Error) => {
+    assert.match(error.message, new RegExp(`^session ${id} ran on another machine: its record belongs to machine ${hostName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(machine id another-machine-id\\)`));
+    assert.match(error.message, /Run `bellwether resume .*` there\.$/);
+    return true;
+  });
+  assert.equal(calls(rig.fake, 'tab.create'), 0);
 });
 
 test('a record whose session file is gone is refused by name, and nothing opens', async (t) => {

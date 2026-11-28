@@ -25,6 +25,7 @@ import { restartParent, type RestartHooks } from './restart.ts';
 import { hostName, herdrLink } from './spawn.ts';
 import { kindOfHarness, requireHarness } from './harnesses/index.ts';
 import { LOCAL_HOST } from './machine.ts';
+import { localMachineId, sameMachine } from './machine-identity.ts';
 import type { ParentRecord } from './types.ts';
 
 /** A resume refused before anything opened, with what to do instead. */
@@ -74,7 +75,13 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   if (named.length > 1) throw new ResumeRefused(`"${target}" names ${named.length} sessions: ${named.map((record) => `${record.id} (folder ${record.cwd}, last pane ${record.paneId ?? 'none'})`).join('; ')}. Pass one registry id.`);
   const record = named[0] as ParentRecord;
   const here = hostName() || os.hostname();
-  if (record.host !== here && record.host !== LOCAL_HOST) throw new ResumeRefused(`session ${record.id} ran on ${record.host}, and this machine's daemon resumes only its own sessions. Run \`bellwether resume ${record.id}\` there.`);
+  if (!sameMachine(record, here)) {
+    const id = localMachineId();
+    const why = record.machineId
+      ? `its record belongs to machine ${record.host} (machine id ${record.machineId}), and this machine's id is ${id}`
+      : `its record ran on ${record.host}, and this machine is ${here}, and the record predates the machine id that would tell the two names apart`;
+    throw new ResumeRefused(`session ${record.id} ran on another machine: ${why}. This machine's daemon resumes only its own sessions. Run \`bellwether resume ${record.id}\` there.`);
+  }
   if (!fs.existsSync(record.cwd) || !fs.statSync(record.cwd).isDirectory()) throw new ResumeRefused(`session ${record.id} ran in folder ${record.cwd}, which is gone, so its harness has nowhere to start. Restore the folder, then resume it.`);
   sessionFile(record);
   // A child that came back without its child id would report to nobody.

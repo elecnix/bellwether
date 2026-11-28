@@ -866,6 +866,13 @@ export interface ParentRecord {
   harness: Harness;
   session: string;
   host: string;
+  /**
+   * The id of the machine whose daemon wrote this record, from that machine's
+   * Bellwether home. A hostname can follow a DHCP lease; this cannot, so a
+   * restart or a resume tells a stale name from another machine by this id
+   * (issue #309). A record an older release wrote has none.
+   */
+  machineId?: string;
   cwd: string;
   paneId?: string;
   workspaceId?: string;

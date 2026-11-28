@@ -47,6 +47,7 @@ import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuil
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients } from './core/machine.ts';
+import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
@@ -219,7 +220,10 @@ async function doctor(): Promise<number> {
   const daemonLive = daemonIsLive(bellwetherHome());
   // The upgrade report: which code the daemon and each session run, and whether a hand-over has finished.
   const upgrade = await gatherUpgrade(bellwetherHome(), daemonSocket);
-  for (const line of describeUpgrade(upgrade).lines) console.log(`  ${line}`);
+  const upgradeReport = describeUpgrade(upgrade);
+  for (const line of upgradeReport.lines) console.log(`  ${line}`);
+  // An upgrade deleted the running daemon's install, so it serves from memory only (issue #309).
+  if (upgradeReport.entryGone) failures += 1;
   const herdrLine = daemonHerdrLine(upgrade.sessions);
   if (herdrLine) {
     console.log(`  ${herdrLine.line}`);
@@ -292,7 +296,7 @@ async function doctor(): Promise<number> {
   const view = panes ? await herdrView(herdr, panes) : undefined;
   if (view) {
     const here = hostName();
-    const gone = goneSessionLines(listParents(), view, { connected, now: Date.now(), isLocal: (record) => record.host === LOCAL_HOST || record.host === here });
+    const gone = goneSessionLines(listParents(), view, { connected, now: Date.now(), isLocal: (record) => sameMachine(record, here) });
     for (const line of gone) console.log(`  ${line}`);
   }
   await checkMoves(socket);

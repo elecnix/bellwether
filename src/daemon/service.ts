@@ -3,6 +3,7 @@
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
 import { HerdrClient } from '../core/herdr-client.ts';
+import { localMachineId } from '../core/machine-identity.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients } from '../core/machine.ts';
 import type { ChildRecord } from '../core/types.ts';
 import { askStartedHold, reclaimRemote, remoteOps } from '../core/remote.ts';
@@ -65,7 +66,9 @@ export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps
 export function createHerdrService(parent: ParentHello, id: string, deps: ServiceDeps = {}): ParentService {
   const existing = readParent(id);
   const identity = { ...(parent.childId ? { childId: parent.childId } : {}), ...(parent.maxDepth === undefined || parent.depth === 0 ? {} : { maxDepth: parent.maxDepth }) };
-  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, paneId: parent.paneId, workspaceId: parent.workspaceId, depth: parent.depth, ...identity }));
+  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, depth: parent.depth, ...identity }));
+  // A record an older release wrote carries no machine id, and this hello proves the session runs here (issue #309).
+  if (record.machineId === undefined) mutateParent(record.id, (parentRecord) => { parentRecord.machineId = localMachineId(); });
   // A session resumed under a new spawn carries the child id and ceiling that spawn gave it.
   if (existing && Object.entries(identity).some(([key, value]) => existing[key as keyof typeof identity] !== value)) saveParent(Object.assign(existing, identity));
   const client = new HerdrClient({ socketPath: parent.herdrSocket });

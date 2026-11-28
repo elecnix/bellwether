@@ -108,3 +108,24 @@ test("a session's standing against the daemon: its build, an older release serve
   assert.equal(sessionStanding({ client: '0.1.5', build: 'unknown', protocol: 4 }, daemon), 'unknown-build');
   assert.equal(sessionStanding({ client: '0.1.6', build: COMMIT_C, protocol: 4 }, daemon), 'newer');
 });
+
+// Issue #309: brew upgrade bellwether removed the Cellar directory the running
+// daemon's entry point lived in, and the versions line still said ok.
+test('a running daemon whose entry point an upgrade deleted fails the versions line and names the command that replaces it', () => {
+  const report = describeUpgrade({ ...threeInstalls(reply([session(2, { build: COMMIT_B })])), entryPresent: false });
+  const line = report.lines.find((entry) => /versions: /.test(entry)) ?? '';
+  assert.match(line, /^fail +versions: /, line);
+  assert.match(line, new RegExp(`${PLUGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(an installed package\\), which is gone`), line);
+  assert.match(line, /the daemon keeps running from memory/);
+  assert.match(line, /bellwether relay-bridge < \/dev\/null/);
+  assert.equal(report.entryGone, true);
+  assert.notEqual(report.state, 'finished', report.lines.join('\n'));
+});
+
+test('a running daemon whose entry point still exists keeps an ok versions line', () => {
+  const report = describeUpgrade({ ...threeInstalls(reply([], { build: COMMIT_A }), { build: COMMIT_A }), entryPresent: true });
+  const line = report.lines.find((entry) => /versions: /.test(entry)) ?? '';
+  assert.match(line, /^ok +versions: /, line);
+  assert.doesNotMatch(line, /which is gone|relay-bridge/);
+  assert.equal(report.entryGone, false);
+});

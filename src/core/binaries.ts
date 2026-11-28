@@ -22,13 +22,19 @@ export function installCandidates(name: string, env: NodeJS.ProcessEnv = process
   if (override !== undefined) return pathCandidates(name, override);
   const home = env['HOME'] || os.homedir();
   const nvm = path.join(home, '.nvm', 'versions', 'node');
-  let nvmBins: string[] = [];
-  try {
-    nvmBins = fs.readdirSync(nvm).sort().reverse().map((version) => path.join(nvm, version, 'bin', name));
-  } catch {
-    // No nvm here.
-  }
-  return [path.join(home, '.local', 'bin', name), path.join(home, 'bin', name), path.join(home, '.npm-global', 'bin', name), '/home/linuxbrew/.linuxbrew/bin/' + name, '/opt/homebrew/bin/' + name, '/usr/local/bin/' + name, ...nvmBins];
+  const versions = (dir: string): string[] => {
+    try {
+      return fs.readdirSync(dir).sort().reverse().map((version) => path.join(dir, version, 'bin', name));
+    } catch {
+      // No such install directory here.
+    }
+    return [];
+  };
+  // pi's installer keeps each Node build under ~/.local/share/pi-node on macOS,
+  // naming the directory after the platform, so a pi that runs sessions is not
+  // on PATH at all (issue #309).
+  const piNode = versions(path.join(home, '.local', 'share', 'pi-node')).filter((candidate) => candidate.includes(`${path.sep}node-`));
+  return [path.join(home, '.local', 'bin', name), path.join(home, 'bin', name), path.join(home, '.npm-global', 'bin', name), '/home/linuxbrew/.linuxbrew/bin/' + name, '/opt/homebrew/bin/' + name, '/usr/local/bin/' + name, ...versions(nvm), ...piNode];
 }
 
 /** Each candidate that is an executable file, in order, once. */

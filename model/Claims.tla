@@ -2,7 +2,8 @@
 \* Bellwether pane claims, adoption, the watcher and resume. Written at origin/main
 \* 2645cf4, and brought up to the fixes of issue #211 for items 6, 7 and 8 (#222,
 \* #230, #236, #237). Each step that changed names the pull request.
-\* Invariants 1, 2, 6 (first half) and 8 of the fleet brief.
+\* Invariants 1, 2, 6 (first half) and 8 of the fleet brief. The three id
+\* invariants read one hold by adoption since #286.
 \* One machine (the "pane machine") holds the panes. LocalParents run on it and
 \* share its registry. Each FarParent runs on a machine of its own, so its
 \* registry is visible only to itself; its claim on a pane lives in the pane
@@ -28,11 +29,11 @@ VARIABLES
                  \* stands for, and it closes when the harness process ends.
   pending,       \* resumes that passed holdsSession but have not started: [parent, session, key]
   nextId,        \* newChildId(), outbox.ts:18, made finite
-  firstByPane,   \* ghost: first id a parent gave a (pane, session)
-  firstBySess,   \* ghost: first id a parent gave a session
-  sessOfId       \* ghost: first session an id stood for
+  idsByPane,     \* ghost: ids whose open hold by adoption gave this (pane, session)
+  idsBySess,     \* ghost: ids whose open hold by adoption gave this session
+  sessOfId       \* ghost: the session of each id's open hold by adoption
 
-vars == <<paneSession, children, relay, pending, nextId, firstByPane, firstBySess, sessOfId>>
+vars == <<paneSession, children, relay, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* `adopted`: the parent holds the child by adoption now, so the child stands for its
 \* session, since no child id rides in it (#222). heldByAdoption in acquisition.ts (#256).
@@ -48,15 +49,24 @@ Init ==
   /\ relay = {}
   /\ pending = {}
   /\ nextId = 1
-  /\ firstByPane = [k \in Keys3 |-> 0]
-  /\ firstBySess = [k \in Keys2 |-> 0]
+  /\ idsByPane = [k \in Keys3 |-> {}]
+  /\ idsBySess = [k \in Keys2 |-> {}]
   /\ sessOfId = [i \in 1..MaxIds |-> NoSession]
 
-\* The ghosts record the first id given; they never steer the system.
-Note(p, x, s, i) ==
-  /\ firstByPane' = IF firstByPane[<<p, x, s>>] = 0 THEN [firstByPane EXCEPT ![<<p, x, s>>] = i] ELSE firstByPane
-  /\ firstBySess' = IF firstBySess[<<p, s>>] = 0 THEN [firstBySess EXCEPT ![<<p, s>>] = i] ELSE firstBySess
-  /\ sessOfId' = IF sessOfId[i] = NoSession THEN [sessOfId EXCEPT ![i] = s] ELSE sessOfId
+\* The ghosts say which ids an open hold by adoption gave a session and a pane, and which
+\* session each id's hold is on. They never steer the system. A start ends the hold, and the
+\* next hold records its own id, so a session can carry another id after a start (#286).
+HoldBegins(p, x, s, i) ==
+  /\ idsByPane' = [q \in Keys3 |-> IF q = <<p, x, s>> THEN idsByPane[q] \cup {i} ELSE idsByPane[q]]
+  /\ idsBySess' = [q \in Keys2 |-> IF q = <<p, s>> THEN idsBySess[q] \cup {i} ELSE idsBySess[q]]
+  /\ sessOfId' = [k \in 1..MaxIds |-> IF k = i THEN s ELSE sessOfId[k]]
+
+\* A start ends the child's hold by adoption. The child keeps its id, which now rides in its
+\* harness, and the session it leaves no longer carries that id for this parent (#286).
+HoldEnds(p, s, i) ==
+  /\ idsByPane' = [q \in Keys3 |-> IF q[1] = p /\ q[3] = s THEN idsByPane[q] \ {i} ELSE idsByPane[q]]
+  /\ idsBySess' = [q \in Keys2 |-> IF q = <<p, s>> THEN idsBySess[q] \ {i} ELSE idsBySess[q]]
+  /\ sessOfId' = [k \in 1..MaxIds |-> IF k = i THEN NoSession ELSE sessOfId[k]]
 
 \* watcherOfPane (registry.ts:179) reads only the registry of the machine it runs on.
 Seen(p) == IF p \in LocalParents THEN {c \in children : c.parent \in LocalParents}
@@ -96,11 +106,11 @@ LocalAdopt(p, x) ==
   /\ IF Earlier(p, x, s) /= {}
      THEN /\ children' = (children \ {e}) \cup {[e EXCEPT !.live = TRUE, !.pane = x, !.adopted = TRUE]}
           /\ nextId' = nextId
-          /\ Note(p, x, s, e.id)
+          /\ HoldBegins(p, x, s, e.id)
      ELSE /\ nextId <= MaxIds
           /\ children' = children \cup {Rec(p, x, s, nextId)}
           /\ nextId' = nextId + 1
-          /\ Note(p, x, s, nextId)
+          /\ HoldBegins(p, x, s, nextId)
   /\ relay' = IF Decide(p, x, s) = "take" THEN relay \ Claim(x) ELSE relay
   /\ UNCHANGED <<paneSession, pending>>
 
@@ -133,7 +143,7 @@ FarAdopt(p, x, replyLost) ==
                 THEN (children \ {e}) \cup {[e EXCEPT !.replaced = TRUE]}
                 ELSE children)
                \cup {[Rec(p, x, s, got) EXCEPT !.doubt = replyLost]}
-     /\ Note(p, x, s, got)
+     /\ HoldBegins(p, x, s, got)
   /\ UNCHANGED <<paneSession, pending>>
 
 \* herdr: the harness in a pane quits, /clear or /resume starts another session in
@@ -146,7 +156,7 @@ SessionChange(x, s) ==
   \* A harness that ends closes its adapter's connection (childLeft, #244). A session that
   \* changes in place, as /clear does, keeps the process and the connection.
   /\ relay' = IF s = NoSession THEN {r \in relay : r.adopted \/ r.pane /= x} ELSE relay
-  /\ UNCHANGED <<children, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<children, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* reconcile: a child that carries its id in its own adapter, one Bellwether started,
 \* takes the pane's new session under its old id.
@@ -155,7 +165,7 @@ WatcherLearn(c) ==
   /\ c.live /\ ~c.adopted /\ ~c.doubt
   /\ paneSession[c.pane] \notin {NoSession, c.session}
   /\ children' = (children \ {c}) \cup {[c EXCEPT !.session = paneSession[c.pane]]}
-  /\ UNCHANGED <<paneSession, relay, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, relay, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* markExited runs cleanupRemote for a far child (watcher.ts:585). With CleanupFails the
 \* call may fail, and CleanupRemote stands for a later success; otherwise it succeeds in
@@ -171,7 +181,7 @@ WatcherLeave(c) ==
   /\ paneSession[c.pane] \notin {NoSession, c.session}
   /\ children' = (children \ {c}) \cup {[c EXCEPT !.live = FALSE]}
   /\ relay' = Cleaned(c)
-  /\ UNCHANGED <<paneSession, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* settleAdoption: the watcher sends the claim again for an adoption in doubt (#237).
 \* A kept or newly taken claim clears the doubt; a refusal, or the pane held for this
@@ -189,7 +199,7 @@ Settle(c) ==
                                       ELSE relay
      ELSE /\ children' = (children \ {c}) \cup {[c EXCEPT !.doubt = FALSE, !.live = FALSE, !.replaced = (dec = "held")]}
           /\ relay' = Cleaned(c)
-  /\ UNCHANGED <<paneSession, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* confirmClaims: the relay to the pane machine comes up, and the far parent sends the claim of
 \* each child it holds by adoption there again (#257). A kept or retaken claim keeps the child;
@@ -208,7 +218,7 @@ Reconfirm(c) ==
                                       ELSE relay
      ELSE /\ children' = (children \ {c}) \cup {[c EXCEPT !.live = FALSE, !.replaced = (dec = "held")]}
           /\ relay' = Cleaned(c)
-  /\ UNCHANGED <<paneSession, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* markExited, watcher.ts. Taking the step late stands for a daemon that was down.
 WatcherExit(c) ==
@@ -217,7 +227,7 @@ WatcherExit(c) ==
   /\ paneSession[c.pane] = NoSession
   /\ children' = (children \ {c}) \cup {[c EXCEPT !.live = FALSE]}
   /\ relay' = Cleaned(c)
-  /\ UNCHANGED <<paneSession, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* cleanupRemote after a far child exits, watcher.ts:585, when CleanupFails let the call
 \* in the exit's step fail. Since #258 the watcher records the failure and runs the call
@@ -229,7 +239,7 @@ CleanupRemote(r) ==
   /\ r.adopted
   /\ ~\E c \in children : c.parent = r.parent /\ c.id = r.id /\ c.live
   /\ relay' = relay \ {r}
-  /\ UNCHANGED <<paneSession, children, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, children, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* comeBack: the same session runs in the exited child's pane again. A far child
 \* reclaims first; ClaimHeldElsewhere marks it replaced. A local child asks who holds the
@@ -250,7 +260,7 @@ ComeBack(c) ==
                       ELSE relay \ Claim(c.pane)
      ELSE /\ children' = (children \ {c}) \cup {[c EXCEPT !.replaced = TRUE]}
           /\ relay' = relay
-  /\ UNCHANGED <<paneSession, pending, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* spawnResume and resumeChild: check that no pane holds the session under a lock.
 \* Every resume takes the session's lock, whether the parent knows the session as its
@@ -263,7 +273,7 @@ ResumeCheck(p, s) ==
   /\ \A y \in Panes : paneSession[y] /= s                    \* holdsSession, resume.ts:146
   /\ ~\E r \in pending : r.key = LockKey(p, s)               \* child-lock.ts:65
   /\ pending' = pending \cup {[parent |-> p, session |-> s, key |-> LockKey(p, s)]}
-  /\ UNCHANGED <<paneSession, children, relay, nextId, firstByPane, firstBySess, sessOfId>>
+  /\ UNCHANGED <<paneSession, children, relay, nextId, idsByPane, idsBySess, sessOfId>>
 
 \* openChildTab and startHarness, resume.ts:257-286, after the awaits. No second check.
 \* For a far parent, the child's adapter connects to the pane machine's daemon from pane y,
@@ -284,11 +294,10 @@ ResumeStart(r, y) ==
   /\ IF known /= {}
      THEN /\ children' = (children \ {k}) \cup {[k EXCEPT !.live = TRUE, !.pane = y, !.adopted = FALSE]}
           /\ nextId' = nextId
-          /\ Note(r.parent, y, r.session, k.id)
      ELSE /\ nextId <= MaxIds
           /\ children' = children \cup {[Rec(r.parent, y, r.session, nextId) EXCEPT !.adopted = FALSE, !.byAdoption = FALSE]}
           /\ nextId' = nextId + 1
-          /\ Note(r.parent, y, r.session, nextId)
+  /\ HoldEnds(r.parent, r.session, id)
   /\ pending' = pending \ {r}
   /\ relay' = IF r.parent \in LocalParents
               THEN relay
@@ -326,8 +335,10 @@ NoPaneTwoParents == \A x \in Panes : Cardinality({c.parent : c \in LiveOn(x)}) <
 Current(x) == {c \in LiveOn(x) : c.session = paneSession[x] /\ ~c.doubt}
 NoPaneTwoParentsCurrent == \A x \in Panes : Cardinality({c.parent : c \in Current(x)}) <= 1
 
-\* 1b. An adopted child's id never changes while its session and pane stay the same.
-IdStableInPane == \A c \in children : (c.live /\ c.adopted) => firstByPane[<<c.parent, c.pane, c.session>>] \in {0, c.id}
+\* 1b. In one hold by adoption, a child's id never changes while its session and pane stay the
+\* same: the first id that hold gave the pair is the one it has. A start ends the hold, and the
+\* next hold starts its ghost again (#286).
+IdStableInPane == \A c \in children : (c.live /\ c.adopted) => c.id \in idsByPane[<<c.parent, c.pane, c.session>>]
 
 \* 2a. A session runs in at most one pane.
 SessionOnePane == \A s \in Sessions : Cardinality({x \in Panes : paneSession[x] = s}) <= 1
@@ -354,10 +365,12 @@ RouteUnambiguous == \A x \in Panes : Cardinality(Candidates(x)) <= 1
 RouteToWatcher == \A x \in Panes : \A r \in Claim(x) :
   r.adopted /\ r.session = paneSession[x] => \E c \in children : c.parent = r.parent /\ c.id = r.id /\ c.live
 
-\* 8c. A re-adoption keeps the id a parent first gave the session.
-IdStableBySession == \A c \in children : (c.live /\ c.adopted) => firstBySess[<<c.parent, c.session>>] \in {0, c.id}
+\* 8c. In one hold by adoption, a re-adoption keeps the id the hold first gave the session. A
+\* start ends the hold, so a later hold may give that session another id (#286).
+IdStableBySession == \A c \in children : (c.live /\ c.adopted) => c.id \in idsBySess[<<c.parent, c.session>>]
 
-\* Extra (inv 1 in spirit): an adopted child's id stands for one session. A child
-\* Bellwether started carries its id in its own adapter, so a /clear keeps it.
+\* Extra (inv 1 in spirit): in one hold by adoption, an adopted child's id stands for one
+\* session. A child Bellwether started carries its id in its own adapter, so a /clear keeps the
+\* id while the child passes to another session, and the next hold starts the ghost again (#286).
 OneSessionPerId == \A c \in children : (c.live /\ c.adopted) => sessOfId[c.id] \in {NoSession, c.session}
 ====

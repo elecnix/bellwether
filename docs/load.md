@@ -56,7 +56,7 @@ A band says what the machine is doing. It doesn't say whose work that is, whethe
 
 Memory size is not load. A machine can be idle and still fail to host work that needs more memory than it has.
 
-The band answers whether the machine has headroom now. Total and available memory in the reading answer whether the work fits at all. Both numbers come with every reading, and a placement order uses available memory as its last key, so that two machines in one band go in order of which has more room for a new child.
+The band answers whether the machine has headroom now. Total and available memory in the reading answer whether the work fits at all. Both numbers come with every reading, and a placement order uses available memory as its last key, so that two machines in one band go in order of which has more room for a new child. An idle machine with 4 processors and 8 GiB sits in the same band as an idle machine with 16 processors and 64 GiB. That leaves a memory-hungry brief with no answer from the band. Available memory settles the order, largest first, and a light brief on the larger machine harms nothing.
 
 Bellwether doesn't model how much memory a brief will need, so a parent with a memory-hungry job reads the two numbers itself.
 

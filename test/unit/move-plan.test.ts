@@ -190,3 +190,30 @@ test('a copy that reads back with other bytes, or is missing a file, fails verif
   assert.throws(() => verifyCopy(sent, { ...good, files: [{ ...good.files[0]!, bytes: 5, sha256: sha256(Buffer.from('hello')) }] }, 'hawthorne'), /reads back as 5 bytes/);
   assert.throws(() => verifyCopy(sent, { ...good, files: [] }, 'hawthorne'), /missing s\.jsonl/);
 });
+
+test('a route on the destination resolves there, and a destination that cannot answer refuses the carry before anything moves', async () => {
+  const { routeOnTarget } = await import('../../src/core/carry.ts');
+  const worker = { name: 'worker', kind: 'claude', route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' } };
+  // Only the name, the tier and the key file's path cross; the destination's own file answers.
+  const asked: unknown[] = [];
+  assert.equal(
+    await routeOnTarget({ resolveRemoteRoute: async (machine, request) => {
+      asked.push({ machine, ...request });
+      return { route: { name: 'example-router', tier: 'example-fast' }, config: { launcher: ['example-far-router'] }, machine, file: '/home/op/.config/bellwether/routes.json', names: ['example-router'] };
+    } }, worker, 'hawthorne', 'move'),
+    undefined,
+  );
+  assert.deepEqual(asked, [{ machine: 'hawthorne', name: 'worker', kind: 'claude', via: 'example-router', model: 'example-fast', keyFile: '/home/op/keys/tenant.key', verb: 'moved' }]);
+  // The refusal is that machine's, and it names the routes it does have.
+  assert.match(
+    (await routeOnTarget({ resolveRemoteRoute: async () => {
+      throw new Error('worker was not moved: route example-router is not defined on machine hawthorne; its routes are example-plain.');
+    } }, worker, 'hawthorne', 'move')) ?? '',
+    /route example-router is not defined on machine hawthorne; its routes are example-plain/,
+  );
+  // With no connection to ask, the carry refuses by naming the machine, rather than assuming this machine's file applies there.
+  assert.match((await routeOnTarget({}, worker, 'hawthorne', 'teleport')) ?? '', /this daemon holds no connection to that machine to ask it/);
+  // A child on this machine, or one with no route, needs no answer from anywhere.
+  assert.equal(await routeOnTarget({}, worker, LOCAL_HOST, 'move'), undefined);
+  assert.equal(await routeOnTarget({}, { name: 'worker', kind: 'claude' }, 'hawthorne', 'move'), undefined);
+});

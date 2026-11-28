@@ -54,6 +54,11 @@ function inHome<T>(home: string, fn: () => T): T {
   }
 }
 
+/** The line Bellwether typed at the shell prompt of the child's pane on its machine. */
+function typedLines(fake: FakeHerdr): string[] {
+  return fake.requests.filter((request) => request.method === 'pane.send_input' && Array.isArray(request.params['keys']) && (request.params['keys'] as string[]).includes('Enter')).map((request) => String(request.params['text']));
+}
+
 /** A parent daemon in this process whose service runs the real tools, with the far machine reached through the relay links. */
 function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks): ServiceFactory {
   return (_parent, id): ParentService => {
@@ -82,6 +87,12 @@ interface Room {
 }
 
 interface RoomOptions {
+  /**
+   * What the child's machine defines in its routes file. Written to its home,
+   * and named to its shell, so a restart there resolves a route from its own
+   * file. Without it, that machine has no routes file at all.
+   */
+  routes?: Record<string, unknown>;
   /** A daemon on the child's machine that stands in for the real one. */
   farDaemon?: (socketPath: string) => Promise<() => Promise<void>>;
   /** Where the child's machine looks for herdr. Defaults to the fake world's socket. */
@@ -109,7 +120,9 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
   world.add({ pane_id: PANE, tab_id: TAB, agent: 'claude', name: NAME, agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, cwd });
   const near = await startFakeHerdr();
 
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: user, env: { HERDR_SOCKET_PATH: options.farHerdrSocket ?? far.socketPath, CLAUDE_CONFIG_DIR: claudeConfig } } });
+  const routesFile = path.join(user, 'routes.json');
+  if (options.routes) fs.writeFileSync(routesFile, JSON.stringify({ routes: options.routes }));
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: user, env: { HERDR_SOCKET_PATH: options.farHerdrSocket ?? far.socketPath, CLAUDE_CONFIG_DIR: claudeConfig, BELLWETHER_ROUTES: routesFile } } });
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
@@ -227,6 +240,43 @@ test("a parent restarts its child on another machine: same child id, a new pane,
   assert.ok(after.restartedAt, 'the record carries the restart');
   assert.equal(after.startingUntil, undefined);
   assert.equal(after.exitedAt, undefined);
+});
+
+test("a child on another machine restarts behind the route that machine defines, and leaving the route starts it bare there", async (t) => {
+  // The route's launcher exists on the child's machine and nowhere else, so a resolution made here could not name it.
+  const space = await room(t, { routes: { 'example-router': { launcher: ['example-far-router', '--yes'], tierArgs: ['--tier', '{tier}'], tiers: ['example-fast'], defaultTier: 'example-fast' } } });
+  // The parent's record, in this process's home, says how the child was started there.
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.route = { name: 'example-router', tier: 'example-fast' };
+  });
+
+  const reply = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(reply, /started claude in pane \S+ \S+ \S+ with example-far-router --yes --tier example-fast claude .*--resume /, reply);
+  assert.match(reply, /Route example-router is the one machine child-box defines in .*child\/routes\.json/, reply);
+  const first = typedLines(space.far);
+  assert.equal(first.length, 1, first.join('\n'));
+  assert.match(first[0] ?? '', /^example-far-router --yes --tier example-fast claude .*--resume /, 'the child machine resolved the route against its own file');
+  assert.deepEqual(child().route, { name: 'example-router', tier: 'example-fast' }, 'the record keeps the route that ran there');
+
+  // A restart that leaves the route starts the harness bare there, on the same conversation.
+  const bare = await space.parent.tool('agent_restart', { target: NAME, via: 'none' });
+  assert.match(bare, /moved from route example-router:example-fast to bare/, bare);
+  const lines = typedLines(space.far);
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.match(lines[1] ?? '', /^command claude .*--resume /, 'a bare start runs the harness itself');
+  assert.equal(child().route, undefined, 'the record no longer names a route');
+});
+
+test("a restart that asks for a route the child's machine does not define is refused there, and nothing closes", async (t) => {
+  const space = await room(t, { routes: { 'example-plain': { launcher: ['example-plain'] } } });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.route = { name: 'example-router', tier: 'example-fast' };
+  });
+  await assert.rejects(space.parent.tool('agent_restart', { target: NAME }), /runs on machine child-box, and it was not restarted: route example-router is not defined on machine child-box; its routes are example-plain\.[^]*pass via none for a bare start/);
+  assert.deepEqual(calls(space.far, 'tab.close'), [], 'no tab closed on the child machine');
+  assert.equal(calls(space.far, 'tab.create').length, 0, 'and none opened');
+  assert.ok(space.world.panes.has(PANE), 'the child still runs in its pane');
+  assert.deepEqual(child().route, { name: 'example-router', tier: 'example-fast' }, 'the record still names the route it runs on');
 });
 
 test("a freed child's former parent restarts nothing over the relay that outlived the freeing", async (t) => {

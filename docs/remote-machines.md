@@ -18,7 +18,7 @@ pi install "$(npm root -g)/@elecnix/bellwether"
 
 That setting is temporary. Once npm has the release, `pi remove` the directory and run `pi install npm:@elecnix/bellwether` again.
 
-The child's machine never reaches the parent's machine, so it doesn't store a key, a route or a name for it. Bellwether uses your SSH configuration as it stands, with `BatchMode=yes` and keepalives. It doesn't add a key or write anything under `~/.ssh`.
+The child's machine never reaches the parent's machine, so it doesn't store a key or a name for it. A route that starts a child there comes from that machine's own routes file, and the parent sends only the route's name. Bellwether uses your SSH configuration as it stands, with `BatchMode=yes` and keepalives. It doesn't add a key or write anything under `~/.ssh`.
 
 ## Report path
 

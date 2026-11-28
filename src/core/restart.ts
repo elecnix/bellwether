@@ -62,8 +62,8 @@ import { RESTART_DEFER_MS, restartAnswered, restartArmed, restartDisarmed, resta
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, startHarness, startWithRetry, type NextLaunch, type RouteChange } from './spawn.ts';
-import { launchLine, routeLabel, routeLaunch } from './routes.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, routeSource, startHarness, startWithRetry, type NextLaunch } from './spawn.ts';
+import { BARE, launchLine, routeLabel, routeLaunch, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, requireHarness, resolveTranscript } from './harnesses/index.ts';
@@ -183,6 +183,8 @@ export interface RestartOutcome {
   command: string;
   /** Set when the restart changed the child's route. */
   route?: string;
+  /** Which machine's routes file defined the route the child runs on, when that machine is another. */
+  routeNote?: string;
   /** Whether herdr reported the session the restart asked for on the new pane. */
   sessionMatched: boolean;
   /** Set when the act waited for the target's turn to end. */
@@ -416,8 +418,9 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
   const session = sessionOf(child);
   if (!session) throw new RestartRefused(await withSessionCause(`${child.name} (child ${child.id}, pane ${child.paneId || 'none'}) has no recorded session, so agent_restart cannot reopen it. Resume it once with agent_spawn and resume, which records the session herdr reports.`, client, requireHarness(child.kind), child));
   // Decided before the old pane closes, so a refused route leaves the child running.
+  // A child on another machine has its route decided there, by the same rule a
+  // spawn follows: that machine's file describes the launcher that runs there.
   const change = options.change ?? child.restartRoute ?? {};
-  const launch = nextLaunch(child, change, 'restarted');
   // A new read set goes on the record before the start files are written, which list it.
   if (change.reads !== undefined) {
     const entry = requireHarness(child.kind);
@@ -429,7 +432,8 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
       else delete record.reads;
     });
   }
-  if (hostOf(child) !== LOCAL_HOST) return restartRemoteChild(parent, child, session, launch, hooks, options);
+  if (hostOf(child) !== LOCAL_HOST) return restartRemoteChild(parent, child, session, change, hooks, options);
+  const launch = nextLaunch(child, change, 'restarted');
 
   const store: RestartStore = {
     parent,
@@ -603,12 +607,12 @@ function markRestartFailed(entry: ChildRecord, failure: RestartFailure): void {
 }
 
 /** Put on a record that the child runs again on its session, after a restart on whichever machine it runs on. */
-function markRestarted(entry: ChildRecord, back: { session: ChildSession; status?: ChildRecord['lastStatus']; launch: NextLaunch; where?: Place }): void {
+function markRestarted(entry: ChildRecord, back: { session: ChildSession; status?: ChildRecord['lastStatus']; launch: NextLaunch; /** What a restart on another machine says it started, which overrides what this daemon could decide. */ settled?: NextLaunch; where?: Place }): void {
   const at = new Date().toISOString();
   if (back.status && entry.lastStatus !== back.status) statusChanged(entry, at);
   busyAt(entry, at);
   restartAnswered(entry, at);
-  applyLaunch(entry, back.launch);
+  applyLaunch(entry, back.settled ?? back.launch);
   // Every field of the run before goes. The new harness has yet to show herdr
   // it runs, and the watcher checks it once after its start window.
   runStarts(entry, { ...back.where, session: back.session, ...(back.status ? { status: back.status } : {}), resumedAt: at, launchedAt: at });
@@ -636,13 +640,24 @@ export interface RelayRestartChild {
   maxDepth?: number;
   reads?: string[];
   session: { kind: string; value: string };
-  launch?: { harnessModel?: string; provider?: string };
+  /** The route the child runs on now, whose definition lives on that machine. */
+  route?: ChildRoute;
+  /** The pi provider and model the child runs on, for a bare start there. */
+  model?: { provider: string; id: string };
+  /** What the caller asked to change about the route. That machine resolves it against its own file. */
+  change?: { via?: string; model?: string; keyFile?: string; provider?: string };
 }
 
 /** The fields of the child's record that a restart on its own machine hands back to the parent's registry. */
 export interface RelayRestartRecord {
   paneId: string;
   tabId?: string;
+  /** The route the child runs on there now, which that machine's file decided. Absent for a bare start. */
+  route?: ChildRoute;
+  /** The pi provider and model a bare start there runs on, as the restart chose them. */
+  model?: { provider: string; id: string };
+  /** The routes file that gave the route, so the parent's reply says which machine's definition ran. */
+  routeFile?: string;
   workspaceId?: string;
   workspaceLabel?: string;
   ownsWorkspace?: boolean;
@@ -665,6 +680,8 @@ export interface RelayRestartAsk {
   parentId: string;
   childId: string;
   child: RelayRestartChild;
+  /** The machine's label, as the parent names it, so a refusal there can say whose routes file answered. */
+  machine?: string;
   waitTimeoutMs?: number;
   /** Names the request, so the far daemon keeps its answer in the relay outbox too (issue #211). */
   requestId?: string;
@@ -683,7 +700,7 @@ export type RelayRestart = (host: string, ask: RelayRestartAsk) => Promise<Relay
  * connection that ends after the request went out leaves the record in doubt,
  * never claiming an outcome, until the far side's kept answer arrives.
  */
-async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, session: HarnessSession, launch: NextLaunch, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
+async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, session: HarnessSession, change: RouteChange, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
   const host = hostOf(child);
   const refused = (reason: string): RestartRefused => new RestartRefused(`${child.name} runs on machine ${host}, and it was not restarted: ${reason}`);
   if (!hooks.relay) throw refused('this daemon holds no relay connection to that machine, which a restart there goes through.');
@@ -705,8 +722,11 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       ...(child.maxDepth === undefined ? {} : { maxDepth: child.maxDepth }),
       ...(child.reads?.length ? { reads: child.reads } : {}),
       session: { kind: session.kind, value: session.value },
-      ...(launch.harnessModel || launch.provider ? { launch: { ...(launch.harnessModel ? { harnessModel: launch.harnessModel } : {}), ...(launch.provider ? { provider: launch.provider } : {}) } } : {}),
+      ...(child.route ? { route: child.route } : {}),
+      ...(child.model ? { model: { provider: child.model.provider, id: child.model.id } } : {}),
+      change: { via: change.via, model: change.model, keyFile: change.keyFile, provider: change.provider },
     },
+    machine: host,
     ...(waitTimeoutMs === undefined ? {} : { waitTimeoutMs }),
   };
   const oldPane = child.paneId;
@@ -743,7 +763,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     // The request went out and its answer did not come back. The far side may
     // have closed the old pane and started the session in a new one, so the
     // record claims neither until that side's kept answer arrives.
-    const doubt: RestartInDoubt = { host, requestId, at: new Date().toISOString(), oldPane, ...(oldTab ? { oldTab } : {}), error: message, launch: launchOnRecord(launch) };
+    const doubt: RestartInDoubt = { host, requestId, at: new Date().toISOString(), oldPane, ...(oldTab ? { oldTab } : {}), error: message, launch: requestedLaunch(child, change) };
     updateChild(parent.id, child.id, (entry) => {
       paneClosed(entry);
       releaseEvents(entry);
@@ -753,12 +773,32 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     logRestart({ outcome: 'unknown', target: 'child', host, parent: parent.id, child: child.id, name: child.name, oldPane, session: session.value, requestId, error: message });
     throw new RestartRefused(`${child.name} runs on machine ${host}, and the connection to ${host} ended after the restart request went out and before its answer came back, so Bellwether does not know whether ${host} restarted it: ${message}. The daemon on ${host} keeps its answer, and this daemon takes it when the connection returns. Until then the record marks the outcome as unknown.`);
   }
-  return settleRemoteRestart(parent.id, child, host, session.value, launchOnRecord(launch), answer, hooks, { undo: restore, refused });
+  return settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change), answer, hooks, { undo: restore, refused });
 }
 
-/** What a restart puts on the record about the route, without the route's launcher settings. */
-function launchOnRecord(launch: NextLaunch): RestartInDoubt['launch'] {
-  return { ...(launch.route ? { route: launch.route } : {}), ...(launch.harnessModel ? { harnessModel: launch.harnessModel } : {}), ...(launch.provider ? { provider: launch.provider } : {}) };
+/**
+ * What a restart on another machine was asked to start the child on. That
+ * machine's own file decides the definition, so the record names the route the
+ * request asked for, and the answer replaces it with the route that ran.
+ */
+function requestedLaunch(child: ChildRecord, change: RouteChange): RestartInDoubt['launch'] {
+  const via = change.via?.trim();
+  const route = via === BARE ? undefined : via ? { name: via, ...(change.model ? { tier: change.model } : {}) } : child.route;
+  if (route) return { route, ...(change.provider ? { provider: change.provider } : {}) };
+  // A bare start: the pair the change names, or the one the child ran on.
+  const provider = change.provider ?? child.model?.provider;
+  const harnessModel = change.model ?? child.model?.id;
+  return { ...(provider ? { provider } : {}), ...(harnessModel ? { harnessModel } : {}) };
+}
+
+/**
+ * What a restart on another machine says it started the child on. A record
+ * from a daemon that predates a route or a model there says nothing about it,
+ * so the parent's own reading of the record stands.
+ */
+function settledLaunch(record: RelayRestartRecord): NextLaunch | undefined {
+  if (!record.route && !record.model) return undefined;
+  return { ...(record.route ? { route: record.route } : {}), ...(record.model ? { harnessModel: record.model.id, provider: record.model.provider } : {}) };
 }
 
 /**
@@ -786,17 +826,19 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
     throw new RestartRefused(`${child.name} did not come back on machine ${host}: ${failure.error}. Its old pane ${failure.oldPane} there is closed, so it is gone; bring it back with agent_spawn and resume ${sessionValue}.`);
   }
   const { record, outcome } = answer;
+  const settled = settledLaunch(record);
   updateChild(parentId, child.id, (entry) => {
     // The far daemon's placement decided the workspace there, as tabLanded does here.
     if (record.workspaceId) tabLanded(entry, record);
     toolsChosen(entry, record.toolSource);
     // A remote child's transcript stays on its own machine's disk.
-    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, where: { paneId: record.paneId, tabId: record.tabId || undefined } });
+    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined } });
   });
   hooks.reset?.(child.id);
   hooks.log?.(`restart ${child.name} on machine ${host}: closed ${outcome.oldPane}, opened ${outcome.newPane} on session ${sessionValue}${how.learned ? ', learned from the answer kept there' : ''}`);
   logRestart({ outcome: 'restarted', target: 'child', host, parent: parentId, child: child.id, name: child.name, oldPane: outcome.oldPane, newPane: outcome.newPane, ...(outcome.newTab ? { newTab: outcome.newTab } : {}), session: sessionValue, sessionMatched: outcome.sessionMatched, ...(outcome.waitedMs !== undefined ? { waitedMs: outcome.waitedMs } : {}), ...learned });
-  return { ...outcome, target: 'child', id: child.id, name: child.name, host, route: routeMove(child.route, launch) };
+  const note = routeSource(record.route, record.routeFile ? { machine: host, file: record.routeFile } : undefined);
+  return { ...outcome, target: 'child', id: child.id, name: child.name, host, route: routeMove(child.route, launch), ...(note ? { routeNote: note } : {}) };
 }
 
 /**
@@ -826,6 +868,8 @@ export function learnRelayRestart(parentId: string, childId: string, host: strin
 
 /** What a far daemon needs to restart a child here for a parent on another machine. */
 export interface FarRestartOptions {
+  /** The machine's label, as the parent names it, for a refusal that says whose routes file answered. */
+  machine?: string;
   /** The herdr session the parent reaches this machine through. Absent or `default`, the socket herdr itself would pick. */
   herdrSession?: string;
   waitTimeoutMs?: number;
@@ -893,13 +937,27 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     // new tab gets this machine's paths and variables.
     startFiles: async (child) => farChildFiles(child),
   };
-  const launch: NextLaunch = { ...(wanted.launch?.harnessModel ? { harnessModel: wanted.launch.harnessModel } : {}), ...(wanted.launch?.provider ? { provider: wanted.launch.provider } : {}) };
+  // The route resolves here, against this machine's own file, exactly as a
+  // spawn's does: only a name crossed the relay, and the launcher that runs is
+  // the one an operator installed on this machine. A refusal here changes
+  // nothing: no pane has closed yet.
+  let launch: NextLaunch;
+  try {
+    launch = nextLaunch({ ...held, route: wanted.route, ...(wanted.model ? { model: { ...wanted.model, source: 'caller' as const } } : {}) }, wanted.change ?? {}, 'restarted', options.machine);
+  } catch (error) {
+    // The parent's refusal opens with the child and the machine, so this one answers with the clause that follows.
+    const reason = (error as Error).message.replace(new RegExp(`^${wanted.name} was not restarted: `), '');
+    return { restarted: false, reason };
+  }
   const hooks = options.hooks ?? {};
   try {
     const outcome = await withChildLock(childId, `${wanted.name} (child ${childId})`, `restart of ${wanted.name} for a parent on another machine`, () =>
       restartInPlace(client, store, held, session, launch, hooks, { wait: options.waitTimeoutMs !== undefined, ...(options.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.waitTimeoutMs }) }), undefined, undefined, { action: 'restarted' });
     const record: RelayRestartRecord = {
       paneId: held.paneId,
+      ...(held.route ? { route: held.route } : {}),
+      ...(held.route && launch.from ? { routeFile: launch.from.file } : {}),
+      ...(held.model ? { model: { provider: held.model.provider, id: held.model.id } } : {}),
       ...(held.tabId ? { tabId: held.tabId } : {}),
       ...(held.workspaceId ? { workspaceId: held.workspaceId } : {}),
       ...(held.workspaceLabel ? { workspaceLabel: held.workspaceLabel } : {}),
@@ -1225,7 +1283,7 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
   if (resolved.kind === 'child') {
     if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined);
     const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}) });
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)} with ${outcome.command}.${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome.sessionMatched)}${waitNote(outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)} with ${outcome.command}.${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome.sessionMatched)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (changing) throw new RestartRefused(`via, model, key_file, provider and reads change how a child starts, and ${resolved.kind === 'parent' ? `session ${resolved.parent.id} is a parent session` : `pane ${resolved.pane.paneId} holds no child of a Bellwether registry`}. Drop them to restart it as it runs, or name a child.`);
   if (resolved.kind === 'parent') {

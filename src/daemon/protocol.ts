@@ -2,7 +2,7 @@
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
 import type { HerdrLocation } from '../core/herdr-bin.ts';
-import type { CallerIdentity, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
+import type { CallerIdentity, ChildRoute, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
@@ -438,6 +438,8 @@ export interface RelayRestartRequest {
   childId: string;
   /** What the parent's registry holds about the child, which the restart here needs. */
   child: RelayRestartChild;
+  /** This machine's label, as the parent names it, so a refusal here says whose routes file answered. */
+  machine?: string;
   /** The herdr session the parent reaches this machine through, from its saved machine profile. */
   herdrSession?: string;
   /** How long to wait for a turn under way to end before refusing, in milliseconds. */
@@ -923,6 +925,30 @@ function parseSecretDelivery(value: unknown): SecretDelivery {
 }
 
 /** Parse one request line, or throw a ProtocolError that names the fault. */
+/**
+ * The route a relay restart names, which the machine that runs the child
+ * resolves against its own file. A malformed one is refused rather than
+ * dropped, because a restart that quietly started the child bare would hide
+ * the caller's mistake.
+ */
+function parseRestartRoute(value: unknown): ChildRoute | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new ProtocolError('invalid_restart', 'a relay restart names the child\'s route as an object');
+  const name = text(value['name']);
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name)) throw new ProtocolError('invalid_restart', 'a relay restart names a route without a route name');
+  const tier = text(value['tier']);
+  const keyFile = text(value['keyFile']);
+  return { name, ...(tier ? { tier } : {}), ...(keyFile ? { keyFile } : {}) };
+}
+
+/** What a relay restart asks to change about the route: names and a path, never a launcher. */
+function parseRestartChange(value: unknown): { via?: string; model?: string; keyFile?: string; provider?: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new ProtocolError('invalid_restart', 'a relay restart names what it changes about the route as an object');
+  const change = { ...(text(value['via']) ? { via: text(value['via']) } : {}), ...(text(value['model']) ? { model: text(value['model']) } : {}), ...(text(value['keyFile']) ? { keyFile: text(value['keyFile']) } : {}), ...(text(value['provider']) ? { provider: text(value['provider']) } : {}) };
+  return Object.keys(change).length ? change : undefined;
+}
+
 export function parseRequest(line: string): DaemonRequest {
   let value: unknown;
   try {
@@ -1066,12 +1092,18 @@ export function parseRequest(line: string): DaemonRequest {
       const depth = typeof child['depth'] === 'number' && Number.isInteger(child['depth']) ? child['depth'] : 1;
       const maxDepth = typeof child['maxDepth'] === 'number' && Number.isInteger(child['maxDepth']) ? { maxDepth: child['maxDepth'] } : {};
       const reads = Array.isArray(child['reads']) && child['reads'].every((entry) => typeof entry === 'string') ? { reads: child['reads'] as string[] } : {};
-      const launch = isRecord(child['launch']) ? { launch: { ...(text(child['launch']['harnessModel']) ? { harnessModel: text(child['launch']['harnessModel']) } : {}), ...(text(child['launch']['provider']) ? { provider: text(child['launch']['provider']) } : {}) } } : {};
-      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...launch };
+      // The route the child runs on, by name: its launcher's definition stays on the machine that runs it.
+      const route = parseRestartRoute(child['route']);
+      // A parent from before a far child could run on a route sent only the pair a bare start takes.
+      const launch = isRecord(child['launch']) ? text(child['launch']['harnessModel']) && text(child['launch']['provider']) ? { provider: text(child['launch']['provider']) as string, id: text(child['launch']['harnessModel']) as string } : undefined : undefined;
+      const model = isRecord(child['model']) && text(child['model']['provider']) && text(child['model']['id']) ? { provider: text(child['model']['provider']) as string, id: text(child['model']['id']) as string } : launch;
+      const change = parseRestartChange(child['change']);
+      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(change ? { change } : {}) };
       const herdrSession = text(value['herdrSession']);
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);
-      return { type: 'relay-restart', id, parentId, childId, child: parsed, ...(herdrSession ? { herdrSession } : {}), ...waitTimeoutMs, ...(requestId ? { requestId } : {}) };
+      const machine = text(value['machine']);
+      return { type: 'relay-restart', id, parentId, childId, child: parsed, ...(machine ? { machine } : {}), ...(herdrSession ? { herdrSession } : {}), ...waitTimeoutMs, ...(requestId ? { requestId } : {}) };
     }
     case 'relay-secret-open': {
       const id = text(value['id']);

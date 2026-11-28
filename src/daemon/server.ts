@@ -23,6 +23,7 @@ import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartForRelay, type RelayRestartAnswer } from '../core/restart.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
+import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, hostOf, knownHosts } from '../core/machine.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
@@ -186,6 +187,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
   const links = options.links ?? new RelayLinks({ log });
+  // One SSH surface for the questions this daemon asks a machine a child will run on.
+  const remote = remoteOps(undefined, {}, links);
   // Reports a parent's daemon never dials in for ride the link this machine holds for a child of its own (issue #310).
   const forwarding = new Set<string>();
   handOverWaiting = () => {
@@ -1119,7 +1122,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const acceptTeleport = async (host: string, parentId: string, childId: string, request: { machine?: string; cwd?: string; reason?: string }): Promise<{ answer: string }> => {
     try {
-      const answer = await acceptTeleportFromAfar(parentId, childId, request, () => knownHosts());
+      // The route the child runs on resolves on the machine it will cross to, as a spawn's does.
+      const answer = await acceptTeleportFromAfar(parentId, childId, request, () => knownHosts(), undefined, (destination, ask) => remote.route(destination, ask));
       log(`teleport of child ${childId} requested from machine ${host} for parent ${parentId}`);
       services.get(parentId)?.teleport?.(childId);
       return { answer };
@@ -1478,7 +1482,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           answer = { restarted: false, reason: freed };
         } else {
           try {
-            answer = await restartForRelay(request.parentId, request.childId, request.child, { ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
+            answer = await restartForRelay(request.parentId, request.childId, request.child, { ...(request.machine ? { machine: request.machine } : {}), ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
           } catch (error) {
             answer = { restarted: false, reason: `the restart there failed before it closed anything: ${(error as Error).message}` };
           }

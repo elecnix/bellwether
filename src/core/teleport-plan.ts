@@ -58,8 +58,6 @@ export interface TeleportRefusalInput extends Omit<RefusalInput, 'exited'> {
   state: TeleportState;
   /** Why this parent may not carry the child, from src/core/authority.ts's decision table (issue #279). */
   authority?: string;
-  /** The route the child runs on, which only this machine's routes file defines. */
-  route?: string;
   /** Why the destination has no way to put the notice into the agent's session, when it has none. */
   inbound?: string;
 }
@@ -83,14 +81,11 @@ export function teleportRefusals(input: TeleportRefusalInput): string[] {
   // rule about a running child does not apply to it. That is the one rule a
   // teleport loosens, and the reply says so.
   const live = input.state === 'live';
-  const { state: _state, authority: _authority, route: _route, inbound: _inbound, targetCwdExists, ...move } = input;
+  const { state: _state, authority: _authority, inbound: _inbound, targetCwdExists, ...move } = input;
   const reasons = moveRefusals({ ...move, exited: false, status: live ? input.status : 'idle' });
   // The harness check returns alone: nothing else can be judged about a harness Bellwether cannot carry.
   if (reasons.length === 1 && /Bellwether moves only/.test(reasons[0] ?? '')) return reasons;
   if (input.authority) reasons.push(input.authority);
-  if (input.route && input.target !== LOCAL_HOST) {
-    reasons.push(`${input.childName} runs on route ${input.route}, a launcher this machine's routes file defines, so it cannot resume behind it on ${where}. Restart it with agent_restart and via none first, then teleport it.`);
-  }
   if (input.targetCwd && targetCwdExists === false) {
     reasons.push(`The working directory ${input.targetCwd} does not exist on ${where}, and Bellwether does not create it. Whoever asks for the teleport prepares the destination first: the folder, the worktree and anything the agent needs there. Then teleport it, or pass cwd with a directory that exists.`);
   }

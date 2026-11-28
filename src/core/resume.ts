@@ -19,9 +19,9 @@ import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpen
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { openReturnTab, returnPlacement, undoChildTab, type ChildTab } from './workspace.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunch, startHarness, type RegisterRemote } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, routeSource, startHarness, type RegisterRemote } from './spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
-import { routeLaunch } from './routes.ts';
+import { routeLaunch, type FarRoute } from './routes.ts';
 import { watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { briefHoldMs, deliverBrief } from './brief-delivery.ts';
@@ -90,6 +90,8 @@ export interface ResumeOptions {
   redrawMs?: number;
   /** Register a child on another machine again, so its reports still come back. */
   registerRemote?: RegisterRemote;
+  /** Ask another machine what its routes file says, for a child that resumes there. Without it, such a route cannot resolve. */
+  resolveRemoteRoute?: FarRoute;
   /** Remove what the registration wrote on the child's machine, for a resume that failed after it. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /** Where this package's pi extension is. Tests point it at a missing file. */
@@ -120,6 +122,8 @@ export interface ResumeResult {
   child: ChildRecord;
   session: HarnessSession;
   link: string;
+  /** Which machine's routes file decided the route, when that machine is another. */
+  routeNote?: string;
   /** The startup dialogs the resume answered, in order. */
   answered?: StartupDialog[];
   /** The brief the child started on, and the unread one it repeats, when there was one. */
@@ -153,7 +157,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   }
   const args = resumeArgs(kind, session);
   // The route is decided before anything is written, so a refusal leaves the record as it was.
-  const launch = nextLaunch({ name: existing?.name ?? target.name ?? 'The session', kind, host: existing?.host ?? target.host ?? LOCAL_HOST, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed');
+  // The route resolves on the machine the child resumes on, whose file describes the launcher that runs there.
+  const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
 
   // Refuse a second copy of a session that still runs, here or in any pane.
   const panes = await client.agentList(signal);
@@ -370,5 +375,6 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   });
 
   const saved = readParent(parent.id)?.children.find((entry) => entry.id === child.id) ?? child;
-  return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(notice ? { notice } : {}) };
+  const routed = routeSource(saved.route, launch.from);
+  return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(notice ? { notice } : {}) };
 }

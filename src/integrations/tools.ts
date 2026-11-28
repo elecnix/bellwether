@@ -30,7 +30,7 @@ import { requestSelfTeleport, teleportChild, teleportReply } from '../core/telep
 import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
-import { routeLabel } from '../core/routes.ts';
+import { routeLabel, type FarRoute } from '../core/routes.ts';
 import { parseWorkspaces, releaseWorkspace, workspaceColumn, workspaceName } from '../core/workspace.ts';
 import { moveEndpoints, type EndpointFor } from '../core/move-endpoint.ts';
 import type { Watcher } from '../core/watcher.ts';
@@ -124,8 +124,8 @@ export const parentTools: ToolDefinition[] = [
         cwd: { type: 'string', description: 'The directory to start the child in. Use an absolute path, ideally a git worktree of its own. Required for an opencode child, whose brief goes inside it.' },
         prompt: { type: 'string', description: 'The first message the child receives, or with resume the message for the earlier child. The whole prompt, not a path. Line breaks and any length are fine. Bellwether keeps it in a private file, and a claude, pi or omp child gets it as a message in its session once its harness runs, typed into its pane when that session does not take it; the reply says which path carried it, and a harness that exits before taking it fails the spawn.' },
         model: { type: 'string', description: 'The model to pass to the child harness, or with via a tier of that route. A pi child needs provider with it; with neither, a pi child runs on the provider and model of this session. A tier passed without via is refused, and the refusal names the route that has it. A bare opencode child takes provider/model, which goes in its configuration as the default model.' },
-        via: { type: 'string', description: 'Start the child through a route: a launcher wrapper that this machine\'s routes file (~/.config/bellwether/routes.json, or BELLWETHER_ROUTES) defines, which runs the harness and routes it. model then names one of the route\'s tiers, and the route\'s default tier applies without one. Pass none for a bare start. With resume, a route moves the child onto it and none takes it off, on the same session; omit it to keep the route the child ran on.' },
-        key_file: { type: 'string', description: 'A file that holds the key the route\'s launcher runs under, such as another tenant\'s. Needs via. The file must exist and not be empty. Its path goes on the child\'s record, and the pane\'s shell reads the file when the launch runs, so the key never appears on a command line.' },
+        via: { type: 'string', description: 'Start the child through a route: a launcher wrapper that the routes file (~/.config/bellwether/routes.json, or BELLWETHER_ROUTES) of the machine the child runs on defines, which runs the harness and routes it. Only the name crosses to another machine, which resolves it against its own file, so an operator installs the route there and a name that machine lacks is refused with the routes it does have. model then names one of the route\'s tiers, and the route\'s default tier applies without one. Pass none for a bare start. With resume, a route moves the child onto it and none takes it off, on the same session; omit it to keep the route the child ran on.' },
+        key_file: { type: 'string', description: 'A file that holds the key the route\'s launcher runs under, such as another tenant\'s. Needs via. The machine that runs the child resolves the path and checks that the file exists there and is not empty. The record keeps the path that machine found, and the pane\'s shell reads the file when the launch runs, so the key never appears on a command line.' },
         provider: { type: 'string', description: 'The pi provider for model. Pass both or neither.' },
         args: { type: 'array', items: { type: 'string' }, description: 'Extra arguments for the child harness, passed through unchanged and appended last.' },
         focus: { type: 'boolean', description: 'Move your view to the new tab. Defaults to false, so the child does not steal focus.' },
@@ -199,7 +199,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_move',
-    description: 'Move a live claude or pi child to another machine, in either direction, keeping its child id, its name and its conversation: Bellwether copies the harness session to the other machine, checks the copy, closes the child\'s tab, and resumes the session there, and the parent dials the new machine for its reports from then on. If the child cannot start on the other machine, Bellwether starts it again where it was and says the move failed. It refuses, before touching anything: a different harness on the other machine (a session belongs to the harness that wrote it); a harness missing there, or older than the version that wrote the session, which could lose the conversation; a pi child whose provider and model pair the other machine does not offer; a working directory that does not exist there; a child that is working or blocked, because the move would cut its turn short; a child that has exited or has no recorded session; a child another resume or move holds; and, unless you pass accept_loss, a child that would leave work behind: a background job its session runs, which ends when its tab closes, or a worktree its session worked in that holds uncommitted changes, a stash or unpushed commits. A session crosses, and its processes and worktrees stay where they are. It also stops, and removes the copy, when the copy does not read back with the same bytes and checksum. The working directory is not copied: the repository has to be on the other machine already.',
+    description: 'Move a live claude or pi child to another machine, in either direction, keeping its child id, its name and its conversation: Bellwether copies the harness session to the other machine, checks the copy, closes the child\'s tab, and resumes the session there, and the parent dials the new machine for its reports from then on. If the child cannot start on the other machine, Bellwether starts it again where it was and says the move failed. It refuses, before touching anything: a different harness on the other machine (a session belongs to the harness that wrote it); a harness missing there, or older than the version that wrote the session, which could lose the conversation; a pi child whose provider and model pair the other machine does not offer; a working directory that does not exist there; a child that is working or blocked, because the move would cut its turn short; a child that has exited or has no recorded session; a child another resume or move holds; a launcher route that the other machine\'s own routes file does not define, which Bellwether asks there before either machine changes; and, unless you pass accept_loss, a child that would leave work behind: a background job its session runs, which ends when its tab closes, or a worktree its session worked in that holds uncommitted changes, a stash or unpushed commits. A session crosses, and its processes and worktrees stay where they are. It also stops, and removes the copy, when the copy does not read back with the same bytes and checksum. The working directory is not copied: the repository has to be on the other machine already.',
     schema: {
       type: 'object',
       properties: {
@@ -273,7 +273,7 @@ export const parentTools: ToolDefinition[] = [
       properties: {
         target: { type: 'string', description: 'What to restart: a child name, id or pane, or a parent session id or pane. Omit it to restart this session.' },
         wait_seconds: { type: 'number', description: 'How long to wait for the target\'s turn to end before refusing. Defaults to 30, and is held under 45 so the call can still answer.' },
-        via: { type: 'string', description: 'For a child: restart it through this route from the routes file, or none to restart it bare, on the same session either way. Omit it to keep the route it runs on.' },
+        via: { type: 'string', description: 'For a child: restart it through this route from the routes file of the machine it runs on, or none to restart it bare, on the same session either way. A child on another machine resolves the route there, against its own file. Omit it to keep the route it runs on.' },
         model: { type: 'string', description: 'For a child: the tier on a route, or the harness model on a bare start.' },
         key_file: { type: 'string', description: 'For a child on a route: a file that holds the key the launcher runs under. Without it, a child that stays on its route keeps its key file.' },
         provider: { type: 'string', description: 'For a pi child restarted bare: the provider for model. A pi child leaving a route needs both, because its session names the route\'s provider.' },
@@ -697,7 +697,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         clientFor: (host) => clientFor(ctx, host),
         endpointFor: ctx.endpointFor ?? moveEndpoints(),
         knownHosts: ctx.knownHosts ?? (() => knownHosts()),
-        ...(remote ? { registerFor: (parentId: string) => (child, brief) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child) => remote.cleanup(child) } : {}),
+        ...(remote ? { registerFor: (parentId: string) => (child, brief) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child) => remote.cleanup(child), resolveRemoteRoute: (host, request) => remote.route(host, request) } : {}),
         log: ctx.log,
         ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
         inbound: async (host) => farInboundGap(host, ctx.relayState?.(host)),
@@ -733,6 +733,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
       focus: args['focus'] === true,
       registerRemote: registrar(ctx, record),
+      resolveRemoteRoute: routeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       inbox: ctx.inbox,
       from: senderName(record),
@@ -785,6 +786,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, integrationNote, decisions } = await spawnChild(client, record, options, undefined, {
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
+      resolveRemoteRoute: routeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()),
       inbox: ctx.inbox,
@@ -892,6 +894,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
           endpointFor: ctx.endpointFor ?? moveEndpoints(),
           knownHosts: ctx.knownHosts ?? (() => knownHosts()),
           registerRemote: registrar(ctx, record),
+          resolveRemoteRoute: routeThere(ctx),
           cleanupRemote: remoteCleanup(ctx),
           log: ctx.log,
         },
@@ -922,6 +925,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
           endpointFor: ctx.endpointFor ?? moveEndpoints(),
           knownHosts: ctx.knownHosts ?? (() => knownHosts()),
           registerRemote: registrar(ctx, record),
+          resolveRemoteRoute: routeThere(ctx),
           cleanupRemote: remoteCleanup(ctx),
           log: ctx.log,
           ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
@@ -1114,6 +1118,12 @@ function registrar(ctx: ToolContext, record: { id: string }): RegisterRemote | u
 function remoteCleanup(ctx: ToolContext): ((child: ChildRecord) => Promise<void>) | undefined {
   const remote = ctx.remote;
   return remote ? (child) => remote.cleanup(child) : undefined;
+}
+
+/** Ask the machine a child will run on what its routes file says, so the route resolves there and not here. */
+function routeThere(ctx: ToolContext): FarRoute | undefined {
+  const remote = ctx.remote;
+  return remote ? (host, request) => remote.route(host, request) : undefined;
 }
 
 /**

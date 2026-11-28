@@ -1,6 +1,8 @@
 # Routes
 
-Some harnesses run behind a launcher: a wrapper that starts the harness and routes its requests, such as through a model router or under another tenant's key. A route tells Bellwether about one such launcher on this machine. `agent_spawn` with `via` then starts a child behind it, and `agent_restart` or `agent_spawn` with `resume` moves a live child onto a route or off it while keeping its conversation.
+Some harnesses run behind a launcher: a wrapper that starts the harness and routes its requests, such as through a model router or under another tenant's key. A route tells Bellwether about one such launcher on one machine. `agent_spawn` with `via` then starts a child behind it, and `agent_restart` or `agent_spawn` with `resume` moves a live child onto a route or off it while keeping its conversation.
+
+The machine that runs the child resolves the route, against its own file. `agent_spawn` with `machine` sends the route's name to that machine, and an operator installs the route there. A launcher's definition never crosses between machines, so a parent starts only a launcher that the child's own machine defines.
 
 ```text
 agent_spawn kind=claude name=worker via=example-router model=example-fast
@@ -9,7 +11,9 @@ agent_restart target=worker via=none
 
 ## The routes file
 
-Routes live in `~/.config/bellwether/routes.json`, or in the file that `BELLWETHER_ROUTES` names. A route describes this machine's launcher, so it belongs with the operator's other settings, outside the Bellwether home. A wipe of that home leaves it in place. Edit it by hand. The home under `~/.bellwether` holds state that the daemon writes and prunes, and no person edits it.
+Routes live in `~/.config/bellwether/routes.json`, or in the file that `BELLWETHER_ROUTES` names. A route describes a launcher on the machine that reads the file, so it belongs with that machine's other settings, outside the Bellwether home. A wipe of that home leaves it in place. Edit it by hand. The home under `~/.bellwether` holds state that the daemon writes and prunes, and no person edits it.
+
+Each machine keeps its own file, and every parent may use the routes that machine defines. Bellwether reads the route for a child there from that machine's file, so the same name can mean a different launcher on each machine.
 
 ```json
 {
@@ -66,9 +70,11 @@ Restarting a parent session is different. That session belongs to the operator a
 
 ## Key files
 
-`key_file` names a file containing a key, such as another tenant's, and the launcher runs under that key. Only the path travels. With an `env` key, the line reads `EXAMPLE_ROUTER_KEY="$(cat /path/to/key)" example-router …`, and the pane's shell reads the file when it runs that line. The key never appears on a command line, in a herdr request, on the child's record or in a log.
+`key_file` gives a file that contains a key, such as another tenant's, and the launcher runs under that key. Only the path travels. Bellwether turns that path into an absolute one against the filesystem of the machine that runs the child, then checks that the file is there. A record keeps the path that machine found, so a child on another machine reads a file that exists there.
 
-The child's record keeps the key file's path, and `agent_list` marks the route with `(key file)`. Someone debugging routing can then tell that two children ran under different keys.
+With an `env` key, the line reads `EXAMPLE_ROUTER_KEY="$(cat /path/to/key)" example-router …`, and the pane's shell reads the file when it runs that line. Neither a command line, a herdr request, a record nor a log ever holds the key.
+
+`agent_list` marks the route with `(key file)`. Someone debugging routing can then tell that two children ran under different keys.
 
 ## Refusals
 
@@ -84,25 +90,45 @@ Each refusal happens before Bellwether writes a record or opens a tab, and names
 | `key_file` that does not exist or is empty | names the file |
 | `key_file` without `via`, or on a route with no `key` | says to add `via`, or to add `key` to the route |
 | `provider` on a route | says to drop `provider`, because the tier picks the model |
-| `via` with `machine` set to another machine | a route is this machine's launcher |
+| `via` a name that the child's machine does not define | names the routes that machine does define, or the file to create there |
+
+## A route on another machine
+
+`agent_spawn` with `machine` starts a child where `via` gives a route of that machine. The route resolves there, before Bellwether writes the child's record, and the reply says which file answered. Bellwether refuses a name that the machine does not define, and gives the routes that machine has:
+
+```text
+worker was not started: route example-router is not defined on machine hawthorne; its routes are example-plain. Add example-router to /home/op/.config/bellwether/routes.json on hawthorne, or pass via none for a bare start.
+```
+
+A child that starts bare on another machine doesn't read any routes file. A `model` that matches a tier of a route here starts the same child, whether or not its own machine has that route. Bellwether contacts that machine only when `via` gives a route.
+
+`agent_spawn` with `resume`, `agent_restart`, `agent_move` and `agent_teleport` follow the same rule. A restart on another machine resolves the child's route there. A move and a teleport do the same at the destination, whose own file decides whether it defines the route.
 
 ## Changing route on a live child
 
-`agent_restart` with `via` restarts a child on the same session behind another route, or bare with `via none`. `agent_spawn` with `resume` does the same for a child that has exited. Each passes the harness its resume flag, so the conversation continues: `--resume <session id>` for Claude Code and `--session <file>` for pi. Only the launcher in front of the harness changes.
+`agent_restart` with `via` restarts a child on the same session behind another route, or bare with `via none`. `agent_spawn` with `resume` does the same for a child that has exited. Each passes the harness its resume flag, so the conversation continues: `--resume <session id>` for Claude Code and `--session <file>` for pi. Only the launcher in front of the harness changes. A restart or resume that omits `via` leaves the child on its current route, with its tier and key file, because the record keeps how Bellwether launched the child. A resume never drops a route unless it passes `via none`, and `via none` always starts the harness bare, with no launcher and none of the launcher's variables.
 
-A restart or resume that omits `via` leaves the child on its current route, with its tier and key file, because the record holds how Bellwether launched the child. A resume never drops a route unless it passes `via none`, and `via none` always starts the harness bare, with no launcher and none of the launcher's variables.
-
-A pi session records its provider, so a pi child leaving a route needs `model` and `provider` for the bare start, and the restart refuses without them.
+A pi session records its provider, so a pi child that leaves a route needs `model` and `provider` for the bare start, and the restart refuses without them.
 
 Bellwether refuses a resume with `via` for a child that is still alive, because a resume only messages a live child and cannot change its route. Call `agent_restart` with `via` instead.
 
-`agent_move` refuses a child on a route, since the other machine's routes file does not hold this machine's launcher. Restart the child with `via none` first.
+`agent_move` and `agent_teleport` ask the destination whether its own routes file defines the child's route. A destination that defines it resumes the child behind that launcher. Otherwise Bellwether refuses the carry and gives the routes that machine has. The child stays where it runs.
 
 ## Doctor
 
-`bellwether doctor` names the routes file and lists the routes it defines. Each route then gets one line. That line gives the launcher a child on the route runs under, the tiers and the default tier, and how the launcher receives a key file, followed by the route's own `description`.
+`bellwether doctor` names this machine's routes file and lists the routes it defines. Each route then gets one line. That line gives the launcher a child on the route runs under, the tiers and the default tier, and how the launcher receives a key file, followed by the route's own `description`.
 
-The line also shows the live children on that route. A child recorded on a route that the file no longer defines fails the check, because a restart could not start it behind that route again.
+The line also shows the live children on that route. A child here whose route the file no longer defines fails the check, because a restart here could not start it behind that route again. A child on another machine gets an `info` line instead, because that machine's own file answers for the route, which this file may not define at all.
+
+```text
+ok    routes: /home/op/.config/bellwether/routes.json defines example-router
+info  route example-router (here): a child on route example-router runs under … there (on machine hawthorne) also runs on it, and that machine's own routes file answers for the route.
+info  route example-only-there: elsewhere (on machine hawthorne) runs on it on another machine, and that machine's own routes file answers for the route.
+```
+
+## A machine older than routes on another machine
+
+Bellwether asks another machine for a route over SSH, with `bellwether relay-route`. A Bellwether there from before that command prints its usage instead, and the refusal then gives the release that brings it. Bellwether contacts a machine only for a call that gives a route, and a bare child on another machine starts as before, so an older machine still runs every child that starts without a launcher.
 
 ## An older daemon
 

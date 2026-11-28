@@ -44,6 +44,9 @@ function parent(session: string): string {
 /** A child's machine that registers each Claude Code child, and writes its MCP config there. */
 const farRegistry: RemoteOps = {
   register: async (_parent, child) => ({ mcpConfig: `/far/.bellwether/mcp/${child.id}.json`, toolSource: { server: 'per-child', suppressed: [] } }),
+  route: async () => {
+    throw new Error('this test starts no child on a route');
+  },
   cleanup: async () => {},
   lastMessage: async () => undefined,
 };

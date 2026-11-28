@@ -25,6 +25,8 @@ export const FAR_COMMANDS: readonly FarCommand[] = [
   { command: 'relay-register', argument: '--brief-stdin', version: '0.1.5' },
   { command: 'relay-cleanup', version: '0.1.5' },
   { command: 'relay-bridge', version: '0.1.5' },
+  // A parent asks the machine that will run a child what its routes file says (issue #344).
+  { command: 'relay-route', version: '0.1.13' },
   ...['move-probe', 'move-export', 'move-import', 'move-discard', 'move-commit'].map((command) => ({ command, version: '0.1.5' })),
 ];
 

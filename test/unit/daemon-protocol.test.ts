@@ -107,8 +107,19 @@ test('relay-restart parses with the child it restarts, and refuses one without a
   const child = { name: 'mate', kind: 'claude', harness: 'claude-code', paneId: 'w1:p3', tabId: 'w1:t3', cwd: '/work', depth: 1, session: { kind: 'id', value: 's1' } };
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child, herdrSession: 'default', waitTimeoutMs: 30000 })), { type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child, herdrSession: 'default', waitTimeoutMs: 30000 });
   // A pi child's model and provider ride along; a field this daemon does not know is dropped.
-  const pi = { ...child, kind: 'pi', harness: 'pi', launch: { harnessModel: 'example-model', provider: 'example-provider' }, extra: true };
-  assert.deepEqual((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: pi })) as { child: unknown }).child, { ...child, kind: 'pi', harness: 'pi', launch: { harnessModel: 'example-model', provider: 'example-provider' } });
+  const pi = { ...child, kind: 'pi', harness: 'pi', model: { provider: 'example-provider', id: 'example-model' }, extra: true };
+  assert.deepEqual((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: pi })) as { child: unknown }).child, { ...child, kind: 'pi', harness: 'pi', model: { provider: 'example-provider', id: 'example-model' } });
+  // A parent from before a far child could run on a route names the pair as `launch`, which parses to the same model.
+  const older = { ...child, kind: 'pi', harness: 'pi', launch: { harnessModel: 'example-model', provider: 'example-provider' } };
+  assert.deepEqual((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: older })) as { child: { model?: unknown } }).child.model, { provider: 'example-provider', id: 'example-model' });
+  // The route travels by name, with the change a caller asked for, and a launcher's definition never does.
+  const routed = { ...child, route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' }, change: { via: 'example-router', model: 'example-fast' }, launcher: ['example-router'] };
+  assert.deepEqual((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: routed, machine: 'hawthorne' })) as { child: unknown; machine?: string }), {
+    type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', machine: 'hawthorne',
+    child: { ...child, route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' }, change: { via: 'example-router', model: 'example-fast' } },
+  });
+  // A route with no name is refused, not dropped: a restart that quietly started the child bare would hide the mistake.
+  assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: { ...child, route: { tier: 'example-fast' } } })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_restart');
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: { ...child, session: undefined } })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_restart');
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c' })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_restart');
   // The request id names the restart, so the far daemon keeps its answer for a parent whose connection ends (issue #211).

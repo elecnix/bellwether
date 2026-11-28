@@ -229,6 +229,13 @@ export interface RefusalInput {
   /** The working directory the child resumes in on the target, and whether it exists there. */
   targetCwd?: string;
   targetCwdExists?: boolean;
+  /**
+   * Why the destination cannot resolve the route the child runs on, when it
+   * cannot: its own routes file has no such route, or the machine could not be
+   * asked. A route resolves where the child will run, so a destination that
+   * defines the route carries the child as any other.
+   */
+  routeRefused?: string;
   /** For pi: the pair the session last used, the pairs the target offers, and the file that would hold it. */
   piModel?: ModelPair;
   targetModels?: ModelPair[];
@@ -261,6 +268,7 @@ export function moveRefusals(input: RefusalInput): string[] {
     refusals.push(`${input.childName} is ${input.status}. A move stops the child, which would cut its turn short, so wait for it to go idle and move it then.`);
   }
   if (input.moveInFlight) refusals.push(`${input.childName} is already being moved to ${machineName(input.moveInFlight.to)}, since ${input.moveInFlight.since}.`);
+  if (input.routeRefused) refusals.push(input.routeRefused);
   if (!input.hasSession) {
     const cause = input.missingIntegration ? ` ${noSessionCause(input.missingIntegration, input.source, input.childName)}` : '';
     refusals.push(`${input.childName} has no recorded session, so there is no conversation to carry across.${cause}`);

@@ -25,7 +25,7 @@ import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, 
 import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
-import { BARE, RoutesFileError, bareLaunch, launchLine, readRoutes, resolveRoute, routeConfig, routeLaunch, type RouteConfig, type RouteLaunch, type RoutesFile } from './routes.ts';
+import { BARE, bareLaunch, launchLine, placedConfig, resolveRouteHere, resolveRouteOn, routeLaunch, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import type { ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
 import { firstRun, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
@@ -111,6 +111,8 @@ export interface SpawnResult {
   briefNote?: string;
   /** A warning that herdr on the child's machine lacks the integration that reports its session, for the spawn reply. */
   integrationNote?: string;
+  /** Which machine's routes file defined the route the child runs on, for the spawn reply. */
+  routeNote?: string;
 }
 
 /** How long the watcher holds the events of a new child that shows startup dialogs. Longer than the dialog wait. */
@@ -175,6 +177,8 @@ export interface SpawnHooks {
   forget?: (childId: string) => void;
   /** Register a child on another machine. Without it, such a child cannot report or get a brief. */
   registerRemote?: RegisterRemote;
+  /** Ask another machine what its routes file says, for a child that starts there. Without it, such a route cannot resolve. */
+  resolveRemoteRoute?: FarRoute;
   /** Remove what the registration wrote on the child's machine, for a spawn that failed after it. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /** Where this package's pi extension is. Tests point it at a missing file. */
@@ -295,13 +299,16 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
 
   // Refused before the record, so a wrong route or half a pair leaves nothing behind.
   const entry = requireHarness(options.kind);
-  const routes = routesFor(options.via);
-  const resolved = resolveRoute({ name: options.name, kind: options.kind, via: options.via, model: options.model, keyFile: options.keyFile, host: options.host }, routes);
+  const host = options.host ?? LOCAL_HOST;
+  // The route resolves on the machine the child will run on: this machine's
+  // file for a child here, and that machine's own file for one there, asked
+  // over SSH. A route name crosses, never a launcher's definition.
+  const resolved = await resolveRouteOn(host, { name: options.name, kind: options.kind, via: options.via, model: options.model, keyFile: options.keyFile }, hooks.resolveRemoteRoute);
   if (resolved.route && options.provider) throw new Error(`${options.name} was not started: provider applies to a bare pi start, and on route ${resolved.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
   // On a route the tier goes to the launcher, so the harness gets no model of its own.
   const harnessOptions: SpawnOptions = { ...options, model: resolved.harnessModel };
   const chosen = resolved.route ? undefined : chooseChildModel(harnessOptions);
-  const launchVia = resolved.route ? { route: resolved.route, config: routeConfig(routes, resolved.route, options.name) } : undefined;
+  const launchVia = resolved.route ? { route: resolved.route, config: placedConfig(resolved, options.name) } : undefined;
   const harnessHooks = hooks.harness ?? {};
   const store = entry.session.from === 'store' ? entry.session : undefined;
   // On a route the tier picks the model, so the check sees the model the harness itself gets.
@@ -311,7 +318,6 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const unseen = await missingIntegration(client, entry);
   // The workspace is settled before the record too, so a name that matches
   // nothing leaves nothing behind. Nothing is created yet.
-  const host = options.host ?? LOCAL_HOST;
   const placement = await placeChild({
     workspace: options.workspace,
     label: options.workspaceLabel,
@@ -518,7 +524,18 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const decisions = startup?.decisions.length ? startup.decisions : undefined;
   const startNote = started.confirmed ? undefined : unconfirmedNote(child, entry.label, started.waitedMs);
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
-  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}) };
+  const routeNote = routeSource(child.route, resolved);
+  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}) };
+}
+
+/**
+ * The line that says which machine's routes file started a child, for the one
+ * that ran on a route another machine defines. Undefined for a child here, and
+ * for a bare one, whose start no routes file describes.
+ */
+export function routeSource(route: ChildRecord['route'], from: { machine: string; file: string } | undefined): string | undefined {
+  if (!route || !from || from.machine === LOCAL_HOST) return undefined;
+  return `Route ${route.name} is the one machine ${from.machine} defines in ${from.file}, and not one from this machine's routes file, so the launcher that runs there is the launcher an operator installed on ${from.machine}.`;
 }
 
 /** What a spawn says of a child that was running but had not shown herdr a status when the wait ended. */
@@ -570,38 +587,6 @@ export function childEnv(parent: ParentRecord, child: ChildRecord, piExtension?:
   };
 }
 
-/**
- * This machine's routes, for a request. A broken routes file stops a start
- * that names a route, and the error names the file. A bare start goes on
- * without it, because it needs the file only to catch a tier passed without via.
- */
-export function routesFor(via: string | undefined): RoutesFile {
-  try {
-    return readRoutes();
-  } catch (error) {
-    if (via && via !== BARE) throw error;
-    if (error instanceof RoutesFileError) return { file: '', routes: {} };
-    throw error;
-  }
-}
-
-/** What a resume or restart asks to change about how a child starts. */
-export interface RouteChange {
-  /** A route name, `none` to leave a route, or undefined to keep the child's. */
-  via?: string;
-  /** The tier on a route, or the harness's model on a bare start. */
-  model?: string;
-  /** A key file for the route. Without one, a child that stays on its route keeps the key file it had. */
-  keyFile?: string;
-  /** The pi provider for a bare pi start. */
-  provider?: string;
-  /**
-   * The child's read set beside its working directory and the Bellwether
-   * home, replacing the one it had. An empty list clears it. Undefined keeps it.
-   */
-  reads?: string[];
-}
-
 /** How a resumed or restarted child starts. */
 export interface NextLaunch {
   /** The route it starts on, or undefined for a bare start. */
@@ -611,6 +596,46 @@ export interface NextLaunch {
   harnessModel?: string;
   /** The pi provider on a bare start. */
   provider?: string;
+  /** The machine whose routes file decided this launch, and that file, for a reply that says which one ran. */
+  from?: { machine: string; file: string };
+}
+
+/**
+ * The launch a placement decides, with the pi provider rules applied: on a
+ * route the tier picks the model, and a pi child that leaves a route needs a
+ * pair, because its session names the provider the route gave it.
+ */
+function launchFrom(child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'>, change: RouteChange, verb: string, placed: PlacedRoute): NextLaunch {
+  const from = { machine: placed.machine, file: placed.file };
+  if (placed.route) {
+    if (change.provider) throw new Error(`${child.name} was not ${verb}: provider applies to a bare pi start, and on route ${placed.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
+    return { route: placed.route, config: placedConfig(placed, child.name), from };
+  }
+  if (requireHarness(child.kind).chosenBy !== 'pair') return { ...(placed.harnessModel ? { harnessModel: placed.harnessModel } : {}), from };
+  // A pi session records its provider, so a pi child that leaves a route needs
+  // a provider the bare pi can reach, and Bellwether does not guess one.
+  const provider = change.provider ?? (change.model ? undefined : child.model?.provider);
+  const model = placed.harnessModel ?? (change.provider ? undefined : child.model?.id);
+  if (child.route && !(provider && model)) {
+    throw new Error(`${child.name} was not ${verb}: it ran on route ${child.route.name}, and its pi session names that route's provider, which a bare pi cannot reach. Pass model and provider for the bare start, or keep the route.`);
+  }
+  if (provider && !model) throw new Error(`${child.name} was not ${verb}: pi needs a model with the provider ${provider}. Pass model too.`);
+  if (model && !provider) throw new Error(`${child.name} was not ${verb}: pi needs a provider with the model ${model}. Pass provider too.`);
+  return { ...(model && provider ? { harnessModel: model, provider } : {}), from };
+}
+
+/** The request a resume or restart makes of the machine that runs the child. */
+function changeAsk(child: Pick<ChildRecord, 'name' | 'kind' | 'route'>, change: RouteChange, verb: string) {
+  const via = change.via?.trim() || child.route?.name;
+  const staying = via !== undefined && via === child.route?.name;
+  return {
+    name: child.name,
+    kind: child.kind,
+    via,
+    model: change.model ?? (staying ? child.route?.tier : undefined),
+    keyFile: change.keyFile ?? (staying ? child.route?.keyFile : undefined),
+    verb,
+  };
 }
 
 /**
@@ -620,37 +645,17 @@ export interface NextLaunch {
  * name moves the child onto that route. The session stays the same either way:
  * only the launcher in front of the harness changes.
  */
-export function nextLaunch(child: Pick<ChildRecord, 'name' | 'kind' | 'host' | 'route' | 'model'>, change: RouteChange, verb: string): NextLaunch {
-  const via = change.via?.trim() || child.route?.name;
-  const staying = via !== undefined && via === child.route?.name;
-  const routes = routesFor(via);
-  const resolved = resolveRoute(
-    {
-      name: child.name,
-      kind: child.kind,
-      via,
-      model: change.model ?? (staying ? child.route?.tier : undefined),
-      keyFile: change.keyFile ?? (staying ? child.route?.keyFile : undefined),
-      host: child.host,
-      verb,
-    },
-    routes,
-  );
-  if (resolved.route) {
-    if (change.provider) throw new Error(`${child.name} was not ${verb}: provider applies to a bare pi start, and on route ${resolved.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
-    return { route: resolved.route, config: routeConfig(routes, resolved.route, child.name) };
-  }
-  if (requireHarness(child.kind).chosenBy !== 'pair') return resolved.harnessModel ? { harnessModel: resolved.harnessModel } : {};
-  // A pi session records its provider, so a pi child that leaves a route needs
-  // a provider the bare pi can reach, and Bellwether does not guess one.
-  const provider = change.provider ?? (change.model ? undefined : child.model?.provider);
-  const model = resolved.harnessModel ?? (change.provider ? undefined : child.model?.id);
-  if (child.route && !(provider && model)) {
-    throw new Error(`${child.name} was not ${verb}: it ran on route ${child.route.name}, and its pi session names that route's provider, which a bare pi cannot reach. Pass model and provider for the bare start, or keep the route.`);
-  }
-  if (provider && !model) throw new Error(`${child.name} was not ${verb}: pi needs a model with the provider ${provider}. Pass model too.`);
-  if (model && !provider) throw new Error(`${child.name} was not ${verb}: pi needs a provider with the model ${model}. Pass provider too.`);
-  return model && provider ? { harnessModel: model, provider } : {};
+export function nextLaunch(child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'>, change: RouteChange, verb: string, machine?: string): NextLaunch {
+  return launchFrom(child, change, verb, resolveRouteHere(changeAsk(child, change, verb), machine));
+}
+
+/**
+ * The same decision for a child on another machine, whose route that machine
+ * resolves: its own file says which launcher runs there, and its tiers and key
+ * file are its own. A refusal names the routes that machine does have.
+ */
+export async function nextLaunchFor(host: string, child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'>, change: RouteChange, verb: string, far?: FarRoute): Promise<NextLaunch> {
+  return launchFrom(child, change, verb, await resolveRouteOn(host, changeAsk(child, change, verb), far));
 }
 
 /** How long a start waits for herdr to detect the harness it typed. */

@@ -147,18 +147,20 @@ test('a client on the previous protocol uses a newer daemon: every verb it knows
 
 test('a client speaks down to an older daemon it does not replace, and names each operation that daemon lacks', async () => {
   const space = workspace();
+  // A 0.1.4 daemon speaks protocol 3, which is before the relay turned round and agent_move arrived.
+  const oldProtocol = 3;
   const old = await scriptedDaemon(space.socket, {
-    protocol: DAEMON_PROTOCOL - 1,
+    protocol: oldProtocol,
     version: '0.1.4',
-    tools: toolsUpTo(DAEMON_PROTOCOL - 1),
+    tools: toolsUpTo(oldProtocol),
     // A 0.1.4 daemon checks agent_restart's missing child before it notices the tool is unknown.
     answer: (tool, id) => (tool === 'agent_restart' ? JSON.stringify({ type: 'result', id, error: 'agent_restart needs a child' }) : undefined),
   });
   const log: string[] = [];
   try {
     const client = await DaemonClient.connect(parent(), { home: space.home, spawn: false, log: (line) => log.push(line) });
-    assert.deepEqual(old.hellos, [DAEMON_PROTOCOL, DAEMON_PROTOCOL - 1], 'the client tried its own protocol first, then the daemon\'s');
-    assert.equal(client.spoken, DAEMON_PROTOCOL - 1);
+    assert.deepEqual(old.hellos, [DAEMON_PROTOCOL, oldProtocol], 'the client tried its own protocol first, then the daemon\'s');
+    assert.equal(client.spoken, oldProtocol);
     assert.equal(await client.tool('agent_list', {}), 'ran agent_list');
     await assert.rejects(client.tool('agent_move', { child: 'c1' }), (error: Error) => {
       assert.equal(error.message, '`agent_move` needs protocol 4 (Bellwether 0.1.5); this daemon serves protocol 3 (Bellwether 0.1.4). Upgrade the machine holding the daemon when convenient. Every other tool keeps working.');
@@ -178,7 +180,8 @@ test('a client speaks down to an older daemon it does not replace, and names eac
 
 test('a build on this protocol that lacks a tool is named from its fixed refusal text, not guessed from its version', async () => {
   const space = workspace();
-  const build = await scriptedDaemon(space.socket, { protocol: DAEMON_PROTOCOL, version: '0.1.4', tools: ['agent_list'] });
+  // The same protocol as the feature it lacks, from a build before that feature's release.
+  const build = await scriptedDaemon(space.socket, { protocol: 4, version: '0.1.4', tools: ['agent_list'] });
   try {
     const client = await DaemonClient.connect(parent(), { home: space.home, spawn: false });
     assert.equal(await client.tool('agent_list', {}), 'ran agent_list');

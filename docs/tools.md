@@ -6,13 +6,13 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | -- | -- | -- |
 | `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it. |
 | `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane another session watches or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine |
-| `agent_list` | any session | lists this session's children with status, age, workspace and unread events, and how an exited child's last pane ended |
+| `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
 | `agent_send` | any session | sends a child a message, or keys for a dialog. [Messages to a child](#messages-to-a-child) gives the path a message takes |
 | `agent_move` | any session | moves a live claude or pi child to another machine, under the same id and with its session. [moving.md](moving.md) lists the refusals. |
 | `agent_teleport` | any session | carries a live or stopped claude or pi child to another machine under the same id, and the child reads a notice before its first turn. [teleporting.md](teleporting.md) gives the refusals. |
-| `agent_free` | any session | frees a child, which leaves this session's registry and becomes a peer at its child id. Its events, briefs and reports stop being this session's. [liberation.md](liberation.md) gives the refusals and the token |
-| `peer_send` | any session | sends a message to an address this session's record holds, because one of the two freed the other |
+| `agent_free` | any session | frees a child, which leaves this session's registry and becomes a peer at its child id. Its events, briefs and reports stop being this session's. A child calls it with its parent's address or its own id to end the supervision itself. [liberation.md](liberation.md) gives the refusals and the token |
+| `peer_send` | any session | sends a message to an address this session's record holds, because one of the two freed the other, in either direction and across machines |
 | `agent_stop` | any session | closes a child's tab and retires it, removing its worktree once the work provably merged, and refuses a working child unless you pass `force` |
 | `agent_restart` | any session | closes a child's or a session's pane and reopens the same session in a new one, or restarts the caller when it omits the target |
 | `parent_report` | a child Bellwether started or resumed, and an adopted session that loaded Bellwether at its start | sends `done`, `needs-input` or `progress` to its parent. [Adopted sessions](#adopted-sessions) gives which adopted sessions get it |

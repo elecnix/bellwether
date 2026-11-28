@@ -14,14 +14,15 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
+import { spoolPath } from '../../src/core/paths.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
-import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient, daemonSessions } from '../../src/daemon/client.ts';
-import type { InboxMessage } from '../../src/daemon/protocol.ts';
+import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -64,9 +65,9 @@ function farHerdr(): (request: RecordedRequest) => { result: unknown } | undefin
 function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks): ServiceFactory {
   return (_parent, id, deps): ParentService => {
     let handler: ((entries: OutboxEntry[]) => void) | undefined;
-    const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, relayState: (host) => links.state(host) });
+    const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, limits: { idleMs: 150, blockedMs: 150, stuckMs: 600_000, inactiveMs: 600_000 }, relayState: (host) => links.state(host) });
     watcher.start();
-    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), ...(deps.inbox ? { inbox: deps.inbox } : {}) };
+    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), freed: (owner, childId) => { if (owner === id) watcher.forget(childId); }, ...(deps.inbox ? { inbox: deps.inbox } : {}) };
     return {
       tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
       markRead: (receipts) => receipts.forEach((receipt) => watcher.markRead(receipt)),
@@ -75,6 +76,7 @@ function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near:
       },
       pending: () => watcher.pendingEntries(),
       watchPane: () => () => {},
+      forget: (childId) => watcher.forget(childId),
       stop: () => watcher.stop(),
     };
   };
@@ -87,9 +89,15 @@ interface Room {
   links: RelayLinks;
   parent: DaemonClient;
   events: OutboxEntry[];
+  /** Whether the parent's adapter acknowledges what the daemon pushes, so an event can be left unread. */
+  ack: { on: boolean };
+  /** The parent session's hello, so a case can connect again and read what still waits for it. */
+  parentHello: ParentHello;
+  socketPath: string;
+  parentHome: string;
 }
 
-async function room(t: test.TestContext): Promise<Room> {
+async function room(t: test.TestContext, adopted = false): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-free-');
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -115,19 +123,21 @@ async function room(t: test.TestContext): Promise<Room> {
   const clientFor = async (host: string): Promise<HerdrClient> => (host === 'local' ? nearClient : (await resolve(host), farClient));
 
   const at = new Date(Date.now() - 60_000).toISOString();
-  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION }, lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
+  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: adopted ? 'adopt' : 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION }, lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   upsertChild(PARENT_ID, record);
-  inHome(childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, registeredAt: at, brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }));
+  inHome(childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, registeredAt: at, ...(adopted ? { adopted: true, paneId: PANE, session: SESSION } : { brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }) }));
 
   const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
+  const parentHello: ParentHello = { harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath };
   const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
-  const parent = await DaemonClient.connect({ harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath }, { socketPath, home: parentHome, spawn: false });
+  const parent = await DaemonClient.connect(parentHello, { socketPath, home: parentHome, spawn: false });
   const events: OutboxEntry[] = [];
+  const ack = { on: true };
   parent.onEvents((entries) => {
     events.push(...entries);
-    parent.receipts(entries.filter((entry) => !entry.read).map((entry) => entry.receipt));
+    if (ack.on) parent.receipts(entries.filter((entry) => !entry.read).map((entry) => entry.receipt));
   });
   t.after(async () => {
     await parent.close();
@@ -140,7 +150,7 @@ async function room(t: test.TestContext): Promise<Room> {
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, childHome, far, links, parent, events };
+  return { root, childHome, far, links, parent, events, ack, parentHello, socketPath, parentHome };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
@@ -154,18 +164,18 @@ async function until<T>(what: string, check: () => T | undefined | false | Promi
 }
 
 /** The child's session on its own machine: a bare client of that machine's daemon, which the relay started. */
-async function farSession(t: test.TestContext, space: Room): Promise<{ client: DaemonClient; messages: InboxMessage[] }> {
+async function farSession(t: test.TestContext, space: Room, adopted = false): Promise<{ client: DaemonClient; messages: InboxMessage[] }> {
   space.links.sync();
   await until('the relay to child-box', () => space.links.state('child-box')?.status === 'connected');
   const socketPath = path.join(space.childHome, 'daemon.sock');
-  const client = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/work', host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, childId: CHILD_ID, reportsTo: PARENT_ID, accepts: ['message', 'tools'] }, { socketPath, home: space.childHome, spawn: false });
+  const client = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/work', host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, ...(adopted ? {} : { childId: CHILD_ID, reportsTo: PARENT_ID }), accepts: ['message', 'tools'] }, { socketPath, home: space.childHome, spawn: false });
   const messages: InboxMessage[] = [];
   client.onMessage((message) => {
     messages.push(message);
     client.messageAck(message.id, 'queued', { via: 'claude-channel' });
   });
   t.after(() => client.close());
-  await until('the far session', async () => (await daemonSessions(socketPath)).sessions.some((entry) => entry.childId === CHILD_ID));
+  await until('the far session', async () => (await daemonSessions(socketPath)).sessions.some((entry) => (adopted ? entry.paneId === PANE : entry.childId === CHILD_ID)));
   return { client, messages };
 }
 
@@ -192,6 +202,8 @@ test('freeing a child on another machine writes its record there, and the relay 
   space.links.sync();
   await delay(300);
   assert.equal(space.links.state('child-box')?.status, 'connected');
+  // From here on, only the pair's messages cross: no turn of the freed child starts the parent's.
+  space.events.length = 0;
 
   // Former parent to freed child, across the relay, with the token.
   assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Is the far build green?' }), /first-mate's session took it/);
@@ -206,7 +218,7 @@ test('freeing a child on another machine writes its record there, and the relay 
   // Nothing else crosses: a report from the freed child is refused on its own machine.
   await assert.rejects(child.client.tool('parent_report', { status: 'done', text: 'done' }), /freed/);
   await until('the far session\'s tool list without parent_report', () => !child.client.tools().some((tool) => tool.name === 'parent_report'));
-  assert.ok(!space.events.some((entry) => entry.childId === CHILD_ID && entry.event !== 'peer-message'), 'no event but the peer\'s message reached the parent');
+  assert.ok(space.events.filter((entry) => entry.childId === CHILD_ID).every((entry) => entry.event === 'peer-message'), 'no event but the peer\'s message reached the parent');
 });
 
 test('the far machine refuses a message for a freed child that carries no token, or the wrong one', async (t) => {
@@ -224,4 +236,101 @@ test('the far machine refuses a message for a freed child that carries no token,
   assert.match(forged.delivered ? '' : forged.reason, /token .*does not match/);
   await delay(200);
   assert.equal(child.messages.length, count, 'neither message reached the session');
+});
+
+test('a child on another machine frees itself, and the freeing crosses to the machine that holds its record', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+
+  // Before the freeing, the parent hears the far child work, and that event waits unread for it. This proves the path the negative case measures.
+  space.ack.on = false;
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'working', state_change_seq: 2 } });
+  await delay(120);
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'idle', state_change_seq: 3, completion_seq: 1 } });
+  const waiting = await until('the far child\'s first idle event', () => space.events.find((entry) => entry.childId === CHILD_ID && entry.event === 'idle' && !entry.read));
+
+  const reply = await child.client.tool('agent_free', { child: PARENT_ID, reason: 'the far build is done' });
+  // The daemon that holds the record was connected, so the request crossed and was answered in the same call.
+  assert.match(reply, /Not this machine's child/);
+  assert.match(reply, new RegExp(`You are free: you left .*address ${CHILD_ID}`, 's'));
+  assert.match(reply, new RegExp(`peer_send to ${PARENT_ID}`));
+
+  // The machine that holds the record frees the child, and the far machine keeps the child\'s own record.
+  const heard = await until('the freeing event on the parent', () => space.events.find((entry) => entry.childId === CHILD_ID && /freed itself/.test(entry.text)));
+  assert.match(heard.text, new RegExp(`peer_send to ${CHILD_ID}`));
+  const parent = readParent(PARENT_ID);
+  assert.deepEqual(parent?.children, [], 'the child left the parent\'s registry');
+  assert.equal(parent?.freed?.[0]?.id, CHILD_ID);
+  assert.equal(parent?.freed?.[0]?.freedBy, CHILD_ID, 'the history names the child that asked');
+  assert.equal(parent?.freed?.[0]?.reason, 'the far build is done');
+  assert.equal(readPeerBook(PARENT_ID)?.peers.find((entry) => entry.address === CHILD_ID)?.askedBy, 'child');
+  const own = inHome(space.childHome, () => readPeerBook(CHILD_ID));
+  assert.equal(own?.freed?.askedBy, 'child');
+  assert.equal(own?.freed?.by, PARENT_ID);
+  assert.equal(inHome(space.childHome, () => readRelayRecord(CHILD_ID))?.freed?.by, PARENT_ID);
+  assert.ok(own?.peers.find((entry) => entry.address === PARENT_ID)?.token);
+  assert.equal(own?.peers.find((entry) => entry.address === PARENT_ID)?.host, undefined, 'the child\'s machine keeps no address to dial');
+  await until('the far tool list without parent_report', () => !child.client.tools().some((tool) => tool.name === 'parent_report'));
+  const notice = await until('the freed child\'s own notice', () => child.messages.find((message) => /freed/.test(message.text) && message.text.includes(`peer_send to ${PARENT_ID}`)));
+  assert.ok(notice);
+
+  // The event that waited unread for the parent is gone from the daemon, and only the freeing itself waits.
+  const inspector = await DaemonClient.connect(space.parentHello, { socketPath: space.socketPath, home: space.parentHome, spawn: false });
+  const stillWaiting = await inspector.pending();
+  await inspector.close();
+  assert.ok(stillWaiting.every((entry) => entry.receipt !== waiting.receipt), 'the unread event of the freed child did not survive the freeing');
+  assert.ok(stillWaiting.some((entry) => /freed itself/.test(entry.text)), 'the freeing event waited for the parent');
+  space.ack.on = true;
+
+  // Nothing the child does wakes its former parent again, and its report goes nowhere.
+  space.events.length = 0;
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'working', state_change_seq: 5 } });
+  await delay(150);
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'idle', state_change_seq: 6, completion_seq: 2 } });
+  await delay(600);
+  await assert.rejects(child.client.tool('parent_report', { status: 'done', text: 'finished' }), /freed/);
+  assert.ok(space.events.filter((entry) => entry.childId === CHILD_ID).every((entry) => entry.event === 'peer-message'), 'not one turn of the freed child reached its former parent');
+  const spool = fs.existsSync(spoolPath(PARENT_ID)) ? fs.readFileSync(spoolPath(PARENT_ID), 'utf8') : '';
+  assert.doesNotMatch(spool, /finished/, 'the report it tried reached no spool of its former parent');
+
+  // Both ways still cross the relay, each with the pair\'s token.
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Any last thing?' }), /took it/);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Any last thing?'));
+  assert.match(await child.client.tool('peer_send', { to: PARENT_ID, text: 'All done.' }), /Sent to/);
+  const back = await until('the reply on the former parent', () => space.events.find((entry) => entry.event === 'peer-message' && /All done\./.test(entry.text)));
+  assert.equal(back.childId, CHILD_ID);
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('an adopted session on another machine frees itself, and that machine keeps its peer address', async (t) => {
+  const space = await room(t, true);
+  const child = await farSession(t, space, true);
+  const reply = await child.client.tool('agent_free', { child: PARENT_ID, reason: 'its own work now' });
+  assert.match(reply, new RegExp(`You are free: you left .*address ${CHILD_ID}`, 's'));
+  assert.match(reply, new RegExp(`peer_send to ${PARENT_ID}`));
+
+  const parent = readParent(PARENT_ID);
+  assert.deepEqual(parent?.children, [], 'the adopted session left the parent\'s registry');
+  assert.equal(parent?.freed?.[0]?.freedBy, CHILD_ID, 'the history names the session that asked');
+  assert.equal(readPeerBook(PARENT_ID)?.peers.find((entry) => entry.address === CHILD_ID)?.askedBy, 'child');
+  const own = inHome(space.childHome, () => readPeerBook(CHILD_ID));
+  assert.equal(own?.freed?.askedBy, 'child');
+  assert.equal(own?.freed?.by, PARENT_ID);
+  const relay = inHome(space.childHome, () => readRelayRecord(CHILD_ID));
+  assert.equal(relay?.freed?.by, PARENT_ID);
+  assert.equal(relay?.adopted, undefined, 'the claim on the pane ends with the freeing');
+  // That machine keeps the child id on the session\'s own record, so its daemon still answers for it.
+  const recordId = inHome(space.childHome, () => listParents().find((entry) => entry.session === SESSION)?.childId);
+  assert.equal(recordId, CHILD_ID);
+  await until('the far tool list without parent_report', () => !child.client.tools().some((tool) => tool.name === 'parent_report'));
+  const notice = await until('the freed child\'s own notice', () => child.messages.find((message) => /freed/.test(message.text) && message.text.includes(`peer_send to ${PARENT_ID}`)));
+  assert.ok(notice);
+
+  // Both ways still cross the relay, each with the pair\'s token.
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Farewell.' }), /took it|pushed to/);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Farewell.'));
+  assert.match(await child.client.tool('peer_send', { to: PARENT_ID, text: 'Goodbye.' }), /Sent to/);
+  const back = await until('the reply on the former parent', () => space.events.find((entry) => entry.event === 'peer-message' && /Goodbye\./.test(entry.text)));
+  assert.equal(back.childId, CHILD_ID);
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
 });

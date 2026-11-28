@@ -186,7 +186,8 @@ test('doctor says a daemon newer than this install leaves it behind, not finishe
 });
 
 test('doctor says a matching pair loses nothing', () => {
-  assert.match(describePairing(installed, { protocol: 4, version: '0.1.5' }).join('\n'), /nothing is degraded, and neither side gains anything by updating/);
+  // The pair matches when the daemon speaks the protocol this install's code serves.
+  assert.match(describePairing({ ...installed, protocol: DAEMON_PROTOCOL }, { protocol: DAEMON_PROTOCOL, version: '0.1.11' }).join('\n'), /nothing is degraded, and neither side gains anything by updating/);
 });
 
 test('doctor names, per relay machine, its daemon and what updating that machine gains', () => {

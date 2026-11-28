@@ -15,7 +15,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { promptPath, spoolPath } from '../../src/core/paths.ts';
 import { peerBookPath, peerDoctorLines, readPeerBook } from '../../src/core/peers.ts';
-import { emptyParent, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
@@ -33,31 +33,43 @@ interface Kid {
   pane: string;
   /** A brief the child's model has not read yet. */
   unreadBrief?: boolean;
+  /** A session Bellwether adopted rather than started: it said hello with its pane and no child id. */
+  adopted?: boolean;
+  /** Its harness session, which an adopted record needs for its peer address to be found. */
+  session?: string;
 }
 
 // The sibling's id and name share no word with the freed child's, so a leak of either shows in any text.
 const WRITER: Kid = { id: 'a1b2c3d4e5f60718', name: 'writer', pane: 'w1:p1' };
 const SIBLING: Kid = { id: '9f8e7d6c5b4a3921', name: 'lighthouse', pane: 'w1:p2' };
 const READER: Kid = { id: '0badc0de0badc0de', name: 'reader', pane: 'w1:p3', unreadBrief: true };
+const ADOPTED: Kid = { id: 'c0ffee00c0ffee00', name: 'hand-made', pane: 'w1:p4', adopted: true, session: '3f1c2a9e-0000-4000-8000-00000000c1a0' };
 
 function record(kid: Kid): ChildRecord {
   const at = new Date(Date.now() - 60_000).toISOString();
   const file = promptPath(kid.id);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `The brief for ${kid.name}.\n`, { mode: 0o600 });
+  // An adopted session never got a brief from Bellwether, so no file waits for it either.
+  if (!kid.adopted) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `The brief for ${kid.name}.\n`, { mode: 0o600 });
+  }
   const delivery = kid.unreadBrief ? { path: 'session' as const, via: 'claude-channel', receivedAt: at, at } : { path: 'session' as const, via: 'claude-channel', receivedAt: at, readAt: at, takenAt: at, takenBy: 'turn' as const, at };
-  return { id: kid.id, name: kid.name, kind: 'claude', harness: 'claude-code', paneId: kid.pane, host: LOCAL_HOST, origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, briefs: [{ n: 1, file, at, paneId: kid.pane, delivery }], ...(kid.unreadBrief ? {} : { lastReport: { status: 'progress' as const, text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } }) };
+  // An adopted session has no brief and no report of its own: it ran before Bellwether saw it.
+  return { id: kid.id, name: kid.name, kind: 'claude', harness: 'claude-code', paneId: kid.pane, host: LOCAL_HOST, origin: kid.adopted ? 'adopt' : 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, ...(kid.session ? { session: { kind: 'id' as const, value: kid.session } } : {}), ...(kid.adopted ? {} : { briefs: [{ n: 1, file, at, paneId: kid.pane, delivery }], ...(kid.unreadBrief ? {} : { lastReport: { status: 'progress' as const, text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } }) }) };
 }
 
 /** The parent's service, with the real tools and a watcher whose settle times suit a test. */
 function factory(near: HerdrClient): ServiceFactory {
+  // The watchers this daemon runs, one per session, so a freeing a child asks for reaches its parent's, as the daemon's own service factory arranges.
+  const watchers = new Map<string, Watcher>();
   return (parent, id, deps): ParentService => {
     // Each session has a registry of its own, as the daemon's own service gives it.
     if (!readParent(id)) saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: LOCAL_HOST, depth: parent.depth, ...(parent.childId ? { childId: parent.childId } : {}) }));
     let handler: ((entries: OutboxEntry[]) => void) | undefined;
     const watcher = new Watcher({ client: near, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, limits: { idleMs: 150, blockedMs: 150, stuckMs: 600_000, inactiveMs: 600_000 } });
+    watchers.set(id, watcher);
     watcher.start();
-    const ctx: ToolContext = { client: near, parentId: id, watcher, ...(deps.inbox ? { inbox: deps.inbox } : {}) };
+    const ctx: ToolContext = { client: near, parentId: id, watcher, freed: (owner, childId) => watchers.get(owner)?.forget(childId), ...(deps.inbox ? { inbox: deps.inbox } : {}) };
     return {
       tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
       markRead: (receipts) => receipts.forEach((receipt) => watcher.markRead(receipt)),
@@ -66,6 +78,7 @@ function factory(near: HerdrClient): ServiceFactory {
       },
       pending: () => watcher.pendingEntries(),
       watchPane: () => () => {},
+      forget: (childId) => watcher.forget(childId),
       stop: () => watcher.stop(),
     };
   };
@@ -81,6 +94,8 @@ interface Room {
   parent: DaemonClient;
   events: OutboxEntry[];
   kids: Map<string, { client: DaemonClient; messages: InboxMessage[] }>;
+  /** Whether the parent's adapter acknowledges what the daemon pushes, so an event can be left unread. */
+  ack: { on: boolean };
 }
 
 async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
@@ -98,13 +113,14 @@ async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
   for (const kid of kids) upsertChild(parentId, record(kid));
   const parent = await DaemonClient.connect({ harness: 'claude-code', session, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fake.socketPath }, { socketPath, home, spawn: false });
   const events: OutboxEntry[] = [];
+  const ack = { on: true };
   parent.onEvents((entries) => {
     events.push(...entries);
-    parent.receipts(entries.filter((entry) => !entry.read).map((entry) => entry.receipt));
+    if (ack.on) parent.receipts(entries.filter((entry) => !entry.read).map((entry) => entry.receipt));
   });
   const connected = new Map<string, { client: DaemonClient; messages: InboxMessage[] }>();
   for (const kid of kids) {
-    const hello: ParentHello = { harness: 'claude-code', session: `session-${kid.id}`, cwd: root, host: os.hostname(), paneId: kid.pane, depth: 1, herdrSocket: fake.socketPath, childId: kid.id, reportsTo: parentId, accepts: ['message', 'tools'] };
+    const hello: ParentHello = { harness: 'claude-code', session: kid.session ?? `session-${kid.id}`, cwd: root, host: os.hostname(), paneId: kid.pane, depth: 1, herdrSocket: fake.socketPath, ...(kid.adopted ? {} : { childId: kid.id, reportsTo: parentId }), accepts: ['message', 'tools'] };
     const client = await DaemonClient.connect(hello, { socketPath, home, spawn: false });
     const messages: InboxMessage[] = [];
     client.onMessage((message) => {
@@ -119,7 +135,7 @@ async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
     await daemon.close();
     await fake.stop();
   });
-  return { root, home, socketPath, world, fake, parentId, parent, events, kids: connected };
+  return { root, home, socketPath, world, fake, parentId, parent, events, kids: connected, ack };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false, timeoutMs = 10_000): Promise<T> {
@@ -217,7 +233,8 @@ test('a freed child\'s briefs leave its former parent\'s record, and a brief sti
   assert.doesNotMatch(history, /briefs|prompts/, 'the freed entry holds no brief');
   assert.ok(!parent?.children.some((child) => child.id === WRITER.id));
   assert.equal(readPeerBook(WRITER.id)?.freed?.briefs?.[0]?.file, promptPath(WRITER.id), 'the brief goes with the child');
-  assert.doesNotMatch(await space.parent.tool('agent_list', {}), /writer/);
+  assert.match(await space.parent.tool('agent_list', {}), new RegExp(`${WRITER.name} \\(${WRITER.id}\\) freed by this session at`), 'the list names the freeing rather than a child');
+  assert.doesNotMatch(await space.parent.tool('agent_list', {}), /^writer\t/m, 'the freed child is not a row');
   await assert.rejects(space.parent.tool('agent_spawn', { resume: 'writer', prompt: 'One more thing.' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
   await assert.rejects(space.parent.tool('agent_send', { child: 'writer', text: 'Hello?' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
   await assert.rejects(space.parent.tool('agent_stop', { child: WRITER.id }), /freed/);
@@ -228,7 +245,10 @@ test('a freed child cannot learn its former siblings, and nobody can list anothe
   await space.parent.tool('agent_free', { child: 'writer' });
   const writer = kid(space, WRITER.id).client;
 
-  assert.equal(await writer.tool('agent_list', {}), 'No children yet. Start one with agent_spawn.');
+  const ownList = await writer.tool('agent_list', {});
+  assert.match(ownList, /^No children yet\. Start one with agent_spawn\./);
+  assert.match(ownList, /freed agent/);
+  assert.doesNotMatch(ownList, new RegExp(`${SIBLING.id}|${SIBLING.name}`), 'it learns nothing of its former sibling');
   for (const to of [SIBLING.id, SIBLING.name]) {
     const refusal = await writer.tool('peer_send', { to, text: 'hi' }).then(
       () => assert.fail('a freed child reached an address it was never given'),
@@ -277,16 +297,148 @@ test('peers message each other through their sessions, and a token that does not
   assert.equal(kid(space, WRITER.id).messages.length, count, 'the forged message never reached the session');
 });
 
-test('freeing refuses an adopted child and a child that has exited', async (t) => {
+test('freeing refuses a child that has exited, and an adopted session herdr never reported', async (t) => {
   const space = await room(t, [WRITER, SIBLING]);
   mutateParent(space.parentId, (parent) => {
     const writer = parent.children.find((child) => child.id === WRITER.id);
     const sibling = parent.children.find((child) => child.id === SIBLING.id);
+    // Adopted, and herdr reported no session for it, so nothing would find its peer address.
     if (writer) Object.assign(writer, acquired('adopt'));
     if (sibling) runEnds(sibling, { at: new Date().toISOString() });
   });
-  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), /adopted/);
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), /harness session herdr has not reported/);
   await assert.rejects(space.parent.tool('agent_free', { child: 'lighthouse' }), /exited/);
   assert.equal(readPeerBook(WRITER.id), undefined);
   assert.equal(readPeerBook(SIBLING.id), undefined);
+});
+
+test('an adopted session frees itself, and its daemon still finds its peer address after the registry lets it go', async (t) => {
+  const space = await room(t, [ADOPTED, SIBLING]);
+  const adopted = kid(space, ADOPTED.id).client;
+  const reply = await adopted.tool('agent_free', { child: ADOPTED.id, reason: 'its own work now' });
+  assert.match(reply, new RegExp(`You are free: you left .*address ${ADOPTED.id}`, 's'));
+  const parent = readParent(space.parentId);
+  assert.deepEqual(parent?.children.map((child) => child.id), [SIBLING.id], 'the adopted session left the registry');
+  assert.equal(parent?.freed?.[0]?.id, ADOPTED.id);
+  assert.equal(parent?.freed?.[0]?.freedBy, ADOPTED.id, 'the history names the session that asked');
+  assert.equal(readPeerBook(ADOPTED.id)?.freed?.askedBy, 'child');
+  // Its own record took the child id, which is how its daemon answers for it once the parent's registry has let it go.
+  assert.equal(readParent(parentId('claude-code', ADOPTED.session as string))?.childId, ADOPTED.id);
+
+  // A session that says hello again with no child id is still this freed agent, so it keeps peer_send and loses the child's tools.
+  const again = await DaemonClient.connect({ harness: 'claude-code', session: ADOPTED.session as string, cwd: space.root, host: os.hostname(), paneId: ADOPTED.pane, depth: 1, herdrSocket: space.fake.socketPath, accepts: ['tools'] }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  t.after(() => again.close());
+  const tools = (await again.tools()).map((tool) => tool.name);
+  assert.ok(tools.includes('peer_send'), tools.join(', '));
+  assert.ok(!tools.includes('parent_report'), tools.join(', '));
+
+  // It heard of the freeing once, and its former parent hears the reply at its next turn.
+  await until('the freeing event', () => space.events.find((entry) => entry.childId === ADOPTED.id && /freed itself/.test(entry.text)));
+  space.events.length = 0;
+  assert.match(await space.parent.tool('peer_send', { to: ADOPTED.id, text: 'Farewell.' }), /took it/);
+  await until('the peer message', () => kid(space, ADOPTED.id).messages.find((message) => message.text === 'Farewell.'));
+  assert.match(await adopted.tool('peer_send', { to: space.parentId, text: 'Goodbye.' }), /Sent to/);
+  const back = await until('the reply on the former parent', () => space.events.find((entry) => entry.event === 'peer-message' && /Goodbye\./.test(entry.text)));
+  assert.equal(back.childId, ADOPTED.id);
+  await assert.rejects(adopted.tool('agent_free', { child: space.parentId }), /freed: no parent holds/);
+  assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
+});
+
+test('a child frees itself from its parent, and its former parent hears of it once and never again', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  const writer = kid(space, WRITER.id).client;
+
+  // An event about the child that the parent has not read yet must not outlive the freeing.
+  space.ack.on = false;
+  space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: WRITER.pane, agent_status: 'working', state_change_seq: 1 } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: WRITER.pane, agent_status: 'idle', state_change_seq: 2, completion_seq: 1 } });
+  const waiting = await until('an unread idle event for the child', () => space.events.find((entry) => entry.childId === WRITER.id && entry.event === 'idle' && !entry.read));
+
+  // The child asks in the parent's own terms: its address, or its own child id, means "end this supervision".
+  const reply = await writer.tool('agent_free', { child: space.parentId, reason: 'it has its own work now' });
+  assert.match(reply, new RegExp(`You are free.*address ${WRITER.id}`, 's'));
+  assert.match(reply, new RegExp(`peer_send to ${space.parentId}`));
+  assert.match(reply, /former parent heard/);
+
+  const parent = readParent(space.parentId);
+  assert.deepEqual(parent?.children.map((child) => child.id), [SIBLING.id], 'the child left the registry');
+  const freed = parent?.freed?.find((entry) => entry.id === WRITER.id);
+  assert.equal(freed?.freedBy, WRITER.id, 'the history names the session that asked: the child');
+  assert.equal(freed?.reason, 'it has its own work now');
+  assert.ok(freed?.freedAt);
+  const own = readPeerBook(WRITER.id);
+  const held = readPeerBook(space.parentId);
+  assert.equal(own?.freed?.askedBy, 'child');
+  assert.equal(own?.freed?.by, space.parentId, 'the child\'s record still names the parent it left');
+  assert.equal(own?.peers.find((entry) => entry.address === space.parentId)?.relation, 'former-parent');
+  const toChild = held?.peers.find((entry) => entry.address === WRITER.id);
+  assert.equal(toChild?.relation, 'freed-child');
+  assert.equal(toChild?.askedBy, 'child');
+  assert.equal(toChild?.token, own?.peers.find((entry) => entry.address === space.parentId)?.token, 'one token for the pair');
+
+  // The former parent hears of the freeing once.
+  const heard = await until('the freeing event', () => space.events.find((entry) => entry.childId === WRITER.id && /freed itself/.test(entry.text)));
+  assert.match(heard.text, new RegExp(`peer_send to ${WRITER.id}`));
+  // The unread event that waited for it is gone from the daemon, not delivered later.
+  const inspector = await DaemonClient.connect({ harness: 'claude-code', session: `parent-${path.basename(space.root)}`, cwd: space.root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: space.fake.socketPath }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  const stillWaiting = await inspector.pending();
+  await inspector.close();
+  assert.ok(stillWaiting.every((entry) => entry.receipt !== waiting.receipt), 'the unread event of the freed child did not survive the freeing');
+  // The freeing event itself is the one entry the parent may still take.
+  assert.ok(stillWaiting.some((entry) => /freed itself/.test(entry.text)), 'the freeing event waited for the parent');
+  space.ack.on = true;
+  space.events.length = 0;
+
+  // Then it is woken by nothing the child does: work, a report, idle, an exit.
+  for (const pane of [WRITER.pane, SIBLING.pane]) space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'working', state_change_seq: 2 } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await assert.rejects(writer.tool('parent_report', { status: 'done', text: 'finished' }), /freed/);
+  for (const pane of [WRITER.pane, SIBLING.pane]) space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'idle', state_change_seq: 3, completion_seq: 2 } });
+  // The sibling's turn still wakes the parent, which proves the watcher ran.
+  await until('the sibling\'s idle event', () => space.events.find((entry) => entry.childId === SIBLING.id && entry.event === 'idle'));
+  space.world.emit({ event: 'pane_exited', data: { pane_id: WRITER.pane, exit_code: 0 } });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(space.events.filter((entry) => entry.childId === WRITER.id).every((entry) => entry.event === 'peer-message'), 'not one turn of the freed child reached its former parent');
+  const spool = fs.existsSync(spoolPath(space.parentId)) ? fs.readFileSync(spoolPath(space.parentId), 'utf8') : '';
+  assert.doesNotMatch(spool, /finished/, 'the report it tried reached no spool of its former parent');
+
+  // The two still reach each other as peers, in both directions.
+  assert.match(await space.parent.tool('peer_send', { to: WRITER.id, text: 'Are you done?' }), /took it/);
+  await until('the peer message on the freed child', () => kid(space, WRITER.id).messages.find((message) => message.text === 'Are you done?'));
+  assert.match(await writer.tool('peer_send', { to: space.parentId, text: 'Done, and free.' }), /Sent to/);
+  const back = await until('the reply on the former parent', () => space.events.find((entry) => entry.event === 'peer-message' && /Done, and free\./.test(entry.text)));
+  assert.equal(back.childId, WRITER.id);
+  assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
+
+  // Nothing treats it as a child any more, and the freeing cannot be undone.
+  for (const [tool, args] of [['agent_send', { child: 'writer', text: 'Hello?' }], ['agent_read', { child: 'writer' }], ['agent_stop', { child: 'writer' }], ['agent_spawn', { resume: 'writer', prompt: 'More.' }]] as const) {
+    await assert.rejects(space.parent.tool(tool, args as Record<string, unknown>), new RegExp(`${WRITER.name} was freed at .*peer_send.*${WRITER.id}`, 's'), tool);
+  }
+  await assert.rejects(writer.tool('agent_free', { child: space.parentId }), /freed: no parent holds/);
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`${WRITER.name} was freed at`, 's'));
+
+  // The record says who freed whom and when, in the parent's list and in doctor.
+  const list = await space.parent.tool('agent_list', {});
+  assert.match(list, new RegExp(`${WRITER.name} \\(${WRITER.id}\\) freed itself at`));
+  assert.match(list, new RegExp(`peer_send to ${WRITER.id}`));
+  const lines = peerDoctorLines();
+  assert.ok(lines.some((line) => line.includes(`${WRITER.name} (${WRITER.id})`) && /freed itself/.test(line)), lines.join('\n'));
+  // The freed child's own list says what it is, and never names its former sibling.
+  const ownList = await writer.tool('agent_list', {});
+  assert.match(ownList, /freed agent/);
+  assert.doesNotMatch(ownList, new RegExp(`${SIBLING.id}|${SIBLING.name}`), 'it learns nothing of its former sibling');
+});
+
+test('a child cannot free its sibling by naming it, and nothing changes', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  const writer = kid(space, WRITER.id).client;
+  const refused = await writer.tool('agent_free', { child: SIBLING.name }).then(
+    () => assert.fail('a child freed its sibling'),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /No child of this session matches/);
+  assert.equal(readParent(space.parentId)?.children.length, 2, 'nothing changed');
+  assert.equal(readPeerBook(SIBLING.id), undefined);
+  assert.equal(readPeerBook(WRITER.id), undefined);
 });

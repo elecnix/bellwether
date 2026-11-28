@@ -46,6 +46,8 @@ export interface PeerEntry {
   registryId?: string;
   /** For a freed child: its harness kind, which names it in an event. */
   kind?: string;
+  /** Set when the freed party asked for the freeing, so doctor says who freed whom. */
+  askedBy?: 'child';
 }
 
 /** What a freed agent knows of its own freeing. */
@@ -60,6 +62,8 @@ export interface FreedSelf {
   cwd?: string;
   /** The briefs its former parent held, which go with it. */
   briefs?: ChildBrief[];
+  /** Set when the freed agent asked for its own freeing. */
+  askedBy?: 'child';
 }
 
 export interface PeerBook {
@@ -209,11 +213,13 @@ export function peerDoctorLines(books: readonly PeerBook[] = listPeerBooks()): s
     for (const peer of book.peers) {
       if (peer.relation !== 'freed-child') continue;
       const where = peer.host && peer.host !== LOCAL_HOST ? ` on machine ${peer.host}` : '';
-      lines.push(`ok    ${book.address} freed ${peer.name} (${peer.address})${where} at ${peer.since}; it is a peer, reached with peer_send`);
+      const how = peer.askedBy === 'child' ? `${book.address}'s child ${peer.name} (${peer.address})${where} freed itself at ${peer.since}` : `${book.address} freed ${peer.name} (${peer.address})${where} at ${peer.since}`;
+      lines.push(`ok    ${how}; it is a peer, reached with peer_send`);
     }
     if (book.freed) {
       const contacts = book.peers.length === 1 ? '1 contact' : `${book.peers.length} contacts`;
-      lines.push(`ok    ${book.name} (${book.address}) is a freed agent, freed by ${book.freed.byName} (${book.freed.by}) at ${book.freed.at}; ${contacts}`);
+      const how = book.freed.askedBy === 'child' ? `freed itself from ${book.freed.byName} (${book.freed.by})` : `freed by ${book.freed.byName} (${book.freed.by})`;
+      lines.push(`ok    ${book.name} (${book.address}) is a freed agent, ${how} at ${book.freed.at}; ${contacts}`);
     }
   }
   return lines;

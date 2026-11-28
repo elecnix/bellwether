@@ -1,41 +1,52 @@
-# Freeing a child
+# Freeing a child, either way
 
-A parent can free a child that no longer needs supervision. The child leaves the parent's registry and becomes a peer, addressed by its child id. The parent stops hearing about the child's turns, stops tracking its briefs and stops taking its reports. Afterward, the child and its former parent can still message each other as peers.
+Freeing ends supervision. A parent can free a child, and a child can free itself from its parent. Both directions make the same change, in one registry and two peer records, and neither closes a tab or ends a session. To close the tab, the parent calls `agent_stop` instead. That act differs: it ends the child and retires its worktree.
+
+The child leaves the parent's registry for the parent's `freed` history and becomes a peer, addressed by its child id. The pair can still message each other over the machine link, in either direction. Neither one's turns wake the other.
 
 ```text
 agent_free child=writer reason="it owns the docs now"
 bellwether free writer --reason "it owns the docs now"
 ```
 
+From the child, the same tool ends the supervision, naming its parent's address or its own child id:
+
+```text
+agent_free child=<parent address>
+agent_free child=<own child id>
+```
+
 ## What changes for the parent
 
-- No `idle`, `blocked`, `stuck`, `inactive` or `exited` event about the child starts the parent's turn. The watcher drops the child's pane and its unread events.
+- No `idle`, `blocked`, `stuck`, `inactive` or `exited` event about the child starts the parent's turn. The watcher drops the child's pane and the unread events it still held for that child, so an event that waited does not arrive after the freeing.
 - The child's briefs leave the parent's record and go to the child's own record.
 - A report from the child, whether from its tool or its shell, goes nowhere, and the daemon tells the child why.
-- `agent_list` and the roster line leave the child out. The registry keeps the child under `freed`, recording its id, its name, when it left, who freed it and why.
-- `agent_send`, `agent_read`, `agent_stop` and a resume through `agent_spawn` refuse the child by name and give its address.
+- `agent_list` leaves the child out of its table and lists it under `Freed`, with who asked for the freeing and when. The roster line leaves the child out too. The registry keeps the child under `freed`, recording its id, its name, when it left, who freed it and why.
+- `agent_send`, `agent_read`, `agent_stop`, `agent_restart`, `agent_move` and a resume through `agent_spawn` refuse the child by name and give its address.
 
-Freeing is permanent. No call takes a freed child back.
+Freeing is permanent. No call takes a freed child back, and neither side can free the other twice.
 
-## Changes for the freed child
+## What changes for the freed child
 
-Bellwether delivers a notice into the child's session without typing it into the pane, and the notice identifies the former parent and gives its address.
+Bellwether delivers a notice into the child's session. Bellwether types nothing into the pane.
 
-Because no parent answers `parent_report`, `agent_request_depth` or `request_retirement`, the child loses all three. It keeps every tool that any session has, including `peer_send`.
+A child that frees itself reads the answer to its own call. When the daemon that keeps its record is away, the answer arrives later as a notice in the child's session. Its former parent hears once, at its next turn, as a peer message.
 
-The daemon on the child's machine writes the child's own record to `~/.bellwether/peers/<child id>.json`, with mode 0600. That record shows who freed the child and when, along with the briefs it received. One entry records the former parent's address and the pair's token, and the parent's daemon writes a matching entry to the parent's own file.
+The parent's record says that the child asked.
+
+`parent_report`, `agent_request_depth` and `request_retirement` stop working, because no parent answers them. Every tool that any session has stays, `peer_send` included. Any call that would treat the child as a child answers `freed, not your child`, with the address to use.
+
+On the child's machine, the daemon writes the child's own record to `~/.bellwether/peers/<child id>.json`, with mode 0600, and it shows who freed the child and when, along with the briefs it received and whether the child asked. One entry records the former parent's address and the pair's token. The parent's daemon writes a matching entry, with the same token, to its own file.
 
 ## Messages between peers
 
-`peer_send` takes an address and a text.
+A peer message needs an address and a text. Either direction works, and it doesn't matter which side asked for the freeing.
 
 ```text
 peer_send to=a1b2c3d4e5f60718 text="Is the build green?"
 ```
 
-A message to a freed child enters its session the way a parent's message does. If the session doesn't take it, the daemon types nothing into the pane, since the sender no longer controls that pane.
-
-A former parent receives a message as a `peer-message` event at its next turn, and the event explains how to reply.
+A message to a freed child enters its session the way a parent's message does. If the session doesn't take it, the daemon types nothing into the pane, since the sender no longer controls that pane. In the other direction, the former parent receives a message as a `peer-message` event at its next turn, and the event explains how to reply.
 
 Each side knows only the addresses its own record lists. No call lists another agent's peers, and a freed child cannot list its former siblings. When a caller gives an address it doesn't hold, the refusal lists only that caller's own contacts.
 
@@ -54,19 +65,21 @@ A first authentication step, the token still leaves these gaps:
 
 ## A child on another machine
 
-Freeing ends the parent's ownership of the child. The relay connection remains, but only for the pair's messages. Only the parent's daemon dials, so it keeps the SSH connection to the child's machine open while a freed child runs there.
+Freeing ends the parent's ownership of the child. From then on, the relay connection serves the pair's messages. The parent's daemon is the only one that dials, so it keeps the SSH connection to the child's machine open while a freed child runs there.
 
-When freeing starts, the parent's daemon sends `relay-free` over the link. The daemon on the child's machine writes the child's record there and marks its relay record freed. As before, that machine doesn't store an address for the parent's machine.
+When the parent frees, its daemon sends `relay-free` over the link. That machine writes the child's record and marks its relay record freed. As before, it doesn't store an address for the parent's machine.
 
-A message from the parent crosses the link with the token, and the daemon there checks it. A message from the child waits in its machine's relay outbox, as a report did, and the parent's daemon checks its token on collection.
+On the child's side, the machine keeps only its relay record, so it writes the request to its relay outbox as it writes a retirement request. Over the link, the daemon with the child's record collects the request. It then frees the child, writes both records and replies. A child whose own daemon never reaches the parent's daemon still gets the freeing when the link comes back, because the request waits on disk.
 
-A far daemon older than `relay-free` rejects the request as unknown. Freeing then stops before either machine changes.
+The request rides in a field of a relay entry, and an older daemon would read the entry as the report its text describes, freeing nothing. So the child's machine sends the entry only to a daemon that states protocol 5 when it subscribes. For an older daemon it marks the request refused and names the release that serves it, and `bellwether doctor` prints that line. A daemon on protocol 4 keeps its link open.
+
+Messages cross the link both ways. A message from the parent includes the token, and the daemon there checks it. The child's message waits in its machine's relay outbox, as a report did, and the parent's daemon checks its token on collection.
 
 ## Refusals
 
-`agent_free` refuses the following children and leaves everything unchanged:
+`agent_free` refuses the following children and leaves everything unchanged, whichever side asks:
 
-- an adopted child, which has no parent record to leave;
+- an adopted session whose harness session herdr has not reported, because its daemon could not find a peer address for it afterwards. Bellwether frees an adopted session whose session is on record like any other, in either direction;
 - a child that has exited, since no session remains to receive messages at its address;
 - a child that is crossing to another machine;
 - a child with a restart or a teleport pending;
@@ -79,4 +92,4 @@ Nobody reaps a freed child's worktree. The daemon retires only a parent's child,
 
 ## Doctor
 
-`bellwether doctor` prints one line for each child that a session on the machine freed, and one line for each freed agent whose record the machine stores. No doctor line prints a token.
+`bellwether doctor` prints one line for each child that a session on the machine freed, and one line for each freed agent whose record the machine stores. Each line says who asked for the freeing: the parent, or the child itself. When a child's own daemon asked and the parent's daemon has not taken the request, or refused it, doctor prints that too, as it does for a pending retirement. No doctor line prints a token.

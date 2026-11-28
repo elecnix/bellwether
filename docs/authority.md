@@ -34,8 +34,8 @@ Standings label the rows, and the acts a parent requests label the columns. A "y
 | Standing | message | restart | resume | move | teleport | retire | free |
 |---|---|---|---|---|---|---|---|
 | started | yes | yes | yes | yes | yes | yes | yes |
-| adopted | yes | no (1) | yes | no (2) | no (3) | no (4) | no (5) |
-| claimed | yes | no (1) | yes | no (2) | no (3) | no (4) | no (5) |
+| adopted | yes | no (1) | yes | no (2) | no (3) | no (4) | yes (5) |
+| claimed | yes | no (1) | yes | no (2) | no (3) | no (4) | yes (5) |
 | stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
 | unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
 | contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
@@ -52,7 +52,7 @@ The reasons:
 
 4. Bellwether never removes the worktree of a child it did not start.
 
-5. The adopted session has no parent record to leave. Stop watching it with `agent_stop` instead.
+5. A freeing leaves the pane open and the worktree where it is, so the rules that keep an adopted child from a restart or a move don't apply. Either side may ask for it, provided herdr has reported the session's harness id. The freeing writes the child id, which becomes the peer address, on the session's own record, and that record is what its daemon looks the address up in.
 
 6. Whether this parent or another holds the pane, the record doesn't say. The watcher queries that machine again, and the act waits for the answer.
 

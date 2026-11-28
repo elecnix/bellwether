@@ -240,6 +240,14 @@ const BASE: readonly Feature[] = [
     'relay-message.peer': "A message to a freed child on another machine carries the pair's token, which that machine's daemon checks.",
     'relay-report.peer': "A freed child's message to its former parent waits in its machine's relay outbox, and the parent's daemon checks the pair's token.",
   }, [PR_FREE]),
+  // A child on another machine frees itself. The request is a field of a
+  // relay-forward entry, sent only to a daemon that stated protocol 5 in its
+  // relay-subscribe; one on protocol 4 gets it marked refused by name, because
+  // it would take the entry as the report its text describes.
+  ...brought('argument', 5, '0.1.11', {
+    'relay-report.free': 'A child on another machine asks the daemon with its parent\'s registry to free it, and that daemon writes both peer records and tells both sides.',
+    'relay-free.askedBy': "A freeing that a child asked for says so on the freed child's machine, so doctor there reads who asked. A daemon that predates it records the freeing without that fact.",
+  }),
 ];
 
 /**

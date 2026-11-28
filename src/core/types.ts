@@ -943,7 +943,7 @@ export interface FreedChild {
   /** The pane it ran in when it was freed. */
   paneId: string;
   freedAt: string;
-  /** The address of the session that freed it. */
+  /** The address of the session that asked for the freeing: the parent's, or the child's own when it asked. */
   freedBy: string;
   reason?: string;
 }

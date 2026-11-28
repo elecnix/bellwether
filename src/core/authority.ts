@@ -109,7 +109,6 @@ const notStarted = {
   teleport: (child: Facts, context: ActContext) =>
     `${child.name} is an adopted child. Bellwether did not start it, and its parent's record and the daemon that holds its pane can disagree about it, so a teleport would carry that disagreement to ${machine(context.target)}. Teleporting an adopted child waits on ${ADOPTED_TELEPORT_ISSUE}.`,
   retire: (child: Facts) => `${child.name} was adopted, not spawned by Bellwether, so Bellwether never removes its worktree. Remove it by hand with \`git worktree remove\` once its work is safe.`,
-  free: (child: Facts) => `${child.name} is an adopted child: Bellwether did not start it, so its session holds no record of a parent to leave. Stop watching it with agent_stop instead.`,
 } satisfies Partial<Record<Act, Refusal>>;
 
 /** Every act refused for one reason, which names the act. */
@@ -118,7 +117,8 @@ function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule
   return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free') };
 }
 
-const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: notStarted.restart, resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: notStarted.free };
+// A freeing closes no pane and removes no worktree, so an adopted child may be freed like one Bellwether started.
+const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: notStarted.restart, resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit' };
 
 /** The decision table. A cell that refuses gives its reason, so a refusal never reads as a bug. */
 export const DECISIONS = {

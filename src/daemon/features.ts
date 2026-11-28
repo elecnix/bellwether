@@ -172,6 +172,10 @@ const BASE: readonly Feature[] = [
   ...brought('request', 4, '0.1.11', {
     'relay-confirm': "Once the relay to a machine is back, the daemon there reports whether each child the parent started there still runs in its pane. A child whose pane went elsewhere ends with the reason.",
   }, [306]),
+  // A daemon that predates it answers unknown_type, and the sender keeps the report in its outbox.
+  ...brought('request', 4, '0.1.11', {
+    'relay-forward': "A report whose parent's daemon never dials this machine goes out over a link this machine already has to the parent's machine, so a child that resumed after its parent marked it exited still reaches the parent.",
+  }, [314]),
   // A daemon that predates it answers unknown_type, and `bellwether resume` names the release that brought it.
   ...brought('request', 4, '0.1.10', {
     resume: '`bellwether resume <session>` brings back a session that has lost its pane, from its own record, and reports the pane and tab it opened.',

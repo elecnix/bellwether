@@ -25,7 +25,7 @@ import { unreadBrief } from './brief-history.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
-import { addPeer, findPeer, freedOf, listPeerBooks, newPeerToken, readPeerBook, sessionAddress, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
+import { addPeer, findPeer, freedOf, listPeerBooks, newPeerToken, readPeerBook, sessionAddress, tokensMatch, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord } from './relay-records.ts';
@@ -186,6 +186,12 @@ export function childNamedLive(record: Pick<ParentRecord, 'children'> | undefine
   return (record?.children ?? []).some((entry) => entry.id === target || entry.name === target || entry.paneId === target || entry.agentName === target);
 }
 
+/** Whether an owner's book names a peer with the pair's token, so the two can reach each other. */
+function armed(owner: string, peer: string, token: string): boolean {
+  const entry = readPeerBook(owner)?.peers.find((each) => each.address === peer);
+  return !!entry && tokensMatch(token, entry.token);
+}
+
 /**
  * End one supervision, under the child's lock. Everything is checked before
  * anything is written, and a far child's machine records the freeing first,
@@ -218,6 +224,12 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   }
   // The parent's entry for its former child.
   addPeer({ address: by, name: byName }, { address: child.id, name: child.name, token, since: at, relation: 'freed-child', host, kind: child.kind, ...marker });
+  // The freeing reports success only when both books it wrote name the pair, so
+  // a success is a pair that can reach each other, whatever address its
+  // adapter names it by (issue #337). A far child's own book is checked on its
+  // machine, and that machine refuses the freeing there instead.
+  if (host === LOCAL_HOST && !armed(child.id, by, token)) throw new FreeRefused(`Freeing ${child.name} stopped before the pair could be armed: the peer record this machine wrote for ${child.name} does not name ${byName} (${by}). This session still holds ${child.name}.`);
+  if (!armed(by, child.id, token)) throw new FreeRefused(`Freeing ${child.name} stopped before the pair could be armed: this session's own peer record does not name ${child.name} (${child.id}). This session still holds ${child.name}.`);
   // The child leaves the registry. Its history keeps who it was, and nothing of its briefs, events or reports.
   const entry: FreedChild = { id: child.id, name: child.name, kind: child.kind, harness: child.harness, host, ...(child.cwd ? { cwd: child.cwd } : {}), startedAt: child.startedAt, ...(child.session ? { session: child.session } : {}), paneId: child.paneId, freedAt: at, freedBy: asked === 'child' ? child.id : by, ...(whyItLeft ? { reason: whyItLeft } : {}) };
   mutateParent(record.id, (kept) => {

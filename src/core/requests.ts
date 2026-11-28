@@ -42,6 +42,15 @@
 // the bound its kind defaults to. `bellwether doctor` prints each with its
 // bound and its owner, and a `fail` line once one outlives its bound.
 //
+// A parent's service is what arms, acts on and ends a request, so a request on
+// a record whose parent has no session connected has nobody left to end it.
+// The prune gives such a request up once its bound has passed (`restartOrphaned`
+// and `teleportOrphaned` answer which, and `retirementOrphaned` in retire.ts is
+// the third), and doctor reports it as `info` rather than `fail` (issue #338).
+// A crossing under way and a restart in doubt stay as they are, because the
+// daemon that runs the crossing and the relay link that keeps the answer do not
+// end with a session.
+//
 // Which field holds each phase, and which transition writes it:
 //
 //   field                 phase         written by                         cleared by
@@ -411,8 +420,8 @@ export interface InFlight {
    * Whether a session that could end it is connected to the daemon. The
    * parent's service is what arms, acts on and ends each session-owned request,
    * so a request whose parent has no service has no owner left (issue #338).
-   * Absent when the caller did not say, which reads as live: doctor then fails
-   * it as before, and for a request no session owns.
+   * Absent when the caller did not say, which reads as live, so a request no
+   * session owns never takes this branch.
    */
   live?: boolean;
 }

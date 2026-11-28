@@ -25,6 +25,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
+| `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -193,3 +194,25 @@ The spec keeps one reading per machine on the parent record, and gives it an age
 - `RepeatsWithinWindow` removes the gap between two lines about one machine. The breach writes two lines in one tick, which is a machine sitting on a threshold.
 
 The bound is two machines, one signal and a clock of two ticks, which is enough for each breach and small enough to finish in seconds. `Signals` takes any set, and the machine band aggregates over it; one signal keeps the state space small, and the container's second signal, its cgroup memory, behaves the same way.
+
+## Burst, before its code
+
+`Burst.tla` came before any code that creates a server, because a server is a mutation on a record and a charge on a card. [docs/burst.md](../docs/burst.md) is the design it belongs to. There is no code yet: the configurations check the shape the code must have, and the tests that replay their traces will arrive with it.
+
+The spec keeps, per node, what the provider bills for, the three stay clocks written into the labels, the cap that bounds them, the record's own copy of the lease, and whether a hold bars the node. The daemon and the enforcer decide from different reads of the same machine, and finding the gap between those reads is what the spec is for.
+
+Its headline answers two questions. A node with nothing running for `QUIET_AFTER` and no live child stops within `QUIET_AFTER` plus two enforcement ticks, and `QuietReapedWhileDaemon` holds that at 30,524 states without a fairness argument. The same statement with the owner allowed to stop mid-burst does not hold, and `QuietReaped` breaks on one trace: a create, the owner stopping, and five ticks. The lease is the only deadline still ahead in that state, which is why the bound in that case is `LEASE_BUDGET` rather than fifteen minutes.
+
+Each condition below makes a node outlive its welcome, and each is a constant that a configuration turns on alone:
+
+- `RENEW_EVERY` above `LEASE_BUDGET` drains the lease between two renewals, so the enforcer deletes a node whose child is live while the daemon runs fine.
+- `EnforcerRuns = FALSE` is the guard that survives the laptop, switched off.
+- `EnforcerChecksHold = FALSE` deletes a node the daemon held for unsaved work.
+- `ClampsHold = FALSE` lets a hold outlive the cap, which rebuilds the forgotten machine the design exists to prevent.
+- `OutageRenews = TRUE` reads a failed delete as "still busy", so an outage extends the bill instead of delaying the reap.
+- `KeepExtendsCap = TRUE` lets the owner's keep move the cap, and an eight-hour backstop becomes an unbounded one.
+- `RecordStale` with `TakesEarlier` hands the record's lagging copy to the reconcile, and a live child's lease drops to a value already in the past.
+
+The last two are the design's own corrections, and they have configurations too. `WithdrawsLease = FALSE` shows why the owner writes the lease back when it holds no live child; without that write, the last burst's lease stands for three quarters of an hour with the daemon healthy. `SecondPass = FALSE` shows the enforcer deleting on a single pass, which leaves one tick in which a hold can arrive after the labels were read.
+
+The bound is one node, one child and a clock of eight ticks, which is enough for each breach and small enough to finish in seconds. Every configuration runs through `check.sh`, and the whole set takes about ten seconds.

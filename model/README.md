@@ -24,6 +24,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy and the hello replay |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
+| `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -57,8 +58,12 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `RecordNeverStranded` | A record that no act is working on always has a pane, an exit, a mark or `crossingFailed` | Breaks: a crossing up to `CLaunchFail`, then `RB1`, `RB2`, `Stop` |
 | `CopyAccounted` | A crossing either keeps each file it writes on the destination or names it in a mark | Breaks: `CStart`, `CImport`, `Stop` |
 | `LeftPlaceRecorded` | A finished crossing records the place it left | **Holds**, 239 states |
+| `NoStaleDecision` | A decision compares only readings no older than the freshness window | Breaks: `Read`, `Tick`, `Tick`, `Decide`; **holds** in `LoadSettled`, 71,024 states |
+| `MeasuredOnly` | No band reaches the record or a line for a signal the machine cannot read | Breaks: `Read`; **holds** in `LoadSettled`, 13 states |
+| `PowerLast` | A machine on battery, or with no reading of its power, is never preferred over a machine on mains that the decision compared | Breaks: `Read`, `Read`, `Decide`; **holds** in `LoadSettled`, 7,681 states |
+| `OneLinePerWindow` | Two lines about one machine are at least a window apart | Breaks: `Read`, `Announce`, `Announce`; **holds** in `LoadSettled`, 1,569 states |
 
-Sixteen configurations hold. Each one shows what a breach depends on:
+Twenty configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
@@ -66,6 +71,7 @@ Sixteen configurations hold. Each one shows what a breach depends on:
 - `DeliveryNoStrayNoResend-TakenMeansTurn.cfg` and `DeliveryNoStray-TakenMeansTurn.cfg` need a session that never reports a stray `working`, with one copy or two.
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Release-ShippedHasNote.cfg`, `Release-NoReleaseOverStaleNote.cfg` and `Crossing-LeftPlaceRecorded.cfg` hold on the spec as written.
+- `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
@@ -174,3 +180,16 @@ The record lists only the source, and so nobody watches the copy on the destinat
 The specs came from the code by hand, at `origin/main` 2645cf4 and again at f3fe3a7, and the checker has not seen a recorded run. `everystate conform -trace FILE.jsonl SPEC.tla` checks a log of the real system against the spec, which answers a different question: not whether a bad state is reachable, but whether what happened was legal. The logs the daemon writes today record outcomes, not steps, so a useful conformance run would need a trace of steps first.
 
 Every invariant that breaks here is a statement about the model. To turn one into a statement about the code, write the test that replays its trace and watch it fail. That failure is the proof, and the model is where it starts.
+
+## Load, before its code
+
+`Load.tla` came before any code that stores a reading, because a reading written on the parent record is a mutation and the model answers what a decision may rest on. [docs/load.md](../docs/load.md) is the design it belongs to, and issue #339 states the problem and the decision an operator still owns. There is no code yet: the configurations check the shape the code must have, and the replays will follow with it.
+
+The spec keeps one reading per machine on the parent record, and gives it an age, a band per signal, and a power source. It does not model what a reading costs, because the three routes that fill it, the machine's own sample, a round trip on the relay link to a machine that runs a child, and one ssh to a machine that runs none, all write the same record. What it does model is the three ways such a record misleads a decision.
+
+- `IgnoresAge` turns off the check that a compared reading is no older than `Freshness`. The breach runs `Read`, two ticks, then `Decide`, which is the shape of preferring a machine that was quiet two minutes ago over one that is busy now.
+- `SamplesUnread` lets a sampler report a value for a signal the machine cannot read. The breach is one `Read`, and it is the container whose `/proc` describes the NAS.
+- `IgnoresPower` orders machines by band alone. The breach reads two machines, one on mains and one on battery, and prefers the battery one, which is the long job that spends a charge.
+- `RepeatsWithinWindow` removes the gap between two lines about one machine. The breach writes two lines in one tick, which is a machine sitting on a threshold.
+
+The bound is two machines, one signal and a clock of two ticks, which is enough for each breach and small enough to finish in seconds. `Signals` takes any set, and the machine band aggregates over it; one signal keeps the state space small, and the container's second signal, its cgroup memory, behaves the same way.

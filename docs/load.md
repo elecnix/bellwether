@@ -9,7 +9,7 @@ This page defines a load band and says where a parent gets one without paying fo
 The measurements below come from 2026-11-28, and they shape every choice on this page.
 
 - **No API reports a machine's load.** herdr's schema has 112 methods and events, and no field in any of them describes a resource. `herdr api snapshot` reports layout and agent status. `herdr machine status` reports `reachable`, and takes 3.0 s for five machines.
-- **A load figure costs one ssh.** One round trip took 0.17 s to the cheapest machine, then 0.28 s, 0.30 s and 0.68 s, and 1.51 s to the slowest. Running six probes at once slowed the 0.68 s machine to 0.72 s, so a probe is neither free to repeat nor free to run in a crowd.
+- **A load figure costs one ssh.** The survey timed one round trip per machine: 0.17 s to the NAS, 0.27 s to the container on it, 0.28 s to hawthorne, 0.30 s to the MacBook, 0.68 s to sable and 1.51 s to ci-master. Probes started at once slowed sable to 0.72 s and ci-master to 1.86 s, so a probe is neither free to repeat nor free to run in a crowd.
 - **One thing on the fleet measures load already**, the `pi-load-aware-steer` extension. It samples load, memory, swap and I/O pressure at `before_agent_start` and `turn_end`. It sends at most one message per 300 s, and delivers that message into one session. It doesn't write a file, open a socket or make a network call, so nothing else can read what it knows.
 
 Bellwether won't depend on that extension. Its audience is one session, and Bellwether needs a reading for a machine, from whichever side holds the link. A daemon that reads `/proc` itself doesn't need pi or the extension, and that sampler is smaller than the code it would take to negotiate with it.
@@ -56,7 +56,7 @@ A band says what the machine is doing. It doesn't say whose work that is, whethe
 
 Memory size is not load. A machine can be idle and still fail to host work that needs more memory than it has.
 
-The band answers whether the machine has headroom now. Total and available memory in the reading answer whether the work fits at all. Both numbers come with every reading, and a placement order uses available memory as its last key, so that two machines in one band go in order of which has more room for a new child. An idle machine with 4 processors and 8 GiB sits in the same band as an idle machine with 16 processors and 64 GiB. That leaves a memory-hungry brief with no answer from the band. Available memory settles the order, largest first, and a light brief on the larger machine harms nothing.
+The band answers whether the machine has headroom now. Total and available memory in the reading answer whether the work fits at all. Both numbers come with every reading, and a placement order uses available memory as its last key, so that two machines in one band go in order of which has more room for a new child. An idle machine with 4 processors and 8 GiB sits in the same band as the idle MacBook with 18 processors and 128 GiB. That leaves a memory-hungry brief with no answer from the band. Available memory settles the order, largest first, so the MacBook comes first and a light brief there harms nothing.
 
 Bellwether doesn't model how much memory a brief will need, so a parent with a memory-hungry job reads the two numbers itself.
 
@@ -72,20 +72,24 @@ One sampler runs on each machine, and the basis of that machine sets what it may
 
 | Basis | What the sampler reads | Power | What the band covers |
 | --- | --- | --- | --- |
-| Host, Linux | `/proc/loadavg`, `MemAvailable` in `/proc/meminfo`, `/proc/pressure/io` | `/sys/class/power_supply/*/status`, absent on a desktop | The machine, all four signals |
+| Host, Linux | `/proc/loadavg`, `MemAvailable` in `/proc/meminfo`, `/proc/pressure/io` | `/sys/class/power_supply/*/status`, absent on a desktop | The machine, all four signals. Kernel 3.10.108 on the NAS has no `MemAvailable` and no PSI, so it keeps two |
 | Container | `/proc/loadavg` for the host's load, which the reading labels as the host's and leaves out of the band; `memory.usage_in_bytes` and `memory.limit_in_bytes` from its cgroup; `cpuacct.usage` as a delta | Its `/sys` may be read-only and answer neither, in which case `unknown` | Its own memory against the cap, and its own CPU use; no I/O band |
 | Host, macOS | `os.loadavg()` | `pmset -g batt` | Load only; no memory band |
 | None | Nothing | `unknown` | Nothing, and the reading says why |
 
 Whatever takes a load reading takes the power source too, because one sampler on one machine does both. The routes below apply to power verbatim as well, and this page says it once.
 
-**A container is not its host.** Inside a container on the NAS, `/proc/loadavg` and `/proc/meminfo` describe the NAS rather than the container, `/proc/pressure` doesn't exist on kernel 3.10.108, and `top` prints the NAS kernel's load beside the container's own 26 tasks. A band from that `/proc` would move when the NAS is busy, and it would say nothing about the 2 GiB cap the child lives under.
+**A container is not its host.** The survey measured what a container hides. Inside `anticosti-herdr`, `/proc/loadavg` and `/proc/meminfo` describe the NAS rather than the container, `/proc/pressure` doesn't exist on kernel 3.10.108, and `top` prints the NAS kernel's load beside the container's own 26 tasks.
+
+A band from that `/proc` would move when the NAS is busy, and it would say nothing about the 2 GiB cap the child lives under. The survey reads the same two files this design reads, one cgroup pair for the container's memory and the host's load line labelled as the host's, from one ssh in 0.27 s.
 
 So the container reads its memory against `memory.limit_in_bytes`, and it reads its own CPU use from `cpuacct.usage`. It reports the host's load with the word `host` beside it, outside the band. The sampler ignores `top`.
 
 **No sysctl text on the MacBook.** `os.loadavg()` gives the load average without parsing, and the band divides it by the logical processor count. The sampler doesn't read memory at all.
 
-Node's free-memory figure counts free pages, which leaves out inactive and purgeable pages that the kernel reclaims on demand. A MacBook with memory to spare would read near 95% used. `sysctl` also prints under the machine's own locale, as `{ 2,64 2,98 2,99 }` and `0,00M` do on this one. So the extension's live report there has no Swap line.
+Node's free-memory figure counts free pages, which leaves out inactive and purgeable pages that the kernel reclaims on demand. A MacBook with memory to spare would read near 95% used.
+
+`sysctl` also prints under the machine's own locale: `sysctl -n vm.loadavg` answered `{ 2,64 2,98 2,99 }` and `vm.swapusage` answered `total = 0,00M` in the survey. A parser matching `[0-9.]+` reads that load as 2, and the swap figures fail outright, so the extension's live report there has no Swap line. `os.loadavg()` reads the same kernel value through a typed call, so the sampler takes the number without the locale.
 
 A band that goes wrong on a machine with memory to spare is worse than a band that doesn't exist. So the MacBook's reading says `load only`, and a parent that reads a machine band from it reads a load band. The sampler skips swap for the same reason.
 
@@ -94,6 +98,10 @@ Power comes from `pmset -g batt`, which prints `Now drawing from 'AC Power'` or 
 This reading states the installed memory of that machine even though no band comes from it. The size tells a parent whether a brief fits, and the missing band means the parent doesn't know how much of that memory is free.
 
 That machine's processor count includes efficiency cores, so the divisor overstates capacity. Its band is then a lower bound, since those performance cores feel more pressure than the divisor suggests. The sampler's docstring says so, and the reading keeps that divisor.
+
+**A missing file is not a zero.** `/proc/pressure` is absent on the NAS and on its container, because kernel 3.10.108 predates PSI. A sampler that defaulted to 0 would report a machine free of I/O stalls when it cannot see them, so the I/O signal on that basis stays out of the reading.
+
+The NAS also lacks `MemAvailable`, so `free` falls back to free plus cache and overstates what the kernel can reclaim. Its memory signal drops out the same way, and its reading says which two signals it kept.
 
 **The gap.** A machine with no Bellwether command has no reading. A probe of it fails with `no bellwether command on this machine`, which is itself worth knowing. Every machine that can run a child of a parent does have the command, because starting a child on another machine runs `bellwether relay-register` there. sable and both anticosti machines have no extension, which doesn't matter here.
 

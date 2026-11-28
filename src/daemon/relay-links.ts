@@ -329,10 +329,18 @@ export class RelayLinks {
     return { delivered: false, reason: typeof answer.reason === 'string' && answer.reason ? answer.reason : `machine ${host} did not hand it to the child's adapter` };
   }
 
-  /** Tell the child's adapter on its machine to drop a value (issue #209). */
-  async secretRevoke(host: string, parentId: string, childId: string, request: string, name: string, reason: string): Promise<void> {
+  /**
+   * Tell the child's adapter on its machine to drop a value (issue #209), and
+   * take that machine's answer: a daemon there that cannot reach the adapter,
+   * or a link that fails, reports `dropped: false` rather than a silent success
+   * (issue #321).
+   */
+  async secretRevoke(host: string, parentId: string, childId: string, request: string, name: string, reason: string): Promise<{ dropped: boolean; reason?: string }> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine drops its value here');
-    await this.ask(host, 'relay-secret-revoke', (id) => ({ type: 'relay-secret-revoke', id, parentId, childId, request, name, reason }));
+    const text = await this.ask(host, 'relay-secret-revoke', (id) => ({ type: 'relay-secret-revoke', id, parentId, childId, request, name, reason }));
+    const answer = JSON.parse(text) as Partial<{ dropped: boolean; reason: string }>;
+    if (answer.dropped === true) return { dropped: true };
+    return { dropped: false, reason: typeof answer.reason === 'string' && answer.reason ? answer.reason : `machine ${host} did not confirm the delete` };
   }
 
   /**

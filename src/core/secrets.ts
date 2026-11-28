@@ -88,6 +88,14 @@ export interface SecretGrant {
   revokedAt?: string;
   /** Why the grant was revoked. */
   reason?: string;
+  /**
+   * When a parent asked for a revocation the child's machine has not
+   * confirmed. The grant stays open until `revokedAt` lands, so the record
+   * never claims a delete that did not happen (issue #321).
+   */
+  revokeRequestedAt?: string;
+  /** Why the child's machine has not confirmed the revocation. */
+  revokeFailed?: string;
 }
 
 /** Everything a child's record keeps about secrets. */
@@ -321,6 +329,40 @@ export function revokeGrant(parentId: string, childId: string, requestId: string
   return found;
 }
 
+/**
+ * Record that a parent asked for a revocation the child's machine has not
+ * confirmed. The grant stays open and keeps whatever a reader needs to see
+ * why: the path, the reason the delete failed, and when it was asked for.
+ */
+export function requestRevoke(parentId: string, childId: string, requestId: string, reason: string, failure: string, at: number): SecretGrant | undefined {
+  return write(parentId, childId, (ledger) => {
+    const grant = ledger.grants.find((entry) => entry.request === requestId);
+    if (!grant || grant.revokedAt) return;
+    grant.revokeRequestedAt = grant.revokeRequestedAt ?? new Date(at).toISOString();
+    grant.revokeFailed = failure;
+    grant.reason = reason;
+  })?.grants.find((entry) => entry.request === requestId);
+}
+
+/**
+ * Record that the child's machine deleted the value, or that it never held a
+ * file: the grant ends, its ciphertext goes, and the failure clears.
+ */
+export function confirmRevoke(parentId: string, childId: string, requestId: string, at: number): SecretGrant | undefined {
+  return write(parentId, childId, (ledger) => {
+    const grant = ledger.grants.find((entry) => entry.request === requestId);
+    if (!grant) return;
+    if (!grant.revokedAt) grant.revokedAt = new Date(at).toISOString();
+    delete grant.sealed;
+    delete grant.revokeFailed;
+    const request = ledger.requests.find((entry) => entry.id === requestId);
+    if (request && request.state !== 'revoked') {
+      request.state = 'revoked';
+      request.decidedAt = grant.revokedAt;
+    }
+  })?.grants.find((entry) => entry.request === requestId);
+}
+
 /** Record what the child's adapter did with a grant: opened it at a path, or could not open it. */
 export function markOpened(parentId: string, childId: string, requestId: string, outcome: { path?: string; kid?: string; failed?: string }, at: number): SecretGrant | undefined {
   return write(parentId, childId, (ledger) => {
@@ -389,6 +431,10 @@ export function describeSecrets(child: ChildRecord, at = new Date()): string[] {
     lines.push(`${child.name}: secret request ${request.id} for ${request.name} is open until ${request.expiresAt}: ${request.purpose}`);
   }
   for (const grant of secretLedger(child).grants) {
+    if (grant.revokeRequestedAt && !grant.revokedAt) {
+      lines.push(`fail  ${child.name}: the value for ${grant.name}${grant.path ? ` at ${grant.path}` : ''} could not be deleted: ${grant.revokeFailed ?? 'the child\'s machine has not confirmed it'}; the grant stays open until its adapter confirms, and secret_revoke asks again`);
+      continue;
+    }
     if (grant.revokedAt) {
       lines.push(`${child.name}: the grant for ${grant.name} was revoked at ${grant.revokedAt}: ${grant.reason ?? 'no reason given'}`);
       continue;
@@ -463,8 +509,14 @@ export interface SecretTransport {
   askKey(host: string, parentId: string, childId: string, ask: SecretAsk): Promise<{ kid: string; publicKey: JsonWebKey }>;
   /** Hand a sealed grant, or a decline, to the child's adapter. */
   deliver(host: string, parentId: string, childId: string, delivery: SecretDelivery): Promise<{ delivered: boolean; reason?: string }>;
-  /** Tell the child's adapter to drop a value. */
-  revoke(host: string, parentId: string, childId: string, request: string, name: string, reason: string): Promise<void>;
+  /**
+   * Tell the child's adapter to drop a value, and answer with what it did.
+   * A machine that never confirms answers `dropped: false`, so the record can
+   * say so rather than claim a delete that did not happen (issue #321).
+   */
+  revoke(host: string, parentId: string, childId: string, request: string, name: string, reason: string): Promise<{ dropped: boolean; reason?: string }>;
   /** Answer a key request a daemon pushed to this adapter. */
   answerKey(caller: { childId?: string; paneId?: string }, answer: { nonce: string; kid: string; publicKey: JsonWebKey }): string;
+  /** Take a child adapter's report of a delete it performed, and say whether a caller waited for it. */
+  answerDropped(caller: { childId?: string; paneId?: string }, answer: { request: string; outcome: 'dropped' | 'failed'; reason?: string }): boolean;
 }

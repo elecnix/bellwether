@@ -125,6 +125,8 @@ export interface ForwardEntry {
   secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey };
   /** Set on an entry that carries no report but what a child's adapter did with a grant: the path it wrote, or why it failed (issue #209). */
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
+  /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value, and why not (issue #321). */
+  secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string };
 }
 
 /** A receipt that names one report, so a retried forward is accepted once. */

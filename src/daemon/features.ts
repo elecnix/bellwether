@@ -56,6 +56,9 @@ const PR_FREE = 282;
 /** The pull request that brought secrets sealed to a child's per-request key (issue #209). */
 const PR_SECRETS = 316;
 
+/** The pull request that made a revocation wait for the delete it can see (issue #321). */
+const PR_REVOKE = 0;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -199,6 +202,10 @@ const BASE: readonly Feature[] = [
     secret_key: 'The child\'s adapter answers a key request with the public half of a fresh pair.',
     secret_taken: 'The child\'s adapter reports the path where it wrote the value, or why the ciphertext did not open.',
   }, [PR_SECRETS]),
+  // A revocation closes only on the delete it can see (issue #321).
+  ...brought('notice', 4, '0.1.11', {
+    secret_dropped: 'The child\'s adapter reports that it deleted a revoked value, or why it could not, so the parent\'s record closes the grant only on a confirmed delete.',
+  }, [PR_REVOKE]),
   // A far daemon that predates them answers unknown_type, and the parent refuses the grant by name, changing nothing.
   ...brought('request', 4, '0.1.11', {
     'relay-secret-open': 'The daemon on a child\'s machine answers a key request from the parent\'s daemon with the key that the child\'s adapter made.',
@@ -209,6 +216,9 @@ const BASE: readonly Feature[] = [
     'relay-report.secretRequest': 'A request from a child on another machine waits in that machine\'s relay outbox for the daemon that keeps its record.',
     'relay-report.secretTaken': 'The path where the child\'s adapter wrote the value crosses back to the machine that keeps its record, and so does the reason a ciphertext failed.',
   }, [PR_SECRETS]),
+  ...brought('argument', 4, '0.1.11', {
+    'relay-report.secretDropped': 'Whether a child on another machine deleted a revoked value, and why not, crosses back so the parent\'s record closes the grant only on a confirmed delete.',
+  }, [PR_REVOKE]),
   // A daemon that predates it answers unknown_type, and `bellwether resume` names the release that brought it.
   ...brought('request', 4, '0.1.10', {
     resume: '`bellwether resume <session>` brings back a session that has lost its pane, from its own record, and reports the pane and tab it opened.',

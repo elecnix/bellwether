@@ -177,6 +177,26 @@ export class RelayOutbox {
   }
 
   /**
+   * A child's adapter here deleted a revoked value, or could not. The answer
+   * goes to the machine that keeps the record, which closes the grant only on
+   * `dropped` (issue #321).
+   */
+  secretDropped(record: RelayRecord, dropped: { request: string; outcome: 'dropped' | 'failed'; reason?: string }): void {
+    const entry: ForwardEntry = {
+      receipt: newReportReceipt(),
+      childId: record.childId,
+      parentId: record.parentId,
+      status: 'progress',
+      text: dropped.outcome === 'dropped' ? `${record.name}: the value under request ${dropped.request} is deleted.` : `${record.name}: the value under request ${dropped.request} could not be deleted: ${dropped.reason ?? 'no reason given'}.`,
+      at: new Date(this.now()).toISOString(),
+      secretDropped: dropped,
+    };
+    if (overLong(entry)) return;
+    saveForward(entry);
+    for (const listener of this.subscribers) if (listener.parentIds.has(entry.parentId)) listener.send(toReport(entry));
+  }
+
+  /**
    * A child's adapter here opened a grant, or could not: the outcome goes to
    * the machine that holds its record, so the parent reads the path rather
    * than nothing at all (issue #209).
@@ -405,7 +425,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */

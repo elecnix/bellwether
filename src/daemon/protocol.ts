@@ -830,6 +830,8 @@ export interface RelayReport {
   secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey };
   /** Set on an entry that carries no report but what a child's adapter did with a grant, which the parent's record keeps (issue #209). */
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
+  /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value (issue #321). */
+  secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string };
   /**
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and

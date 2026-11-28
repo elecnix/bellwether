@@ -45,6 +45,8 @@ export interface SecretAdapterOptions {
   log: (message: string) => void;
   /** The secrets directory's parent, for tests. */
   home?: string;
+  /** How a sealed value is opened, for a case that holds one open while a revoke arrives. */
+  open?: (privateKey: CryptoKey, sealed: NonNullable<SecretDelivery['sealed']>) => Promise<string>;
 }
 
 interface HeldKey {
@@ -68,8 +70,13 @@ export class SecretAdapter {
   private readonly tell: (text: string) => void | Promise<void>;
   private readonly log: (message: string) => void;
   private readonly home: string;
+  private readonly opener: (privateKey: CryptoKey, sealed: NonNullable<SecretDelivery['sealed']>) => Promise<string>;
   private readonly keys = new Map<string, HeldKey>();
   private readonly values = new Map<string, HeldValue>();
+  /** Request ids the daemon told this process to revoke, so a value still opening never becomes visible (issue #321). */
+  private readonly revoked = new Set<string>();
+  /** Grant and revoke pushes run in the order they arrived, never two at once. */
+  private queue: Promise<void> = Promise.resolve();
   private readonly stops: (() => void)[] = [];
   private readonly swept = new Set<string>();
 
@@ -80,6 +87,12 @@ export class SecretAdapter {
     this.tell = options.tell;
     this.log = options.log;
     this.home = options.home ?? bellwetherHome();
+    this.opener = options.open ?? openSealed;
+  }
+
+  /** The requests whose value this process holds on disk. */
+  held(): string[] {
+    return [...this.values.keys()];
   }
 
   /**
@@ -88,9 +101,22 @@ export class SecretAdapter {
    */
   start(): void {
     this.stops.push(this.client.onSecretKey((ask) => void this.makeKey(ask).catch((error: Error) => this.log(`could not make a key: ${error.message}`))));
-    this.stops.push(this.client.onSecretGrant((delivery) => void this.takeGrant(delivery).catch((error: Error) => this.log(`could not take a grant: ${error.message}`))));
-    this.stops.push(this.client.onSecretRevoke((revoke) => this.drop(revoke)));
+    // A grant and a revoke share one queue. Before issue #321 the grant handler
+    // ran unawaited, so a revoke that arrived while the ciphertext was opening
+    // found nothing to delete, and the value was written afterwards.
+    this.stops.push(this.client.onSecretGrant((delivery) => this.enqueue(() => this.takeGrant(delivery))));
+    this.stops.push(this.client.onSecretRevoke((revoke) => {
+      // Recorded as the push arrives, not when its turn in the queue comes:
+      // a value still opening must see the revocation before it writes.
+      this.revoked.add(revoke.request);
+      this.enqueue(() => this.drop(revoke));
+    }));
     if (this.childId) this.clearEarlierFiles();
+  }
+
+  /** Run one push handler after the last one, whatever either of them awaits. */
+  private enqueue(job: () => Promise<void>): void {
+    this.queue = this.queue.then(job, job).catch((error: Error) => this.log(`secret push failed: ${error.message}`));
   }
 
   stop(): void {
@@ -223,7 +249,7 @@ export class SecretAdapter {
     }
     let value: string;
     try {
-      value = await openSealed(held.privateKey, delivery.sealed);
+      value = await this.opener(held.privateKey, delivery.sealed);
     } catch {
       await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, failed: 'the ciphertext did not open with the key this request made' }).catch(() => {});
       await this.say(`Bellwether could not open the value for ${delivery.name}: the ciphertext does not match the key request ${delivery.request} made. Nothing was written. Ask again.`);
@@ -231,6 +257,13 @@ export class SecretAdapter {
     }
     // One grant, one open: the key that opened it is gone whatever happens next.
     this.keys.delete(delivery.kid);
+    // A revoke arrived while this value was opening. Opening it is done, but
+    // writing it would leave a value the parent already took back.
+    if (this.revoked.has(delivery.request)) {
+      await this.client.tool('secret_dropped', { request: delivery.request, outcome: 'dropped' }).catch(() => {});
+      await this.say(`Bellwether: the value for ${delivery.name} was revoked before it could be written. Nothing was saved. Ask again only if the work still needs it.`);
+      return;
+    }
     const file = secretFilePath(this.childId, delivery.name);
     const parsed = delivery.until ? Date.parse(delivery.until) : Number.NaN;
     const until = Number.isFinite(parsed) ? parsed : Date.now() + 15 * 60_000;
@@ -260,19 +293,34 @@ export class SecretAdapter {
     this.values.set(request, { ...value, timer });
   }
 
-  /** A revocation, or an expiry: the plaintext and its file both go. */
-  private drop(revoke: SecretRevoke): void {
+  /**
+   * A revocation, or an expiry: the plaintext and its file both go, and the
+   * daemon hears what happened. The request id stays in `revoked` even when no
+   * file exists yet, so a value still opening is never written (issue #321).
+   */
+  private async drop(revoke: SecretRevoke): Promise<void> {
+    this.revoked.add(revoke.request);
     const held = this.values.get(revoke.request);
-    if (!held) return;
+    if (!held) {
+      // Nothing on disk: either the grant never opened, or its open is still
+      // running and the tombstone above stops the write. Tell the daemon the
+      // delete is done, so its record closes the grant.
+      await this.client.tool('secret_dropped', { request: revoke.request, outcome: 'dropped' }).catch(() => {});
+      return;
+    }
     if (held.timer) clearTimeout(held.timer);
     this.values.delete(revoke.request);
     try {
       fs.rmSync(held.path, { force: true });
     } catch (error) {
-      this.log(`could not remove ${held.path}: ${(error as Error).message}`);
+      const reason = (error as Error).message;
+      this.log(`could not remove ${held.path}: ${reason}`);
+      await this.client.tool('secret_dropped', { request: revoke.request, outcome: 'failed', reason }).catch(() => {});
+      return;
     }
+    await this.client.tool('secret_dropped', { request: revoke.request, outcome: 'dropped' }).catch(() => {});
     this.log(`dropped the value for request ${revoke.request}: ${revoke.reason}`);
-    void this.say(`Bellwether: the value for ${revoke.name} was revoked (${revoke.reason}), and its file is gone. Ask again if the work still needs it.`);
+    await this.say(`Bellwether: the value for ${revoke.name} was revoked (${revoke.reason}), and its file is gone. Ask again if the work still needs it.`);
   }
 
   /**

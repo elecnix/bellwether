@@ -263,7 +263,8 @@ async function doctor(): Promise<number> {
   }
   // Every secret a child holds, with the path the plaintext went to and never the value.
   const secretLines = listParents().flatMap((parent) => parent.children.flatMap((child) => describeSecrets(child)));
-  for (const line of secretLines) console.log(`  ok    ${line}`);
+  for (const line of secretLines) console.log(/^(fail|warn)\s/.test(line) ? `  ${line}` : `  ok    ${line}`);
+  failures += secretLines.filter((line) => line.startsWith('fail')).length;
   // Each route a child can start on, and what a child on it sees that a bare one does not.
   const routeLines = describeRoutes(() => readRoutes(), listParents().flatMap((parent) => parent.children).filter((child) => !child.exitedAt));
   for (const line of routeLines) console.log(`  ${line}`);

@@ -26,7 +26,12 @@ function git(cwd: string, args: string[], input?: string): Promise<string> {
       if (error) reject(new Error(`git ${args.join(' ')}: ${stderr}`));
       else resolve(String(stdout).trim());
     });
-    if (input !== undefined) child.stdin!.end(input);
+    if (input !== undefined) {
+      // git can exit before it reads its input, and the write then fails after
+      // the callback settled; a listener keeps that EPIPE out of the test process.
+      child.stdin!.on('error', () => {});
+      child.stdin!.end(input);
+    }
   });
 }
 

@@ -372,6 +372,10 @@ export const cline: HarnessEntry = {
     if (clineOptedIn(args)) return CLINE_OPT_IN_NOTE;
     return child.store ? clineSandboxNote(dataDirOf(child.store), clineSettingsDir()) : undefined;
   },
+  adoption: {
+    can: false,
+    reason: 'Cline reads its Bellwether server from the `CLINE_MCP_SETTINGS_PATH` file a spawn writes for one child, so a session Bellwether did not start holds none',
+  },
   reports: {
     via: 'harness-config',
     // The child runs in sandbox mode in its own data directory, which holds the

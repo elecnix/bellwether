@@ -1153,6 +1153,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         subscribers.set(session.parentId, set);
         const tools = sessionTools(request.parent);
         attached.set(socket, { parentId: session.parentId, parent: request.parent, client: request.client, ...(request.build ? { build: request.build } : {}), protocol: request.protocol, connectedAt: new Date(now()).toISOString(), tools: JSON.stringify(tools) });
+        // An adapter from an adopted pane is there now, so the record no longer says the child has none (issue #149).
+        const adoptedHere = adoptedParentOf(request.parent);
+        if (adoptedHere?.where === 'here' && localParentOf(adoptedHere.childId)?.child.noAdapter) {
+          updateChild(adoptedHere.parentId, adoptedHere.childId, (child) => {
+            delete child.noAdapter;
+          });
+        }
         const pending = session.service.pending();
         reply({ type: 'hello', protocol: DAEMON_PROTOCOL, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
         // A child's session that reconnects, after a hand-over or a restart of its server, takes again what it has not read.

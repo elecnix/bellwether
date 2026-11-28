@@ -102,6 +102,7 @@ export const omp: HarnessEntry = {
     await requireOmpIntegration(herdr, name, host);
   },
   session: { from: 'herdr', kind: 'path', integration: 'omp' },
+  adoption: { can: true },
   reports: {
     via: 'extension',
     // omp does not read pi's settings, so the guard against an old copy in them does not apply.

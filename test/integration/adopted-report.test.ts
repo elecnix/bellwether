@@ -32,6 +32,7 @@ const CLAUDE_SESSION = '3f1c2a9e-0000-4000-8000-00000000c1a0';
 const PI_PANE = 'w1:p8';
 const PI_SESSION = '01a2b3c4-0000-7000-8000-0000000000p1';
 const BARE_PANE = 'w1:p9';
+const CODEX_PANE = 'w1:pA';
 
 interface Room {
   root: string;
@@ -50,6 +51,7 @@ async function room(t: test.TestContext): Promise<Room> {
   world.add({ pane_id: CLAUDE_PANE, agent: 'claude', agent_status: 'idle', name: 'hand-claude', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: CLAUDE_SESSION } });
   world.add({ pane_id: PI_PANE, agent: 'pi', agent_status: 'idle', name: 'hand-pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: `/sessions/--work--/2026-11-27T00-00-00-000Z_${PI_SESSION}.jsonl` } });
   world.add({ pane_id: BARE_PANE, agent: 'claude', agent_status: 'idle', name: 'bare-claude', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'no-adapter-session' } });
+  world.add({ pane_id: CODEX_PANE, agent: 'codex', agent_status: 'idle', name: 'hand-codex' });
   const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
   world.emit = (frame) => fake.send(frame);
   process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
@@ -313,10 +315,27 @@ test('a session in an adopted pane whose harness session differs from the adopte
   assert.ok(!(await toolNames(client)).includes('parent_report'));
 });
 
-test('adopting a session with no Bellwether adapter says what the parent gets: its status, and messages by keystroke, never a report', async (t) => {
+test('adopting a session with no Bellwether adapter says what the parent gets, keeps no adapter on the record, and drops it when an adapter appears (issues #149, #168)', async (t) => {
   const space = await room(t);
   const reply = await space.parent.tool('agent_adopt', { target: BARE_PANE });
   assert.match(reply, /Its session holds no Bellwether server or extension connected to this machine's daemon, so it cannot call parent_report\. Its status changes still start your turns, and agent_send types into its pane\. A session gets parent_report only from a Bellwether server or extension it loaded at its start: a plugin, a user-level server or pi's package\./, reply);
+  const adopted = readParent(space.parentId)?.children.find((entry) => entry.paneId === BARE_PANE);
+  assert.ok(adopted?.noAdapter, 'the record says the child has no adapter');
+  assert.match(adopted.noAdapter.reason, /its session holds no Bellwether server or extension connected to this machine's daemon/);
+  assert.match(await space.parent.tool('agent_list', {}), /no adapter/);
+
+  // A Bellwether server from a plugin or a user-level entry now says hello from the pane: the record no longer says the child has none.
+  const adapter = await DaemonClient.connect({ harness: 'claude-code', session: 'no-adapter-session', cwd: space.root, host: os.hostname(), paneId: BARE_PANE, depth: 1, accepts: ['tools'], herdrSocket: space.fake.socketPath }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  t.after(() => adapter.close());
+  await until('the record to drop noAdapter', () => (readParent(space.parentId)?.children.find((entry) => entry.paneId === BARE_PANE)?.noAdapter ? undefined : true));
+  assert.doesNotMatch(await space.parent.tool('agent_list', {}), /no adapter/);
+});
+
+test('adopting a harness whose session can hold no Bellwether adapter is refused before any record (issue #149)', async (t) => {
+  const space = await room(t);
+  await assert.rejects(space.parent.tool('agent_adopt', { target: CODEX_PANE }), /runs codex, and its session cannot hold a Bellwether adapter unless Bellwether starts it: Codex takes its Bellwether server from the `-c` override a spawn writes on the launch line.*Adopting it would make a child that cannot answer, so this session adopted nothing\./);
+  assert.deepEqual(readParent(space.parentId)?.children, []);
+  assert.match(await space.parent.tool('agent_list', {}), /No children yet/);
 });
 
 test('an adopted session whose adapter predates the tool push is told apart, and gains parent_report at its next hello', async (t) => {

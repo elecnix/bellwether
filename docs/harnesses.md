@@ -4,15 +4,17 @@ Each `agent_spawn` kind names the harness a child runs in, and Bellwether's harn
 
 ## Capabilities by kind
 
-| Kind | Starts | Brief | Session | Conversation | Reports through | Dialogs | Resume | Move | Other machine |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `pi` | yes | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | pi's extension | `--session` | yes | yes |
-| `claude` | yes | a message through its own Bellwether server, typed as the fallback | herdr, as an id | transcript file | its own MCP server, through `--mcp-config` | a `Notification` hook | `--resume` | yes | yes |
-| `opencode` | yes | a sentence that references a file in the working directory | the spawn picks the id and finds it in OpenCode's store | OpenCode's store | its own MCP server, named in `OPENCODE_CONFIG` | the screen | no | no | no |
-| `omp` | yes, after you run `herdr integration install omp` | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | herdr's omp integration, then the screen | `--session` | no | yes |
-| `codex` | yes | a sentence that references a file | the spawn finds it in Codex's rollouts | the rollout | its own MCP server, defined in a `-c` override on its launch line | the screen | `codex resume` | no | no |
-| `kilo` | yes, on the native binary | a sentence that references a file in the working directory | found in kilo's store by directory, start time and prompt | kilo's store | its own MCP server, named in `KILO_CONFIG` | herdr's screen rule for kilo | `--session` | no | no |
-| `cline` | yes, in Cline's sandbox mode | a sentence that references a file | in the child's own `sessions.db` | the child's `sessions.db` | its own MCP server, named in `CLINE_MCP_SETTINGS_PATH` | the screen | no | no | no |
+| Kind | Starts | Brief | Session | Conversation | Reports through | Dialogs | Resume | Move | Other machine | Adopt |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `pi` | yes | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | pi's extension | `--session` | yes | yes | if its settings load the package |
+| `claude` | yes | a message through its own Bellwether server, typed as the fallback | herdr, as an id | transcript file | its own MCP server, through `--mcp-config` | a `Notification` hook | `--resume` | yes | yes | if a plugin or a user-level server loads |
+| `opencode` | yes | a sentence that references a file in the working directory | the spawn picks the id and finds it in OpenCode's store | OpenCode's store | its own MCP server, named in `OPENCODE_CONFIG` | the screen | no | no | no | no |
+| `omp` | yes, after you run `herdr integration install omp` | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | herdr's omp integration, then the screen | `--session` | no | yes | if its settings load the extension |
+| `codex` | yes | a sentence that references a file | the spawn finds it in Codex's rollouts | the rollout | its own MCP server, defined in a `-c` override on its launch line | the screen | `codex resume` | no | no | no |
+| `kilo` | yes, on the native binary | a sentence that references a file in the working directory | found in kilo's store by directory, start time and prompt | kilo's store | its own MCP server, named in `KILO_CONFIG` | herdr's screen rule for kilo | `--session` | no | no | no |
+| `cline` | yes, in Cline's sandbox mode | a sentence that references a file | in the child's own `sessions.db` | the child's `sessions.db` | its own MCP server, named in `CLINE_MCP_SETTINGS_PATH` | the screen | no | no | no | no |
+
+Adoption takes a session Bellwether did not start, so the harness loaded its adapters before Bellwether saw it. The operator's own configuration loaded an adapter into the session of a pi, Claude Code or omp child. In that case the child reports at once. Without an adapter, the record keeps `noAdapter` with the reason. A hello from the pane or a report clears it, and `agent_list` prints `no adapter`. The other four kinds read their Bellwether server from a file a spawn writes for one child, so a session Bellwether did not start holds none. `agent_adopt` refuses such a pane before it writes a record, and its reply gives the reason.
 
 herdr reports `working`, `idle`, `blocked` and `done` for every kind it detects. Some dialogs show as `idle`. Where the child has an adapter of its own, pi's extension or Claude Code's hook names such a dialog; otherwise Bellwether reads the screen before an `idle` event, looking for a marked selection or a y/n question. Bellwether reports a dialog and never answers it, apart from Claude Code's startup questions and the two questions it declines for a child it started ([tools](tools.md#questions-bellwether-answers-for-a-child-it-started)).
 
@@ -41,7 +43,7 @@ Each kind has the same three bullets, so a reader can line up two kinds. The bul
 ### `opencode`
 
 - **Can:** report, request retirement, request depth, and start and message children of its own within its depth ceiling.
-- **Cannot:** run on another machine, or resume a session.
+- **Cannot:** run on another machine or resume a session. `agent_adopt` refuses it, because its server comes from the `OPENCODE_CONFIG` file a spawn writes for one child.
 - **How:** its own MCP server, configured in a per-child file that `OPENCODE_CONFIG` points to. Only the child's private server (`--standalone`) reads that file, so no other OpenCode session gets the tools.
 
 ### `omp`
@@ -53,19 +55,19 @@ Each kind has the same three bullets, so a reader can line up two kinds. The bul
 ### `codex`
 
 - **Can:** report, and request retirement and depth.
-- **Cannot:** start children or message other agents, because Codex's approval policy refuses every other Bellwether tool. It cannot run on another machine either.
+- **Cannot:** start children or message other agents, because Codex's approval policy refuses every other Bellwether tool. It cannot run on another machine. `agent_adopt` refuses it too, because its server comes from a `-c` override on the launch line a spawn writes.
 - **How:** its own MCP server, set by a `-c` override on its launch line that pre-approves those three tools. The approval reaches only that child, and Bellwether never sends a key to a Codex dialog.
 
 ### `kilo`
 
 - **Can:** report, request retirement, request depth, and start and message children of its own within its depth ceiling. A parent resumes it with `--session`.
-- **Cannot:** run on another machine, because Bellwether reads kilo's store and version on the machine where it runs. It can't start through npm's `kilo` launcher either, because herdr detects kilo by its process name and that launcher runs the binary as `.kilo`.
+- **Cannot:** run on another machine, because Bellwether reads kilo's store and version on the machine where it runs. It can't start through npm's `kilo` launcher either, because herdr detects kilo by its process name and that launcher runs the binary as `.kilo`. `agent_adopt` refuses it, because its server comes from the `KILO_CONFIG` file a spawn writes for one child.
 - **How:** its own MCP server, configured in a per-child file that `KILO_CONFIG` points to. kilo merges that file over the operator's global configuration and leaves it unchanged, and the child's `bellwether` server replaces one by that name in the global configuration.
 
 ### `cline`
 
 - **Can:** start through `agent_spawn`, report, request retirement and depth. `agent_adopt` takes a Cline pane, and Bellwether reads each child's conversation from a Cline `sessions.db`.
-- **Cannot:** run on another machine, resume or move.
+- **Cannot:** run on another machine, resume or move. `agent_adopt` refuses it, because its server comes from the `CLINE_MCP_SETTINGS_PATH` file a spawn writes for one child.
 - **How:** each child gets Cline's sandbox mode and a data directory of its own. Its session then runs in the child's own process, with only the MCP server that `CLINE_MCP_SETTINGS_PATH` names. `-y` in `args` adds Cline's benchmark mode, and the spawn reply prints what that costs.
 
 ## Refusing a child no one can hear
@@ -73,10 +75,10 @@ Each kind has the same three bullets, so a reader can line up two kinds. The bul
 A child calls `parent_report` through a Bellwether server or extension that holds its child id. When a harness has no such server, its entry says so. `agent_spawn` then refuses the spawn before it writes a record, a brief or a tab. The refusal reads:
 
 ```
-worker was not started: Bellwether does not give an example child its own Bellwether server yet, so the child could not call parent_report. An example child can be adopted with agent_adopt once it runs, and its status changes still reach you; see docs/harnesses.md.
+worker was not started: Bellwether does not give an example child its own Bellwether server yet, so the child could not call parent_report. An example child cannot be adopted either, because its session would hold no Bellwether adapter: see docs/harnesses.md.
 ```
 
-No kind here lacks one today.
+No kind here lacks one today. `agent_adopt` refuses a pane whose harness takes its server only from a spawn-written file, and the table's Adopt column says which kinds those are.
 
 ## Cline, its hub and its sandbox mode
 

@@ -85,7 +85,7 @@ export function briefArgument(kind: string, file: string): string | undefined {
  */
 export function spawnRefusal(entry: HarnessEntry, name: string): string | undefined {
   if (entry.reports.via !== 'none') return undefined;
-  return `${name} was not started: ${entry.reports.reason}. A ${entry.kind} child can be adopted with agent_adopt once it runs, and its status changes still reach you; see docs/harnesses.md.`;
+  return `${name} was not started: ${entry.reports.reason}. A ${entry.kind} child cannot be adopted either, because its session would hold no Bellwether adapter: see docs/harnesses.md.`;
 }
 
 /**

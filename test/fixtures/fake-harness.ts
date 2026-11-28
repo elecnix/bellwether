@@ -25,6 +25,7 @@ export const fakeHarness: HarnessEntry = {
     ...extra,
   ],
   session: { from: 'herdr', kind: 'path' },
+  adoption: { can: true },
   reports: {
     via: 'mcp-config',
     local: (child) => ({ mcpConfigFile: writeMcpConfig(child.id) }),

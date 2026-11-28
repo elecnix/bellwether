@@ -1428,6 +1428,8 @@ export class Watcher {
     if (!child) return;
     updateChild(this.parentId, child.id, (entry) => {
       entry.lastReport = { status: report.status, text: report.text, at: report.at, seq: report.seq, ...(report.via ? { via: report.via } : {}), ...(report.toolOffered !== undefined ? { toolOffered: report.toolOffered } : {}) };
+      // A report from the child is proof that an adapter is there now (issue #149).
+      delete entry.noAdapter;
       busyAt(entry, report.at);
     });
     // A child this watcher has not evaluated yet starts from its record, so the

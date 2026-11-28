@@ -765,7 +765,7 @@ test('a dropped link shows the child unreachable, not exited, and the reconnect 
   w.setDown(true);
   await until('the watcher to count child-box unreachable', () => w.watcher.unreachable('child-box') !== undefined, 5_000, () => w.logs.slice(-5));
   const listed = listRow(await runBellwetherTool(w.ctx, 'agent_list', {}));
-  assert.match(listed, /\tunreachable since \S+ \(last seen working\)\t/, listed);
+  assert.match(listed, /\tunreachable since \S+ \(last seen working\), no adapter\t/, listed);
   assert.doesNotMatch(listed, /exited/);
   // Six minutes pass on the watcher's clock: past the stuck threshold and the five-minute inactivity period.
   w.advance(6 * 60_000);

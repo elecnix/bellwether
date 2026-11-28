@@ -269,6 +269,14 @@ export interface HarnessEntry {
   preflight?(input: PreflightInput, hooks: HarnessHooks): Promise<void>;
   session: SessionSource;
   reports: ReportPath;
+  /**
+   * Whether a session of this harness that Bellwether did not start can hold a
+   * Bellwether adapter, loaded by the operator's own settings, a plugin or a
+   * user-level entry. Without one, `agent_adopt` refuses the pane before it
+   * writes a record: nothing Bellwether does while that session runs gives it
+   * an adapter, so the child could never call `parent_report` (issue #149).
+   */
+  adoption: { can: true } | { can: false; reason: string };
   /** How a parent's message enters the child's session, or why it is typed instead. */
   inbox: InboxPath;
   conversation: Conversation;

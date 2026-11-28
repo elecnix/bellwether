@@ -30,6 +30,13 @@ export interface AdoptOptions {
   /** A pane id, or the name of a live agent, on the host. */
   target: string;
   host?: string;
+  /**
+   * For a pane on this machine: whether a Bellwether adapter from its session
+   * is connected, as the daemon sees it. `none` records `noAdapter` on the
+   * child, so a parent that reads the record later learns the child cannot
+   * report yet (issue #149).
+   */
+  sessionReach?: (paneId: string) => SessionReach;
   /** The handle to use for the child. Defaults to the agent's herdr name. */
   name?: string;
   stuckMinutes?: number;
@@ -138,6 +145,12 @@ function place(host: string): string {
   return host === LOCAL_HOST ? 'local' : `machine ${host}`;
 }
 
+/** Why an adopted child's record says it has no adapter, until one says hello from its pane or the child reports (issue #149). */
+function noAdapterReason(host: string): string {
+  const daemon = host === LOCAL_HOST ? "this machine's daemon" : `the daemon on machine ${host}`;
+  return `its session holds no Bellwether server or extension connected to ${daemon}`;
+}
+
 export async function adoptPane(client: HerdrClient, parent: ParentRecord, options: AdoptOptions, signal?: AbortSignal): Promise<AdoptResult> {
   const host = options.host ?? LOCAL_HOST;
   const agents = await client.agentList(signal);
@@ -158,6 +171,9 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const owner = registryHolderOf(host, pane.paneId);
   if (owner && owner.parent.id === parent.id) return confirmHeld(parent.id, owner.child, host, options.claim);
   if (owner) throw new Error(`Pane ${pane.paneId} on ${place(host)} is already a child of ${owner.parent.id} as ${owner.child.name}, so this session cannot adopt it.`);
+  // A session that never loaded an adapter cannot gain one while it runs, so
+  // the child would exist and never answer. Refuse before anything is written.
+  if (!entry.adoption.can) throw new Error(`Pane ${pane.paneId} on ${place(host)} runs ${pane.agent}, and its session cannot hold a Bellwether adapter unless Bellwether starts it: ${entry.adoption.reason}. Adopting it would make a child that cannot answer, so this session adopted nothing.`);
 
   // The pane's harness may have resumed the session of a child this parent adopted before.
   const earlier = resumableAdoption(parent, host, pane.paneId, pane.agentSessionId);
@@ -167,6 +183,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   let messages: boolean | undefined;
   let inDoubt: string | undefined;
   if (host === LOCAL_HOST) {
+    reach = options.sessionReach?.(pane.paneId);
     // A parent on another machine may have adopted this pane: its claim sits in this machine's relay records.
     const holder = claimantOf(pane.paneId);
     const decision = decideClaim({ parentId: parent.id, paneId: pane.paneId, session: pane.agentSessionId }, holder);
@@ -206,6 +223,8 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       backInPane(entry, pane, now);
       entry.name = name;
       if (doubt) adoptionInDoubt(entry, doubt);
+      if (reach === 'none') entry.noAdapter = { at: now, reason: noAdapterReason(host) };
+      else if (reach !== undefined) delete entry.noAdapter;
     });
     const child = readParent(parent.id)?.children.find((entry) => entry.id === earlier.id) ?? earlier;
     return { child, link: herdrLink('pane', child.paneId), already: false, revived: true, ...(from ? { from } : {}), ...extra, ...doubtful };
@@ -237,6 +256,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     depth: parent.depth + 1,
     stuckMs: options.stuckMinutes === undefined ? undefined : Math.max(1_000, Math.round(options.stuckMinutes * 60_000)),
     inactiveMs: resolveInactiveMs(undefined),
+    ...(reach === 'none' ? { noAdapter: { at: now, reason: noAdapterReason(host) } } : {}),
   };
   upsertChild(parent.id, child);
   return { child, link: herdrLink('pane', child.paneId), already: false, ...extra, ...(replaced ? { replaced } : {}), ...doubtful };

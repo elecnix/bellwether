@@ -5,7 +5,7 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | Tool | Who gets it | What it does |
 | -- | -- | -- |
 | `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it. |
-| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane another session watches. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine |
+| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane another session watches or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine |
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, and how an exited child's last pane ended |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
 | `agent_send` | any session | sends a child a message, or keys for a dialog. [Messages to a child](#messages-to-a-child) gives the path a message takes |
@@ -55,6 +55,8 @@ Once adoption takes that pane, the daemon on the pane's machine sends the adapte
 A message from `agent_send` enters that session over the same connection when its adapter takes messages. The pi extension takes them in any session from 0.1.8 on. Claude Code puts a server's message in a session only when the session started with that server as a channel. The server reads Claude Code's command line, and takes messages from 0.1.9 on when `--channels` or `--dangerously-load-development-channels` names `plugin:bellwether@…` or `server:bellwether`. Without that flag, `agent_send` types into its pane, and the reply says why.
 
 Claude Code starts its servers before an interactive `--resume` picks a session, and keeps them across a `/resume`. So from 0.1.9 on, the server reads the session Claude Code shows now from `sessions/<pid>.json` in Claude Code's config directory, and says hello again when it changes. A session resumed into the adopted one keeps `parent_report` and its messages.
+
+An adopted session can call `parent_report` only if it loaded a Bellwether adapter at its start. The operator's own configuration loaded an adapter into the session of a pi, Claude Code or omp child. In that case the child reports at once. Without an adapter, the record keeps `noAdapter` with the reason. A hello from the pane or a report clears it, and `agent_list` prints `no adapter`. A hello from an adapter in its pane, or a report from the child, removes it. A harness that reads its Bellwether server from a file a spawn writes for one child cannot gain one while it runs, so `agent_adopt` refuses its pane before it writes anything.
 
 On the same machine, the daemon finds the parent by the pane. On another machine, the daemon there finds the claim that the parent left at the adoption. It keeps the report in its relay outbox for the parent's daemon to collect.
 

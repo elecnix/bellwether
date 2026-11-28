@@ -103,9 +103,9 @@ test('the fourth entry resumes with its own flag, and its kind is offered and ga
 
 test('a harness whose child could not report is refused before the record, the brief or the tab', async (t) => {
   const space = await room(t);
-  const mute: HarnessEntry = { ...fakeHarness, kind: 'fake-mute', harness: 'fake-mute', label: 'Fake Mute', reports: { via: 'none', reason: 'Fake Mute takes no MCP configuration' } };
+  const mute: HarnessEntry = { ...fakeHarness, kind: 'fake-mute', harness: 'fake-mute', label: 'Fake Mute', reports: { via: 'none', reason: 'Fake Mute takes no MCP configuration' }, adoption: { can: false, reason: 'Fake Mute takes no MCP configuration' } };
   t.after(registerHarness(mute));
-  await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'fake-mute', name: 'unheard', prompt: 'report back' }), /unheard was not started: Fake Mute takes no MCP configuration\. A fake-mute child can be adopted with agent_adopt once it runs/);
+  await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'fake-mute', name: 'unheard', prompt: 'report back' }), /unheard was not started: Fake Mute takes no MCP configuration\. A fake-mute child cannot be adopted either, because its session would hold no Bellwether adapter: see docs\/harnesses\.md\./);
   assert.deepEqual(readParent(space.parentId)?.children, []);
   assert.equal(space.fake.requests.some((request) => request.method === 'tab.create' || harnessStart(request) !== undefined), false);
   const prompts = path.join(space.home, 'prompts');

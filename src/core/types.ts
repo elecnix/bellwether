@@ -436,6 +436,13 @@ export interface ChildRecord {
   /** The last report the child sent, when, and the path it took. */
   lastReport?: { status: ReportStatus; text: string; at: string; seq: number; via?: ReportVia; toolOffered?: boolean };
   /**
+   * Why an adopted child's session held no Bellwether adapter when the parent
+   * took it, so the record says the child cannot call `parent_report` yet. It
+   * goes when an adapter says hello from the pane, or when the child reports
+   * (issue #149).
+   */
+  noAdapter?: { at: string; reason: string };
+  /**
    * Set when a final report arrives while its turn still runs, and cleared
    * when that turn ends, so a child that reported does not also produce an
    * idle event for the same turn.

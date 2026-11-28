@@ -27,6 +27,8 @@ interface World {
   monitor: string;
   dirty: string;
   ciConclusion: string;
+  /** Each read of `gh run list`, in order; the last one repeats. */
+  ciRuns: Array<{ status: string; conclusion: string }>;
   formulaOnMain: string;
   /** What `npm install --global` of the release tarball answers over the previous version, when it fails. */
   installOver?: RunResult;
@@ -61,6 +63,7 @@ async function harness(overrides: Partial<World> = {}) {
     monitor: '{"type":"ci-all-green"}',
     dirty: '',
     ciConclusion: 'success',
+    ciRuns: [{ status: 'completed', conclusion: overrides.ciConclusion ?? 'success' }],
     formulaOnMain: FORMULA,
     site: ['0.1.4'],
     treeFeatures: [],
@@ -138,7 +141,10 @@ async function harness(overrides: Partial<World> = {}) {
       await writeFile(path.join(options.cwd!, 'package.json'), JSON.stringify({ type: 'module', version: world.mainVersion }));
       return ok();
     }
-    if (line.startsWith('gh run list')) return ok(JSON.stringify([{ databaseId: 7, status: 'completed', conclusion: world.ciConclusion }]));
+    if (line.startsWith('gh run list')) {
+      const next = world.ciRuns.length > 1 ? world.ciRuns.shift()! : world.ciRuns[0]!;
+      return ok(JSON.stringify([{ databaseId: 7, status: next.status, conclusion: next.conclusion }]));
+    }
     if (line.startsWith('gh pr list')) {
       const head = args[args.indexOf('--head') + 1]!;
       return ok(JSON.stringify(world.prs.filter((pr) => pr.url.includes(head.startsWith('release/') ? 'bellwether/' : 'homebrew-tap/'))));
@@ -270,6 +276,30 @@ test('a red main is refused before the gates run', async () => {
   const h = await harness({ ciConclusion: 'failure' });
   await assert.rejects(release({ version: '0.1.4' }, h.deps), /ended failure/);
   assert.ok(!h.calls.some((call) => call.startsWith('npm test')));
+});
+
+test('a conclusion GitHub has not written yet is read again, and a green run releases', async () => {
+  const h = await harness({
+    ciRuns: [
+      { status: 'in_progress', conclusion: '' },
+      { status: 'completed', conclusion: '' },
+      { status: 'completed', conclusion: 'success' },
+    ],
+  });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  assert.ok(h.calls.some((call) => call === 'gh monitor -R elecnix/bellwether --run-id 7'), 'the run is waited on first');
+  assert.equal(h.calls.filter((call) => call.startsWith('gh run list')).length, 3, 'the empty conclusion is read again');
+});
+
+test('a conclusion that never lands stops the release and names the run and its status', async () => {
+  const h = await harness({ ciRuns: [{ status: 'completed', conclusion: '' }] });
+  await assert.rejects(
+    release({ version: '0.1.4' }, h.deps),
+    /ci run 7 on origin\/main: the run's conclusion was still empty after 30 s, and GitHub last reported status completed/,
+  );
+  assert.ok(h.calls.filter((call) => call.startsWith('gh run list')).length > 1, 'the row is read again inside the bound');
+  assert.ok(!h.calls.some((call) => call === 'npm test'), 'no gate runs without a verdict');
 });
 
 test('a second run resumes the open release pull request instead of opening another', async () => {

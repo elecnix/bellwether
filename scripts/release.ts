@@ -76,6 +76,8 @@ export type SiteCheck = 'current' | 'skipped' | 'superseded';
 export interface ProtocolChange { from: number; to: number }
 
 interface StageItem { id: string; packageName: string; version: string; status: string }
+/** One row of `gh run list`: a workflow run, and the conclusion GitHub writes when it finishes. */
+interface CiRun { databaseId: number; status: string; conclusion: string }
 interface PullRequest { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; url: string }
 /**
  * The tables on origin/main once the release commit is there, and the pull
@@ -95,6 +97,15 @@ export class ReleaseError extends Error {}
  */
 export const SITE_TIMEOUT_MS = 15 * 60_000;
 const SITE_POLL_MS = 30_000;
+
+/**
+ * How long the read of a finished ci run may wait for GitHub to write its
+ * conclusion. `gh monitor` exits on the check runs, and those turn green
+ * before the workflow run records its own `conclusion`, so the read that
+ * follows can hold `status: "completed"` with an empty conclusion (issue #353).
+ */
+export const CI_CONCLUSION_WAIT_MS = 30_000;
+const CI_CONCLUSION_POLL_MS = 2_000;
 
 /** The error for a deployed site that never named the released version. */
 export function staleSiteMessage(version: string, url: string, shown: string, minutes: number): string {
@@ -518,16 +529,35 @@ class Release {
 
   private async refuseRedMain(top: string): Promise<void> {
     const sha = (await this.must('git', ['rev-parse', 'origin/main'], { cwd: top })).trim();
-    const read = async () => JSON.parse(await this.must('gh', ['run', 'list', '-R', REPO, '--workflow', 'ci.yml', '--commit', sha, '--json', 'databaseId,status,conclusion', '--limit', '1'])) as Array<{ databaseId: number; status: string; conclusion: string }>;
+    const read = async () => JSON.parse(await this.must('gh', ['run', 'list', '-R', REPO, '--workflow', 'ci.yml', '--commit', sha, '--json', 'databaseId,status,conclusion', '--limit', '1'])) as CiRun[];
     let run = (await read())[0];
     if (!run) throw new ReleaseError(`origin/main (${sha.slice(0, 7)}) has no ci run, so its build is unknown`);
-    if (run.status !== 'completed') {
-      this.deps.log(`waiting for ci run ${run.databaseId} on origin/main`);
-      await this.must('gh', ['monitor', '-R', REPO, '--run-id', String(run.databaseId)]);
-      run = (await read())[0];
+    if (run.status !== 'completed' || !run.conclusion) {
+      if (run.status !== 'completed') {
+        this.deps.log(`waiting for ci run ${run.databaseId} on origin/main`);
+        await this.must('gh', ['monitor', '-R', REPO, '--run-id', String(run.databaseId)]);
+      }
+      run = await this.ciConclusion(read, run);
     }
-    if (run?.conclusion !== 'success') {
-      throw new ReleaseError(`ci on origin/main (${sha.slice(0, 7)}) ended ${run?.conclusion ?? 'unknown'}. Fix main before a release.`);
+    if (run.conclusion !== 'success') {
+      throw new ReleaseError(`ci on origin/main (${sha.slice(0, 7)}) ended ${run.conclusion}. Fix main before a release.`);
+    }
+  }
+
+  /**
+   * The run's own row once GitHub has written its conclusion, read again for
+   * up to `CI_CONCLUSION_WAIT_MS`. A concluded run whose conclusion is still an
+   * empty string is a verdict GitHub has not written yet, never a red build, so
+   * the bounded wait turns a second release run into no run at all.
+   */
+  private async ciConclusion(read: () => Promise<CiRun[]>, first: CiRun): Promise<CiRun> {
+    for (let waited = 0; ; waited += CI_CONCLUSION_POLL_MS) {
+      const run = (await read()).find((each) => each.databaseId === first.databaseId) ?? first;
+      if (run.status === 'completed' && run.conclusion) return run;
+      if (waited >= CI_CONCLUSION_WAIT_MS) {
+        throw new ReleaseError(`ci run ${run.databaseId} on origin/main: the run's conclusion was still empty after ${Math.round(CI_CONCLUSION_WAIT_MS / 1000)} s, and GitHub last reported status ${run.status || 'nothing'}. Its build is unknown, so run the release again once GitHub has written the conclusion.`);
+      }
+      await this.deps.sleep(CI_CONCLUSION_POLL_MS);
     }
   }
 

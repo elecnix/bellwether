@@ -109,6 +109,7 @@ export const LIFETIMES = {
   depthGrants: 'child',
   briefs: 'child',
   messages: 'child',
+  secrets: 'child',
   lastReport: 'child',
   reportPending: 'run',
   turnNotified: 'child',

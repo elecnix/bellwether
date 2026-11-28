@@ -8,6 +8,7 @@ import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
 import { describeRoutes, readRoutes } from './core/routes.ts';
+import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { workspaceColumn } from './core/workspace.ts';
 import fs from 'node:fs';
@@ -260,6 +261,9 @@ async function doctor(): Promise<number> {
     console.log(`  ${parent.id}: ${live.length} live of ${parent.children.length} children, updated ${parent.updatedAt}`);
     for (const child of live) console.log(`    ${child.name} on ${machineLabel(hostOf(child))}, workspace ${workspaceColumn(child)}${child.toolSource ? `, tools from ${describeToolSource(child.toolSource)}` : ''}`);
   }
+  // Every secret a child holds, with the path the plaintext went to and never the value.
+  const secretLines = listParents().flatMap((parent) => parent.children.flatMap((child) => describeSecrets(child)));
+  for (const line of secretLines) console.log(`  ok    ${line}`);
   // Each route a child can start on, and what a child on it sees that a bare one does not.
   const routeLines = describeRoutes(() => readRoutes(), listParents().flatMap((parent) => parent.children).filter((child) => !child.exitedAt));
   for (const line of routeLines) console.log(`  ${line}`);

@@ -19,6 +19,10 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `request_retirement` | a child Bellwether started | asks the daemon to remove the child's worktree and branch once herdr reports its pane gone; the child leaves the worktree in place |
 | `agent_request_depth` | a child Bellwether started or resumed | asks its parent for a deeper ceiling, and returns at once with a request id |
 | `agent_grant_depth` | any session | answers a child's depth request: grants levels, or refuses with 0 |
+| `secret_request` | a child Bellwether started, whose adapter loaded at its start | asks its parent for a named secret, with a purpose and a key its adapter made for that request. The value arrives in a file, and [secrets.md](secrets.md) says where |
+| `secret_grant` | any session | seals a value to a child's request key. The value comes from this session's environment, or from a ciphertext the caller already has. It can decline the request instead |
+| `secret_recipient` | any session | returns the public key of a child's request, so another program, such as a card, can seal a value to it |
+| `secret_revoke` | any session | revokes a granted value: the record loses the ciphertext and the child's adapter deletes its file |
 
 A parent sends input only to the panes it started, resumed or adopted.
 

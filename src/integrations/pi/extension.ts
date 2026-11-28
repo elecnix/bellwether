@@ -19,6 +19,7 @@ import { hostName } from '../../core/spawn.ts';
 import { PROMPT_NOTICE, maxDepthFromEnv } from '../../core/report.ts';
 import type { OutboxEntry } from '../../core/types.ts';
 import { fallbackTools } from '../tools.ts';
+import { SecretAdapter, isSecretTool } from '../secret-tools.ts';
 import { composeBurst } from '../alert.ts';
 import type { InboxMessage, ServedTool } from '../../daemon/protocol.ts';
 
@@ -114,6 +115,7 @@ export default function bellwether(pi: PiApi): void {
   // which registers nothing, so each tool and handler exists once.
   if (standDown(fileURLToPath(import.meta.url))) return;
   let daemon: DaemonClient | undefined;
+  let secrets: SecretAdapter | undefined;
   let session: PiContext | undefined;
   let burst: NodeJS.Timeout | undefined;
   // Parent messages this process handed to pi.
@@ -220,6 +222,14 @@ export default function bellwether(pi: PiApi): void {
         accepts: ['message', 'tools'],
       }, { log: (message) => console.error('[bellwether]', message) });
       daemon.onMessage(takeMessage);
+      // The secret tools run here, where the value and the key live.
+      secrets = new SecretAdapter({
+        client: daemon,
+        ...(process.env['BELLWETHER_CHILD'] ? { childId: process.env['BELLWETHER_CHILD'] } : {}),
+        tell: (text) => pi.sendMessage({ customType: CUSTOM_TYPE, content: text, display: true, details: { digest: 'secret' } }, { triggerTurn: true, deliverAs: 'steer' }),
+        log: (message) => console.error('[bellwether]', message),
+      });
+      secrets.start();
       register(daemon.tools());
       daemon.onTools(register);
       // A previous pi process for this session may have delivered an event
@@ -243,6 +253,8 @@ export default function bellwether(pi: PiApi): void {
     if (burst) clearTimeout(burst);
     burst = undefined;
     pending.clear();
+    secrets?.stop();
+    secrets = undefined;
     void daemon?.close();
     daemon = undefined;
   });
@@ -279,6 +291,7 @@ export default function bellwether(pi: PiApi): void {
         if (!daemon) return result('Bellwether is not running: the daemon did not start for this session.');
         if (signal?.aborted) return result('Cancelled.');
         try {
+          if (secrets && isSecretTool(tool.name)) return result(await secrets.run(tool.name, args));
           const model = ctx?.model?.provider && ctx.model.id ? { provider: ctx.model.provider, id: ctx.model.id } : undefined;
           return result(await daemon.tool(tool.name, args, model));
         } catch (error) {

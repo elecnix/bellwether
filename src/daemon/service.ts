@@ -21,6 +21,7 @@ import type { RelayLinks } from './relay-links.ts';
 import type { Inbox } from '../core/send.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import type { RelayRetireAsk } from '../core/retire.ts';
+import type { SecretTransport } from '../core/secrets.ts';
 
 export interface ParentService {
   /** Run one Bellwether tool for a client, and return its text. `caller` says who asked. */
@@ -58,6 +59,8 @@ export interface ServiceDeps {
   sessionReach?: (paneId: string) => SessionReach;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
+  /** The way to a child's adapter for a secret, on this machine or through the relay. */
+  secretTransport?: SecretTransport;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -106,7 +109,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
+  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by

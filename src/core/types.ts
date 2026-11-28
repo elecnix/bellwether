@@ -1,4 +1,5 @@
 import type { ToolSource } from './tool-source.ts';
+import type { SecretLedger } from './secrets.ts';
 import type { TeleportEntry } from './teleport-plan.ts';
 /** The lifecycle states herdr reports for an agent in a pane. */
 export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown';
@@ -433,6 +434,12 @@ export interface ChildRecord {
   readonly briefs?: ChildBrief[];
   /** The newest messages a parent sent the child, with the path each took. Written only by `src/core/delivery.ts`. */
   readonly messages?: ChildMessage[];
+  /**
+   * The secrets this child asked for or a parent sealed for it, with the
+   * ciphertext and the path the plaintext went to on the child's machine, and
+   * never the value itself. Written only by `src/core/secrets.ts`.
+   */
+  readonly secrets?: SecretLedger;
   /** The last report the child sent, when, and the path it took. */
   lastReport?: { status: ReportStatus; text: string; at: string; seq: number; via?: ReportVia; toolOffered?: boolean };
   /**

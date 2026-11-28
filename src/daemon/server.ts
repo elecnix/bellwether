@@ -45,6 +45,9 @@ import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, sessionAddress, verifyPeer } from '../core/peers.ts';
 import { PEER_SEND_TOOL, FREE_TOOL } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
+import { SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
+import { SECRET_TTL_MAX, SECRET_TTL_MIN, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
+import { checkPublicKey, keyId } from '../core/sealed.ts';
 
 /**
  * The roster for entries about to reach a parent, when one is due. Only an
@@ -610,11 +613,96 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const socket of set) if (socket.writable) socket.write(line);
   };
 
+  /**
+   * A key requested for a parent that wants to seal a value to a child's
+   * adapter on this machine. The wait is one request: the adapter answers
+   * `secret_key` on the same connection, and anything else is a refusal.
+   */
+  const secretKeyWaits = new Map<string, { childId: string; socket: net.Socket; settle: (answer: { kid: string; publicKey: JsonWebKey } | Error) => void; finish: () => void }>();
+  const askKeyHere = (childId: string, ask: { request: string; name: string }): Promise<{ kid: string; publicKey: JsonWebKey }> =>
+    new Promise((resolve, reject) => {
+      const socket = childSockets(childId).at(-1)?.[0];
+      if (!socket) {
+        reject(new Error(`no Bellwether adapter of child ${childId} is connected to this daemon, so nothing can hold a private key for the value. A child whose harness has no Bellwether adapter cannot be granted a secret.`));
+        return;
+      }
+      const nonce = `sk_${crypto.randomBytes(8).toString('hex')}`;
+      const timer = setTimeout(() => {
+        secretKeyWaits.delete(nonce);
+        reject(new Error(`child ${childId}'s adapter did not answer the key request within 10 s, so nothing was recorded.`));
+      }, 10_000);
+      timer.unref?.();
+      secretKeyWaits.set(nonce, {
+        childId,
+        socket,
+        settle: (answer) => {
+          clearTimeout(timer);
+          secretKeyWaits.delete(nonce);
+          if (answer instanceof Error) reject(answer);
+          else resolve(answer);
+        },
+        finish: () => clearTimeout(timer),
+      });
+      socket.write(formatReply({ type: 'secret-key', nonce, request: ask.request, name: ask.name }));
+    });
+
+  /** Hand a sealed grant to a child's adapter here. Nothing else is written: the adapter reports what it did. */
+  const deliverHere = (childId: string, delivery: SecretDelivery): { delivered: boolean; reason?: string } => {
+    const socket = childSockets(childId).at(-1)?.[0];
+    if (!socket) return { delivered: false, reason: `no Bellwether adapter of child ${childId} is connected to this machine's daemon` };
+    socket.write(formatReply({ type: 'secret-grant', delivery }));
+    return { delivered: true };
+  };
+
+  const secretTransport: SecretTransport = {
+    async askKey(host, parentId, childId, ask) {
+      if (host === LOCAL_HOST) return askKeyHere(childId, ask);
+      if (!links.secretOpen) throw new Error(`the relay to machine ${host} does not carry a key request, and a value sealed by this machine's adapter could not reach the child. Nothing was recorded.`);
+      return links.secretOpen(host, parentId, childId, ask);
+    },
+    async deliver(host, parentId, childId, delivery) {
+      if (host === LOCAL_HOST) return deliverHere(childId, delivery);
+      if (!links.secretDeliver) return { delivered: false, reason: `the relay to machine ${host} does not carry a sealed grant` };
+      try {
+        return await links.secretDeliver(host, parentId, childId, delivery);
+      } catch (error) {
+        return { delivered: false, reason: (error as Error).message };
+      }
+    },
+    async revoke(host, parentId, childId, request, name, reason) {
+      if (host === LOCAL_HOST) {
+        const socket = childSockets(childId).at(-1)?.[0];
+        if (socket) socket.write(formatReply({ type: 'secret-revoke', request, name, reason }));
+        return;
+      }
+      await links.secretRevoke?.(host, parentId, childId, request, name, reason);
+    },
+    answerKey(caller, answer) {
+      const wait = secretKeyWaits.get(answer.nonce);
+      if (!wait) return 'This daemon is no longer waiting for that key.';
+      if (caller.childId && caller.childId !== wait.childId) return `The key answer came from child ${caller.childId}, and the request was for child ${wait.childId}. It was ignored.`;
+      wait.settle({ kid: answer.kid, publicKey: answer.publicKey });
+      return 'The key is recorded.';
+    },
+  };
+
+  /** The grants a child's adapter was never handed, replayed when its session says hello. */
+  const replaySecrets = (socket: net.Socket, childId: string): void => {
+    const found = localParentOf(childId);
+    const pending = found ? grantsToReplay(found.child) : (readRelayRecord(childId)?.secretGrants ?? []);
+    for (const delivery of pending) {
+      // A decline carries no value, and the adapter is told once.
+      if (delivery.decline) continue;
+      socket.write(formatReply({ type: 'secret-grant', delivery }));
+    }
+    if (pending.length) log(`replayed ${pending.length} unopened secret grant(s) to child ${childId}`);
+  };
+
   const serviceFor = (parent: ParentHello): Session => {
     const id = parentIdOf(parent);
     const existing = services.get(id);
     if (existing) return { parentId: id, service: existing };
-    const service = factory(parent, id, { links, log, inbox, sessionReach, sessionMessages });
+    const service = factory(parent, id, { links, log, inbox, sessionReach, sessionMessages, secretTransport });
     services.set(id, service);
     service.onEvents((entries) => {
       push(id, entries, service);
@@ -664,8 +752,35 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
 
+  /** Close what the clock closed, and hand a far child what it never took (issue #209). */
+  const sweepAndRetrySecrets = async (): Promise<void> => {
+    for (const parentId of services.keys()) {
+      const record = readParent(parentId);
+      if (!record) continue;
+      for (const child of record.children) {
+        try {
+          sweepSecrets(parentId, child.id, now());
+        } catch (error) {
+          log(`could not close an expired secret of child ${child.id}: ${(error as Error).message}`);
+          continue;
+        }
+        if (hostOf(child) === LOCAL_HOST) continue;
+        for (const grant of secretLedger(child).grants) {
+          if (grant.sealed === undefined || grant.deliveredAt || grant.openedAt || grant.revokedAt || grant.failed) continue;
+          if (Date.parse(grant.until) <= now()) continue;
+          const answer = await secretTransport.deliver(hostOf(child), parentId, child.id, { request: grant.request, name: grant.name, kid: grant.kid, sealed: grant.sealed, until: grant.until }).catch((error: Error) => ({ delivered: false, reason: error.message }));
+          if (answer.delivered) {
+            markDelivered(parentId, child.id, grant.request, now());
+            log(`secret ${grant.request} for child ${child.id} on machine ${hostOf(child)} handed over late`);
+          }
+        }
+      }
+    }
+  };
+
   const idle = setInterval(() => {
     if (closed) return;
+    void sweepAndRetrySecrets().catch((error: Error) => log(`secret sweep failed: ${error.message}`));
     prune();
     // A report for a parent on another machine waits on disk, and that parent's daemon starts this one to collect it.
     if (sockets.size === 0 && now() - lastActivity >= idleMs) {
@@ -807,6 +922,48 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * secret_request from a child whose record belongs to a parent on another
+   * machine (issue #209). This daemon holds only the relay record, so the
+   * request waits in the relay outbox for the daemon that holds the record, as
+   * a retirement does, and only names, purposes and public keys cross.
+   */
+  const relaySecretRequest = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.adopted || record.retiredAt) return undefined;
+    const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
+    const purpose = typeof args['purpose'] === 'string' ? args['purpose'] : '';
+    const refused = nameRefusal(name) ?? purposeRefusal(purpose) ?? ttlRefusal(args['ttl_minutes']);
+    if (refused) throw new Error(refused);
+    const publicKey = args['publicKey'];
+    const problem = checkPublicKey(publicKey);
+    if (problem) throw new Error(`the recipient key this adapter sent cannot be used: ${problem}. Nothing was recorded.`);
+    const jwk = publicKey as JsonWebKey;
+    const kid = typeof args['kid'] === 'string' ? args['kid'].trim() : '';
+    if (!kid || (await keyId(jwk)) !== kid) throw new Error(`the request's kid ${kid || '(none)'} is not the thumbprint of the key it carries. Nothing was recorded.`);
+    const request = newSecretRequestId();
+    return outbox.secretRequest(record, { request, name, purpose, kid, publicKey: jwk, ...(typeof args['ttl_minutes'] === 'number' ? { ttlMinutes: args['ttl_minutes'] as number } : {}) });
+  };
+
+  /** secret_taken from a child whose record belongs to another machine: the outcome waits in the outbox for that machine's daemon. */
+  const relaySecretTaken = (args: Record<string, unknown>, caller: CallerIdentity): string | undefined => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    const request = typeof args['request'] === 'string' ? args['request'].trim() : '';
+    if (!request) return undefined;
+    const field = (key: string): string | undefined => (typeof args[key] === 'string' && (args[key] as string).trim() ? (args[key] as string).trim() : undefined);
+    const taken = { request, ...(field('kid') ? { kid: field('kid') as string } : {}), ...(field('path') ? { path: field('path') as string } : {}), ...(field('failed') ? { failed: field('failed') as string } : {}) };
+    updateRelayRecord(childId, (kept) => {
+      kept.secretGrants = (kept.secretGrants ?? []).filter((entry) => entry.request !== request);
+    });
+    outbox.secretTaken(record, taken);
+    return taken.failed ? `Recorded that request ${request} could not be opened: ${taken.failed}` : `Recorded that request ${request} was opened${taken.path ? ` at ${taken.path}` : ''}.`;
+  };
+
+  /**
    * A freed child's message that crossed from its machine (issue #262). The
    * record this daemon keeps for the pair must hold the token it carries, and
    * name that machine, before the message reaches the session's spool once.
@@ -897,7 +1054,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * parent this daemon holds and a child of that parent on that very host;
    * anything else is refused, which the far end keeps and does not resend.
    */
-  const acceptRelayed = (host: string, report: RelayReport): { refused?: string } | Promise<{ answer: string }> => {
+  const acceptRelayed = (host: string, report: RelayReport): { refused?: string; answer?: string } | Promise<{ answer: string }> => {
     // Not a report: a freed child's message to its former parent.
     if (report.peer) return acceptPeer(host, report, report.peer);
     const route = routeReport({ parentId: report.parentId, childId: report.childId });
@@ -926,6 +1083,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       });
       if (readAt) messageRead(report.messageRead, readAt);
       log(`message ${report.messageRead} reached the model of child ${report.childId} on machine ${host}`);
+      return {};
+    }
+    if (report.secretRequest) {
+      // Not a report: a child on that machine asks for a value, and this daemon holds its record (issue #209).
+      const outcome = acceptSecretRequestFromAfar(route.parent.id, route.child.id, host, report.secretRequest);
+      if (outcome.refused) return { refused: outcome.refused };
+      log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
+      return { answer: outcome.answer };
+    }
+    if (report.secretTaken) {
+      // Not a report: what the child's adapter did with a grant this daemon sent.
+      learnSecretTaken(route.parent.id, route.child.id, report.secretTaken, now());
+      log(`secret ${report.secretTaken.request} of child ${report.childId} on machine ${host}: ${report.secretTaken.failed ? `failed: ${report.secretTaken.failed}` : `opened at ${report.secretTaken.path ?? 'an unstated path'}`}`);
       return {};
     }
     const { duplicate } = acceptLocalReport(route.parent, route.child, { parentId: report.parentId, childId: report.childId, receipt: report.receipt, status: report.status, text: report.text, ...(report.via ? { via: report.via } : {}), ...(report.toolOffered !== undefined ? { toolOffered: report.toolOffered } : {}) });
@@ -1158,6 +1328,52 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         messageAck(socket, request);
         return;
       }
+      if (request.type === 'relay-secret-open') {
+        // A parent's daemon on another machine wants the recipient key this child's adapter makes (issue #209).
+        const record = readRelayRecord(request.childId);
+        if (!record || record.parentId !== request.parentId || record.retiredAt || record.adopted) {
+          reply({ type: 'result', id: request.id, error: `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
+          return;
+        }
+        try {
+          const key = await askKeyHere(request.childId, { request: request.request, name: request.name });
+          log(`relay-secret-open: child ${request.childId} made key ${key.kid} for request ${request.request}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(key) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'relay-secret') {
+        // A parent's daemon hands a sealed grant here (issue #209). It stays on this machine's relay record until the adapter reports what it did.
+        const record = readRelayRecord(request.childId);
+        if (!record || record.parentId !== request.parentId || record.retiredAt) {
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ delivered: false, reason: `this machine holds no running child ${request.childId} for parent ${request.parentId}` }) });
+          return;
+        }
+        const answer = deliverHere(request.childId, request.delivery);
+        if (answer.delivered) {
+          updateRelayRecord(request.childId, (kept) => {
+            kept.secretGrants = [...(kept.secretGrants ?? []).filter((entry) => entry.request !== request.delivery.request), request.delivery];
+          });
+        }
+        log(`relay-secret ${request.delivery.request} for child ${request.childId}: ${answer.delivered ? 'handed to its adapter' : answer.reason}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-secret-revoke') {
+        const record = readRelayRecord(request.childId);
+        if (record && record.parentId === request.parentId) {
+          const socketForChild = childSockets(request.childId).at(-1)?.[0];
+          if (socketForChild) socketForChild.write(formatReply({ type: 'secret-revoke', request: request.request, name: request.name, reason: request.reason }));
+          updateRelayRecord(request.childId, (kept) => {
+            kept.secretGrants = (kept.secretGrants ?? []).filter((entry) => entry.request !== request.request);
+          });
+        }
+        log(`relay-secret-revoke ${request.request} for child ${request.childId}`);
+        reply({ type: 'result', id: request.id, text: 'revoked' });
+        return;
+      }
       if (request.type === 'relay-status') {
         reply({ type: 'relay-status', id: request.id, hosts: links.states() });
         return;
@@ -1196,6 +1412,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // A start that waits to hand this child its brief goes on now.
           for (const arrive of [...(arrivals.get(replayTo) ?? [])]) arrive();
         }
+        // A sealed grant whose adapter was not connected when it was recorded goes out on the hello, so no value waits forever.
+        if (replayTo) replaySecrets(socket, replayTo);
         return;
       }
       if (request.type === 'bye') {
@@ -1240,7 +1458,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, request.caller ?? {}, attached.get(socket)?.parent.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, request.caller ?? {}) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, request.caller ?? {}) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, request.caller ?? {}) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, request.caller ?? {}, attached.get(socket)?.parent.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, request.caller ?? {}) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, request.caller ?? {}) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, request.caller ?? {}) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, request.caller ?? {}) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, request.caller ?? {}) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, request.caller ?? {}));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

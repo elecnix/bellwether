@@ -34,6 +34,7 @@ import { RelayAnswerLost } from '../core/relay-answer.ts';
 import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
 import { retireAnswerReceipt } from '../core/relay-records.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from '../core/restart.ts';
+import type { SecretDelivery } from '../core/secrets.ts';
 import type { RelayFreeAsk } from '../core/free.ts';
 
 export interface RelayLinksOptions {
@@ -68,7 +69,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free' | 'relay-forward';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -306,6 +307,35 @@ export class RelayLinks {
   }
 
   /**
+   * Ask the daemon on a child's machine for the recipient key that child's
+   * adapter makes, so this machine's parent adapter can seal a value to it
+   * (issue #209). Over the same open connection. A daemon there that predates
+   * the request is refused by name, with the release that brings it.
+   */
+  async secretOpen(host: string, parentId: string, childId: string, ask: { request: string; name: string }): Promise<{ kid: string; publicKey: JsonWebKey }> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine makes its key here');
+    const text = await this.ask(host, 'relay-secret-open', (id) => ({ type: 'relay-secret-open', id, parentId, childId, request: ask.request, name: ask.name }));
+    const answer = JSON.parse(text) as Partial<{ kid: string; publicKey: JsonWebKey }>;
+    if (typeof answer.kid === 'string' && answer.kid && answer.publicKey && typeof answer.publicKey === 'object') return { kid: answer.kid, publicKey: answer.publicKey };
+    throw new Error(`machine ${host} answered the key request without a key`);
+  }
+
+  /** Hand a sealed grant to the child's adapter on its machine (issue #209). The ciphertext crosses; the value does not. */
+  async secretDeliver(host: string, parentId: string, childId: string, delivery: SecretDelivery): Promise<{ delivered: boolean; reason?: string }> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine takes its grant here');
+    const text = await this.ask(host, 'relay-secret', (id) => ({ type: 'relay-secret', id, parentId, childId, delivery }));
+    const answer = JSON.parse(text) as Partial<{ delivered: boolean; reason: string }>;
+    if (answer.delivered === true) return { delivered: true };
+    return { delivered: false, reason: typeof answer.reason === 'string' && answer.reason ? answer.reason : `machine ${host} did not hand it to the child's adapter` };
+  }
+
+  /** Tell the child's adapter on its machine to drop a value (issue #209). */
+  async secretRevoke(host: string, parentId: string, childId: string, request: string, name: string, reason: string): Promise<void> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine drops its value here');
+    await this.ask(host, 'relay-secret-revoke', (id) => ({ type: 'relay-secret-revoke', id, parentId, childId, request, name, reason }));
+  }
+
+  /**
    * Ask the daemon on a child's machine to restart that child there, over the
    * open connection (issue #190). That daemon closes the child's pane, opens a
    * new tab and resumes the same session, and answers with the new pane. A
@@ -378,7 +408,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });

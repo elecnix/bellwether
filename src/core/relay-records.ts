@@ -11,6 +11,7 @@ import path from 'node:path';
 import { relayChildPath, relayChildrenDir, relayOutboxDir, relayOutboxPath } from './paths.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
+import type { SecretDelivery } from './secrets.ts';
 import type { ReportStatus, ReportVia } from './types.ts';
 
 export const RELAY_SCHEMA = 1;
@@ -76,6 +77,13 @@ export interface RelayRecord {
    * the pair's token.
    */
   freed?: { at: string; by: string };
+  /**
+   * The sealed grants this daemon holds for the child's adapter, from the
+   * parent's daemon on another machine, until the child's adapter reports what
+   * it did with each (issue #209). The value is ciphertext, so it is safe on
+   * disk, and a reconnect is handed it once more.
+   */
+  secretGrants?: SecretDelivery[];
 }
 
 /** One report waiting for the parent's daemon to collect it. */
@@ -108,6 +116,15 @@ export interface ForwardEntry {
   retireAnswer?: { requestId: string; answer: RelayRetireAnswer };
   /** Set on an entry that carries no report but a freed child's message to its former parent (issue #262). */
   peer?: { to: string; token: string; id: string; name: string; kind: string };
+  /**
+   * Set on an entry that asks the parent's daemon to record a secret request
+   * from a child on this machine, whose record it holds (issue #209). Its
+   * status and text read as a request for input, for a parent's daemon that
+   * predates the field.
+   */
+  secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey };
+  /** Set on an entry that carries no report but what a child's adapter did with a grant: the path it wrote, or why it failed (issue #209). */
+  secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
 }
 
 /** A receipt that names one report, so a retried forward is accepted once. */

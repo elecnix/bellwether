@@ -17,8 +17,8 @@ import { heldByAdoption } from './authority.ts';
 import { childOfCaller, writeReport } from './report.ts';
 import { LOCAL_HOST } from './machine.ts';
 import {
-  addRequest, childRequestRefusal, declineRequest, findRequest, grantRefusal, grantTtlRefusal, grantUntil, liveGrant, markDelivered, markOpened, nameRefusal,
-  newSecretRequestId, openRequests, pendingGrants, purposeRefusal, recordGrant, requestEvent, revokeGrant, secretLedger, ttlRefusal,
+  addRequest, childRequestRefusal, confirmRevoke, declineRequest, findRequest, grantRefusal, grantTtlRefusal, grantUntil, liveGrant, markDelivered, markOpened, nameRefusal,
+  newSecretRequestId, openRequests, pendingGrants, purposeRefusal, recordGrant, requestEvent, requestRevoke, revokeGrant, secretLedger, sweepSecrets, ttlRefusal,
   type SecretDelivery, type SecretRequest, type SecretTransport,
 } from './secrets.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
@@ -35,9 +35,11 @@ export const SECRET_REVOKE_TOOL = 'secret_revoke';
 export const SECRET_KEY_NOTICE = 'secret_key';
 /** The call a child's adapter makes once it opened a grant, or could not. */
 export const SECRET_TAKEN_NOTICE = 'secret_taken';
+/** The call a child's adapter makes once it deleted a revoked value, or could not. */
+export const SECRET_DROPPED_NOTICE = 'secret_dropped';
 
 /** Every call this module answers, so the daemon's tool gate knows them. */
-export const SECRET_CALL_NAMES = [SECRET_REQUEST_TOOL, SECRET_KEY_NOTICE, SECRET_TAKEN_NOTICE, 'secret_open', 'secret_find', 'secret_seal', 'secret_decline'] as const;
+export const SECRET_CALL_NAMES = [SECRET_REQUEST_TOOL, SECRET_KEY_NOTICE, SECRET_TAKEN_NOTICE, SECRET_DROPPED_NOTICE, 'secret_open', 'secret_find', 'secret_seal', 'secret_decline'] as const;
 
 /** What a parent's adapter needs to seal a value, and what it may show a person. */
 export interface RecipientAnswer {
@@ -219,7 +221,13 @@ export async function secretSeal(ctx: { parentId: string; secretTransport?: Secr
   ].join('\n');
 }
 
-/** The parent revokes a grant, and the child's adapter deletes the file. */
+/**
+ * The parent revokes a grant, and the child's adapter deletes the file. A
+ * value the child never opened leaves no file anywhere, so that case ends
+ * here. A value the adapter wrote must be deleted on its own machine, and this
+ * waits for that machine to say so: a revoke that never landed leaves the
+ * grant open and the record names why (issue #321).
+ */
 export async function secretRevoke(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
   const parent = readParent(ctx.parentId);
   if (!parent) throw new Error(`No Bellwether registry for ${ctx.parentId}.`);
@@ -233,10 +241,36 @@ export async function secretRevoke(ctx: { parentId: string; secretTransport?: Se
   if (!grant) throw new Error(`${child.name} has no grant under request ${request.id}. There is nothing to revoke.`);
   if (grant.revokedAt) return `${request.name} was already revoked at ${grant.revokedAt}.`;
   const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? args['reason'].trim() : `revoked by ${whoAsked(caller)}`;
-  revokeGrant(parent.id, child.id, request.id, reason, Date.now());
+  const now = Date.now();
   const transport = ctx.secretTransport;
-  if (transport) await transport.revoke(hostOfChild(child), parent.id, child.id, request.id, request.name, reason).catch(() => {});
-  return `Revoked ${child.name}'s grant for ${request.name} under request ${request.id}: ${reason}. The ciphertext is gone from the record, and the child's adapter deletes the file it wrote.`;
+
+  // Nothing the child can read: no adapter ever opened this grant, or its
+  // open failed. There is no file to delete, so the record closes it here, and
+  // a push still goes out where an adapter may hold a stale copy.
+  if (!grant.openedAt) {
+    revokeGrant(parent.id, child.id, request.id, reason, now);
+    if (transport) await transport.revoke(hostOfChild(child), parent.id, child.id, request.id, request.name, reason).catch(() => ({ dropped: false }));
+    return `Revoked ${child.name}'s grant for ${request.name} under request ${request.id}: ${reason}. The ciphertext is gone from the record, and no machine wrote a file for it.`;
+  }
+
+  const where = grant.path ? `the file at ${grant.path}` : 'the file the adapter wrote';
+  if (!transport) {
+    requestRevoke(parent.id, child.id, request.id, reason, "this daemon cannot reach the child's adapter", now);
+    return `Revocation of ${request.name} for ${child.name} could not be delivered: this daemon cannot reach the child's adapter. The file at ${grant.path ?? 'the path its adapter recorded'} stays until the grant's ceiling, which is ${grant.until}. The grant stays open, and secret_revoke asks again when a link exists.`;
+  }
+  let answer: { dropped: boolean; reason?: string };
+  try {
+    answer = await transport.revoke(hostOfChild(child), parent.id, child.id, request.id, request.name, reason);
+  } catch (error) {
+    answer = { dropped: false, reason: (error as Error).message };
+  }
+  if (!answer.dropped) {
+    const failure = answer.reason ?? "the child's adapter did not confirm the delete";
+    requestRevoke(parent.id, child.id, request.id, reason, failure, now);
+    return `Revocation of ${request.name} for ${child.name} did not reach its machine: ${failure}. The file at ${grant.path ?? 'the path its adapter recorded'} stays until the grant's ceiling, which is ${grant.until}. The grant stays open and the record says why; secret_revoke asks again, and the child's next connection repeats the delete.`;
+  }
+  confirmRevoke(parent.id, child.id, request.id, now);
+  return `Revoked ${child.name}'s grant for ${request.name} under request ${request.id}: ${reason}. The ciphertext is gone from the record, and ${where} is deleted on ${hostOfChild(child) === LOCAL_HOST ? 'this machine' : `machine ${hostOfChild(child)}`}.`;
 }
 
 function whoAsked(caller: CallerIdentity): string {
@@ -265,6 +299,29 @@ export function secretTaken(ctx: { parentId: string }, args: Record<string, unkn
   const path = typeof args['path'] === 'string' && args['path'].trim() ? args['path'].trim() : undefined;
   markOpened(found.parent.id, found.child.id, requestId, { ...(failed ? { failed } : {}), ...(path ? { path } : {}), ...(typeof args['kid'] === 'string' && args['kid'] ? { kid: args['kid'] as string } : {}) }, Date.now());
   return failed ? `Recorded that request ${requestId} could not be opened: ${failed}` : `Recorded that request ${requestId} was opened${path ? ` at ${path}` : ''}.`;
+}
+
+/**
+ * The child's adapter reports that it deleted a revoked value, or could not.
+ * A caller waiting on that machine takes the answer; with none waiting, the
+ * outcome goes on the record, which is what a replayed revoke after a
+ * reconnect needs.
+ */
+export function secretDropped(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity): string {
+  const request = typeof args['request'] === 'string' ? args['request'].trim() : '';
+  if (!request) throw new Error('secret_dropped needs request.');
+  const outcome = args['outcome'] === 'failed' ? 'failed' : 'dropped';
+  const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? (args['reason'] as string).trim() : undefined;
+  if (ctx.secretTransport?.answerDropped(caller, { request, outcome, ...(reason ? { reason } : {}) }) === true) return 'The waiting revocation takes that answer.';
+  const found = callerChild(caller);
+  if (!found) return 'This daemon holds no registry for that child on this machine; the machine that keeps its record writes the outcome.';
+  if (outcome === 'dropped') {
+    confirmRevoke(found.parent.id, found.child.id, request, Date.now());
+    return `Recorded that the value for request ${request} is deleted.`;
+  }
+  const grant = secretLedger(found.child).grants.find((entry) => entry.request === request);
+  requestRevoke(found.parent.id, found.child.id, request, grant?.reason ?? 'revoked by the parent', reason ?? 'the adapter could not delete the file', Date.now());
+  return `Recorded that request ${request}'s file could not be deleted: ${reason ?? 'no reason given'}`;
 }
 
 /**

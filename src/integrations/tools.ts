@@ -40,7 +40,7 @@ import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '
 import { runEnds } from '../core/incarnation.ts';
 import { transcriptFound } from '../core/turn.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
-import { SECRET_CALL_NAMES, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
+import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
 import { describeSecrets } from '../core/secrets.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 
@@ -629,6 +629,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   if (name === SECRET_REVOKE_TOOL) return secretRevoke(ctx, args, caller);
   if (name === SECRET_KEY_NOTICE) return secretKey(ctx, args, caller);
   if (name === SECRET_TAKEN_NOTICE) return secretTaken(ctx, args, caller);
+  if (name === SECRET_DROPPED_NOTICE) return secretDropped(ctx, args, caller);
   if (name === SECRET_GRANT_TOOL || name === SECRET_RECIPIENT_TOOL) {
     // The adapter runs these, because the value lives in its process: its
     // environment for a grant, its grant store for a revocation.

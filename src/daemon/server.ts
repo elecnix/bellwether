@@ -45,8 +45,8 @@ import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, sessionAddress, verifyPeer } from '../core/peers.ts';
 import { PEER_SEND_TOOL, FREE_TOOL } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
-import { SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
-import { SECRET_TTL_MAX, SECRET_TTL_MIN, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
+import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
+import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
 
 /**
@@ -97,6 +97,8 @@ export interface DaemonOptions {
   pruneDelayMs?: number;
   /** How long a child's session has to take a parent's message before it is typed instead. Default 5 s. */
   messageAckMs?: number;
+  /** How long a revocation waits for the child's adapter to confirm the delete. Default 5 s. */
+  dropWaitMs?: number;
   /** How long a start's brief waits for the child's session to connect before it is typed instead. Default 30 s. */
   sessionWaitMs?: number;
   /** How long a start's brief waits for the child's model after its adapter received it, before it goes once more. Default 20 s. */
@@ -654,6 +656,38 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return { delivered: true };
   };
 
+  /**
+   * A revocation waits here for the child's adapter to say it deleted the
+   * value, or that it could not. A machine that stays silent answers
+   * `dropped: false`, which keeps the grant open instead of claiming a delete
+   * that never happened (issue #321).
+   */
+  const dropWaits = new Map<string, { childId: string; settle: (answer: { dropped: boolean; reason?: string }) => void; finish: () => void }>();
+  const dropWaitMs = options.dropWaitMs ?? 5_000;
+  const revokeHere = (childId: string, request: string, name: string, reason: string): Promise<{ dropped: boolean; reason?: string }> =>
+    new Promise((resolve) => {
+      const socket = childSockets(childId).at(-1)?.[0];
+      if (!socket) {
+        resolve({ dropped: false, reason: `no Bellwether adapter of child ${childId} is connected to this machine's daemon` });
+        return;
+      }
+      const timer = setTimeout(() => {
+        dropWaits.delete(request);
+        resolve({ dropped: false, reason: `the adapter of child ${childId} did not confirm the delete within ${Math.round(dropWaitMs / 1000)} s` });
+      }, dropWaitMs);
+      timer.unref?.();
+      dropWaits.set(request, {
+        childId,
+        settle: (answer) => {
+          clearTimeout(timer);
+          dropWaits.delete(request);
+          resolve(answer);
+        },
+        finish: () => clearTimeout(timer),
+      });
+      socket.write(formatReply({ type: 'secret-revoke', request, name, reason }));
+    });
+
   const secretTransport: SecretTransport = {
     async askKey(host, parentId, childId, ask) {
       if (host === LOCAL_HOST) return askKeyHere(childId, ask);
@@ -670,12 +704,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     },
     async revoke(host, parentId, childId, request, name, reason) {
-      if (host === LOCAL_HOST) {
-        const socket = childSockets(childId).at(-1)?.[0];
-        if (socket) socket.write(formatReply({ type: 'secret-revoke', request, name, reason }));
-        return;
-      }
-      await links.secretRevoke?.(host, parentId, childId, request, name, reason);
+      if (host === LOCAL_HOST) return revokeHere(childId, request, name, reason);
+      if (!links.secretRevoke) return { dropped: false, reason: `the relay to machine ${host} does not carry a revocation` };
+      return links.secretRevoke(host, parentId, childId, request, name, reason);
     },
     answerKey(caller, answer) {
       const wait = secretKeyWaits.get(answer.nonce);
@@ -683,6 +714,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (caller.childId && caller.childId !== wait.childId) return `The key answer came from child ${caller.childId}, and the request was for child ${wait.childId}. It was ignored.`;
       wait.settle({ kid: answer.kid, publicKey: answer.publicKey });
       return 'The key is recorded.';
+    },
+    answerDropped(caller, answer) {
+      const wait = dropWaits.get(answer.request);
+      if (!wait) return false;
+      if (caller.childId && caller.childId !== wait.childId) return false;
+      wait.settle(answer.outcome === 'dropped' ? { dropped: true } : { dropped: false, reason: answer.reason ?? 'the adapter could not delete the file' });
+      return true;
     },
   };
 
@@ -695,7 +733,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (delivery.decline) continue;
       socket.write(formatReply({ type: 'secret-grant', delivery }));
     }
-    if (pending.length) log(`replayed ${pending.length} unopened secret grant(s) to child ${childId}`);
+    // A revocation this machine never confirmed goes out again, so a file a
+    // disconnected revoke left behind is deleted on the next connection.
+    const unconfirmed = found ? secretLedger(found.child).grants.filter((grant) => grant.revokeRequestedAt && !grant.revokedAt) : [];
+    for (const grant of unconfirmed) socket.write(formatReply({ type: 'secret-revoke', request: grant.request, name: grant.name, reason: grant.reason ?? 'revoked by the parent' }));
+    if (pending.length || unconfirmed.length) log(`replayed ${pending.length} unopened secret grant(s) and ${unconfirmed.length} unconfirmed revocation(s) to child ${childId}`);
   };
 
   const serviceFor = (parent: ParentHello): Session => {
@@ -964,6 +1006,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * secret_dropped from a child whose record belongs to another machine: the
+   * answer waits in the relay outbox for the daemon that keeps the record,
+   * which closes the grant only on `dropped` (issue #321).
+   */
+  const relaySecretDropped = (args: Record<string, unknown>, caller: CallerIdentity): string | undefined => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    const request = typeof args['request'] === 'string' ? args['request'].trim() : '';
+    if (!request) return undefined;
+    const outcome = args['outcome'] === 'failed' ? 'failed' : 'dropped';
+    const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? (args['reason'] as string).trim() : undefined;
+    // A revocation this machine is answering right now takes it directly; the
+    // relay reply carries the outcome, so the parent's record closes on it.
+    if (secretTransport.answerDropped(caller, { request, outcome, ...(reason ? { reason } : {}) })) return 'The waiting revocation takes that answer.';
+    outbox.secretDropped(record, { request, outcome, ...(reason ? { reason } : {}) });
+    return 'The answer goes to the machine that keeps your record, which closes the grant there.';
+  };
+
+  /**
    * A freed child's message that crossed from its machine (issue #262). The
    * record this daemon keeps for the pair must hold the token it carries, and
    * name that machine, before the message reaches the session's spool once.
@@ -1091,6 +1154,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (outcome.refused) return { refused: outcome.refused };
       log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return { answer: outcome.answer };
+    }
+    if (report.secretDropped) {
+      // Not a report: whether the child's adapter deleted a revoked value (issue #321).
+      if (report.secretDropped.outcome === 'dropped') {
+        confirmRevoke(route.parent.id, route.child.id, report.secretDropped.request, now());
+      } else {
+        const grant = secretLedger(route.child).grants.find((entry) => entry.request === report.secretDropped?.request);
+        requestRevoke(route.parent.id, route.child.id, report.secretDropped.request, grant?.reason ?? 'revoked by the parent', report.secretDropped.reason ?? 'the adapter could not delete the file', now());
+      }
+      log(`secret ${report.secretDropped.request} of child ${report.childId} on machine ${host}: ${report.secretDropped.outcome}${report.secretDropped.reason ? `: ${report.secretDropped.reason}` : ''}`);
+      return {};
     }
     if (report.secretTaken) {
       // Not a report: what the child's adapter did with a grant this daemon sent.
@@ -1363,15 +1437,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-secret-revoke') {
         const record = readRelayRecord(request.childId);
-        if (record && record.parentId === request.parentId) {
-          const socketForChild = childSockets(request.childId).at(-1)?.[0];
-          if (socketForChild) socketForChild.write(formatReply({ type: 'secret-revoke', request: request.request, name: request.name, reason: request.reason }));
+        if (!record || record.parentId !== request.parentId || record.retiredAt) {
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ dropped: false, reason: `this machine holds no running child ${request.childId} for parent ${request.parentId}` }) });
+          return;
+        }
+        const answer = await revokeHere(request.childId, request.request, request.name, request.reason);
+        if (answer.dropped) {
           updateRelayRecord(request.childId, (kept) => {
             kept.secretGrants = (kept.secretGrants ?? []).filter((entry) => entry.request !== request.request);
           });
         }
-        log(`relay-secret-revoke ${request.request} for child ${request.childId}`);
-        reply({ type: 'result', id: request.id, text: 'revoked' });
+        log(`relay-secret-revoke ${request.request} for child ${request.childId}: ${answer.dropped ? 'deleted' : answer.reason}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
       if (request.type === 'relay-status') {
@@ -1458,7 +1535,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, request.caller ?? {}, attached.get(socket)?.parent.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, request.caller ?? {}) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, request.caller ?? {}) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, request.caller ?? {}) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, request.caller ?? {}) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, request.caller ?? {}) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, request.caller ?? {}, attached.get(socket)?.parent.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, request.caller ?? {}) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, request.caller ?? {}) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, request.caller ?? {}) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, request.caller ?? {}) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, request.caller ?? {}) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, request.caller ?? {}) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, request.caller ?? {}));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

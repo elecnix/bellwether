@@ -36,7 +36,7 @@ Each request gets its own RSA-OAEP-3072 key pair from the child's adapter. The p
 
 ## Revocation and expiry
 
-`secret_revoke` removes the ciphertext from the record and tells the child's adapter to delete the file. Fifteen minutes is the default ceiling for a grant, and the caller may name up to a day. At that minute the adapter deletes the file even after the daemon stops.
+`secret_revoke` removes the ciphertext from the record and tells the child's adapter to delete the file. The grant closes only when that machine confirms the delete. A relay that is down, or an adapter with no connection, leaves the grant open and the record says why: `bellwether doctor` prints a `fail` line with the path, and a second `secret_revoke`, or the child's next connection, repeats the delete. Fifteen minutes is the default ceiling for a grant, and the caller may name up to a day. At that minute the adapter deletes the file even after the daemon stops.
 
 ## Granting from the parent's environment
 

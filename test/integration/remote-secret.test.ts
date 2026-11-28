@@ -93,7 +93,7 @@ test('a parent elsewhere seals a value here, and this machine writes it for the 
   assert.equal(readRelayRecord(CHILD_ID)?.secretGrants?.length, 0, 'the far record keeps no grant once the child reports what it did');
 
   const revoked = await ask(socketPath, { type: 'relay-secret-revoke', parentId: PARENT_ID, childId: CHILD_ID, request: 'sr_far00001', name: NAME, reason: 'the bench is done' });
-  assert.equal(revoked.text, 'revoked');
+  assert.deepEqual(JSON.parse(revoked.text ?? '{}'), { dropped: true });
   await until('the file to go', () => !fs.existsSync(file));
 });
 

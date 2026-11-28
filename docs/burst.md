@@ -49,7 +49,7 @@ A **lease** is the deadline, and it lives in the machine's own metadata as a set
 
 | Label | Meaning |
 | --- | --- |
-| `burst` | `1`. This machine is a burst node. The reaper's only filter. |
+| `burst` | `1`. This machine is a burst node. One of the reaper's two handles on it. |
 | `burst-slot` | The slot, such as `burst-1`. What the ledger and the herdr profile reference. |
 | `burst-owner` | The Bellwether home that asked for it. Who hears about it. |
 | `burst-created` | Epoch seconds. Immovable. |
@@ -103,26 +103,28 @@ Every termination follows from a small set of numbers, and they belong in one pl
 | `HOLD_GRACE` | 2 h | How long a refusal for unsaved work postpones the deletion of a node. Clamped by `HARD_CAP`. |
 | `ENFORCER_EVERY` | 60 s | The independent reaper's period. |
 
-The reaper deletes a node when all four of these hold:
+A **stay clock** answers *keep this machine at least until*: `burst-quiet-after`, `burst-busy-until` and `burst-hold` are the three. The node may go once every stay clock has passed. The **cap** sets the other bound, *delete this machine by then whatever else is true*:
 
 ```text
-now >= burst-quiet-after      has anything run here lately
-now >= burst-busy-until       is something still running
-now >= burst-hold             does a person still need to rescue work
-now >= burst-created + HARD_CAP
+now >= min( max(burst-quiet-after, burst-busy-until, burst-hold),
+            burst-created + HARD_CAP )
 ```
 
-Four conjuncts, and not the earliest of the same four numbers. Taking the minimum would delete a node whose child has gone fifteen minutes without reporting. That child is the exact one `LEASE_BUDGET` exists to protect: a long build, or a model deep in thought. Each conjunct checks a different thing, and the node goes when every one of them permits it.
+A stay clock left unset reads as the past, so a node nothing has touched waits only on `quiet-after`.
 
-An idle node leaves `busy-until` in the past and `quiet-after` fifteen minutes behind, so the two clocks agree at fifteen minutes.
+The cap bounds the set rather than joining it, and that distinction is the difference between an eight-hour machine and a fifteen-minute one. Written as a fourth conjunct, the cap withholds every deletion until eight hours have passed, because a conjunct can only delay a decision. `BurstCapAsConjunct-QuietReaped` is that run: the node is still there at four ticks and was never eligible.
 
-`LEASE_BUDGET` covers the opposite case, and what it costs belongs on this page rather than in a footnote. A child may work for a long time without reporting anything. A fifteen-minute clock measures *idleness of the record* rather than idleness of the machine, and that clock would end such a child early. So the daemon holds `busy-until` forty-five minutes ahead for as long as any child is live.
+Each stay clock checks a different thing. Taking their minimum instead of their maximum would delete a machine whose child has gone fifteen minutes without reporting. That child is the exact one `LEASE_BUDGET` exists to protect: a long build, or a model deep in thought.
 
-That is also the price of a dead daemon, and the price is not fifteen minutes. If the laptop sleeps while a child is still live, the enforcer reads `busy-until` up to forty-five minutes in the future and cannot delete the machine before then.
+`LEASE_BUDGET` covers that case, and what it costs belongs on this page rather than in a footnote. A child may work for a long time without reporting anything. A fifteen-minute clock measures *idleness of the record* rather than idleness of the machine, and that clock would end such a child early. So the daemon holds `busy-until` forty-five minutes ahead for as long as any child is live.
 
-A laptop that sleeps with nothing live costs fifteen minutes, because `quiet-after` is the only term still ahead and it is at most fifteen minutes ahead. Mid-burst sleep runs to three quarters of an hour, once, and the owner hears about it when the daemon comes back.
+Extension is additive, because two daemons may hold children on one node. Any daemon with a live child pushes `busy-until` forward, and neither may undo the other's extension.
 
-Renewal is monotone. Any daemon with a live child on the node may push `busy-until` forward, and none may push it back or shorten a deadline. When two daemons both have children there, the node keeps running and the bill keeps growing, and neither daemon can end the other's work. That choice is deliberate: a mistake toward cost is recoverable, and a mistake toward deletion is not.
+Withdrawal is the exception, and it is what makes fifteen minutes true. When the **owner** (the daemon named by `burst-owner`) has no live child for that node, it writes `busy-until` back to `now + QUIET_AFTER`.
+
+Without that write the last burst's lease stands for three quarters of an hour, and a quiet node then stays up half an hour longer than it should. `BurstWithdrawsLease-QuietReapedWhileDaemon` holds at `QUIET_AFTER` plus one tick. The same run without the withdrawal breaks at four ticks, while the daemon ran the whole time.
+
+Only the owner may withdraw. A daemon that cannot see another's children would otherwise shorten a lease it has no record of, and `BurstStaleRecordLowers-LabelDecides` is the run where exactly that ends a node with a live child on it.
 
 ## Foolproof means both guards must fail
 
@@ -132,7 +134,11 @@ Foolproof here means something specific: two independent guards must both fail b
 
 When a node has seen no activity for `QUIET_AFTER`, it drains (it refuses new children there and waits for the live ones), tells the owner, and deletes. This guard is prompt, and it is the only one that can give a reason.
 
-**The enforcer.** It runs on the always-on control plane, every minute, as a scheduled job. It lists the provider's servers tagged `burst=1`, and destroys each one for which the four conjuncts above hold. Its only input is the server list and the labels on each server, and it never consults the daemon. This guard is unconditional.
+**The enforcer.** It runs on the always-on control plane, every minute, as a scheduled job. It lists the provider's servers tagged `burst=1`, and every server named for a burst slot, and destroys each one the formula above permits. Its only input is the server lists and the labels, and it never consults the daemon. This guard is unconditional.
+
+The enforcer destroys only a machine it already judged deletable on its previous pass. A hold, a renewal or a withdrawal written in the last minute lands before the enforcer deletes anything, at a price of one extra minute of billing. `Burst-OnePredicate` is the run that keeps it: work left behind on the final tick, and the lease lapsing before the enforcer reads the labels again.
+
+Stated as a promise a person can check: once nothing has run on the node for `QUIET_AFTER` and no child is live there, a guard destroys it within `QUIET_AFTER` plus one tick. When the enforcer is the guard that acts, the second pass adds the second tick.
 
 They fail differently. The daemon stops when the laptop sleeps, when the operator quits it, and when its disk fills. The enforcer stops when the control plane goes down. Either failure can happen without the other, and that independence is what makes counting to two worth anything.
 
@@ -143,6 +149,7 @@ Each guard alone is sufficient:
 | Healthy | The daemon, at fifteen minutes, after telling the owner. |
 | Laptop asleep since the node's creation | The enforcer, at fifteen minutes if nothing was live, or at the busy lease if a child was. |
 | Control plane down for an hour | The daemon, at fifteen minutes. |
+| Laptop asleep mid-burst, a child live | The enforcer, at the busy lease, up to three quarters of an hour. |
 | Both down | Nobody, until one guard returns. The loss has a boundary, because the deadline is a *label on the server*, and any observer can act on it. |
 
 The last row is the honest one, and it answers "what happens when both are down". The machine remains, and nobody deletes it. Its record of when it should have gone still sits on the machine itself, where a person who is not the daemon can read it. That person reads the deadline out of the labels with `bellwether node list`. A provider console shows the same labels, and so does a one-line call to the provider's API.
@@ -177,9 +184,15 @@ The owner hears twice, and the first message is a question that still has an ans
 
 **Before.** When a node has seen no activity for half of `QUIET_AFTER`, the owner gets one line. That line gives the slot, the last thing that ran there, when the node goes, and the command that keeps it. Silence counts as consent. Its price comes in the provider's own billing unit, so the answer becomes a decision about money rather than about a feeling.
 
-**After.** When the node goes, the owner hears which slot it was, how long it lasted, what ran there, and what the provider will charge, which counts whole hours of life and not minutes of work. That message comes from the daemon.
+The daemon runs the retire proofs at that same moment, not at the reap. A hold written at the reap takes effect on the tick its own lease expires, by which time the enforcer has read the older labels and acted on them, so a hold written then protects nothing. `BurstHoldAtReap-OnePredicate` shows it protecting nothing, and the earlier assessment is `Burst-OnePredicate`.
 
-If the daemon stopped between the delete and the message, the enforcer's log has the delete line, and `bellwether node list` shows the row as `gone?` until the daemon next runs. A message is never the only copy of what happened.
+**After.** When the node goes, the owner hears which slot it was, how long it lasted, what ran there, and what the provider will charge, which counts whole hours of life and not minutes of work.
+
+That message comes from the daemon.
+
+If the daemon stopped between the delete and the message, the enforcer's log has the delete line, and `bellwether node list` shows the row as `gone?` until the daemon next runs.
+
+A message is never the only copy of what happened.
 
 `keep` pushes `burst-quiet-after` and `burst-hold` forward and never touches `HARD_CAP`. The node record notes the extension with who asked and for how long.
 
@@ -219,7 +232,11 @@ The enforcer lets a hold stand only until the hard cap. Beyond that point no ext
 
 The first version of this page produced `model/Burst.tla`, and the model corrected it. Each change below came from a configuration that reached a state the page claimed was impossible.
 
-- **The delete rule is four conjuncts, not one minimum.** The minimum kills a node whose child has gone `QUIET_AFTER` without reporting, which is the case `LEASE_BUDGET` exists for.
+- **Stay clocks combine with `max`, and the cap bounds them rather than joining them.** A minimum kills a node whose child has gone `QUIET_AFTER` without reporting, which is the case `LEASE_BUDGET` exists for. Write the cap as one more conjunct and it withholds every deletion until the cap, so the fifteen-minute reap never fires.
+- **The owner withdraws the lease when it has no live child.** Monotone extension alone makes the last burst's lease run past the burst, and a quiet node then waits out `LEASE_BUDGET` with the daemon running. `BurstWithdrawsLease-QuietReapedWhileDaemon` holds. The same run without the withdrawal breaks.
+- **The retire proofs run when the daemon tells the owner, not at the reap.** A hold written at the reap arrives after the enforcer has read the labels, so it protects nothing.
+- **The enforcer deletes on its second pass, not its first**, which closes the last tick where a hold could arrive too late.
+- **The enforcer reconciles by name as well as by label.** A machine whose label never matched still answers to its slot name, so a typo in a label no longer hides it from every observer.
 - **The daemon writes the record before the create, with a client token**, because the label is atomic with existence and the record is not.
 - **No process lowers a label to match a record.** The earlier-deadline rule looked conservative, and it destroys work: a record whose writes keep failing is the stale copy, and obeying it ends a node with a live child on it.
 - **The enforcer's repeated delete is not a hazard**, so the design keeps `destroy` idempotent and asks nothing more of it. What closes a row is the provider's state, not the enforcer's answer.

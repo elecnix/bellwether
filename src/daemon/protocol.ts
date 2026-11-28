@@ -392,6 +392,14 @@ export interface RelayFreeRequest {
   reason?: string;
   /** Set when the child asked for its own freeing, so the freed child's book there says so. */
   askedBy?: 'child';
+  /**
+   * The harness session the child ran in. The freeing keeps it in the child's
+   * own record, so a transcript read, which names only a session, is refused
+   * once the child is freed (issue #322). Added without a protocol bump: a
+   * daemon that predates it records no session and refuses nothing it did not
+   * refuse before.
+   */
+  session?: string;
 }
 
 /**
@@ -1029,7 +1037,8 @@ export function parseRequest(line: string): DaemonRequest {
       const at = text(value['at']);
       if (!id || !parentId || !childId || !token || !by || !at) throw new ProtocolError('invalid_free', 'a relay free needs an id, a parent id, a child id, a token, the former parent and a time');
       const reason = text(value['reason']);
-      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}) };
+      const session = text(value['session']);
+      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}) };
     }
     case 'relay-retire': {
       const id = text(value['id']);

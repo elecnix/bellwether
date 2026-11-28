@@ -15,6 +15,7 @@ import { keyId, isSealed, checkPublicKey } from './sealed.ts';
 import { readParent } from './registry.ts';
 import { heldByAdoption } from './authority.ts';
 import { childOfCaller, writeReport } from './report.ts';
+import { freedEntry, freedNotice } from './free.ts';
 import { LOCAL_HOST } from './machine.ts';
 import {
   addRequest, childRequestRefusal, confirmRevoke, declineRequest, findRequest, grantRefusal, grantTtlRefusal, grantUntil, liveGrant, markDelivered, markOpened, nameRefusal,
@@ -58,7 +59,12 @@ function callerChild(caller: CallerIdentity): { parent: ParentRecord; child: Chi
 /** The child a parent's call names, by id, name or pane, in this session's registry. */
 export function namedChild(parent: ParentRecord, which: string): ChildRecord {
   const named = parent.children.find((entry) => entry.id === which) ?? parent.children.filter((entry) => entry.name === which)[0] ?? parent.children.filter((entry) => entry.paneId === which)[0];
-  if (!named) throw new Error(`this session started no child called ${which}. Use agent_list to see the children it has.`);
+  if (!named) {
+    // A child this session freed is a peer now, and a secret request is not a peer's call (issue #322).
+    const freed = freedEntry(parent, which);
+    if (freed) throw new Error(freedNotice(freed));
+    throw new Error(`this session started no child called ${which}. Use agent_list to see the children it has.`);
+  }
   return named;
 }
 

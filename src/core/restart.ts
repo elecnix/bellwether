@@ -48,6 +48,7 @@ import { isMoving } from './move-plan.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import { HerdrApiError, HerdrClient, resolveSocketPath, type HerdrEvent, type HerdrPane, type Subscription } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
+import { freedEntry, freedNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
@@ -224,6 +225,9 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
   const isSelf = (child: ChildRecord): boolean => (caller.childId !== undefined && caller.childId === child.id) || (caller.paneId !== undefined && caller.paneId === child.paneId);
   const child = own ? matchesChild(own, target) : undefined;
   if (own && child) return { kind: 'child', parent: own, child, self: isSelf(child) };
+  // A child this session freed is a peer now, so a restart names the freeing rather than a pane (issue #322).
+  const freed = freedEntry(own, target);
+  if (freed) throw new RestartRefused(freedNotice(freed));
   for (const parent of listParents()) {
     if (own && parent.id === own.id) continue;
     const other = matchesChild(parent, target);

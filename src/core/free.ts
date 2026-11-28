@@ -25,9 +25,11 @@ import { unreadBrief } from './brief-history.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
-import { addPeer, findPeer, freedOf, newPeerToken, readPeerBook, sessionAddress, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
+import { addPeer, findPeer, freedOf, listPeerBooks, newPeerToken, readPeerBook, sessionAddress, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
+import { readRelayRecord } from './relay-records.ts';
+import { secretLedger } from './secrets.ts';
 import type { Inbox } from './send.ts';
 import type { CallerIdentity, ChildBrief, ChildRecord, FreedChild, ParentRecord } from './types.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
@@ -47,6 +49,8 @@ export interface RelayFreeAsk {
   reason?: string;
   /** Set when the child asked for its own freeing, so both books and doctor say so. */
   askedBy?: 'child';
+  /** The harness session the child ran in, so a transcript read, which names only a session, finds the freeing. */
+  session?: string;
 }
 
 export interface FreeHooks {
@@ -93,6 +97,48 @@ export function freedNotice(entry: FreedChild): string {
   return `${entry.name} was freed at ${entry.freedAt} (${how}): it is no longer this session's child but a peer at address ${entry.id}. Reach it with peer_send to ${entry.id}.`;
 }
 
+/** A freeing recorded on this machine: the child's relay record, or its peer book, which outlives that record. */
+export interface FreeingHere {
+  name: string;
+  /** The freed child's address: its child id. */
+  address: string;
+  /** The address of the session that freed it. */
+  by: string;
+  at: string;
+}
+
+/**
+ * The freeing this machine recorded for a child, named by its child id or by
+ * the harness session it ran in, or undefined when it holds none. A freeing is
+ * written to the child's relay record and to its peer book; `relay-cleanup`
+ * removes the record of a departed child, so the book is the copy that lasts.
+ */
+export function freeingOf(where: { childId?: string; session?: string }): FreeingHere | undefined {
+  if (where.childId) {
+    const record = readRelayRecord(where.childId);
+    const book = freedOf(where.childId);
+    const freed = record?.freed ?? book?.freed;
+    if (freed) return { name: record?.name ?? book?.name ?? where.childId, address: record?.childId ?? book?.address ?? where.childId, by: freed.by, at: freed.at };
+  }
+  if (!where.session) return undefined;
+  const book = listPeerBooks().find((each) => each.freed?.session === where.session);
+  return book?.freed ? { name: book.name, address: book.address, by: book.freed.by, at: book.freed.at } : undefined;
+}
+
+/**
+ * The refusal a request that acts as a child's parent gets once the daemon
+ * that holds the child's record there recorded the freeing (issue #322). A
+ * freeing ends supervision, so the transcript is not read, the child is not
+ * restarted, its worktree is not retired, its adapter makes no key for the
+ * former parent and takes no value from it. Only the pair's messages cross,
+ * and those carry the token.
+ */
+export function freeingRefusal(where: { childId?: string; session?: string }, act: string): string | undefined {
+  const freed = freeingOf(where);
+  if (!freed) return undefined;
+  return `${freed.name} was freed by ${freed.by} at ${freed.at}: it is no longer that session's child but a peer at address ${freed.address}, so ${act} is refused and this link carries only the pair's messages now. Reach it with peer_send to ${freed.address}.`;
+}
+
 /** A session's name as its freed child reads it. */
 function ownName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
@@ -114,6 +160,18 @@ function refusal(child: ChildRecord, asked: FreeInitiator): string | undefined {
   if (brief) {
     const tail = asked === 'child' ? 'Read or answer the brief first, and then ask again: freeing you now would leave a brief that nobody delivers.' : 'Free it once it has read the brief.';
     return `${child.name} has not read its brief (brief ${brief.n}, written at ${brief.at}), and nothing on its record shows it did: no report and no finished turn since. ${tail}`;
+  }
+  // A live grant is a value this parent put on the child's machine, and the
+  // record that closes it leaves the registry with the freeing (issue #322).
+  const live = secretLedger(child).grants.filter((grant) => !grant.revokedAt && !grant.failed && Date.parse(grant.until) > Date.now());
+  if (live.length) {
+    const names = live.map((grant) => `${grant.name}, until ${grant.until}`).join('; ');
+    const them = live.length === 1 ? 'it' : 'them';
+    const what = `${child.name} holds ${live.length === 1 ? 'a live secret grant' : `${live.length} live secret grants`} (${names}).`;
+    const closes = `The record that closes ${them} would leave this registry with the freeing, so`;
+    return asked === 'child'
+      ? `${what} ${closes} ask your parent to revoke ${them} with secret_revoke first, or wait until ${live.length === 1 ? 'its ceiling' : 'their ceilings'} passes, and ask again.`
+      : `${what} ${closes} revoke ${them} with secret_revoke first, or wait until ${live.length === 1 ? 'its ceiling' : 'their ceilings'} passes, and free the child afterwards.`;
   }
   return undefined;
 }
@@ -153,10 +211,10 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
 
   // The child's own record, on its own machine.
   if (host === LOCAL_HOST) {
-    addPeer({ address: child.id, name: child.name }, { address: by, name: byName, token, since: at, relation: 'former-parent', host: LOCAL_HOST, registryId: record.id, ...marker }, { at, by, byName, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.briefs?.length ? { briefs: child.briefs } : {}) });
+    addPeer({ address: child.id, name: child.name }, { address: by, name: byName, token, since: at, relation: 'former-parent', host: LOCAL_HOST, registryId: record.id, ...marker }, { at, by, byName, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.session ? { session: child.session.value } : {}), ...(child.briefs?.length ? { briefs: child.briefs } : {}) });
   } else {
     if (!hooks.relayFree) throw new FreeRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the freeing there.`);
-    await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker });
+    await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}) });
   }
   // The parent's entry for its former child.
   addPeer({ address: by, name: byName }, { address: child.id, name: child.name, token, since: at, relation: 'freed-child', host, kind: child.kind, ...marker });

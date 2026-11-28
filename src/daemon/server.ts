@@ -43,7 +43,7 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, sessionAddress, verifyPeer } from '../core/peers.ts';
-import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, freeingRefusal, type FreeHooks } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
@@ -1393,6 +1393,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-read') {
+        // A freeing ends supervision, so this machine answers no read for the child it freed (issue #322).
+        const freed = freeingRefusal({ session: request.session }, 'a transcript read');
+        if (freed) {
+          log(`relay-read for session ${request.session}: ${freed}`);
+          reply({ type: 'result', id: request.id, error: freed });
+          return;
+        }
         try {
           const transcript = resolveTranscript(request.harness, request.session, request.cwd);
           reply({ type: 'result', id: request.id, text: (transcript && lastAssistantMessage(transcript)) || '' });
@@ -1417,6 +1424,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-confirm') {
         // A parent on another machine asks, once its relay is back, whether the child it started here still holds its pane (issue #298).
+        // A freed child belongs to no parent, so the answer is that this machine holds no such child (issue #322).
+        const freed = freeingRefusal({ childId: request.childId }, 'a question about its pane');
+        if (freed) {
+          log(`relay-confirm: child ${request.childId} of ${request.parentId}: unheld: ${freed}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ state: 'unheld', reason: freed }) });
+          return;
+        }
         const answer = await startedHold(request, async (socketPath, paneId) => {
           try {
             const result = await new HerdrClient({ socketPath }).request('agent.get', { target: paneId });
@@ -1441,17 +1455,30 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-retire') {
         // A parent's daemon on another machine asks this one to retire a worktree its record names (issue #242).
+        // A child it freed keeps its worktree here: freeing ends supervision, not the worktree's owner (issue #322).
+        const freed = freeingRefusal({ childId: request.childId }, 'a retirement');
+        if (freed) {
+          log(`relay-retire of ${request.dir} for child ${request.childId}: refused: ${freed}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ outcome: 'refused', reason: freed }) });
+          return;
+        }
         const answer = await retireHere(request);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
       if (request.type === 'relay-restart') {
         // A parent's daemon on another machine restarts its child here (issue #190), as a restart here would.
+        // A freed child has no parent to restart it (issue #322).
         let answer: RelayRestartAnswer;
-        try {
-          answer = await restartForRelay(request.parentId, request.childId, request.child, { ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
-        } catch (error) {
-          answer = { restarted: false, reason: `the restart there failed before it closed anything: ${(error as Error).message}` };
+        const freed = freeingRefusal({ childId: request.childId }, 'a restart');
+        if (freed) {
+          answer = { restarted: false, reason: freed };
+        } else {
+          try {
+            answer = await restartForRelay(request.parentId, request.childId, request.child, { ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
+          } catch (error) {
+            answer = { restarted: false, reason: `the restart there failed before it closed anything: ${(error as Error).message}` };
+          }
         }
         log(`relay-restart of child ${request.childId} for ${request.parentId}: ${answer.restarted ? `closed ${answer.outcome.oldPane}, opened ${answer.outcome.newPane}` : answer.reason}`);
         // Kept as well, for a parent's daemon whose connection ends before this reply reaches it (issue #211).
@@ -1470,7 +1497,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (own && own.childId !== request.childId) mutateParent(own.id, (kept) => { kept.childId = request.childId; });
           const briefs = record.brief ? [{ n: 1, file: record.brief, at: record.registeredAt }] : undefined;
           const asked = request.askedBy === 'child' ? { askedBy: 'child' as const } : {};
-          addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(briefs ? { briefs } : {}) });
+          addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(briefs ? { briefs } : {}) });
           updateRelayRecord(request.childId, (kept) => {
             kept.freed = { at: request.at, by: request.by, ...asked };
             delete kept.adopted;
@@ -1490,6 +1517,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-secret-open') {
         // A parent's daemon on another machine wants the recipient key this child's adapter makes (issue #209).
+        // A freed child's adapter makes no key for the session that freed it (issue #322).
+        const freed = freeingRefusal({ childId: request.childId }, 'a key request');
+        if (freed) {
+          log(`relay-secret-open ${request.request} for child ${request.childId}: refused: ${freed}`);
+          reply({ type: 'result', id: request.id, error: freed });
+          return;
+        }
         const record = readRelayRecord(request.childId);
         if (!record || record.parentId !== request.parentId || record.retiredAt || record.adopted) {
           reply({ type: 'result', id: request.id, error: `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
@@ -1506,6 +1540,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-secret') {
         // A parent's daemon hands a sealed grant here (issue #209). It stays on this machine's relay record until the adapter reports what it did.
+        // A freed child's machine writes nothing for the session that freed it (issue #322).
+        const freed = freeingRefusal({ childId: request.childId }, 'a sealed grant');
+        if (freed) {
+          log(`relay-secret ${request.delivery.request} for child ${request.childId}: refused: ${freed}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ delivered: false, reason: freed }) });
+          return;
+        }
         const record = readRelayRecord(request.childId);
         if (!record || record.parentId !== request.parentId || record.retiredAt) {
           reply({ type: 'result', id: request.id, text: JSON.stringify({ delivered: false, reason: `this machine holds no running child ${request.childId} for parent ${request.parentId}` }) });
@@ -1522,6 +1563,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-secret-revoke') {
+        // A freed child's former parent revokes nothing here: the value it could delete came from a relationship that ended (issue #322).
+        const freed = freeingRefusal({ childId: request.childId }, 'a revoke');
+        if (freed) {
+          log(`relay-secret-revoke ${request.request} for child ${request.childId}: refused: ${freed}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ dropped: false, reason: freed }) });
+          return;
+        }
         const record = readRelayRecord(request.childId);
         if (!record || record.parentId !== request.parentId || record.retiredAt) {
           reply({ type: 'result', id: request.id, text: JSON.stringify({ dropped: false, reason: `this machine holds no running child ${request.childId} for parent ${request.parentId}` }) });

@@ -53,6 +53,9 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
+/** The pull request that let a child end its supervision itself. */
+const PR_TWO_WAY = 331;
+
 /** The pull request that brought secrets sealed to a child's per-request key (issue #209). */
 const PR_SECRETS = 316;
 
@@ -247,7 +250,7 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 5, '0.1.11', {
     'relay-report.free': 'A child on another machine asks the daemon with its parent\'s registry to free it, and that daemon writes both peer records and tells both sides.',
     'relay-free.askedBy': "A freeing that a child asked for says so on the freed child's machine, so doctor there reads who asked. A daemon that predates it records the freeing without that fact.",
-  }),
+  }, [PR_TWO_WAY]),
 ];
 
 /**

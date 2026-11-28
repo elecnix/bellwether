@@ -288,3 +288,19 @@ test('relay-bridge that hands over to a daemon without SSH_AUTH_SOCK says which 
   assert.match(bridge.stderr, /Add an IdentityAgent or IdentityFile line under Host mac in ~\/\.ssh\/config/);
   assert.doesNotMatch(bridge.stderr, /relay to box/);
 });
+
+test('a daemon that closes a connection before answering its hello fails the connect instead of throwing into the process (issue #283)', async (t) => {
+  const machine = space(t);
+  const net = await import('node:net');
+  // A draining daemon stops taking connections, then destroys the sockets it still holds once
+  // its calls in flight answer. A session that reconnects in that window is accepted and reset
+  // before its hello is answered. The client must hear that as a failed connect, not as an
+  // error event that no listener holds, which would end the session's process.
+  const server = net.createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) => server.listen(machine.socket, resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await assert.rejects(
+    DaemonClient.connect(parent('session', machine.herdr), { home: machine.home, socketPath: machine.socket, spawn: false }),
+    (error: Error) => /ECONNRESET|EPIPE|closed the connection|socket hang up/.test(error.message),
+  );
+});

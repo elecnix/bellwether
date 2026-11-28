@@ -13,8 +13,11 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
-import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { claimPane } from '../../src/core/pane-claims.ts';
+import { claimUnconfirmed } from '../../src/core/authority.ts';
+import { runStarts } from '../../src/core/incarnation.ts';
+import { ClaimHeldElsewhere, type RemoteReader } from '../../src/core/remote.ts';
 import { RELAY_SCHEMA, readRelayRecord, removeRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { askStartedHold, claimUnconfirmedLines, cleanupPendingLines, reclaimRemote, remoteOps } from '../../src/core/remote.ts';
 import { RESTART_DEFER_MS } from '../../src/core/restart.ts';
@@ -80,6 +83,65 @@ class FarPane {
   }
 }
 
+/**
+ * A hold on the claim requests the far machine answers, so a test can move the
+ * record while an answer is out (issue #307). The first request that reaches
+ * it after `arm` waits for `refuse`, which answers it as a machine that holds
+ * the pane for someone else. Later requests go to the far machine, which
+ * answers from the claim it holds.
+ */
+interface ClaimHold {
+  reader(links: RelayLinks): RemoteReader;
+  arm(): void;
+  /** Resolve when a held request reaches the gate. */
+  entered(): Promise<void>;
+  refuse(reason: string): void;
+  /** How many requests reached the gate since it was armed. */
+  reached(): number;
+}
+
+function claimHold(): ClaimHold {
+  let armed = false;
+  let reached = 0;
+  let waiting: (() => void) | undefined;
+  let arrived: (() => void) | undefined;
+  let refusal = 'the pane went elsewhere';
+  return {
+    arm() {
+      armed = true;
+    },
+    entered() {
+      return new Promise<void>((resolve) => {
+        arrived = resolve;
+      });
+    },
+    refuse(reason: string) {
+      refusal = reason;
+      waiting?.();
+    },
+    reached: () => reached,
+    reader(links: RelayLinks): RemoteReader {
+      return {
+        lastMessage: (child) => links.lastMessage(child),
+        adopt: async (host, claim) => {
+          if (!armed) return links.adopt(host, claim);
+          reached += 1;
+          if (reached === 1) {
+            await new Promise<void>((resolve) => {
+              waiting = resolve;
+              arrived?.();
+              arrived = undefined;
+            });
+            throw new ClaimHeldElsewhere(host, 'kid-elsewhere', claim.childId);
+          }
+          return links.adopt(host, claim);
+        },
+        confirm: (host, ask) => links.confirm(host, ask),
+      };
+    },
+  };
+}
+
 interface World {
   root: string;
   parentHome: string;
@@ -111,7 +173,7 @@ function inHome<T>(home: string, fn: () => T): T {
 const profiles: MachineProfile[] = [{ id: 'child-box', label: 'child-box', target: 'child-box', session: 'default', enabled: true }];
 const resolve = async (label: string): Promise<MachineProfile> => pickMachine(profiles, label);
 
-async function world(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; accept?: (host: string, report: RelayReport) => { refused?: string } } = {}): Promise<World> {
+async function world(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; accept?: (host: string, report: RelayReport) => { refused?: string }; claims?: ClaimHold } = {}): Promise<World> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-adopt-');
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -151,7 +213,7 @@ async function world(t: test.TestContext, options: { farDaemon?: (socketPath: st
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   const published: OutboxEntry[] = [];
   let skew = 0;
-  const remote = remoteOps(resolve, {}, links);
+  const remote = remoteOps(resolve, {}, options.claims ? options.claims.reader(links) : links);
   const watcher = new Watcher({
     now: () => Date.now() + skew,
     client: nearClient,
@@ -863,6 +925,40 @@ test('a parent whose relay comes back confirms each claim it holds there, and a 
     ...inHome(w.childHome, () => readParent(local.id)?.children ?? []).filter((entry) => entry.paneId === PANE && !entry.exitedAt).map(() => local.id),
   ];
   assert.deepEqual(watchers, [local.id], 'one parent watches the pane');
+});
+
+// Issue #307. Trace: FarAdopt(f1, x), the record resumes, the claim answer
+// about the run before it says another parent holds the pane, Next tick.
+test('a claim answer that arrives after the child resumed is dropped, so the child is not ended and the next tick asks again', async (t) => {
+  const hold = claimHold();
+  const w = await world(t, { claims: hold });
+  await adopt(w);
+  const id = child(w)!.id;
+  await until('the watcher to subscribe on child-box', () => subscribed(w));
+  await until('the claim to be confirmed', () => w.logs.some((line) => line.includes(`confirmed the claim on pane ${PANE}`)), 10_000, () => w.logs.slice(-5));
+
+  // A tick asks the far machine about the claim, and that answer is held.
+  hold.arm();
+  const entered = hold.entered();
+  updateChild(PARENT_ID, id, (entry) => claimUnconfirmed(entry, { host: 'child-box', reason: 'the relay was down' }));
+  await entered;
+
+  // The child resumes here while the question is out, so the answer is about a run that is over.
+  const resumedAt = new Date().toISOString();
+  updateChild(PARENT_ID, id, (entry) => runStarts(entry, { paneId: PANE, resumedAt, status: 'idle' }));
+  hold.refuse(`machine child-box holds pane ${PANE} for this session as child kid-elsewhere`);
+  await delay(300);
+
+  const stale = child(w)!;
+  assert.equal(stale.exitedAt, undefined, `child ${id} resumed at ${resumedAt}, and an answer about its earlier run must not end it`);
+  assert.equal(stale.paneEnd, undefined);
+  assert.equal(stale.replacedBy, undefined, 'nothing is written about the run the answer was about');
+  assert.equal(stale.resumedAt, resumedAt);
+
+  // The next tick asks again, and that answer is about the run the record describes.
+  await until('the claim to be asked again', () => hold.reached() >= 2, 10_000, () => w.logs.slice(-6));
+  await until('the claim to settle', () => child(w)?.claimUnconfirmed === undefined, 10_000, () => child(w)?.claimUnconfirmed);
+  assert.ok(w.logs.filter((line) => line.includes(`confirmed the claim on pane ${PANE}`)).length >= 2, w.logs.slice(-6).join('\n'));
 });
 
 test('a parent whose relay comes back to a machine that cannot confirm a claim keeps the child, and doctor says the claim is unconfirmed', async (t) => {

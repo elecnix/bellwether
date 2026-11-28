@@ -26,6 +26,12 @@ export interface UpgradeInput {
   marker?: { pid: number; alive: boolean; ageMs: number };
   /** The daemon's answer to a sessions request, or why there is none. */
   sessions?: SessionsReply | { error: string };
+  /**
+   * Whether the entry point the lock names still exists. A Homebrew upgrade
+   * deletes the Cellar directory a running daemon started from, and the
+   * daemon keeps running from memory (issue #309).
+   */
+  entryPresent?: boolean;
 }
 
 /**
@@ -38,6 +44,8 @@ export type UpgradeState = 'finished' | 'in-progress' | 'unknown' | 'behind' | '
 export interface UpgradeReport {
   lines: string[];
   state: UpgradeState;
+  /** The running daemon's entry point is gone, so no client can start a daemon from that install (issue #309). */
+  entryGone: boolean;
   /** Leftovers a crash or a killed process left: none after a clean convergence. */
   leftovers: string[];
   /** Sessions whose adapter runs an older release than the daemon, which the daemon still serves. */
@@ -46,6 +54,7 @@ export interface UpgradeReport {
 
 const ok = (text: string): string => `ok    ${text}`;
 const info = (text: string): string => `info  ${text}`;
+const fail = (text: string): string => `fail  ${text}`;
 
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -101,7 +110,12 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
     sockets,
     daemonSocket: path.relative(home, socketPath),
   };
-  if (lock) input.lock = lock;
+  if (lock) {
+    input.lock = lock;
+    // A brew upgrade deletes the Cellar directory a running daemon started
+    // from, and the daemon keeps serving from memory (issue #309).
+    if (lock.entry) input.entryPresent = fs.existsSync(lock.entry);
+  }
   try {
     const marker = JSON.parse(fs.readFileSync(startingMarker(home), 'utf8')) as { pid?: number; at?: number };
     if (typeof marker.pid === 'number') input.marker = { pid: marker.pid, alive: isAlive(marker.pid), ageMs: Date.now() - (marker.at ?? 0) };
@@ -178,10 +192,10 @@ function adapterOf(session: SessionInfo): string {
  * this install would do about it. The hand-over clause comes from
  * decideHandOver, the rule the client itself follows, so the two cannot disagree.
  */
-export function describeVersions(input: UpgradeInput, running: boolean, daemon?: SessionsReply['daemon']): { line: string; decision?: HandOverDecision; newer: boolean } {
+export function describeVersions(input: UpgradeInput, running: boolean, daemon?: SessionsReply['daemon']): { line: string; decision?: HandOverDecision; newer: boolean; entryGone: boolean } {
   const { installed } = input;
   const mine = `this install is ${installed.buildLine ?? installed.version} on protocol ${installed.protocol}, and a daemon from it serves sessions on protocols ${installed.minClientProtocol} to ${installed.protocol}`;
-  if (!running) return { line: info(`versions: ${mine}; no daemon runs, so the next session starts one from its own install`), newer: false };
+  if (!running) return { line: info(`versions: ${mine}; no daemon runs, so the next session starts one from its own install`), newer: false, entryGone: false };
   const version = daemon?.version ?? input.lock?.version;
   const protocol = daemon?.protocol ?? input.lock?.protocol ?? 0;
   // The daemon's own answer wins; without one, the lock names the build since 0.1.5.
@@ -192,7 +206,11 @@ export function describeVersions(input: UpgradeInput, running: boolean, daemon?:
   // Before this release, `bellwether daemon` wrote a lock with a version and no entry point. That stays true of a lock an older build wrote.
   const unnamed = input.lock?.version ? `started by hand with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, so its lock names no entry point` : 'from an entry point its lock does not name, because the daemon that wrote it predates that field';
   const install = !entry ? '' : installed.entry && entry === installed.entry ? `this install's entry point, ${entry}` : `${entry} (${origin})`;
-  const entryText = !entry ? unnamed : input.lock?.foreground ? `started by hand with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, from ${install}` : `from ${install}`;
+  // A brew upgrade deletes the Cellar directory the daemon started from, and the
+  // daemon keeps running from code the kernel still holds in memory (issue #309).
+  const entryGone = Boolean(entry) && input.entryPresent === false;
+  const gone = entryGone ? ', which is gone: an upgrade removed the install the daemon ran from, and the daemon keeps running from memory. Run bellwether relay-bridge < /dev/null from this install to replace it' : '';
+  const entryText = !entry ? unnamed : input.lock?.foreground ? `started by hand with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, from ${install}${gone}` : `from ${install}${gone}`;
   const theirs = `the running daemon, pid ${input.lock?.pid}, is ${version ?? 'a release older than 0.1.5'} on protocol ${protocol}, ${buildText}, ${entryText}`;
   const order = version ? compareVersions(version, installed.version) : -1;
   const newer = order !== undefined && (order > 0 || (order === 0 && protocol > installed.protocol));
@@ -206,7 +224,7 @@ export function describeVersions(input: UpgradeInput, running: boolean, daemon?:
   else if (newer) then = 'A session started from this install keeps it, because it is newer; update this install to match';
   else if (same) then = 'A session started from this install keeps it';
   else then = 'A session started from this install keeps it, because only a newer version or protocol hands over; run bellwether drain from this install to have the next session start its daemon';
-  return { line: (same ? ok : info)(`versions: ${mine}; ${theirs}. ${sameText}. ${then}.`), decision, newer };
+  return { line: (entryGone ? fail : same ? ok : info)(`versions: ${mine}; ${theirs}. ${sameText}. ${then}.`), decision, newer, entryGone };
 }
 
 /**
@@ -236,6 +254,10 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
   const running = input.lockAlive && Boolean(daemonSocket?.answers);
   const versions = describeVersions(input, running, sessions?.daemon);
   lines.push(versions.line);
+  if (versions.entryGone) {
+    pending.push("the running daemon's entry point is gone");
+    waits.add('A hand-over starts the next daemon from this install.');
+  }
 
   if (running) {
     if (versions.decision?.kind === 'replace') {
@@ -342,7 +364,7 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
   else if (state === 'idle') lines.push(ok(`upgrade: nothing to finish; no daemon runs, and the next session starts ${input.installed.version} or whichever install it runs`));
   else if (state === 'unknown') lines.push(info(`upgrade: not known to be finished, because ${unknown.join('; ')}.`));
   else lines.push(info(`upgrade: in progress, because ${pending.join('; ')}. ${[...waits].join(' ')}`));
-  return { lines, state, leftovers, olderSessions };
+  return { lines, state, leftovers, olderSessions, entryGone: versions.entryGone };
 }
 
 /**

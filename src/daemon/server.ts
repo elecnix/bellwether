@@ -12,6 +12,7 @@ import path from 'node:path';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
+import { localMachineId } from '../core/machine-identity.ts';
 import { listParents, mutateParent, readParent } from '../core/registry.ts';
 import { HerdrApiError, HerdrClient, parsePane } from '../core/herdr-client.ts';
 import { resumeSession } from '../core/session-resume.ts';
@@ -182,6 +183,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (await canConnect(options.socketPath)) throw new Error(`a daemon already listens on ${options.socketPath}`);
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new Error(`a daemon with pid ${lock.record.pid} holds this home`);
+  // This home is this machine's, so a record an older release wrote takes the
+  // machine id now, and a hostname that follows a DHCP lease no longer makes it
+  // look like another machine's (issue #309).
+  for (const parent of listParents()) if (parent.machineId === undefined) mutateParent(parent.id, (parentRecord) => { parentRecord.machineId = localMachineId(home); });
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
   fs.rmSync(options.socketPath, { force: true });

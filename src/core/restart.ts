@@ -48,6 +48,7 @@ import { isMoving } from './move-plan.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import { HerdrApiError, HerdrClient, resolveSocketPath, type HerdrEvent, type HerdrPane, type Subscription } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
+import { localMachineId, sameMachine } from './machine-identity.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { sameSession } from './pane-fate.ts';
@@ -1047,7 +1048,13 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const record = readParent(parentId);
   if (!record) throw new RestartRefused(`No Bellwether registry for ${parentId}, so there is no session to restart.`);
   const here = hostName() || os.hostname();
-  if (record.host !== here && record.host !== LOCAL_HOST) throw new RestartRefused(`session ${record.id} runs on ${record.host}, and this daemon only restarts sessions on its own machine.`);
+  if (!sameMachine(record, here)) {
+    const id = localMachineId();
+    const why = record.machineId
+      ? `record ${record.id} belongs to machine ${record.host} (machine id ${record.machineId}), and this machine's id is ${id}`
+      : `record ${record.id} ran on ${record.host}, and this machine is ${here}; the record predates the machine id that would tell the two names apart`;
+    throw new RestartRefused(`session ${record.id} runs on another machine: ${why}. This daemon restarts only its own sessions, so run \`bellwether restart ${record.id}\` there.`);
+  }
   const plan = parentSessionPlan(record);
 
   // A session that was itself started as a child restarts as that child: the

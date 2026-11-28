@@ -994,3 +994,5 @@ async function run(argv: string[]): Promise<number> {
 }
 
 process.exitCode = await run(process.argv.slice(2));
+
+// probe: ruleset blocks a merge

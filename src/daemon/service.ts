@@ -43,6 +43,8 @@ export interface ParentService {
   retire?(childId: string): void;
   /** Start the wait for a teleport a child on another machine asked for, which the record now holds (issue #226). */
   teleport?(childId: string): void;
+  /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
+  forget?(childId: string): void;
   /** Report one pane's status changes, and stop when the returned function runs. */
   watchPane(paneId: string, handler: (status: string) => void): () => void;
   stop(): void;
@@ -61,6 +63,12 @@ export interface ServiceDeps {
   sessionMessages?: (paneId: string) => boolean | undefined;
   /** The way to a child's adapter for a secret, on this machine or through the relay. */
   secretTransport?: SecretTransport;
+  /**
+   * Drop a freed child from the watcher of the parent whose registry changed,
+   * whoever asked for the freeing: a child that frees itself runs the call
+   * from its own service, and the watcher that must forget is its parent's.
+   */
+  freed?: (parentId: string, childId: string) => void;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -109,7 +117,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
+  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by
@@ -161,6 +169,9 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     },
     teleport: (childId) => {
       armTeleportFor(teleportDeps, record.id, childId, restart);
+    },
+    forget: (childId) => {
+      watcher.forget(childId);
     },
     watchPane: (paneId, handler) => {
       const controller = new AbortController();

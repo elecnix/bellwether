@@ -27,14 +27,14 @@ import { isMoving } from '../core/move-plan.ts';
 import { crossingState } from '../core/recover-crossing.ts';
 import { compareVersions } from '../core/move-plan.ts';
 import { requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeChild, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
-import { freedOf, freedRefusal, readPeerBook, sessionAddress } from '../core/peers.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
+import { freedOf, freedRefusal, readPeerBook, sessionAddress, type PeerBook } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel } from '../core/routes.ts';
 import { parseWorkspaces, releaseWorkspace, workspaceColumn, workspaceName } from '../core/workspace.ts';
 import { moveEndpoints, type EndpointFor } from '../core/move-endpoint.ts';
 import type { Watcher } from '../core/watcher.ts';
-import type { CallerIdentity, ChildRecord, RelayHostState, ReportStatus } from '../core/types.ts';
+import type { CallerIdentity, ChildRecord, FreedChild, RelayHostState, ReportStatus } from '../core/types.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import { runEnds } from '../core/incarnation.ts';
@@ -51,6 +51,13 @@ export interface ToolContext {
   clientFor?: ClientFor;
   parentId: string;
   watcher: Watcher;
+  /**
+   * Drop a freed child from the watcher of the parent whose registry changed,
+   * whoever asked: a child that frees itself runs the call from its own
+   * service, and the watcher with the stale state and unread events is its
+   * parent's. The daemon supplies it.
+   */
+  freed?: (parentId: string, childId: string) => void;
   /** git, gh and the process table, for the retirement request. Tests pass a fake. */
   retireOps?: RetireOps;
   /** A child's machine: registering it there over SSH, and reading its transcript over the daemon's connection. */
@@ -236,7 +243,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: FREE_TOOL,
-    description: "Free a child: it stops being your child and becomes a peer with an address, its child id. Its events no longer start your turns, its briefs leave your record for its own, and it reports to nobody: parent_report and the depth and retirement requests leave its tools. You and it each keep the other's address and one token for the pair, and reach each other with peer_send; nobody else gets either address, and no call lists anyone's peers. The child hears of it in its session, with your address. A child on another machine keeps the relay link this machine's daemon holds, which now carries only messages between the two of you. It refuses an adopted child, a child that has exited, a child that is moving, restarting, teleporting or asking to be retired, and a child whose newest brief nothing shows it read. Freeing cannot be undone: there is no call that takes a freed child back.",
+    description: "Free a child: it stops being your child and becomes a peer with an address, its child id. Its events no longer start your turns, its briefs leave your record for its own, and it reports to nobody: parent_report and the depth and retirement requests leave its tools. You and it each keep the other's address and one token for the pair, and reach each other with peer_send; nobody else gets either address, and no call lists anyone's peers. The other side hears of it once, in its session, with the address to use. A child on another machine keeps the relay link this machine's daemon holds, which now carries only messages between the two of you. A child can end the supervision the same way, naming its parent's address or its own child id: it then leaves the parent's registry and its turns stop waking the parent, and the parent hears once. Freeing works in one direction only, from the parent, and is permanent. An adopted session is freed like any other, once herdr has reported its harness session. This refuses a child that has exited, one that is moving, restarting, teleporting or asking to be retired, an adopted session with no reported session, and a child whose newest brief nothing shows it read.",
     schema: {
       type: 'object',
       properties: {
@@ -574,6 +581,26 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   return `${name}\t${kind}\t${routeLabel(child.route)}\t${state}\t${age}s\t${hostColumn(child, relayState)}\t${workspaceColumn(child)}\t${child.paneId}\t${child.depth}/${ceilingOf(child)}\tunread ${unread}\t${child.cwd ?? ''}\t${ended}`;
 }
 
+/** The children a parent freed, and who asked for each freeing, in the parent's own list. */
+function describeFreed(entries: readonly FreedChild[]): string[] {
+  if (!entries.length) return [];
+  return [
+    'Freed, no longer children. Each is a peer, reached with peer_send:',
+    ...entries.map((entry) => {
+      const how = entry.freedBy === entry.id ? 'freed itself' : 'freed by this session';
+      return `${entry.name} (${entry.id}) ${how} at ${entry.freedAt}${entry.reason ? `: ${entry.reason}` : ''}. peer_send to ${entry.id}`;
+    }),
+  ];
+}
+
+/** What a freed session reads in its own list: the freeing it went through, and the address to reach its old parent. */
+function freedSelfLine(book: PeerBook): string {
+  const freed = book.freed;
+  const parent = book.peers.find((peer) => peer.relation === 'former-parent');
+  const how = freed?.askedBy === 'child' ? 'you asked to be freed from' : 'you were freed by';
+  return `You are a freed agent: ${how} ${freed?.byName ?? 'your former parent'} (${freed?.by ?? 'unknown'}) at ${freed?.at ?? 'an unknown time'}. You are a peer at address ${book.address}${parent ? `; reach it with peer_send to ${parent.address}` : ''}. No parent takes your reports, grants your depth or retires you.`;
+}
+
 /** The last report of each child, with the path that sent it. */
 function describeLastReports(children: readonly ChildRecord[]): string[] {
   return children.flatMap((child) => {
@@ -678,6 +705,11 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   const record = readParent(ctx.parentId);
   if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}. Start a session with the Bellwether extension loaded.`);
+
+  // A session that names a child it freed is told the address to use, whichever tool it asks for (issue #262).
+  const named = optionalString(args['child']) ?? optionalString(args['resume']) ?? optionalString(args['target']);
+  const freedNamed = named ? freedEntry(record, named) : undefined;
+  if (named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
 
   if (name === 'agent_spawn' && optionalString(args['resume'])) {
     const freed = freedEntry(record, optionalString(args['resume']) ?? '');
@@ -809,7 +841,12 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === 'agent_list') {
-    if (!record.children.length) return 'No children yet. Start one with agent_spawn.';
+    const freedLines = describeFreed(record.freed ?? []);
+    // A session that is itself freed has no children; it reads what it is and where its former parent is.
+    const self = freedOf(caller.childId);
+    const selfLine = self ? freedSelfLine(self) : undefined;
+    const tail = [...(freedLines.length ? ['', ...freedLines] : []), ...(selfLine ? ['', selfLine] : [])];
+    if (!record.children.length) return ['No children yet. Start one with agent_spawn.', ...tail].join('\n');
     const header = 'name\tkind\troute\tstate\tage\thost\tworkspace\tpane\tdepth\tunread\tcwd\tlast pane';
     const depth = record.children.flatMap((child) => describeDepth(child));
     // A grant line names the seal and the path, and never the value.
@@ -819,12 +856,23 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // One look at herdr says whether an exited child's workspace went with its pane.
     const view = record.children.some((child) => child.exitedAt && hostOf(child) === LOCAL_HOST) ? await herdrView(ctx.client) : undefined;
     const reports = describeLastReports(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === FREE_TOOL) {
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_free needs a child');
+    // A freed agent keeps its own children, so agent_free stays available for them, and not for its former parent.
+    const own = caller.childId ? freedOf(caller.childId) : undefined;
+    const former = own?.peers.find((peer) => peer.relation === 'former-parent');
+    if (own && (target === former?.address || target === former?.name || target === own.freed?.by)) throw new Error(alreadyFree(own));
+    // A child is free to end its own supervision, naming its parent's address or its own (issue #262).
+    const held = caller.childId ? localParentOf(caller.childId) : undefined;
+    if (held && caller.childId) {
+      const parentAddress = sessionAddress(held.parent);
+      const itself = target === caller.childId || target === held.child.name || target === held.child.paneId;
+      if (itself || target === held.parent.id || target === parentAddress) return freeSelfFromParent(freeHooks(ctx), caller.childId, { reason: optionalString(args['reason']) });
+    }
     return freeChild(freeHooks(ctx), ctx.parentId, caller, { child: target, reason: optionalString(args['reason']) });
   }
 
@@ -1048,7 +1096,7 @@ function freeHooks(ctx: ToolContext): FreeHooks {
     ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
     ...(remote?.free ? { relayFree: (host: string, ask: Parameters<NonNullable<typeof remote.free>>[1]) => (remote.free as NonNullable<typeof remote.free>)(host, ask) } : {}),
     ...(remote?.peerMessage ? { relayPeer: (...given: Parameters<NonNullable<typeof remote.peerMessage>>) => (remote.peerMessage as NonNullable<typeof remote.peerMessage>)(...given) } : {}),
-    forget: (childId) => ctx.watcher.forget(childId),
+    forget: (parentId, childId) => (ctx.freed ? ctx.freed(parentId, childId) : ctx.watcher.forget(childId)),
     ...(ctx.log ? { log: ctx.log } : {}),
   };
 }

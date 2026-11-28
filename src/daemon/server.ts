@@ -43,7 +43,7 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, sessionAddress, verifyPeer } from '../core/peers.ts';
-import { PEER_SEND_TOOL, FREE_TOOL } from '../core/free.ts';
+import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, type FreeHooks } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
@@ -151,10 +151,12 @@ interface Attached {
  * report to.
  */
 function scopeOf(parent: ParentHello): ToolScope {
+  const adopted = parent.childId || parent.reportsTo ? undefined : adoptedParentOf(parent);
+  // An adopted session that was freed keeps the child id its own record took at the freeing, so it loses the child's tools from then on.
+  const mine = parent.childId ?? adopted?.childId ?? readParent(parentIdOf(parent))?.childId;
   // A freed agent answers to nobody, so it gets no child's tools (issue #262).
-  if (freedOf(parent.childId)) return {};
+  if (freedOf(mine)) return {};
   if (parent.reportsTo || parent.childId) return { ...(parent.reportsTo ? { reportsTo: parent.reportsTo } : {}), ...(parent.childId ? { childId: parent.childId } : {}) };
-  const adopted = adoptedParentOf(parent);
   return adopted ? { reportsTo: adopted.parentId } : {};
 }
 
@@ -246,7 +248,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * made after the hello is found at once, and a stop drops it, because the
    * claim is read each time rather than copied onto the connection.
    */
-  const childIdOf = (entry: Attached): string | undefined => entry.parent.childId ?? adoptedParentOf(entry.parent)?.childId;
+  const childIdOf = (entry: Attached): string | undefined => entry.parent.childId ?? adoptedParentOf(entry.parent)?.childId ?? readParent(parentIdOf(entry.parent))?.childId;
+
+  /**
+   * The identity of a call, with the child id this daemon knows the session by
+   * even though its hello named none: the adoption of its pane, or the record
+   * its own freeing left behind. An adopted session that was freed keeps its
+   * peer address this way after the parent's registry lets it go.
+   */
+  const effectiveCaller = (caller: CallerIdentity, hello: ParentHello | undefined): CallerIdentity => {
+    if (!hello || caller.childId) return caller;
+    const childId = adoptedParentOf(hello)?.childId ?? readParent(parentIdOf(hello))?.childId;
+    return childId ? { ...caller, childId } : caller;
+  };
 
   /** The live connections of one child's session, newest last. */
   const childSockets = (childId: string): [net.Socket, Attached][] => [...attached].filter(([socket, entry]) => socket.writable && childIdOf(entry) === childId);
@@ -380,6 +394,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
   inbox.turnWaitMs = options.briefTurnWaitMs ?? BRIEF_TURN_WAIT_MS;
   if (options.briefDeadline) inbox.deadline = options.briefDeadline;
+  /**
+   * What a freeing needs of this daemon, whoever asked: the relay for a far
+   * child's book and notice, the inbox for a local one, and the watcher of the
+   * parent whose registry changes, so its state and unread events go.
+   */
+  const freeHooksFor = (parentId: string): FreeHooks => ({
+    inbox,
+    relayFree: (host, ask) => links.free(host, ask),
+    relayPeer: (host, pid, childId, message, peer) => links.message(host, pid, childId, message, { peer }),
+    forget: (owner, childId) => services.get(owner)?.forget?.(childId),
+    log,
+  });
+
   inbox.read = (parentId, childId, messageId, signal) =>
     new Promise<string>((resolve) => {
       // The check and the wait run in one tick, so a read that lands between them cannot slip past.
@@ -744,7 +771,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const id = parentIdOf(parent);
     const existing = services.get(id);
     if (existing) return { parentId: id, service: existing };
-    const service = factory(parent, id, { links, log, inbox, sessionReach, sessionMessages, secretTransport });
+    const service = factory(parent, id, {
+      links,
+      log,
+      inbox,
+      sessionReach,
+      sessionMessages,
+      secretTransport,
+      // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
+      freed: (owner: string, childId: string) => {
+        services.get(owner)?.forget?.(childId);
+        pushTools();
+      },
+    });
     services.set(id, service);
     service.onEvents((entries) => {
       push(id, entries, service);
@@ -924,6 +963,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * agent_free from a child whose record belongs to a parent on another
+   * machine (protocol 5). This daemon holds only the relay record, so the
+   * request waits in the relay outbox for the daemon that holds the record,
+   * which runs the freeing. A child naming one of its own children is the
+   * tool's to answer.
+   */
+  const relayFreeSelf = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    const target = typeof args['child'] === 'string' ? (args['child'] as string).trim() : '';
+    if (!target) return undefined;
+    if (target !== record.parentId && target !== record.childId && target !== record.name) return undefined;
+    if (record.adopted && !record.session) throw new FreeRefused(`${record.name} is an adopted session whose harness session herdr has not reported, so nothing would find its peer address after the freeing.`);
+    if (record.freed) throw new FreeRefused(`freed: no parent holds ${record.name}, so freeing has no parent to act for. Reach it with peer_send at its address ${record.childId}.`);
+    const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
+    return outbox.free(record, reason);
+  };
+
+  /**
    * agent_teleport with no child, from a child whose record belongs to a
    * parent on another machine (issue #226). As with a retirement, this daemon
    * holds only the relay record, so the request waits in the relay outbox for
@@ -1098,6 +1158,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return job;
   };
 
+  /**
+   * A child on another machine asked to be freed, at its own request (protocol
+   * 5). This daemon holds the record, so it runs the same freeing the child
+   * would have reached on its own machine: both books, the history, and the
+   * one notice each side gets.
+   */
+  const acceptFree = async (host: string, parentId: string, childId: string, reason: string | undefined): Promise<{ answer: string }> => {
+    try {
+      const answer = await freeSelfFromParent(freeHooksFor(parentId), childId, reason ? { reason } : {});
+      log(`freeing of child ${childId} from machine ${host} recorded for parent ${parentId}, at the child's own request`);
+      links.sync();
+      pushTools();
+      return { answer };
+    } catch (error) {
+      if (!(error instanceof FreeRefused)) throw error;
+      log(`freeing of child ${childId} from machine ${host} refused: ${error.message}`);
+      return { answer: `The daemon that holds your record refused the freeing: ${error.message}` };
+    }
+  };
+
   const acceptRetire = async (host: string, parentId: string, childId: string, reason: string | undefined): Promise<{ answer: string }> => {
     try {
       const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason);
@@ -1124,6 +1204,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (route.kind !== 'local') return { refused: `this machine holds no parent ${report.parentId} with child ${report.childId}` };
     // A report the child left on any machine it moved away from still counts (issue #241).
     if (hostOf(route.child) !== host && !departuresOf(route.child).some((place) => place.host === host)) return { refused: `child ${report.childId} runs on machine ${hostOf(route.child)}, not ${host}` };
+    // Not a report: the child asks from that machine to be freed, at its own request.
+    if (report.free) return acceptFree(host, route.parent.id, route.child.id, report.free.reason);
     // Not a report: the child asks from that machine to be retired.
     if (report.retire) return acceptRetire(host, route.parent.id, route.child.id, report.retire.reason);
     // Not a report: the child asks from that machine to be teleported.
@@ -1293,7 +1375,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const parentIds = new Set(request.parentIds);
         const waiting = outbox.waiting(parentIds).length;
         reply({ type: 'relay-hello', protocol: DAEMON_PROTOCOL, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID });
-        const { sent, stop } = outbox.subscribe({ parentIds, send: (report) => reply({ type: 'relay-report', report }) });
+        const { sent, stop } = outbox.subscribe({ parentIds, protocol: request.protocol, send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = stop;
         reply({ type: 'relay-drained', sent });
         return;
@@ -1383,11 +1465,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const record = readRelayRecord(request.childId);
           if (!record || record.parentId !== request.parentId || record.retiredAt) throw new Error(`this machine holds no running child ${request.childId} for parent ${request.parentId}`);
-          if (record.adopted) throw new Error(`child ${request.childId} is a session a parent adopted here, which has no record of its own to keep`);
+          // An adopted session said hello without a child id, so its own record takes the one it now has, and the claim it held here ends: it is nobody's child now.
+          const own = record.session ? listParents().find((entry) => entry.session === record.session) : undefined;
+          if (own && own.childId !== request.childId) mutateParent(own.id, (kept) => { kept.childId = request.childId; });
           const briefs = record.brief ? [{ n: 1, file: record.brief, at: record.registeredAt }] : undefined;
-          addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(briefs ? { briefs } : {}) });
+          const asked = request.askedBy === 'child' ? { askedBy: 'child' as const } : {};
+          addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(briefs ? { briefs } : {}) });
           updateRelayRecord(request.childId, (kept) => {
-            kept.freed = { at: request.at, by: request.by };
+            kept.freed = { at: request.at, by: request.by, ...asked };
+            delete kept.adopted;
           });
           log(`relay-free: ${request.parentId} on another machine freed child ${request.childId}`);
           // The freed child's session, when connected here, loses the child's tools.
@@ -1542,8 +1628,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, request.caller ?? {}, attached.get(socket)?.parent.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, request.caller ?? {}) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, request.caller ?? {}) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, request.caller ?? {}) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, request.caller ?? {}) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, request.caller ?? {}) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, request.caller ?? {}) : undefined;
-          const text = relayed ?? (await session.service.tool(request.tool, request.args, request.caller ?? {}));
+          // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
+          const hello = attached.get(socket)?.parent;
+          const caller = effectiveCaller(request.caller ?? {}, hello);
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, caller) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.
           links.sync();

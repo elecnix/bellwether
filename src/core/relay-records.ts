@@ -76,7 +76,7 @@ export interface RelayRecord {
    * retirement and teleport requests go nowhere, and a message for it needs
    * the pair's token.
    */
-  freed?: { at: string; by: string };
+  freed?: { at: string; by: string; askedBy?: 'child' };
   /**
    * The sealed grants this daemon holds for the child's adapter, from the
    * parent's daemon on another machine, until the child's adapter reports what
@@ -112,6 +112,14 @@ export interface ForwardEntry {
   retire?: { reason?: string };
   /** Set on an entry that asks the parent's daemon to teleport the child once its turn ends (issue #226). */
   teleport?: { machine?: string; cwd?: string; reason?: string };
+  /**
+   * Set on an entry that asks the parent's daemon to free the child, at the
+   * child's own request. It carries no report. A daemon that serves protocol 4
+   * or older takes the entry as the report its text describes and frees
+   * nothing, so the child's machine leaves it refused when such a daemon
+   * subscribes.
+   */
+  free?: { reason?: string };
   /** Set on an entry that carries no report but the answer of a relay-retire, kept until the parent's daemon takes it (issue #242). */
   retireAnswer?: { requestId: string; answer: RelayRetireAnswer };
   /** Set on an entry that carries no report but a freed child's message to its former parent (issue #262). */
@@ -225,6 +233,23 @@ export function retireWaitLines(records: RelayRecord[] = listRelayRecords()): st
     const who = `${record.name} (child ${record.childId})`;
     if (wait.refused) lines.push(`fail  retirement: ${who} asked at ${wait.at} to be retired, and the daemon of parent ${record.parentId}, which holds its record, refused the request: ${wait.refused}. It stays in ${relayOutboxPath(wait.receipt)}; retire the child from the parent's machine with agent_stop.`);
     else lines.push(`warn  retirement: ${who} asked at ${wait.at} to be retired. This machine does not hold its record: the daemon of parent ${record.parentId} on another machine does, and has not taken the request yet. It waits in ${relayOutboxPath(wait.receipt)} until that daemon connects here, and the child is retired then.`);
+  }
+  return lines;
+}
+
+/**
+ * The `bellwether doctor` lines for each freeing a child on this machine asked
+ * its parent's daemon for, which has not taken the request or refused it. The
+ * request is the relay outbox entry that carries it, so nothing extra is kept
+ * on the relay record.
+ */
+export function freeWaitLines(entries: ForwardEntry[] = listForwards()): string[] {
+  const lines: string[] = [];
+  for (const entry of entries) {
+    if (!entry.free) continue;
+    const who = `child ${entry.childId}`;
+    if (entry.refused) lines.push(`fail  freeing: ${who} asked at ${entry.at} to be freed, and the daemon of parent ${entry.parentId}, which holds its record, refused the request: ${entry.refused}. It stays in ${relayOutboxPath(entry.receipt)} and does not go again.`);
+    else lines.push(`warn  freeing: ${who} asked at ${entry.at} to be freed. This machine does not hold its record: the daemon of parent ${entry.parentId} on another machine does, and has not taken the request yet. It waits in ${relayOutboxPath(entry.receipt)} until that daemon connects here.`);
   }
   return lines;
 }

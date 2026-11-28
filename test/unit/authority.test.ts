@@ -43,7 +43,8 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2: a move closes the pane it leaves, and Bellwether closes only panes it started\./,
     teleport: /worker is an adopted child\. .*issues\/219/,
     retire: /was adopted, not spawned by Bellwether, so Bellwether never removes its worktree/,
-    free: /worker is an adopted child: Bellwether did not start it, so its session holds no record of a parent to leave/,
+    // A freeing closes no pane and removes no worktree, so an adopted child may be freed like one Bellwether started.
+    free: 'yes',
   },
   claimed: {
     message: 'yes',
@@ -52,7 +53,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2/,
     teleport: /worker is an adopted child\. .*issues\/219/,
     retire: /was adopted, not spawned by Bellwether, so Bellwether never removes its worktree/,
-    free: /worker is an adopted child/,
+    free: 'yes',
   },
   stale: { message: 'yes', restart: 'yes', resume: 'yes', move: 'yes', teleport: 'yes', retire: 'yes', free: 'yes' },
   unconfirmed: Object.fromEntries(ACTS.map((act) => [act, new RegExp(`is unconfirmed: the relay lost machine child-box's answer to its adoption at ${AT} \\(machine child-box did not answer within 1 ms\\), so this parent does not know whether it holds pane w1:p2 or another parent does\\. The watcher asks that machine again, and ${verb(act)} waits for its answer\\.`)])) as Record<Act, RegExp>,

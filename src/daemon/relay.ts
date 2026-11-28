@@ -25,8 +25,13 @@ export interface RelayOutboxOptions {
 /** One parent daemon's connection, through a bridge, and the parents it collects for. */
 export interface RelaySubscriber {
   parentIds: Set<string>;
+  /** The protocol that daemon serves, as its relay-subscribe said, so a request it cannot read is refused rather than misread. */
+  protocol: number;
   send(report: RelayReport): void;
 }
+
+/** The first protocol whose daemons free a child that asks from another machine (protocol.ts). */
+const FREE_REQUEST_PROTOCOL = 5;
 
 type Outcome = { refused?: string; answer?: string };
 
@@ -67,11 +72,21 @@ export class RelayOutbox {
     const waiting = this.waiting(subscriber.parentIds).filter((entry) => {
       // One already on disk, from an older Bellwether or a hand, would cut this connection and every one after it.
       const tooLong = overLong(entry);
-      if (!tooLong) return true;
-      saveForward({ ...entry, refused: `the report ${tooLong}` });
-      this.log(`relay: set aside report ${entry.receipt} from child ${entry.childId}, kept in ${relayOutboxPath(entry.receipt)} as refused: it ${tooLong}`);
-      this.settleRecord(entry.childId, false);
-      return false;
+      if (tooLong) {
+        saveForward({ ...entry, refused: `the report ${tooLong}` });
+        this.log(`relay: set aside report ${entry.receipt} from child ${entry.childId}, kept in ${relayOutboxPath(entry.receipt)} as refused: it ${tooLong}`);
+        this.settleRecord(entry.childId, false);
+        return false;
+      }
+      // A freeing a child asks for is a field of this entry, and a daemon that serves protocol 4 takes the entry as the report its text describes.
+      if (entry.free && subscriber.protocol < FREE_REQUEST_PROTOCOL) {
+        const refused = `the daemon of parent ${entry.parentId} serves protocol ${subscriber.protocol}, which predates a freeing a child asks for (protocol ${FREE_REQUEST_PROTOCOL}, Bellwether 0.1.11): it takes the request as a report and frees nothing. Upgrade Bellwether on that machine, then ask again, or free the child there with agent_free`;
+        saveForward({ ...entry, refused });
+        this.log(`relay: kept the freeing request ${entry.receipt} of child ${entry.childId} as refused: ${refused}`);
+        this.settleRecord(entry.childId, false);
+        return false;
+      }
+      return true;
     });
     for (const entry of waiting) subscriber.send(toReport(entry));
     if (waiting.length) this.log(`relay: sent ${waiting.length} waiting report(s) to a parent's daemon for ${[...subscriber.parentIds].join(', ')}`);
@@ -215,6 +230,53 @@ export class RelayOutbox {
     if (overLong(entry)) return;
     saveForward(entry);
     for (const listener of this.subscribers) if (listener.parentIds.has(entry.parentId)) listener.send(toReport(entry));
+  }
+
+  /**
+   * A child on this machine ended its supervision itself, and this daemon
+   * holds no registry for it: its record belongs to a parent on another
+   * machine. The request crosses as a retirement does, and the daemon that
+   * holds the record runs the freeing, writes both books and tells both
+   * sides. A daemon that serves protocol 4 or older never sees it: it takes
+   * the entry as the report its text describes, so `subscribe` refuses it by
+   * name before that daemon can misread it.
+   */
+  async free(record: RelayRecord, reason?: string): Promise<string> {
+    const at = new Date(this.now()).toISOString();
+    const why = reason ? ` (${reason})` : '';
+    // A parent's daemon that predates the request takes this as a report, so its text says what the child asked.
+    const text = `${record.name} asked to be freed${why} from the machine it runs on, which does not hold its record. The parent's Bellwether predates a freeing a child asks for, so nothing was freed. Free it with agent_free on the machine that holds its record.`;
+    const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, free: reason ? { reason } : {} };
+    const tooLong = overLong(entry);
+    if (tooLong) throw new Error(`agent_free's reason is too long to cross to the parent's machine: as one relay line the request takes more than the ${MAX_DAEMON_FRAME_BYTES} characters a line may carry. Nothing was saved. Give a shorter reason.`);
+    this.keep(entry);
+    this.settleRecord(entry.childId, false);
+    const lead = `Not this machine's child: the daemon here holds no registry for ${record.name} (child ${record.childId}). Its record belongs to parent ${record.parentId}, whose daemon runs on another machine, so the request to free you goes there, the way a report does.`;
+    const saved = `saved as ${entry.receipt} in ${relayOutboxPath(entry.receipt)}`;
+    const close = 'That daemon frees you once it takes the request, and `bellwether doctor` on this machine shows the request until then. Do not ask again.';
+    const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId) && subscriber.protocol >= FREE_REQUEST_PROTOCOL);
+    if (!listeners.length) {
+      this.log(`relay: kept the freeing request ${entry.receipt} of child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
+      return `${lead} That daemon is not connected to this machine now. The request is ${saved}, and it collects the request when it connects. ${close}`;
+    }
+    const outcome = new Promise<Outcome | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        this.acks.delete(entry.receipt);
+        resolve(undefined);
+      }, this.ackWaitMs);
+      timer.unref?.();
+      this.acks.set(entry.receipt, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+    });
+    for (const listener of listeners) listener.send(toReport(entry));
+    this.log(`relay: sent the freeing request ${entry.receipt} of child ${entry.childId} to the daemon of parent ${entry.parentId}`);
+    const result = await outcome;
+    if (!result) return `${lead} That daemon has not acknowledged it yet. The request is ${saved}, and it goes again whenever that daemon reconnects, until it does. ${close}`;
+    if (result.refused) return `${lead} That daemon refused it: ${result.refused}. It stays in ${relayOutboxPath(entry.receipt)} and does not go again. Ask the parent's session to free you with agent_free.`;
+    if (!result.answer) return `${lead} That daemon took the request without an answer, so it predates a freeing a child asks for and freed nothing. Ask the parent's session to free you with agent_free.`;
+    return `${lead}\n${result.answer}`;
   }
 
   /**
@@ -425,7 +487,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */
@@ -463,6 +525,8 @@ export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, lo
   let sent = 0;
   for (const entry of queue.waiting()) {
     if (queue.connected(entry.parentId) || inFlight.has(entry.receipt)) continue;
+    // A freeing a child asks for crosses only a subscription that stated a protocol which serves it: this path cannot ask.
+    if (entry.free) continue;
     inFlight.add(entry.receipt);
     try {
       for (const host of hosts) {

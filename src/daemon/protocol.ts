@@ -70,7 +70,7 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 // the bump breaks the protocol before it. Each bump costs a hand-over on every
 // machine (docs/upgrading.md), and the daemon still serves every protocol back
 // to the last breaking bump, so the sessions already running keep working.
-export const DAEMON_PROTOCOL = 4;
+export const DAEMON_PROTOCOL = 5;
 
 /**
  * Each protocol bump, and whether it breaks a peer on the protocol before it.
@@ -101,6 +101,14 @@ export const PROTOCOL_HISTORY: readonly { protocol: number; breaks: boolean; cha
   // child there (issue #190). A far daemon that predates it answers
   // unknown_type, and the parent refuses the restart by name and changes
   // nothing.
+  //
+  // Protocol 5 adds one field to a relay-forward entry, so a child on another
+  // machine can ask the daemon that holds its record to free it. No request
+  // type is new: a daemon that serves protocol 4 takes the entry as the report
+  // its text describes, so the child's machine sends it only to a subscriber
+  // that stated protocol 5 in its relay-subscribe, and leaves it refused, with
+  // the release named, for one that did not.
+  { protocol: 5, breaks: false, change: 'a child asks to be freed from another machine' },
 ];
 
 /**
@@ -382,6 +390,8 @@ export interface RelayFreeRequest {
   byName: string;
   at: string;
   reason?: string;
+  /** Set when the child asked for its own freeing, so the freed child's book there says so. */
+  askedBy?: 'child';
 }
 
 /**
@@ -839,6 +849,13 @@ export interface RelayReport {
    * it keeps for the child before the message reaches the session.
    */
   peer?: { to: string; token: string; id: string; name: string; kind: string };
+  /**
+   * Set on an entry that asks the daemon holding the child's record to free it,
+   * at the child's own request. Added on protocol 5: a daemon on 4 or older
+   * takes the entry as the report its text describes, so a child's machine
+   * sends it only to a subscriber that stated protocol 5.
+   */
+  free?: { reason?: string };
 }
 
 
@@ -1012,7 +1029,7 @@ export function parseRequest(line: string): DaemonRequest {
       const at = text(value['at']);
       if (!id || !parentId || !childId || !token || !by || !at) throw new ProtocolError('invalid_free', 'a relay free needs an id, a parent id, a child id, a token, the former parent and a time');
       const reason = text(value['reason']);
-      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}) };
+      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}) };
     }
     case 'relay-retire': {
       const id = text(value['id']);

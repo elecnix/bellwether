@@ -12,6 +12,7 @@
 // session that is not the adopted one is never handed a parent.
 import { AuthorityConflict, answersByPane } from './authority.ts';
 import { harnessNamed } from './harnesses/index.ts';
+import type { AdapterFacts } from './harnesses/types.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { claimantOf } from './pane-claims.ts';
 import { listParents } from './registry.ts';
@@ -83,9 +84,11 @@ export function adoptedParentOf(hello: SessionHello): AdoptedParent | undefined 
 
 /**
  * Why the Bellwether adapter connected from an adopted pane takes no message,
- * from its harness's entry, in the words a typed message's reason uses.
+ * from its harness's entry, in the words a typed message's reason uses. The
+ * facts come from that session's hello, so the reason names the channel flag
+ * it carried and the adapter it loads (issue #308).
  */
-export function adoptedInboxGap(harness: string): { adapter: string; why: string } {
+export function adoptedInboxGap(harness: string, facts: AdapterFacts = {}): { adapter: string; why: string } {
   const inbox = harnessNamed(harness)?.inbox;
-  return inbox && inbox.via !== 'none' ? inbox.adopted : { adapter: 'server or extension', why: 'takes no messages' };
+  return inbox && inbox.via !== 'none' ? { adapter: inbox.adopted.adapter, why: inbox.adopted.why(facts) } : { adapter: 'server or extension', why: 'takes no messages' };
 }

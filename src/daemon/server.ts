@@ -258,7 +258,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (isAdopted(child.id)) {
       const held = childSockets(child.id).at(-1)?.[1];
       if (!held) return `${child.name} is an adopted session with no Bellwether server or extension connected to this machine's daemon, so nothing in it can take a message`;
-      const gap = adoptedInboxGap(held.parent.harness);
+      const gap = adoptedInboxGap(held.parent.harness, { client: held.client, ...(held.build ? { build: held.build } : {}), ...(held.parent.channel === undefined ? {} : { channel: held.parent.channel }) });
       return `${child.name} is an adopted session whose Bellwether ${gap.adapter} ${gap.why}`;
     }
     const connected = waitMs > 0 ? `connected to this machine's Bellwether daemon within ${Math.round(waitMs / 100) / 10} s of the start` : "is connected to this machine's Bellwether daemon";

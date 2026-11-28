@@ -372,14 +372,46 @@ test('an adopted pi session whose extension predates messages to adopted session
   assert.equal(messagesOf(space, 'hand-pi')[0]?.path, 'keystrokes');
 });
 
-test('an adopted Claude Code session whose Bellwether server is a tool server, not a channel, keeps the keystrokes, and both replies say why', async (t) => {
+test('an adopted Claude Code session whose Bellwether server is a tool server, not a channel, keeps the keystrokes, and the send names the channel flag its command line did not carry', async (t) => {
   const space = await room(t);
   await handStartedClaude(t, space, CLAUDE_SESSION);
   const adopted = await space.parent.tool('agent_adopt', { target: CLAUDE_PANE, name: 'first-mate' });
-  assert.match(adopted, /a report from it reaches this session\. Claude Code puts a server's message in a session only when the session started with that server as a channel, and no channel flag on this session's command line names Bellwether, or its server predates 0\.1\.9, so agent_send types into its pane\./, adopted);
+  assert.match(adopted, /a report from it reaches this session\. Its Bellwether server takes no message from this daemon, so agent_send types into its pane and the reply names why\./, adopted);
 
   const reply = await space.parent.tool('agent_send', { child: 'first-mate', text: 'Stop after this commit.' });
-  assert.match(reply, /^Prompted first-mate: herdr typed message m-[0-9a-f]{8} into its pane, because first-mate is an adopted session whose Bellwether server takes no messages: Claude Code puts a server's message in a session only when the session started with that server as a channel, and no channel flag on this session's command line names Bellwether, or its server predates 0\.1\.9\./, reply);
+  assert.match(reply, /^Prompted first-mate: herdr typed message m-[0-9a-f]{8} into its pane, because first-mate is an adopted session whose Bellwether server takes no messages: its command line named no channel that loads Bellwether, so Claude Code puts no server's message in the session; start it with --dangerously-load-development-channels=plugin:bellwether@elecnix-plugins or =server:bellwether\. The session loaded Bellwether adapter \d+\.\d+\.\d+/, reply);
+  assert.doesNotMatch(reply, /or its server predates/, 'a reader is not sent to check two causes at once');
+  assert.deepEqual(typed(space.fake, CLAUDE_PANE), ['Stop after this commit.']);
+});
+
+// Issue #308: the sentence blamed two causes, and on the machine that reported it
+// both were wrong. The session's command line named the plugin, and its server was
+// current; its adapter was 0.1.8, and a Claude Code adapter carries channel messages
+// only from 0.1.9 on.
+test('an adopted Claude Code session whose adapter predates channel messages names that adapter, the flag it cannot report, and the release that carries them', async (t) => {
+  const space = await room(t);
+  // A 0.1.8 server: it says hello with its pane and its tools, and its hello has no channel field.
+  const older = await DaemonClient.connect({ harness: 'claude-code', session: CLAUDE_SESSION, cwd: space.root, host: os.hostname(), paneId: CLAUDE_PANE, depth: 0, herdrSocket: space.fake.socketPath, accepts: ['tools'] }, { socketPath: space.socketPath, home: space.home, spawn: false, identity: { version: '0.1.8', protocol: 4 } });
+  t.after(() => older.close());
+  await space.parent.tool('agent_adopt', { target: CLAUDE_PANE, name: 'first-mate' });
+
+  const reply = await space.parent.tool('agent_send', { child: 'first-mate', text: 'Stop after this commit.' });
+  assert.match(reply, /the session loaded Bellwether adapter 0\.1\.8, and a Claude Code adapter carries channel messages only from 0\.1\.9 on; its adapter does not report the channel flag its command line carried, so restart the session with a resume so it loads \d+\.\d+\.\d+/, reply);
+  assert.doesNotMatch(reply, /no channel flag on this session's command line names Bellwether/, 'the command line is not blamed when the adapter is the cause');
+  assert.deepEqual(typed(space.fake, CLAUDE_PANE), ['Stop after this commit.']);
+});
+
+test('an adopted Claude Code session that reports a current adapter and the channel flag it named is not blamed for a missing flag', async (t) => {
+  const space = await room(t);
+  // A current adapter whose hello names the plugin channel, and which takes no message from this daemon.
+  const current = await DaemonClient.connect({ harness: 'claude-code', session: CLAUDE_SESSION, cwd: space.root, host: os.hostname(), paneId: CLAUDE_PANE, depth: 0, herdrSocket: space.fake.socketPath, accepts: ['tools'], channel: 'plugin:bellwether@elecnix-plugins' }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  t.after(() => current.close());
+  await space.parent.tool('agent_adopt', { target: CLAUDE_PANE, name: 'first-mate' });
+
+  const reply = await space.parent.tool('agent_send', { child: 'first-mate', text: 'Stop after this commit.' });
+  assert.match(reply, /its command line named `?plugin:bellwether@elecnix-plugins`?/, reply);
+  assert.match(reply, /(it loaded|the session loaded) Bellwether adapter \d+\.\d+\.\d+( \(build [^)]+\))?, which carries channel messages/, reply);
+  assert.doesNotMatch(reply, /names no channel that loads Bellwether|predates/, 'a flag the session reported is never reported missing');
   assert.deepEqual(typed(space.fake, CLAUDE_PANE), ['Stop after this commit.']);
 });
 

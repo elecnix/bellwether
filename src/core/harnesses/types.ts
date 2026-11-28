@@ -143,15 +143,35 @@ export type ReportPath =
 export type InboxPath = { via: 'claude-channel' | 'pi-message'; adopted: AdoptedInboxGap } | { via: 'none'; reason: string };
 
 /**
+ * What a session's hello said about the Bellwether adapter it loads, which is
+ * what explains why that adapter takes no message (issue #308).
+ */
+export interface AdapterFacts {
+  /** The package version the adapter runs, as its hello said. */
+  client?: string;
+  /** The build it runs, as its hello said, when it said. */
+  build?: string;
+  /**
+   * For Claude Code, the channel entry on the session's command line that
+   * loaded Bellwether, as that adapter read it: `plugin:bellwether@owner` or
+   * `server:bellwether`. Null when the command line named none, and absent
+   * when the adapter is too old to report one.
+   */
+  channel?: string | null;
+}
+
+/**
  * Why the Bellwether adapter in a session of this harness that a parent
  * adopted can take no message, for the case where it takes none (issue #168).
  * `adapter` and `why` finish the reason a typed message gives, as in "<name>
- * is an adopted session whose Bellwether <adapter> <why>". `reply` is the
- * sentence the adoption's reply ends with.
+ * is an adopted session whose Bellwether <adapter> <why>". `why` takes what
+ * the session's hello reported, so it names the fact that produced it
+ * (issue #308). `reply` is the sentence the adoption's reply ends with, which
+ * carries no cause because the adoption's answer does not carry the facts.
  */
 export interface AdoptedInboxGap {
   adapter: 'server' | 'extension';
-  why: string;
+  why(facts: AdapterFacts): string;
   reply: string;
 }
 

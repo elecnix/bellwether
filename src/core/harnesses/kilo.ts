@@ -47,6 +47,10 @@ export const kilo: HarnessEntry = {
       return findKiloSession({ db: store, cwd, prompt: kiloBriefLine(briefFile), since: Date.parse(since), waitMs: hooks.waitMs, intervalMs: hooks.intervalMs });
     },
   },
+  adoption: {
+    can: false,
+    reason: 'Kilo reads its Bellwether server from the `KILO_CONFIG` file a spawn writes for one child, so a session Bellwether did not start holds none',
+  },
   reports: {
     via: 'harness-config',
     // The child reads its own configuration over the global one, and the store this daemon reads.

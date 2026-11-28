@@ -61,6 +61,7 @@ const entry: HarnessEntry = {
       }
     },
   },
+  adoption: { can: false, reason: 'the store-session harness is a test entry with no adapter a session can load on its own' },
   reports: { via: 'mcp-config', local: (child) => ({ mcpConfigFile: writeMcpConfig(child.id) }) },
   conversation: {
     locate: (session) => {

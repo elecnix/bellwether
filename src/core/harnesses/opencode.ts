@@ -43,6 +43,10 @@ export const opencode: HarnessEntry = {
       return (await findOpenCodeSession({ db: store, sessionId: session, cwd, prompt: openCodeBriefLine(briefFile), waitMs: hooks.waitMs, intervalMs: hooks.intervalMs })).id;
     },
   },
+  adoption: {
+    can: false,
+    reason: 'OpenCode reads its Bellwether server from the `OPENCODE_CONFIG` file a spawn writes for one child, so a session Bellwether did not start holds none',
+  },
   reports: {
     via: 'harness-config',
     // The child's private server reads its own configuration and the store.

@@ -29,6 +29,7 @@ export const envHarness: HarnessEntry = {
   chosenBy: 'flag',
   launchArgs: ({ extra = [], resume = [], files }) => [...(files.mcpConfigFile ? [`--mcp-config=${files.mcpConfigFile}`] : []), ...resume, ...extra],
   session: { from: 'herdr', kind: 'path' },
+  adoption: { can: true },
   reports: {
     via: 'mcp-config',
     local: (child) => ({

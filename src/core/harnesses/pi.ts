@@ -30,6 +30,7 @@ export const pi: HarnessEntry = {
   },
   // herdr learns the session from its pi extension, which `herdr integration install pi` writes.
   session: { from: 'herdr', kind: 'path', integration: 'pi' },
+  adoption: { can: true },
   reports: {
     via: 'extension',
     // Resolved before anything else is written, so a missing extension writes nothing.

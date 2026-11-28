@@ -111,6 +111,7 @@ export const LIFETIMES = {
   messages: 'child',
   secrets: 'child',
   lastReport: 'child',
+  noAdapter: 'child',
   reportPending: 'run',
   turnNotified: 'child',
   turnBaseline: 'child',

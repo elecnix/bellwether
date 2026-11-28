@@ -110,6 +110,10 @@ export const codex: HarnessEntry = {
       return (await findCodexSession({ home: store, cwd, since, prompt: briefSentence(briefFile), waitMs: hooks.waitMs, intervalMs: hooks.intervalMs })).id;
     },
   },
+  adoption: {
+    can: false,
+    reason: 'Codex takes its Bellwether server from the `-c` override a spawn writes on the launch line, so a session Bellwether did not start holds none',
+  },
   reports: {
     via: 'harness-config',
     // The server's definition and the folder's trust ride on the launch

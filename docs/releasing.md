@@ -36,6 +36,16 @@ Run it again after any stop, whether a failed check, a timeout or a closed termi
 
 After the release, follow [upgrading.md](upgrading.md) on each machine.
 
+## The hash in a formula
+
+`dist/build.json` records a `builtAt` stamp that every build writes afresh, so a tarball packed after a build differs from one packed before it in that file and in no other.
+
+Their `sha256` values differ with it. On 2026-11-28 the 0.1.13 release produced three hashes for one tree, from three packs.
+
+Compare extracted trees instead of hashes. Unpack the registry's tarball beside a local pack and run `diff -r`, which reports the build stamp and nothing else.
+
+The formula's `sha256` is the hash of the tarball npm serves, because `brew install` fetches that URL. A hash from a local pack would point at an artifact the registry does not have.
+
 ## The release pull request's description
 
 `prBody` in `scripts/release.ts` writes the description of the release pull request from four parts, in this order:

@@ -11,13 +11,15 @@ import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
 import type { ReportStatus, ReportVia } from '../core/types.ts';
-import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayReport } from './protocol.ts';
+import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport } from './protocol.ts';
 
 export interface RelayOutboxOptions {
   log?: (message: string) => void;
   now?: () => number;
   /** How long a child's report call waits for a connected parent's acknowledgement. */
   ackWaitMs?: number;
+  /** Runs after a new entry lands on disk, so a daemon can hand it over a link it already holds (issue #310). */
+  saved?: (entry: ForwardEntry) => void;
 }
 
 /** One parent daemon's connection, through a bridge, and the parents it collects for. */
@@ -35,10 +37,19 @@ export class RelayOutbox {
   private readonly subscribers = new Set<RelaySubscriber>();
   private readonly acks = new Map<string, (outcome: Outcome) => void>();
 
+  private readonly saved: (entry: ForwardEntry) => void;
+
   constructor(options: RelayOutboxOptions = {}) {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.ackWaitMs = options.ackWaitMs ?? 5_000;
+    this.saved = options.saved ?? (() => {});
+  }
+
+  /** Keep a new entry, then let a daemon hand it over the link it holds to the parent's machine (issue #310). */
+  private keep(entry: ForwardEntry): void {
+    saveForward(entry);
+    this.saved(entry);
   }
 
   /** Reports still to collect. A refused report waits for a person and is not sent again. */
@@ -108,13 +119,13 @@ export class RelayOutbox {
     // A report kept here past one relay line would cut every connection it was sent on, so it is refused before it is kept.
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`parent_report ${tooLong} Nothing was saved. Report a shorter summary, and leave the rest in a file the parent can read with agent_read or over SSH.`);
-    saveForward(entry);
+    this.keep(entry);
     this.settleRecord(entry.childId, false);
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
     const saved = `saved as ${entry.receipt} in ${relayOutboxPath(entry.receipt)}`;
     if (!listeners.length) {
       this.log(`relay: kept report ${entry.receipt} from child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
-      return `The parent runs on another machine, and its daemon is not connected to this one now. The report is ${saved}, and the parent's daemon collects it when it connects. Do not report it again.`;
+      return `The parent runs on another machine, and its daemon is not connected to this one now. The report is ${saved}, and the parent's daemon collects it when it connects here, or over a link this machine holds to that machine. Do not report it again.`;
     }
     const outcome = new Promise<Outcome | undefined>((resolve) => {
       const timer = setTimeout(() => {
@@ -150,7 +161,7 @@ export class RelayOutbox {
     const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, retire: reason ? { reason } : {} };
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`request_retirement's reason is too long to cross to the parent's machine: as one relay line the request takes more than the ${MAX_DAEMON_FRAME_BYTES} characters a line may carry. Nothing was saved. Give a shorter reason.`);
-    saveForward(entry);
+    this.keep(entry);
     updateRelayRecord(record.childId, (kept) => {
       relayRequestSaved(kept, 'retireRequest', { at, receipt: entry.receipt });
     });
@@ -198,7 +209,7 @@ export class RelayOutbox {
     const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, teleport: { ...(request.machine ? { machine: request.machine } : {}), ...(request.cwd ? { cwd: request.cwd } : {}), ...(request.reason ? { reason: request.reason } : {}) } };
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`agent_teleport's reason is too long to cross to the parent's machine: as one relay line the request takes more than the ${MAX_DAEMON_FRAME_BYTES} characters a line may carry. Nothing was saved. Give a shorter reason.`);
-    saveForward(entry);
+    this.keep(entry);
     updateRelayRecord(record.childId, (kept) => {
       relayRequestSaved(kept, 'teleportRequest', { at, receipt: entry.receipt, ...(request.machine ? { machine: request.machine } : {}) });
     });
@@ -238,7 +249,7 @@ export class RelayOutbox {
    */
   messageRead(record: RelayRecord, messageId: string): void {
     const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'progress', text: '', at: new Date(this.now()).toISOString(), messageRead: messageId };
-    saveForward(entry);
+    this.keep(entry);
     this.settleRecord(entry.childId, false);
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
     for (const listener of listeners) listener.send(toReport(entry));
@@ -253,7 +264,7 @@ export class RelayOutbox {
    */
   restartAnswer(record: RelayRecord, requestId: string, answer: RelayRestartAnswer): void {
     const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'progress', text: '', at: new Date(this.now()).toISOString(), restartAnswer: { requestId, answer } };
-    saveForward(entry);
+    this.keep(entry);
     this.settleRecord(entry.childId, false);
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
     for (const listener of listeners) listener.send(toReport(entry));
@@ -268,7 +279,7 @@ export class RelayOutbox {
   retireAnswer(parentId: string, childId: string, requestId: string, answer: RelayRetireAnswer): void {
     // Named after the request, so the parent's daemon that took the answer directly acknowledges this copy too.
     const entry: ForwardEntry = { receipt: retireAnswerReceipt(requestId), childId, parentId, status: 'progress', text: '', at: new Date(this.now()).toISOString(), retireAnswer: { requestId, answer } };
-    saveForward(entry);
+    this.keep(entry);
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(parentId));
     for (const listener of listeners) listener.send(toReport(entry));
     this.log(`relay: kept the answer of retirement ${requestId} of child ${childId} for parent ${parentId}${listeners.length ? ', and sent it' : ', whose daemon is not connected'}`);
@@ -289,7 +300,7 @@ export class RelayOutbox {
     const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: registryId, status: 'progress', text, at: new Date(this.now()).toISOString(), peer };
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`peer_send ${tooLong} Nothing was saved. Send a shorter message.`);
-    saveForward(entry);
+    this.keep(entry);
     this.settleRecord(entry.childId, false);
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
     const saved = `saved as ${entry.receipt} in ${relayOutboxPath(entry.receipt)}`;
@@ -341,6 +352,65 @@ function overLong(entry: ForwardEntry): string | undefined {
   return `text is too long to cross to the parent's machine: as one relay line it takes ${line} characters, over the ${MAX_DAEMON_FRAME_BYTES} a line may carry.`;
 }
 
-function toReport(entry: ForwardEntry): RelayReport {
+export function toReport(entry: ForwardEntry): RelayReport {
   return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}) };
+}
+
+/** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */
+export interface ForwardLink {
+  /** The machines this daemon holds a connection to now. */
+  connectedHosts(): string[];
+  forward(host: string, report: RelayReport): Promise<RelayForwardAnswer>;
+}
+
+/** What the forwarder needs of the outbox, so a test can drive it without files. */
+export interface ForwardQueue {
+  waiting(): ForwardEntry[];
+  /** Whether a daemon of that parent's machine collects this machine's outbox now. */
+  connected(parentId: string): boolean;
+  ack(receipt: string, refused?: string, answer?: string): void;
+}
+
+/**
+ * Hand each waiting entry to a daemon on another machine, over a link this
+ * machine already holds there (issue #310). A parent's daemon dials the machine
+ * of each child it holds, so it never dials a machine where its record marks
+ * the child exited. The reports that wait there then have no collector, and
+ * this machine's outbox keeps them forever. Its own links can carry them
+ * instead: the parent's daemon takes a report for a child it holds, and its
+ * receipt makes a second copy harmless.
+ *
+ * An entry that a connected parent daemon already collects is skipped, so a
+ * report never goes out both ways. A link that holds no such parent answers
+ * `unknown`, and the next one is tried. A refusal keeps the entry, marked
+ * refused, and the child is told. Returns how many entries left the outbox.
+ */
+export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, log: (line: string) => void = () => {}, inFlight = new Set<string>()): Promise<number> {
+  const hosts = links.connectedHosts();
+  if (!hosts.length) return 0;
+  let sent = 0;
+  for (const entry of queue.waiting()) {
+    if (queue.connected(entry.parentId) || inFlight.has(entry.receipt)) continue;
+    inFlight.add(entry.receipt);
+    try {
+      for (const host of hosts) {
+        const answer = await links.forward(host, toReport(entry));
+        if (answer.unknown) continue;
+        if (answer.refused) {
+          queue.ack(entry.receipt, answer.refused);
+          log(`relay: machine ${host} refused report ${entry.receipt} from child ${entry.childId}: ${answer.refused}`);
+        } else {
+          queue.ack(entry.receipt, undefined, answer.answer);
+          sent += 1;
+          log(`relay: machine ${host} took report ${entry.receipt} from child ${entry.childId} for parent ${entry.parentId}, over the link this machine holds there`);
+        }
+        break;
+      }
+    } catch (error) {
+      log(`relay: could not hand report ${entry.receipt} from child ${entry.childId} to a machine this daemon reaches: ${(error as Error).message}`);
+    } finally {
+      inFlight.delete(entry.receipt);
+    }
+  }
+  return sent;
 }

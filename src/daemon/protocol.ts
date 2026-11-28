@@ -250,6 +250,31 @@ export interface RelaySubscribeRequest {
   parentIds: string[];
 }
 
+/**
+ * One report this machine's daemon hands to a daemon on another machine, over
+ * the link it already holds there (issue #310). A report waits in this
+ * machine's outbox when the parent's daemon never dials in, as it does not when
+ * its record marks the child exited; the link this machine holds for a child of
+ * its own can carry the report instead. `origin` names the sending machine, for
+ * the receiving daemon's log.
+ */
+export interface RelayForwardRequest {
+  type: 'relay-forward';
+  id: string;
+  origin?: string;
+  report: RelayReport;
+}
+
+/** What the daemon that took a relay-forward answered: taken, refused for good, or not for a parent it holds. */
+export interface RelayForwardAnswer {
+  accepted?: boolean;
+  refused?: string;
+  /** No parent here holds that child, so the sender tries another link and keeps the report. */
+  unknown?: boolean;
+  /** What this daemon answered a request it took, such as a retirement, for the child that asked. */
+  answer?: string;
+}
+
 /** The parent's daemon took a report, or refused it for good. Either way it is not sent again. */
 export interface RelayAckRequest {
   type: 'relay-ack';
@@ -504,7 +529,7 @@ export interface ResumeRequest {
   label?: string;
 }
 
-export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest;
+export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest;
 
 export interface HelloReply {
   type: 'hello';
@@ -733,6 +758,39 @@ export interface RelayReport {
 }
 
 
+/**
+ * A report a message carries, as a child's machine built it. Everything but the
+ * receipt and the two ids is optional, because an older entry may carry only
+ * the fields of its release.
+ */
+function parseRelayReport(value: unknown): RelayReport | undefined {
+  if (!isRecord(value)) return undefined;
+  const receipt = text(value['receipt']);
+  const childId = text(value['childId']);
+  const parentId = text(value['parentId']);
+  const status = value['status'];
+  const at = text(value['at']);
+  if (!receipt || !childId || !parentId || !at) return undefined;
+  if (status !== 'done' && status !== 'needs-input' && status !== 'progress') return undefined;
+  const via = value['via'];
+  return {
+    receipt,
+    childId,
+    parentId,
+    status,
+    text: text(value['text']),
+    at,
+    ...(via === 'tool' || via === 'shell' ? { via } : {}),
+    ...(typeof value['toolOffered'] === 'boolean' ? { toolOffered: value['toolOffered'] } : {}),
+    ...(text(value['messageRead']) ? { messageRead: text(value['messageRead']) } : {}),
+    ...(isRecord(value['restartAnswer']) ? { restartAnswer: value['restartAnswer'] as RelayReport['restartAnswer'] } : {}),
+    ...(isRecord(value['retire']) ? { retire: value['retire'] as RelayReport['retire'] } : {}),
+    ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
+    ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
+    ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -799,6 +857,13 @@ export function parseRequest(line: string): DaemonRequest {
       const refused = text(value['refused']);
       const answer = text(value['answer']);
       return { type: 'relay-ack', receipt, ...(refused ? { refused } : {}), ...(answer ? { answer } : {}) };
+    }
+    case 'relay-forward': {
+      const id = text(value['id']);
+      const report = parseRelayReport(value['report']);
+      if (!id || !report) throw new ProtocolError('invalid_forward', 'a relay forward needs an id and a report');
+      const origin = text(value['origin']);
+      return { type: 'relay-forward', id, report, ...(origin ? { origin } : {}) };
     }
     case 'relay-read': {
       const id = text(value['id']);

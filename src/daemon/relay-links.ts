@@ -14,6 +14,7 @@
 // transcript go over the same connection.
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { departuresOf } from '../core/departures.ts';
@@ -24,7 +25,7 @@ import { adoptionClaim } from '../core/adopt.ts';
 import { farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import type { ChildRecord } from '../core/types.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer } from './protocol.ts';
 import { featureNamed } from './features.ts';
 import { BRIEF_SESSION_WAIT_MS, type InboxAnswer, type InboxOptions } from '../core/send.ts';
 import { ClaimRefused, FarPredates, type PaneClaim, type StartedAsk, type StartedHold } from '../core/pane-claims.ts';
@@ -67,7 +68,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free' | 'relay-forward';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -169,6 +170,29 @@ export class RelayLinks {
     this.stopped = true;
     for (const link of this.links.values()) this.close(link, 'the daemon is stopping');
     this.links.clear();
+  }
+
+  /** The machines this daemon holds a connection to now (issue #310). */
+  connectedHosts(): string[] {
+    return [...this.links.values()].filter((link) => link.state.status === 'connected' && Boolean(link.process)).map((link) => link.host).sort();
+  }
+
+  /**
+   * Hand a report from this machine's outbox to the daemon on a machine this
+   * one already reaches, for a parent whose daemon never dials in (issue
+   * #310). The answer says whether that daemon took it for a parent it holds,
+   * refused it for good, or holds no such child, which the caller answers by
+   * trying another link and keeping the report.
+   */
+  async forward(host: string, report: RelayReport): Promise<RelayForwardAnswer> {
+    const text = await this.ask(host, 'relay-forward', (id) => ({ type: 'relay-forward', id, origin: os.hostname(), report }));
+    const answer = JSON.parse(text) as Partial<RelayForwardAnswer>;
+    return {
+      ...(answer.accepted === true ? { accepted: true } : {}),
+      ...(typeof answer.refused === 'string' && answer.refused ? { refused: answer.refused } : {}),
+      ...(answer.unknown === true ? { unknown: true } : {}),
+      ...(typeof answer.answer === 'string' && answer.answer ? { answer: answer.answer } : {}),
+    };
   }
 
   /** The state of every connection, for doctor and the log. */
@@ -354,7 +378,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });

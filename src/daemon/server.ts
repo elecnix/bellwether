@@ -19,7 +19,7 @@ import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
 import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFactory } from './service.ts';
 import { acquire, isAlive, readLock, release } from './lock.ts';
-import { RelayOutbox } from './relay.ts';
+import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartForRelay, type RelayRestartAnswer } from '../core/restart.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
@@ -35,7 +35,7 @@ import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import type { RosterChild } from '../core/roster.ts';
-import type { InboxMessage, MessageAckRequest, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
+import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
 import { updateChild } from '../core/registry.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
@@ -166,7 +166,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const sessionTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
   const idleMs = options.idleMs ?? 5 * 60_000;
   const idleCheckMs = options.idleCheckMs ?? 30_000;
-  const outbox = options.relayOutbox ?? new RelayOutbox({ log });
+  // A new entry may take a link this machine already holds to the parent's machine (issue #310).
+  let handOverWaiting: () => void = () => {};
+  const outbox = options.relayOutbox ?? new RelayOutbox({ log, saved: () => handOverWaiting() });
   // A tool file written before an upgrade can name an install path the
   // upgrade deleted, and this install's path takes its place (issue #266).
   const repairTools = (childId?: string): void => {
@@ -177,6 +179,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
   const links = options.links ?? new RelayLinks({ log });
+  // Reports a parent's daemon never dials in for ride the link this machine holds for a child of its own (issue #310).
+  const forwarding = new Set<string>();
+  handOverWaiting = () => {
+    void forwardWaiting(outbox, links, log, forwarding).catch((error: Error) => log(`relay: forwarding this machine's outbox failed: ${error.message}`));
+  };
+  links.onConnected(() => handOverWaiting());
   const retireOps = options.retireOps ?? realRetireOps();
 
   if (await canConnect(options.socketPath)) throw new Error(`a daemon already listens on ${options.socketPath}`);
@@ -926,6 +934,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return {};
   };
 
+  /**
+   * A report another machine's daemon handed over a link it holds here,
+   * because the parent's daemon never dials that machine (issue #310). The
+   * sending daemon's outbox holds only reports of children that run on it, and
+   * SSH authenticated the link, so this daemon routes the report as one from
+   * the machine the child's record names. A parent or child this daemon does
+   * not hold is not its to take, and the sender keeps the report.
+   */
+  const acceptForwarded = async (origin: string | undefined, report: RelayReport): Promise<RelayForwardAnswer> => {
+    const route = routeReport({ parentId: report.parentId, childId: report.childId });
+    if (route.kind !== 'local' || route.child.retiredAt) return { unknown: true };
+    const answer = await acceptRelayed(hostOf(route.child), report);
+    if ('refused' in answer && answer.refused) return { refused: answer.refused };
+    log(`relay: report ${report.receipt} from child ${report.childId} for parent ${report.parentId} forwarded by ${origin ?? 'another machine'}`);
+    return { accepted: true, ...('answer' in answer && answer.answer ? { answer: answer.answer } : {}) };
+  };
+
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.setEncoding('utf8');
@@ -1027,6 +1052,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const { sent, stop } = outbox.subscribe({ parentIds, send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = stop;
         reply({ type: 'relay-drained', sent });
+        return;
+      }
+      if (request.type === 'relay-forward') {
+        try {
+          reply({ type: 'result', id: request.id, text: JSON.stringify(await acceptForwarded(request.origin, request.report)) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
         return;
       }
       if (request.type === 'relay-ack') {

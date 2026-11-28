@@ -118,9 +118,13 @@ The parent's own machine reads itself in microseconds, so a placement decision a
 
 A push isn't a fourth route. Pushing needs a link, so a push is the second route above. Such a machine pushes when the child has something to say, which for a quiet child can be hours. Nobody chose the age of a pushed band, so it works for a line in a conversation and not for a decision.
 
+The survey finds one reading already written down. Where a pi child's session runs the extension, its last report is in that session's log, and Bellwether already reads a far child's transcript over the relay link. That entry serves only a pi child, so the design keeps its own sampler for Claude Code children and for machines with no child at all.
+
 Here the guess that a rate-limited one-line notification is the primitive is half right. The line is right, and the rate limit is right. The reading is the primitive. A parent keeps a reading per machine, and it records when a probe took that reading. It refreshes that reading by whichever route is at hand, and it emits a line from it rarely.
 
-Between samples the reading can be one second old, while the conversation hears about it once every five minutes. So a push suits the line and not the decision, and a decision needs the reading with its time and its basis, taken over a link the parent already has.
+Between samples the reading can be one second old, while the conversation hears about it once every five minutes.
+
+So a push suits the line and not the decision. A decision needs the reading with its time and its basis, taken over a link the parent already has.
 
 ## The parent's answer for each band
 

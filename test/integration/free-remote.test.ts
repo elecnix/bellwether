@@ -193,18 +193,23 @@ async function until<T>(what: string, check: () => T | undefined | false | Promi
 }
 
 /** The child's session on its own machine: a bare client of that machine's daemon, which the relay started. */
-async function farSession(t: test.TestContext, space: Room, adopted = false): Promise<{ client: DaemonClient; messages: InboxMessage[] }> {
+/**
+ * The child's session on its own machine: a bare client of that machine's daemon, which the relay started.
+ * `namesItself` is false for the shape issue #347 found live: an adapter that connected without the child id
+ * its start gave it, so only the freeing can say what address the session has.
+ */
+async function farSession(t: test.TestContext, space: Room, adopted = false, namesItself = true): Promise<{ client: DaemonClient; messages: InboxMessage[] }> {
   space.links.sync();
   await until('the relay to child-box', () => space.links.state('child-box')?.status === 'connected');
   const socketPath = path.join(space.childHome, 'daemon.sock');
-  const client = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/work', host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, ...(adopted ? {} : { childId: CHILD_ID, reportsTo: PARENT_ID }), accepts: ['message', 'tools'] }, { socketPath, home: space.childHome, spawn: false });
+  const client = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/work', host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, ...(adopted || !namesItself ? {} : { childId: CHILD_ID, reportsTo: PARENT_ID }), accepts: ['message', 'tools'] }, { socketPath, home: space.childHome, spawn: false });
   const messages: InboxMessage[] = [];
   client.onMessage((message) => {
     messages.push(message);
     client.messageAck(message.id, 'queued', { via: 'claude-channel' });
   });
   t.after(() => client.close());
-  await until('the far session', async () => (await daemonSessions(socketPath)).sessions.some((entry) => (adopted ? entry.paneId === PANE : entry.childId === CHILD_ID)));
+  await until('the far session', async () => (await daemonSessions(socketPath)).sessions.some((entry) => (adopted || !namesItself ? entry.paneId === PANE : entry.childId === CHILD_ID)));
   return { client, messages };
 }
 
@@ -416,4 +421,41 @@ test('a freed child\'s former parent reads no transcript over the relay that out
   // Freeing ends supervision, not the conversation: the pair still reach each other.
   assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still there?' }), /first-mate's session took it/);
   await until('the peer message on the far machine', () => child.messages.find((message) => message.text === 'Still there?'));
+});
+
+test('a freed child that never learnt its child id still messages the parent that freed it', async (t) => {
+  // The live shape of issue #347: the child's adapter connected on its own
+  // machine without the child id its start gave it, so nothing but the freeing
+  // tells that machine what address the session has. A spawned child's relay
+  // record holds no harness session, while the parent knows the session herdr
+  // reported, and its freeing says so.
+  const space = await room(t);
+  const child = await farSession(t, space, false, false);
+
+  const reply = await space.parent.tool('agent_free', { child: NAME });
+  assert.match(reply, new RegExp(`first-mate is free.*address ${CHILD_ID}`, 's'));
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+  assert.equal(inHome(space.childHome, () => listParents().find((entry) => entry.session === SESSION)?.peerAddress ?? listParents().find((entry) => entry.session === SESSION)?.childId), CHILD_ID, 'the session\'s own record keeps the address the freeing gave it');
+  space.events.length = 0;
+
+  // The freed child answers the party that freed it, through its machine's relay outbox.
+  assert.match(await child.client.tool('peer_send', { to: PARENT_ID, text: 'Still here on the far box.' }), /Sent to/);
+  const event = await until('the peer event on the former parent', () => space.events.find((entry) => entry.event === 'peer-message'));
+  assert.equal(event.childId, CHILD_ID);
+  assert.match(event.text, /Still here on the far box\./);
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('a former parent reaches its freed child over the relay when the child runs only on its own machine', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space, false, false);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+
+  // The child is connected only on its own machine, so the message crosses the
+  // relay to the daemon there, which finds the session by the address the
+  // freeing gave it.
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still reachable from here?' }), /first-mate's session took it/);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still reachable from here?'));
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
 });

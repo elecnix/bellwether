@@ -74,6 +74,8 @@ export interface RemoteOps {
   free?(host: string, ask: RelayFreeAsk): Promise<void>;
   /** Put a peer's message in a freed child's session on its machine, with the pair's token (issue #262). */
   peerMessage?(host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }): Promise<RelayMessageAnswer>;
+  /** The machines whose connection this session holds open now, asked when a peer's address names no session here (issue #347). */
+  peerHosts?(): string[];
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
@@ -145,6 +147,8 @@ export interface RemoteReader {
   free?(host: string, ask: RelayFreeAsk): Promise<void>;
   /** A peer's message to a freed child there, over the same connection. */
   message?(host: string, parentId: string, childId: string, message: InboxMessage, options?: { peer?: { from: string; token: string } }): Promise<RelayMessageAnswer>;
+  /** The machines whose connection is up now, asked when a peer address names no session here (issue #347). */
+  connectedHosts?(): string[];
 }
 
 /** The arguments `bellwether relay-route` takes on the child's machine. */
@@ -221,6 +225,7 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     ...(reader?.confirm ? { confirm: (host: string, ask: StartedAsk) => (reader.confirm as NonNullable<RemoteReader['confirm']>).call(reader, host, ask) } : {}),
     ...(reader?.free ? { free: (host: string, ask: RelayFreeAsk) => (reader.free as NonNullable<RemoteReader['free']>).call(reader, host, ask) } : {}),
     ...(reader?.message ? { peerMessage: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => (reader.message as NonNullable<RemoteReader['message']>).call(reader, host, parentId, childId, message, { peer }) } : {}),
+    ...(reader?.connectedHosts ? { peerHosts: () => (reader.connectedHosts as NonNullable<RemoteReader['connectedHosts']>).call(reader) } : {}),
   };
 }
 

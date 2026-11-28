@@ -155,16 +155,29 @@ export function findPeer(book: PeerBook | undefined, to: string): PeerEntry | un
 
 /**
  * The addresses that can name one session's own peer book: the child id its
- * spawn or an adoption gave it, and its registry id. A freeing writes the
- * book under the session's registry address, while an adapter can name the
- * session by an adoption's child id (issue #337).
+ * spawn or an adoption gave it, the address a freeing gave it, and its
+ * registry id. A freeing writes the book under the session's registry address,
+ * while an adapter can name the session by an adoption's child id (issue #337),
+ * and a session that never learnt its child id answers only to the address the
+ * freeing gave it (issue #347).
  */
-export function sessionAddresses(record: Pick<ParentRecord, 'id' | 'childId'> | undefined, ...named: (string | undefined)[]): string[] {
+export function sessionAddresses(record: Pick<ParentRecord, 'id' | 'childId' | 'peerAddress'> | undefined, ...named: (string | undefined)[]): string[] {
   const addresses: string[] = [];
-  for (const address of [...named, record?.childId, record?.id]) {
+  for (const address of [...named, record?.childId, record?.peerAddress, record?.id]) {
     if (address && !addresses.includes(address)) addresses.push(address);
   }
   return addresses;
+}
+
+/**
+ * The freed book a harness session's freeing wrote on this machine, which names
+ * the address that session goes by. A daemon that holds a record rewritten
+ * after the freeing finds the name there, since nothing else keeps it
+ * (issue #347).
+ */
+export function freedBookOfSession(session: string | undefined): PeerBook | undefined {
+  if (!session) return undefined;
+  return listPeerBooks().find((book) => book.freed?.session === session);
 }
 
 /** The peer book a session goes by, under the first of its addresses that has one. */

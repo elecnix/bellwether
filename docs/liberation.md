@@ -58,6 +58,8 @@ A freeing also gives the session an address it keeps when its adapter's hello ha
 
 At freeing, the parent's daemon draws a random 256-bit token for the pair, and each side's record stores it. Each message includes its sender's address and the token, and the target's daemon checks that token against the copy its record stores for that sender. A message with a missing or wrong token gets dropped.
 
+When the daemon cannot serve an address itself, it offers the message to each machine whose link is open, and every one of them checks the token against its own record for the pair and refuses a pair that record does not list.
+
 This design follows the sealed relay that [#209](https://github.com/elecnix/bellwether/issues/209) proposes, where holding an address also requires the token.
 
 A first authentication step, the token still leaves these gaps:

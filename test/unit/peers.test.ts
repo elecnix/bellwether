@@ -100,7 +100,8 @@ test('the machines whose link is open are asked for a freed child this one holds
     'Still there?',
   );
   assert.match(reply, /^Sent to writer: writer's session took it as message m-[0-9a-f]+, through claude-channel on machine child-box\.$/);
-  assert.deepEqual(asked, ['child-box child-a'], 'the first machine whose daemon takes it answers for the pair');
+  // Every machine is asked at once, because a quiet one must not hold up the machine that holds the peer.
+  assert.deepEqual(asked.sort(), ['child-box child-a', 'other-box child-a'], 'each machine whose link is open is asked for the one address');
 });
 
 test('an address no book on this machine holds is refused only after every open link was asked', async (t) => {
@@ -124,4 +125,24 @@ test('an address no book on this machine holds is refused only after every open 
     /writer's session did not take the message: this machine holds no peer record for child-a\. The machines whose link is open answered: machine other-box: this machine holds no running child child-a.*Nothing was typed/s,
   );
   assert.deepEqual(asked, ['other-box'], 'the refusal says which machines were asked');
+});
+
+test('a machine that never answers takes its place in the refusal, and one that does still delivers', async (t) => {
+  isolate(t, 'bellwether-peers-');
+  addPeer({ address: 'parent-p', name: 'boss' }, { address: 'child-a', name: 'writer', token: newPeerToken(), since: 'now', relation: 'freed-child' });
+  const quiet = { relayHosts: () => ['quiet-box', 'child-box'], fanoutMs: 60, relayPeer: (host: string) => (host === 'child-box' ? Promise.resolve({ delivered: true as const, via: 'claude-channel' }) : new Promise<never>(() => {})) };
+  const started = Date.now();
+  assert.match(
+    await peerSend({ ...quiet }, { address: 'parent-p', registryId: 'parent-p', name: 'boss' }, 'child-a', 'Still there?'),
+    /^Sent to writer: writer's session took it as message m-[0-9a-f]+, through claude-channel on machine child-box\.$/,
+  );
+  assert.ok(Date.now() - started < 5_000, 'the machine that answered ends the wait, whatever a quiet one does');
+
+  // The quiet machine alone: the call returns at the deadline, and names it with the words "did not answer".
+  const refused = Date.now();
+  await assert.rejects(
+    peerSend({ relayHosts: () => ['quiet-box'], fanoutMs: 60, relayPeer: () => new Promise<never>(() => {}) }, { address: 'parent-p', registryId: 'parent-p', name: 'boss' }, 'child-a', 'Still there?'),
+    /this machine holds no peer record for child-a\. The machines whose link is open answered: machine quiet-box: did not answer within 0\.1 s\. Nothing was typed/s,
+  );
+  assert.ok(Date.now() - refused < 5_000, 'the fan-out ends at its deadline rather than hanging the call');
 });

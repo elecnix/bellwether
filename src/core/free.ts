@@ -360,7 +360,17 @@ export interface PeerHooks {
   relayPeer?: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => Promise<RelayMessageAnswer>;
   /** The machines whose relay link is open now, asked when no session here answers to the address (issue #347). */
   relayHosts?: () => string[];
+  /** How long the fan-out to those machines may take before a machine that has not answered is named as such. Default `PEER_FANOUT_MS`. */
+  fanoutMs?: number;
 }
+
+/**
+ * How long a peer message waits for the machines whose link is open, across the
+ * whole fan-out (issue #347). A machine can be reachable and still not answer,
+ * and a `peer_send` must answer either way, so the wait ends and the refusal
+ * names the machines that stayed quiet.
+ */
+export const PEER_FANOUT_MS = 15_000;
 
 /** Who sends a peer message: the sender's address, its registry id here, and its name. */
 export interface PeerSelf {
@@ -380,7 +390,10 @@ function sessionOf(entry: PeerEntry): ChildRecord {
  * address, and take the first that does. A peer whose entry names this machine
  * but whose session runs elsewhere is reached this way, with the token the
  * entry holds, rather than refused by a daemon that never held it (issue #347).
- * A machine that holds no such child refuses, and the next one is asked.
+ * A machine that holds no such child refuses, and the next one is asked. The
+ * whole fan-out shares one deadline, and a machine that has not answered by
+ * then takes its place in the refusal with the words "did not answer", so a
+ * quiet machine never passes for one that answered (issue #347).
  */
 async function relayWherever(
   hooks: PeerHooks,
@@ -388,18 +401,46 @@ async function relayWherever(
   self: PeerSelf,
   message: InboxMessage,
 ): Promise<{ answer: RelayMessageAnswer; host: string } | { why: string[] }> {
-  if (!hooks.relayPeer || !hooks.relayHosts) return { why: [] };
-  const why: string[] = [];
-  for (const host of hooks.relayHosts()) {
-    if (host === (entry.host ?? LOCAL_HOST)) continue;
+  const send = hooks.relayPeer;
+  if (!send || !hooks.relayHosts) return { why: [] };
+  const hosts = hooks.relayHosts().filter((host) => host !== (entry.host ?? LOCAL_HOST));
+  if (!hosts.length) return { why: [] };
+  const ms = hooks.fanoutMs ?? PEER_FANOUT_MS;
+  type Attempt = { host: string; answer: RelayMessageAnswer } | { host: string; why: string };
+  const attempts = hosts.map(async (host): Promise<Attempt> => {
     try {
-      const answer = await hooks.relayPeer(host, self.registryId, entry.address, message, { from: self.address, token: entry.token });
-      if (answer.delivered) return { answer, host };
-      why.push(`machine ${host}: ${answer.reason}`);
+      return { host, answer: await send(host, self.registryId, entry.address, message, { from: self.address, token: entry.token }) };
     } catch (error) {
-      why.push(`machine ${host}: ${(error as Error).message}`);
+      return { host, why: (error as Error).message };
     }
+  });
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<'expired'>((resolve) => {
+    timer = setTimeout(() => resolve('expired'), ms);
+  });
+  const why: string[] = [];
+  const live = new Set(attempts.map((_, at) => at));
+  try {
+    while (live.size) {
+      const races: Promise<{ at: number; result: Attempt } | 'expired'>[] = [
+        ...[...live].map((at): Promise<{ at: number; result: Attempt }> => (attempts[at] as Promise<Attempt>).then((result) => ({ at, result }))),
+        expired,
+      ];
+      const settled = await Promise.race(races);
+      if (settled === 'expired') break;
+      live.delete(settled.at);
+      if ('answer' in settled.result) {
+        if (settled.result.answer.delivered) return { answer: settled.result.answer, host: settled.result.host };
+        why.push(`machine ${settled.result.host}: ${settled.result.answer.reason}`);
+      } else {
+        why.push(`machine ${settled.result.host}: ${settled.result.why}`);
+      }
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+  // A machine still out when the deadline passed is named, never dropped: a refusal that leaves one out reads as though it had answered.
+  for (const at of live) why.push(`machine ${hosts[at]}: did not answer within ${Math.round(ms / 100) / 10} s`);
   return { why };
 }
 

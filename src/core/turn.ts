@@ -41,6 +41,9 @@
 //                                                                                              transcriptLeft
 //   toolSource           which Bellwether tools the child's     toolsChosen                    never
 //                        harness loads, from its launch
+//   turnFailed           the last turn that ended on a provider  turnFailed                     never
+//                        or authentication error, as its
+//                        transcript recorded it
 //
 // Which path calls which transition:
 //
@@ -57,10 +60,11 @@
 //   tools.ts            transcriptFound
 //   free.ts             firstTurn
 import type { ToolSource } from './tool-source.ts';
+import type { TurnError } from './transcript.ts';
 import type { ChildRecord } from './types.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
-export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'transcript', 'transcriptMissing', 'toolSource'] as const;
+export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed'] as const;
 export type TurnField = (typeof TURN_FIELDS)[number];
 
 type Writable = { -readonly [K in TurnField]: ChildRecord[K] };
@@ -182,6 +186,19 @@ export function transcriptLeft(record: ChildRecord): void {
   const entry = writable(record);
   delete entry.transcript;
   delete entry.transcriptMissing;
+}
+
+/**
+ * The last turn of the child ended on an error its provider returned. The
+ * watcher writes it when it reads the failed turn from the transcript, before
+ * the idle event that carries it, so `agent_list` never calls such a child
+ * healthy (#401). A later turn that finishes says nothing here: the record
+ * keeps what went wrong last.
+ */
+export function turnFailed(record: ChildRecord, failure: TurnError | undefined): void {
+  const entry = writable(record);
+  if (failure) entry.turnFailed = failure;
+  else delete entry.turnFailed;
 }
 
 /** The Bellwether tools a launch gives the child's harness, as `tool-source.ts` chose them. */

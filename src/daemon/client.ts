@@ -21,6 +21,7 @@ import type { ModelPair, OutboxEntry } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { Topology, TopologyEvent } from '../core/topology.ts';
 import { rosterFrom, type RosterChild } from '../core/roster.ts';
+import { reportedRoute } from '../core/routes.ts';
 import { handOverAgentNotice } from '../core/ssh-agent.ts';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -68,7 +69,7 @@ const ESTABLISH_ATTEMPTS = 4;
  * The variables that name one session. The daemon serves every session on the
  * machine, so it starts without the identity of whichever session started it.
  */
-export const SESSION_IDENTITY = ['BELLWETHER_PARENT', 'BELLWETHER_CHILD', 'BELLWETHER_CHILD_NAME', 'BELLWETHER_DEPTH', 'BELLWETHER_HARNESS', 'HERDR_PANE_ID', 'CLAUDE_CODE_SESSION_ID'] as const;
+export const SESSION_IDENTITY = ['BELLWETHER_PARENT', 'BELLWETHER_CHILD', 'BELLWETHER_CHILD_NAME', 'BELLWETHER_DEPTH', 'BELLWETHER_HARNESS', 'BELLWETHER_ROUTE', 'BELLWETHER_ROUTE_TIER', 'BELLWETHER_ROUTE_KEY_FILE', 'HERDR_PANE_ID', 'CLAUDE_CODE_SESSION_ID'] as const;
 
 /** The environment a daemon starts with: the caller's, less any session identity. */
 export function daemonEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
@@ -290,7 +291,11 @@ export class DaemonClient {
     const id = `c${++this.sequence}`;
     // The caller identity travels with every call, so the daemon routes by its
     // own records whichever client process asked.
-    const caller = { ...(this.parent.paneId ? { paneId: this.parent.paneId } : {}), ...(this.parent.childId ? { childId: this.parent.childId } : {}), ...(model ? { model } : {}) };
+    // A session reports the route its own tab was opened with. The daemon that
+    // holds its child record reads the route there; this fills the gap for a
+    // session whose record lives on another machine (#401).
+    const route = reportedRoute(process.env);
+    const caller = { ...(this.parent.paneId ? { paneId: this.parent.paneId } : {}), ...(this.parent.childId ? { childId: this.parent.childId } : {}), ...(model ? { model } : {}), ...(route ? { route } : {}) };
     const line = formatRequest({ type: 'call', id, tool: name, args, caller });
     return new Promise<string>((resolve, reject) => {
       // A hand-over can outlast the usual timeout, because the old daemon finishes its calls first.

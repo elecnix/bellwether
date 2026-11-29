@@ -191,7 +191,7 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | Event | Signal | Settle |
 | -- | -- | -- |
 | report | The child calls `parent_report`. | none |
-| idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the turn's last message. | 5 s |
+| idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the last message of the turn, or the error that ended it (see [A turn that failed](#a-turn-that-failed)). | 5 s |
 | blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
 | stuck | herdr reports `working` or `unknown`, and the child has been quiet past the threshold. | 10 min |
 | inactive | No status change, output, new turn or report for the child's inactivity threshold. | none |
@@ -200,6 +200,14 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 A harness can end and leave its pane open on the shell that ran it, as pi does when it can't read its brief. herdr then releases the agent, and the parent gets `exited` at once. When the harness ends before herdr ever detects it, herdr keeps it as pending. Twenty seconds after the start, Bellwether checks such a child once. If the shell is the pane's foreground process again, the parent gets `exited`. A child that ended before it reported anything gets an `exited` event that says it never started, so a dead child and a child still thinking don't look the same. Bellwether leaves its tab open on what the harness printed: `agent_read` shows that screen, and `agent_stop` closes the tab.
 
 An unread `blocked` or `stuck` event drops out once the child moves on, so a dialog someone already answered never reaches the parent's next turn.
+
+### A turn that failed
+
+Sometimes no answer comes, and the turn ends on a provider error instead. A key can be missing or refused. A token can expire, and a provider can answer 5xx. pi writes that turn to its session file as an assistant message with `stopReason` of `error` and an `errorMessage`. Bellwether reads the failure from the transcript before the `idle` event goes out.
+
+The record keeps the failure as `turnFailed`, with the moment, the provider's own words, the provider and model, and whether the provider refused the credential. `agent_list` then shows `last turn failed` in the child's state column, or `last turn failed (auth)` for a refused credential. So a child whose every turn fails never reads as idle and well. A later turn that finished clears it, so the record always speaks of the newest turn.
+
+The `idle` event for that turn leads with the failure instead of an answer, then quotes what the harness reported. It also tells the parent what to do. Start the child with the credential its provider reads, on the route whose launcher supplies it. Or give the child a provider and model whose key its shell holds. Bellwether reads the failure only for a child on this machine, because a child elsewhere keeps its transcript on that machine's disk.
 
 ### One event per turn
 
@@ -332,6 +340,9 @@ A child started by `agent_spawn` gets these variables, for its own scripts and f
 | `BELLWETHER_CHILD_NAME` | this child's name |
 | `BELLWETHER_DEPTH` | how many levels deep this child sits |
 | `BELLWETHER_HARNESS` | `pi`, `claude-code`, `opencode`, `codex`, or `other` |
+| `BELLWETHER_ROUTE` | the route of the tab this child started in, absent for a bare child. A session reports it with every call, so a child of its own inherits the route even when the record of that session is on another machine ([routes.md](routes.md#a-bare-pi-child-inherits-its-parents-route)) |
+| `BELLWETHER_ROUTE_TIER` | the tier passed to the launcher, when the route sets one |
+| `BELLWETHER_ROUTE_KEY_FILE` | the key file the launcher runs under, when the spawn passed one. Only the path, never a value |
 
 ## The agent tree
 

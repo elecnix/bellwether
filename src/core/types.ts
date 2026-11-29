@@ -1,6 +1,7 @@
 import type { ToolSource } from './tool-source.ts';
 import type { SecretLedger } from './secrets.ts';
 import type { TeleportEntry } from './teleport-plan.ts';
+import type { TurnError } from './transcript.ts';
 /** The lifecycle states herdr reports for an agent in a pane. */
 export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown';
 
@@ -430,6 +431,12 @@ export interface ChildRecord {
   model?: ModelPair & { source: 'caller' | 'parent' | 'session' | 'saved'; setting?: string; over?: string };
   /** The route the child was launched through, or absent for a bare start. A restart or resume that changes route rewrites it. */
   route?: ChildRoute;
+  /**
+   * The last turn that ended on a provider or authentication error, as the
+   * child's transcript recorded it. A later turn that finished leaves the
+   * record as it is: this says what went wrong last, not what runs now.
+   */
+  readonly turnFailed?: TurnError;
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */
@@ -1194,6 +1201,13 @@ export interface CallerIdentity {
   instance?: string;
   /** The provider and model the calling session runs on, when its harness says. */
   model?: ModelPair;
+  /**
+   * The route the calling session runs on, as its own tab reports it. A daemon
+   * that holds the session's child record reads the route there instead; this
+   * is what a session on another machine, whose record lives there, can say
+   * about itself (#401).
+   */
+  route?: ChildRoute;
 }
 
 /** A pi provider and model. pi needs both, so Bellwether passes them as a pair. */

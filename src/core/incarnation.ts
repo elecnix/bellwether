@@ -116,6 +116,7 @@ export const LIFETIMES = {
   reportPending: 'run',
   turnNotified: 'child',
   turnBaseline: 'child',
+  turnFailed: 'child',
   lastBusyAt: 'child',
   prompt: 'child',
   decisions: 'child',

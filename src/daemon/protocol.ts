@@ -1442,6 +1442,14 @@ function parseCaller(value: unknown): CallerIdentity | undefined {
   const provider = text(model?.['provider']);
   const id = text(model?.['id']);
   if (provider && id) caller.model = { provider, id };
+  // The route a session reports about itself, which its tab's environment
+  // named (#401). A daemon that holds the session's child record reads the
+  // route there instead, so this only fills a gap, such as a far parent.
+  const route = isRecord(value['route']) ? value['route'] : undefined;
+  const routeName = text(route?.['name']);
+  const routeTier = text(route?.['tier']);
+  const routeKeyFile = text(route?.['keyFile']);
+  if (routeName) caller.route = { name: routeName, ...(routeTier ? { tier: routeTier } : {}), ...(routeKeyFile ? { keyFile: routeKeyFile } : {}) };
   return caller;
 }
 

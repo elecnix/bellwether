@@ -333,7 +333,7 @@ test('a child asks to be retired through its own server, and the daemon records 
   const worktree = worktreeIn(room.root);
   const parentRecord = emptyParent('claude-code', 'the-retiring-parent', room.cwd, { paneId: 'w1:p1' });
   const at = new Date().toISOString();
-  parentRecord.children.push({ id: 'kid-9', name: 'finisher', kind: 'claude', harness: 'claude-code', paneId: 'w1:p8', host: 'local', origin: 'spawn', cwd: worktree, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1 });
+  parentRecord.children.push({ id: 'kid-9', name: 'finisher', kind: 'claude', harness: 'claude-code', paneId: 'w1:p8', host: 'local', origin: 'spawn', cwd: worktree, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, ownsWorktree: true });
   fs.mkdirSync(room.parents, { recursive: true });
   const registry = path.join(room.parents, `${slug(parentRecord.id)}.json`);
   fs.writeFileSync(registry, JSON.stringify(parentRecord));

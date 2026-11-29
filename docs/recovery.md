@@ -147,6 +147,8 @@ A child never removes its own worktree. Its harness starts commands in that dire
 
 A finished child calls `request_retirement` and then closes its own tab. The worktree stays where it is. Alternatively, a parent's `agent_stop` closes a child and retires it, whether or not the child asked. Either call records the worktree and the branch on the child record before the tab closes. The stop and herdr's report that the pane closed both start the cleanup. It runs once, from whichever finds the pane gone first, and never waits for a daemon restart.
 
+Retirement removes a worktree only when the record names it as the child's. A spawn starts a child in a directory that existed before the child did, so the spawn makes the claim itself: `owns_worktree` marks that directory as this child's worktree, made for it by the parent, and the record keeps the claim as `ownsWorktree`. Without it, retirement leaves the directory alone, because it may be another session's worktree or the repository's shared main checkout. A child that made a worktree of its own names it as `worktree` on `request_retirement`, which retires that one instead of the one it stands in, such as a child spawned in the shared checkout. A move keeps both the claim and, on each place the child left, whether that place was its own.
+
 Once herdr reports the pane gone, the daemon removes the worktree and the branch, but only when all of these hold:
 
 1. herdr lists neither the pane nor any pane in its tab.
@@ -178,6 +180,7 @@ An adopted child that a resume brought back runs in a harness Bellwether started
 | Another check failed | `Retirement left worktree <dir> and branch <branch> in place, because <the check and what to do>` |
 | Pane still listed | `Retirement pending: Bellwether removes worktree <dir> and branch <branch> once herdr no longer lists the pane, if it can still prove the work merged. agent_list and retire.log show the outcome.` |
 | Not a git worktree | `Its working directory <dir> is not a git worktree, so retirement leaves it in place.` |
+| No claim on the directory | `Retirement leaves <dir> in place: nothing on the child's record says that worktree is its to retire, so it may belong to another session, or be the repository's shared checkout, which is never removed. A parent that makes the worktree for its child passes owns_worktree to agent_spawn, and a child that made one of its own passes worktree to request_retirement.` |
 | Main worktree | `Retirement leaves <dir> in place: it is the repository's main worktree (<why>), and Bellwether never removes a main worktree.` |
 | Directory already gone | `<name>'s working directory <dir> no longer exists, so retirement had no worktree left to remove.` |
 
@@ -191,6 +194,8 @@ Each outcome also goes to `~/.bellwether/retire.log` as one JSON line, and `agen
 
 When a child's working directory no longer exists, `agent_read` says so on its first line, before the child's last message, and `request_retirement` refuses with the same news. The child's Bellwether tools don't run in that directory, so it can still call `parent_report`. `agent_stop` still closes it.
 
+A resume refuses that directory as well, and it reads the retirement's intent rather than only its outcome. A daemon can stop between removing the worktree and writing its stage, and the record then has no `retireOutcome`. The next resume takes the lock at once, because the dead daemon's pid no longer holds it, and the intent is what tells that resume the directory no longer exists (issue #367).
+
 ## Pruning old parent records, briefs and logs
 
 Every session that says hello writes a parent record under `~/.bellwether/parents/`, and each spawn writes a brief and, for Claude Code, an MCP configuration. The daemon prunes these files a minute after it starts, then every hour. `parentVerdict` and `childFileVerdict` in `src/core/hygiene.ts` decide what goes.
@@ -202,7 +207,7 @@ The daemon keeps a parent record while any of these is true:
 - its outbox contains an unread event, or its spool contains a report the parent has not read;
 - it asked for a restart, or one of its children is partway through retirement, and a session of that parent stays connected to the daemon, because that session's service is what ends such a request.
 
-The prune gives up a request whose bound passed once its parent's session ended (issue #338). With no service behind it, that request kept the record from ever going stale and made doctor fail on every run. The prune writes the reason on the record, with a line in `retire.log` for a retirement, and logs the request with the bound nobody met. A crossing under way stays as it is, and so does a restart whose answer is in doubt, because the daemon that runs the crossing and the relay link that keeps the answer stay outside any session.
+The prune gives up a request whose bound passed once its parent's session ended (issue #338). With no service behind it, that request kept the record from ever going stale and made doctor fail on every run. The prune writes the reason on the record, with a line in `retire.log` for a retirement, and logs the request with the bound nobody met. A crossing under way stays as it is, and so does a restart whose answer is in doubt, because the daemon that runs the crossing and the relay link that keeps the answer stay outside any session. Once the relay returns, the parent's daemon sends `relay-restart-again` for the same request. The daemon on that machine fills the record from the answer it kept, or from the panes its herdr lists when it stopped before keeping one ([#366](https://github.com/elecnix/bellwether/issues/366)).
 
 When none of them is true, the record goes with its outbox and spool, once it has been quiet for its period:
 

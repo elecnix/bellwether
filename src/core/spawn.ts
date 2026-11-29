@@ -27,6 +27,7 @@ import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startu
 import type { RemoteRegistration } from './remote.ts';
 import { BARE, bareLaunch, launchLine, placedConfig, resolveRouteHere, resolveRouteOn, routeLaunch, routeSettings, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
+import { declaredWorktree } from './retire.ts';
 import type { ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
 import { firstRun, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
 import { agentNamed, firstPlacement, tabLanded } from './placement.ts';
@@ -75,6 +76,12 @@ export interface SpawnOptions {
   workspace?: string;
   /** The label of a new workspace. Defaults to the child's name. Only with workspace "new". */
   workspaceLabel?: string;
+  /**
+   * The spawn's claim that the worktree holding `cwd` is the child's, made for
+   * it, so retirement removes it with the branch once the child is gone
+   * (issues #341, #328). Without it, retirement leaves that directory alone.
+   */
+  ownsWorktree?: boolean;
   /** The new child's ceiling: the deepest generation its own descendants may reach. */
   maxDepth?: number;
   /** The spawning session's own ceiling, which the new child's depth may not pass. Defaults to maxDepth. */
@@ -338,6 +345,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     harness: entry.harness,
     ...firstRun({ paneId: '', host, cwd: options.cwd, ...(store?.mint ? { session: { kind: 'id' as const, value: store.mint() } } : {}) }),
     ...acquired('spawn'),
+    ...declaredWorktree(options.ownsWorktree === true),
     ...firstPlacement({ at: now }),
     ...firstTurn({ at: now }),
     depth,

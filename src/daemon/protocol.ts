@@ -70,7 +70,7 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 // the bump breaks the protocol before it. Each bump costs a hand-over on every
 // machine (docs/upgrading.md), and the daemon still serves every protocol back
 // to the last breaking bump, so the sessions already running keep working.
-export const DAEMON_PROTOCOL = 5;
+export const DAEMON_PROTOCOL = 6;
 
 /**
  * Each protocol bump, and whether it breaks a peer on the protocol before it.
@@ -109,6 +109,14 @@ export const PROTOCOL_HISTORY: readonly { protocol: number; breaks: boolean; cha
   // that stated protocol 5 in its relay-subscribe, and leaves it refused, with
   // the release named, for one that did not.
   { protocol: 5, breaks: false, change: 'a child asks to be freed from another machine' },
+  // Protocol 6 adds one field to a retirement request that crosses from a
+  // child's machine, so a child can name the worktree it made itself (issues
+  // #341, #328). A daemon that serves protocol 5 takes the entry as the
+  // request it describes and retires the directory the record holds instead,
+  // so the child's machine sends it only to a subscriber that stated protocol
+  // 6 in its relay-subscribe, and leaves it refused, with the release named,
+  // for one that did not.
+  { protocol: 6, breaks: false, change: 'a far child names the worktree its retirement removes' },
 ];
 
 /**
@@ -419,6 +427,37 @@ export interface RelayFreeRequest {
  * it answers unknown_type, and the parent refuses the restart by name.
  */
 /**
+ * From a parent's daemon on another machine: say what became of a restart it
+ * asked for and never heard the outcome of (issue #366). The daemon here
+ * answers from the answer it kept in its relay outbox, from the act while it
+ * still runs here, or, when it stopped in the middle of that act and kept
+ * nothing, from the panes its herdr shows. It changes nothing here. The answer
+ * is a result whose text is the JSON of `RelayRestartAnswer`, with `unknown`
+ * when this machine cannot say. Added without a protocol bump: a daemon that
+ * predates it answers unknown_type, and the doubt stays on the parent's
+ * record, because asking that machine to act again could start the session
+ * twice.
+ */
+export interface RelayRestartAgainRequest {
+  type: 'relay-restart-again';
+  id: string;
+  parentId: string;
+  childId: string;
+  requestId: string;
+  name: string;
+  kind: string;
+  harness: string;
+  session: { kind: string; value: string };
+  oldPane: string;
+  oldTab?: string;
+  workspaceId?: string;
+  workspaceLabel?: string;
+  ownsWorkspace?: boolean;
+  machine?: string;
+  /** The herdr session the parent reaches this machine through, from its saved machine profile. */
+  herdrSession?: string;
+}
+/**
  * From a parent's daemon on another machine: retire the worktree at `dir`, a
  * directory the parent's record names for a child that ran on this machine
  * (issue #242). The daemon here runs retirement's conditions against its own
@@ -598,7 +637,7 @@ export interface RelaySecretRevokeRequest {
   reason: string;
 }
 
-export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
+export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
 
 export interface HelloReply {
   type: 'hello';
@@ -836,7 +875,7 @@ export interface RelayReport {
    * text read as a request for input, so a parent's daemon that predates the
    * field shows the parent what the child asked for.
    */
-  retire?: { reason?: string };
+  retire?: { reason?: string; worktree?: string };
   /**
    * Set on an entry that asks the parent's daemon to teleport the child, which
    * runs on the machine the entry comes from, once its turn ends (issue #226).
@@ -1121,6 +1160,20 @@ export function parseRequest(line: string): DaemonRequest {
       const requestId = text(value['requestId']);
       const machine = text(value['machine']);
       return { type: 'relay-restart', id, parentId, childId, child: parsed, ...(machine ? { machine } : {}), ...(herdrSession ? { herdrSession } : {}), ...waitTimeoutMs, ...(requestId ? { requestId } : {}) };
+    }
+    case 'relay-restart-again': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const requestId = text(value['requestId']);
+      const name = text(value['name']);
+      const kind = text(value['kind']);
+      const harness = text(value['harness']);
+      const session = isRecord(value['session']) ? { kind: text(value['session']['kind']) || 'id', value: text(value['session']['value']) } : undefined;
+      const oldPane = text(value['oldPane']);
+      if (!id || !parentId || !childId || !/^[A-Za-z0-9._-]{1,120}$/.test(requestId) || !name || !kind || !harness || !session?.value || !oldPane) throw new ProtocolError('invalid_restart', 'a relay restart question needs an id, a parent id, a child id, a request id, the child, its session and the pane the restart closed');
+      const optional = (key: string): Record<string, string> => (text(value[key]) ? { [key]: text(value[key]) } : {});
+      return { type: 'relay-restart-again', id, parentId, childId, requestId, name, kind, harness, session, oldPane, ...optional('oldTab'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...(value['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...optional('machine'), ...optional('herdrSession') };
     }
     case 'relay-secret-open': {
       const id = text(value['id']);

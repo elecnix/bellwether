@@ -13,7 +13,7 @@ import { removeChildFiles } from './mcp-config.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
-import { clearRetirement, retiredItsWorktree } from './retire.ts';
+import { clearRetirement, declaredWorktree, removedWorktree } from './retire.ts';
 import { keepCrossing } from './requests.ts';
 import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
@@ -70,6 +70,8 @@ export interface ResumeTarget {
   name?: string;
   cwd?: string;
   host?: string;
+  /** For a session no child record names: the claim that its cwd is the worktree its parent made for it (issues #341, #328). */
+  ownsWorktree?: boolean;
 }
 
 export interface ResumeOptions {
@@ -166,11 +168,13 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     const pane = panes.find((entry) => entry.paneId === existing.paneId);
     if (pane?.agent) throw new Error(`${existing.name} is still alive in pane ${existing.paneId}, so Bellwether refused to start a second copy. Talk to it with agent_send.`);
   }
-  // Retirement removed the worktree this child ran in, and a harness started
-  // there would fail every command it runs (issue #143).
-  const removedDir = existing && retiredItsWorktree(existing) ? (existing.cwd ?? existing.retireIntent?.worktree) : undefined;
+  // Retirement removed the worktree this child ran in, or removed it and
+  // stopped before writing the outcome, and a harness started there would fail
+  // every command it runs (issues #143, #367).
+  const removedDir = existing ? removedWorktree(existing) : undefined;
   if (existing && removedDir && !fs.existsSync(removedDir)) {
-    throw new Error(`${existing.name}'s working directory ${removedDir} no longer exists: retirement removed it at ${existing.retiredAt}, so Bellwether refused to resume the child there. Create it again, such as a worktree of the same branch, then resume.`);
+    const when = existing.retireOutcome ? `retirement removed it at ${existing.retiredAt}` : 'its retirement removed it, and the daemon stopped before it wrote the outcome';
+    throw new Error(`${existing.name}'s working directory ${removedDir} no longer exists: ${when}, so Bellwether refused to resume the child there. Create it again, such as a worktree of the same branch, then resume.`);
   }
   const holder = panes.find((pane) => holdsSession(pane, session));
   if (holder) throw new Error(`Session ${session.value} is still alive in pane ${holder.paneId}${holder.name ? ` (${holder.name})` : ''}, so Bellwether refused to start a second copy.`);
@@ -184,6 +188,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
         harness: requireHarness(kind).harness,
         ...firstRun({ paneId: '', host: target.host ?? LOCAL_HOST, cwd: target.cwd }),
         ...acquired('resume'),
+        ...declaredWorktree(target.ownsWorktree === true),
         ...firstPlacement({ at: now }),
         ...firstTurn({ at: now }),
         depth: parent.depth + 1,

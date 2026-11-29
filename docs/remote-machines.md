@@ -141,7 +141,13 @@ The parent's record keeps naming the old pane, marked as closing, for as long as
 
 A connection can end after the request went out and before the answer came back. By then the daemon on that machine may have restarted the child, so the parent doesn't claim an outcome. Bellwether replies that the outcome is unknown. `restartInDoubt` sits on the record, `restart.log` records `outcome: unknown`, and `bellwether doctor` prints a `warn` line. Bellwether turns away a second restart while the record is in doubt, since a second start could run the session twice on the far machine.
 
-The answer isn't lost. On the far side, the daemon keeps it in the relay outbox, and the parent's daemon takes it when the connection returns, after which the record shows the new pane or the failure and `restart.log` records the outcome with `learned: true`.
+The answer usually isn't lost. On the far side, the daemon keeps it in the relay outbox, and the parent's daemon takes it when the connection returns, after which the record shows the new pane or the failure and `restart.log` records the outcome with `learned: true`.
+
+A daemon that stops between closing the old pane and keeping that answer has nothing to hand over. When the relay returns, the parent's daemon sends `relay-restart-again` for that same restart. That machine settles the record from the panes its herdr lists. A pane that holds the session gives the new pane. With no such pane, the record shows the restart failed, because the act closed the old pane and did not start the session again. A pane list that still holds the session in the old pane means the act stopped before the close, and nothing changed there.
+
+A machine whose Bellwether predates the question answers `unknown_type`, and the doubt stays as it was. Asking that daemon to act again could start the session twice.
+
+One window remains, and the far machine's own start covers it. A restart that opened its tab and started the harness on a daemon that stopped before herdr reported that harness leaves a pane herdr lists as an empty shell. The question reads that pane as a session that never came back, and the record says the restart failed while the session may run there. No step on that machine closes the pane, so the session keeps running until its work ends.
 
 Each case below refuses a restart, and the refusal gives the reason that applied:
 
@@ -174,6 +180,8 @@ A child's current worktree is on the machine it runs on, and a move can leave an
 1. A request or a stop puts each such worktree on the intent under `far`, with its machine and its directory from the record. A child that never ran on the parent's machine gets an intent with `far` alone.
 2. Once herdr on the child's machine drops its pane, the parent's daemon sends `relay-retire` to each machine over the connection it keeps there, naming that directory.
 3. The daemon there runs retirement's checks against its own git and process table. It refuses a main worktree, an uncommitted path, a stash on the branch, and work that no merge, push or merged pull request covers. It also refuses while any process works inside the worktree, or a live child stands in it. Only when every check passes does that daemon remove the worktree and delete its branch.
+
+Retirement asks only for a worktree that the record claims for the child, with the same `owns_worktree` claim a spawn on this machine writes. A child on another machine that stood in a directory its spawn did not claim keeps it, and the reply says so rather than telling a person to remove it. That directory may be the shared main checkout, which no daemon ever removes (issues #341, #328). A child with no claim that made a worktree of its own names it as `worktree` on `request_retirement`. Its request crosses with that path, and a parent's daemon that predates the field refuses it by name rather than retiring the directory its record names.
 4. The answer comes back as the reply to the request. A copy waits in that machine's relay outbox until the parent's daemon writes the outcome on the record, so an answer that a dropped connection lost arrives once the connection is back.
 
 With no connection from the parent's daemon, a machine keeps its worktree. So does a machine whose Bellwether predates `relay-retire`. Both the record and `retire.log` give the refusal with the machine and the directory, because Bellwether never removes a worktree on a guess. Where the directory no longer exists, the outcome is `gone`. Each far worktree has its own outcome on the record, and `agent_list` and the stop's reply quote it.

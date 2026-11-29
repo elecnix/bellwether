@@ -33,6 +33,9 @@ export interface RelaySubscriber {
 /** The first protocol whose daemons free a child that asks from another machine (protocol.ts). */
 const FREE_REQUEST_PROTOCOL = 5;
 
+/** The first protocol whose daemons read the worktree a far child names in its retirement request (protocol.ts). */
+const RETIRE_WORKTREE_PROTOCOL = 6;
+
 type Outcome = { refused?: string; answer?: string };
 
 export class RelayOutbox {
@@ -75,6 +78,15 @@ export class RelayOutbox {
       if (tooLong) {
         saveForward({ ...entry, refused: `the report ${tooLong}` });
         this.log(`relay: set aside report ${entry.receipt} from child ${entry.childId}, kept in ${relayOutboxPath(entry.receipt)} as refused: it ${tooLong}`);
+        this.settleRecord(entry.childId, false);
+        return false;
+      }
+      // A worktree a far child names is a field of its retirement request, and a daemon
+      // that predates it retires the directory the record holds instead (issues #341, #328).
+      if (entry.retire?.worktree && subscriber.protocol < RETIRE_WORKTREE_PROTOCOL) {
+        const refused = `the daemon of parent ${entry.parentId} serves protocol ${subscriber.protocol}, which predates a retirement request that names a worktree (protocol ${RETIRE_WORKTREE_PROTOCOL}): it would retire the directory the record holds instead of the one the child named. Upgrade Bellwether on that machine, then ask again, or remove that worktree by hand once its work is safe`;
+        saveForward({ ...entry, refused });
+        this.log(`relay: kept the retirement request ${entry.receipt} of child ${entry.childId} as refused: ${refused}`);
         this.settleRecord(entry.childId, false);
         return false;
       }
@@ -309,12 +321,12 @@ export class RelayOutbox {
    * parent, whose acknowledgement carries its answer for the child. The
    * child may close its tab either way, because the request is on disk.
    */
-  async retire(record: RelayRecord, reason?: string): Promise<string> {
+  async retire(record: RelayRecord, reason?: string, worktree?: string): Promise<string> {
     const at = new Date(this.now()).toISOString();
     const why = reason ? ` (${reason})` : '';
     // A parent's daemon that predates `retire` takes this as a report, so its text says what the child asked.
     const text = `${record.name} asked to be retired${why} from the machine it runs on, which does not hold its record. The parent's Bellwether predates a retirement request from another machine, so nothing was retired. Close the child with agent_stop, and remove its worktree by hand once its work is safe.`;
-    const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, retire: reason ? { reason } : {} };
+    const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, retire: { ...(reason ? { reason } : {}), ...(worktree ? { worktree } : {}) } };
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`request_retirement's reason is too long to cross to the parent's machine: as one relay line the request takes more than the ${MAX_DAEMON_FRAME_BYTES} characters a line may carry. Nothing was saved. Give a shorter reason.`);
     this.keep(entry);
@@ -444,6 +456,15 @@ export class RelayOutbox {
   /** The answer kept for a relay-retire request that waits to be taken, for a repeat of the same request. */
   keptRetireAnswer(requestId: string): RelayRetireAnswer | undefined {
     return listForwards().find((entry) => entry.retireAnswer?.requestId === requestId)?.retireAnswer?.answer;
+  }
+
+  /**
+   * The answer kept for a restart whose request lost its connection, while it
+   * waits to be taken. A parent's daemon that asks about that request again
+   * takes it from here (issue #366).
+   */
+  keptRestartAnswer(requestId: string): RelayRestartAnswer | undefined {
+    return listForwards().find((entry) => entry.restartAnswer?.requestId === requestId)?.restartAnswer?.answer;
   }
 
   /**

@@ -673,7 +673,18 @@ export interface RelayRestartRecord {
  */
 export type RelayRestartAnswer =
   | { restarted: true; outcome: RestartOutcome; record: RelayRestartRecord; decisions?: DialogDecision[] }
-  | { restarted: false; reason: string; failure?: RestartFailure; decisions?: DialogDecision[] };
+  | {
+      restarted: false;
+      reason: string;
+      failure?: RestartFailure;
+      decisions?: DialogDecision[];
+      /**
+       * That machine could not say what the restart left, so it answers
+       * nothing about it: the parent keeps the doubt, and asks again on its
+       * next connection (issue #366).
+       */
+      unknown?: true;
+    };
 
 /** What a parent's daemon sends to restart a child on another machine. */
 export interface RelayRestartAsk {
@@ -689,6 +700,38 @@ export interface RelayRestartAsk {
 
 /** Ask the daemon on a child's machine to restart the child there, over the relay. */
 export type RelayRestart = (host: string, ask: RelayRestartAsk) => Promise<RelayRestartAnswer>;
+
+/**
+ * What a parent's daemon asks about a restart whose answer it never heard
+ * (issue #366): whether that very request left the session running anywhere on
+ * that machine. The far daemon decides from the answer it kept, or, when a
+ * restart of its own stopped the daemon before it kept one, from the panes
+ * its herdr shows. The fields the parent's record holds travel with it,
+ * because that machine's herdr answers with a pane and not with a record.
+ */
+export interface RelayRestartAgainAsk {
+  parentId: string;
+  childId: string;
+  /** The request whose answer was lost, as the parent's daemon named it. */
+  requestId: string;
+  name: string;
+  kind: string;
+  harness: string;
+  /** The session the restart was resuming, which is the thread that finds it in a pane. */
+  session: ChildSession;
+  /** The pane the restart closed: the one the session ran in before it. */
+  oldPane: string;
+  oldTab?: string;
+  /** Where the parent's record put the child, so a pane herdr shows keeps the workspace it had. */
+  workspaceId?: string;
+  workspaceLabel?: string;
+  ownsWorkspace?: boolean;
+  /** The machine's label, as the parent names it, for a refusal that says whose herdr answered. */
+  machine?: string;
+}
+
+/** Ask the daemon on a child's machine what became of a restart whose answer was lost. */
+export type RelayRestartAgain = (host: string, ask: RelayRestartAgainAsk) => Promise<RelayRestartAnswer>;
 
 /**
  * Restart a child on another machine, from its parent's daemon (issue #190).
@@ -864,6 +907,122 @@ export function learnRelayRestart(parentId: string, childId: string, host: strin
   } catch (error) {
     return `child ${childId} on machine ${host}: ${(error as Error).message}`;
   }
+}
+
+/**
+ * Settle a restart on another machine whose answer never came back and whose
+ * answer that machine never kept (issue #366). The relay there is up again, so
+ * this daemon asks it about that very request. The far daemon answers from the
+ * answer it kept, or, when it stopped mid-act and kept none, from the panes it
+ * shows now. A daemon that predates the question answers `unknown_type`, and
+ * the doubt stays as it was, because asking that machine to act again could
+ * start the session twice.
+ */
+export async function settleRestartDoubt(parentId: string, childId: string, host: string, again: RelayRestartAgain, hooks: RestartHooks = {}): Promise<string> {
+  const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
+  const doubt = child?.restartInDoubt;
+  if (!child || !doubt || doubt.host !== host) return `child ${childId} is no longer in doubt about machine ${host}`;
+  const ask: RelayRestartAgainAsk = {
+    parentId,
+    childId,
+    requestId: doubt.requestId,
+    name: child.name,
+    kind: child.kind,
+    harness: child.harness,
+    session: { kind: child.session?.kind ?? 'id', value: child.session?.value ?? '' },
+    oldPane: doubt.oldPane,
+    ...(doubt.oldTab ? { oldTab: doubt.oldTab } : {}),
+    ...(child.workspaceId ? { workspaceId: child.workspaceId } : {}),
+    ...(child.workspaceLabel ? { workspaceLabel: child.workspaceLabel } : {}),
+    ...(child.ownsWorkspace ? { ownsWorkspace: true } : {}),
+  };
+  let answer: RelayRestartAnswer;
+  try {
+    answer = await again(host, ask);
+  } catch (error) {
+    return `child ${childId} on machine ${host}: ${error instanceof RelayAnswerLost ? 'the answer was lost again; asked on the next connection' : (error as Error).message}`;
+  }
+  if (answer.restarted === false && answer.unknown) return `child ${childId} on machine ${host}: ${answer.reason}; the doubt stays until the next connection`;
+  return learnRelayRestart(parentId, childId, host, doubt.requestId, answer, hooks);
+}
+
+/**
+ * What a restart whose answer was never kept left on the child's machine,
+ * judged from the panes herdr shows there (issue #366). A daemon that stopped
+ * between closing the old pane and keeping its answer leaves one of three
+ * states: the session in a new pane, the session in no pane, or the old pane
+ * still holding it because the act never reached the close.
+ */
+export async function restartFromPanes(client: HerdrClient, ask: RelayRestartAgainAsk): Promise<RelayRestartAnswer> {
+  let agents: HerdrPane[];
+  try {
+    agents = await client.agentList();
+  } catch (error) {
+    return { restarted: false, unknown: true, reason: `herdr on that machine could not list its agents, so nothing there can say where session ${ask.session.value} runs: ${(error as Error).message}` };
+  }
+  const session: ChildSession = { kind: ask.session.kind === 'path' ? 'path' : 'id', value: ask.session.value };
+  const holder = agents.find((pane) => sameSession(pane.agentSessionId, ask.session.value));
+  if (!holder) {
+    const error = `the daemon there stopped between closing pane ${ask.oldPane} and starting the session again, so it kept no answer, and no pane on that machine holds session ${ask.session.value}`;
+    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: ask.oldPane, ...(ask.workspaceId ? { workspaceId: ask.workspaceId } : {}), session: ask.session.value, error, reopen: `agent_spawn and resume ${ask.session.value}` };
+    return { restarted: false, reason: error, failure };
+  }
+  if (holder.paneId === ask.oldPane) return { restarted: false, reason: `pane ${ask.oldPane} on that machine still holds session ${ask.session.value}, so the restart never closed it and nothing there changed` };
+  // The restarted session runs in a pane the act opened, so the answer is the one that act would have given.
+  const record: RelayRestartRecord = {
+    paneId: holder.paneId,
+    ...(holder.tabId ? { tabId: holder.tabId } : {}),
+    ...(holder.workspaceId ? { workspaceId: holder.workspaceId } : {}),
+    ...(ask.ownsWorkspace && holder.workspaceId ? { ownsWorkspace: true } : {}),
+    session,
+    ...(holder.agentStatus && holder.agentStatus !== 'unknown' ? { lastStatus: holder.agentStatus } : {}),
+  };
+  const outcome: RestartOutcome = {
+    target: 'child',
+    id: ask.childId,
+    name: ask.name,
+    oldPane: ask.oldPane,
+    newPane: holder.paneId,
+    ...(holder.tabId ? { newTab: holder.tabId } : {}),
+    ...(holder.workspaceId ? { workspaceId: holder.workspaceId } : {}),
+    session: ask.session.value,
+    kind: ask.kind,
+    command: `resume ${ask.session.value}`,
+    sessionMatched: true,
+  };
+  return { restarted: true, outcome, record };
+}
+
+/** What the daemon on a child's machine needs to answer a question about a restart there. */
+export interface FarRestartAgainOptions {
+  /** The herdr session the parent reaches this machine through. Absent or `default`, the socket herdr itself would pick. */
+  herdrSession?: string;
+  /** A herdr client for a socket, which tests replace. */
+  connect?: (socketPath: string) => HerdrClient;
+  /** The restart of that request this machine runs now, so a question about it waits for that act's answer. */
+  running?: (requestId: string) => Promise<RelayRestartAnswer> | undefined;
+  /** The answer this machine kept in its relay outbox for that request, while it waits there. */
+  kept?: (requestId: string) => RelayRestartAnswer | undefined;
+}
+
+/**
+ * The daemon on a child's machine answers a parent's question about a restart
+ * it asked for and never heard the outcome of (issue #366). The answer it kept
+ * settles it; so does the act still running here. A restart this daemon stopped
+ * in the middle of kept nothing, so the panes herdr shows now decide, which is
+ * exactly what the act left behind. This machine changes nothing either way.
+ */
+export async function restartAgainForRelay(ask: RelayRestartAgainAsk, options: FarRestartAgainOptions = {}): Promise<RelayRestartAnswer> {
+  const kept = options.kept?.(ask.requestId);
+  if (kept) return kept;
+  const running = options.running?.(ask.requestId);
+  if (running) return running;
+  const relay = readRelayRecord(ask.childId);
+  if (!relay || relay.parentId !== ask.parentId) return { restarted: false, unknown: true, reason: `that machine holds no running child ${ask.childId} for parent ${ask.parentId}, so it cannot say what the restart of ${ask.name} left` };
+  const socketPath = options.herdrSession && options.herdrSession !== 'default' ? resolveSocketPath({ session: options.herdrSession }) : resolveSocketPath();
+  if (!fs.existsSync(socketPath)) return { restarted: false, unknown: true, reason: `no herdr answers on that machine at ${socketPath}, so nothing there can say where session ${ask.session.value} runs` };
+  const client = options.connect?.(socketPath) ?? new HerdrClient({ socketPath });
+  return restartFromPanes(client, ask);
 }
 
 /** What a far daemon needs to restart a child here for a parent on another machine. */

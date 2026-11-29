@@ -30,6 +30,8 @@ export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId'> {
   name?: string;
   cwd?: string;
   host?: string;
+  /** For a child that starts now: the claim that its cwd is the worktree its parent made for it (issues #341, #328). */
+  ownsWorktree?: boolean;
   /** The daemon's way into a live child's session, for the prompt. Without it, the prompt is typed into the pane. */
   inbox?: Inbox;
   /** Who sends the prompt, as the child reads it. */
@@ -118,7 +120,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
         throw new Error(`"${request.target}" is neither a child of this session nor a live session on ${host}. Call agent_list to see this session's children, or pass kind (${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}) with resume to reopen a session id no child ran.`);
       }
       resumeArgs(request.kind, wanted);
-      const resumed = await resumeChild(client, record, { session: wanted, kind: request.kind, name: request.name, cwd: request.cwd, host }, options, signal);
+      const resumed = await resumeChild(client, record, { session: wanted, kind: request.kind, name: request.name, cwd: request.cwd, host, ownsWorktree: request.ownsWorktree }, options, signal);
       return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}) };
     }
 

@@ -1,0 +1,125 @@
+---- MODULE Ownership ----
+\* Whose worktree a retirement removes (issues #341 and #328). Written with the change that
+\* adds `ownsWorktree` to the child record and `owned` to a departure.
+\*
+\* A child starts in a directory that existed before it did: the spawn needs it as the place
+\* to start. Somebody else made it, either for the child or for their own work. Only the
+\* spawn's word, `owns_worktree`, says which, and the record keeps it as `ownsWorktree`. A
+\* child may also make a worktree of its own while it runs, and name it to
+\* `request_retirement` as `worktree`. A move takes the child to a directory its parent
+\* prepared, and the departure keeps the word the record held when it left.
+\*
+\* The code before this change read the child's recorded cwd as its worktree, whoever made
+\* it (`InferFromCwd`). That removed a worktree the parent was using (#341), and refused the
+\* worktree a child spawned in a main worktree had made for itself (#341, second instance).
+EXTENDS Naturals
+
+CONSTANTS InferFromCwd,      \* the code before this change: the intent is the recorded cwd, whatever the spawn said
+          ParentMisdeclares, \* the spawn says owns_worktree for a directory the parent made for itself
+          ChildNamesOther    \* the child names, as its own, a worktree the parent made for itself
+
+\* The places in play. `spawn` is where the child starts; `far` is where a move takes it;
+\* `own` is a worktree the child may make; `other` is another worktree of the parent's.
+Dirs == {"spawn", "far", "own", "other"}
+
+VARIABLES
+  forChild,  \* the parent made `spawn` and `far` for the child, rather than for its own work
+  declared,  \* the spawn said owns_worktree; the record keeps it as ownsWorktree
+  isMain,    \* `spawn` is the repository's main worktree, the shared reference checkout
+  made,      \* the child made `own`
+  moved,     \* the child moved from `spawn` to `far`
+  departedOwned, \* the departure from `spawn` keeps owned = TRUE
+  intent,    \* the set of places the retirement intent names
+  stage,     \* "running", "requested", "stopped", "reaped"
+  removed,   \* the places retirement removed
+  namedOwn   \* ghost: the child named `own` in its request
+
+vars == <<forChild, declared, isMain, made, moved, departedOwned, intent, stage, removed, namedOwn>>
+
+Init ==
+  /\ forChild \in BOOLEAN
+  /\ isMain \in BOOLEAN
+  \* A main worktree is the shared reference checkout: nobody makes it for one child.
+  /\ isMain => ~forChild
+  /\ declared \in (IF ParentMisdeclares THEN BOOLEAN ELSE {forChild})
+  /\ made = FALSE /\ moved = FALSE /\ departedOwned = FALSE
+  /\ intent = {} /\ stage = "running" /\ removed = {} /\ namedOwn = FALSE
+
+\* The child's own place now: `far` after a move, `spawn` before it.
+Here == IF moved THEN "far" ELSE "spawn"
+
+\* The places the record lets a retirement take without a name from the child: its place
+\* when the spawn said it was the child's, and the place it left when the departure says so.
+\* Before the change, the recorded cwd and every departure counted.
+Given == IF InferFromCwd
+         THEN {Here} \cup (IF moved THEN {"spawn"} ELSE {})
+         ELSE (IF declared THEN {Here} ELSE {}) \cup (IF moved /\ departedOwned THEN {"spawn"} ELSE {})
+
+\* The child makes a worktree of its own (git worktree add).
+Make == stage = "running" /\ ~made /\ made' = TRUE
+        /\ UNCHANGED <<forChild, declared, isMain, moved, departedOwned, intent, stage, removed, namedOwn>>
+
+\* agent_move or agent_teleport: the record names `far`, keeps ownsWorktree, and the
+\* departure keeps the word it held (recordDeparture).
+Move == stage = "running" /\ ~moved /\ moved' = TRUE /\ departedOwned' = declared
+        /\ UNCHANGED <<forChild, declared, isMain, made, intent, stage, removed, namedOwn>>
+
+\* request_retirement with no worktree: the places the record gives, or a refusal that
+\* writes nothing when it gives none.
+RequestGiven == stage = "running" /\ Given /= {}
+                /\ intent' = Given /\ stage' = "requested"
+                /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn>>
+
+\* request_retirement with worktree: a directory the child started in is refused unless the
+\* spawn gave it, because it existed before the child did. Before the change, the name did
+\* not exist and the request took the recorded cwd.
+Named(d) == IF InferFromCwd THEN Given
+            ELSE IF d \in {"spawn", "far"} /\ ~declared THEN {} ELSE {d}
+RequestNamed(d) ==
+  /\ stage = "running"
+  /\ d \in (IF made THEN {"own"} ELSE {}) \cup {"spawn", "far"} \cup (IF ChildNamesOther THEN {"other"} ELSE {})
+  /\ d = "far" => moved
+  /\ d = "spawn" => ~moved
+  /\ Named(d) /= {}
+  /\ intent' = Named(d) /\ stage' = "requested"
+  /\ namedOwn' = (d = "own")
+  /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed>>
+
+\* agent_stop: a child that asked keeps its own request; any other gets the places the
+\* record gives, which may be none.
+Stop == stage \in {"running", "requested"}
+        /\ intent' = (IF stage = "requested" THEN intent ELSE Given)
+        /\ stage' = "stopped"
+        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn>>
+
+\* The child exits without a stop, after its request.
+Exit == stage = "requested" /\ stage' = "stopped"
+        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, removed, namedOwn>>
+
+\* The reap, with the work clean, pushed and nobody inside, which is how #341 lost its
+\* directory. It never removes a main worktree (condition 2).
+Reap == stage = "stopped"
+        /\ removed' = {d \in intent : ~(d = "spawn" /\ isMain)}
+        /\ stage' = "reaped"
+        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, namedOwn>>
+
+Next == Make \/ Move \/ RequestGiven \/ Stop \/ Exit \/ Reap \/ \E d \in Dirs : RequestNamed(d)
+
+Spec == Init /\ [][Next]_vars
+
+\* The worktrees that are the child's to retire: the ones its parent made for it, and the one
+\* it made itself.
+Childs == (IF forChild THEN {"spawn", "far"} ELSE {}) \cup (IF made THEN {"own"} ELSE {})
+
+\* #341: a retirement removes only a worktree that is the child's.
+ForeignWorktreeKept == removed \subseteq Childs
+
+\* #341, second instance: a worktree the child made and named is removed with it.
+OwnWorktreeRetired == (stage = "reaped" /\ namedOwn) => "own" \in removed
+
+\* #328: the shared reference checkout is never removed.
+MainKept == isMain => "spawn" \notin removed
+
+TypeOK == /\ intent \subseteq Dirs /\ removed \subseteq Dirs
+          /\ stage \in {"running", "requested", "stopped", "reaped"}
+====

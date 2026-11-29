@@ -137,6 +137,7 @@ const deps = (far: CrossingFar, target: ReturnType<typeof fakeTarget>): ParentCr
   far,
 });
 
+// model/ParentCrossing.tla: CStart, CCopy, HRelay, HRelease, DTake.
 test('the crossing runs the model order: reach, copy, relay, stop, release, take', async () => {
   delete process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-run-');
@@ -159,6 +160,7 @@ test('the crossing runs the model order: reach, copy, relay, stop, release, take
   assert.equal(here?.host, os.hostname(), 'a child that runs here crosses named as this machine, not as local');
 });
 
+// model: CStart's reach guard, and the refusal it makes before CCopy.
 test('a machine the destination cannot contact refuses the whole move, naming it, before anything is copied', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-reach-');
   writeSession();
@@ -175,6 +177,7 @@ test('a machine the destination cannot contact refuses the whole move, naming it
   assert.equal(after.crossing, undefined, 'no mark was left');
 });
 
+// model: CCopy fails, so the crossing never reaches HRelease, and Abandon clears the mark.
 test('a destination that cannot take the list leaves this session serving, with no mark', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-copyfail-');
   writeSession();
@@ -188,6 +191,7 @@ test('a destination that cannot take the list leaves this session serving, with 
   assert.deepEqual(far.calls.abandoned, [record.id], 'the staged list is dropped');
 });
 
+// model: the step before HRelease fails, so ParentUnmoved holds without an undo.
 test('a pane that will not close stops before the release, and this machine keeps serving', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-close-');
   writeSession();
@@ -202,6 +206,7 @@ test('a pane that will not close stops before the release, and this machine keep
   assert.deepEqual(far.calls.taken, [], 'the destination never took the tree');
 });
 
+// model: HRelease ran, so the source cannot undo; the mark and the failure line are what stays.
 test('a destination that fails after the release leaves a readable tombstone that names it', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-takefail-');
   writeSession();
@@ -215,6 +220,7 @@ test('a destination that fails after the release leaves a readable tombstone tha
   assert.ok(after.parentCrossingFailed?.reopen.includes('bellwether resume'), 'and says how to bring it back');
 });
 
+// model: Abandon, the undo for a source that still serves.
 test('a crossing a stopped daemon left before the release is undone by the next one', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-abandon-');
   writeSession();
@@ -226,6 +232,7 @@ test('a crossing a stopped daemon left before the release is undone by the next 
   assert.equal((readParent(record.id) as ParentRecord).crossing, undefined, 'the mark goes, so this machine serves again');
 });
 
+// model: DTell and DCommit, run by the next daemon.
 test('a crossing interrupted after the take is finished by telling each machine, and only then is the mark cleared', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-finish-');
   writeSession();

@@ -28,6 +28,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
+| `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -73,8 +74,12 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ForeignWorktreeKept` | A retirement removes only a worktree the child's record says is its | **Holds** at 0bbca8e, 64 states; breaks `Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `OwnWorktreeRetired` | A worktree the child made and named is removed with it | **Holds** at 0bbca8e, 64 states; breaks `Make, RequestNamed, Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `MainKept` | The shared main checkout is never removed | **Holds** at 0bbca8e, 64 states, before and after: the removal already refused a main worktree, and #328 was the reply that told a person to remove one |
+| `NoActingObserver` | No request that acts ever dispatches on a connection that observes | **Holds** at 10c1e32, 1,175 generated and 426 distinct states, one connection, one name, three changes and three record generations; breaks `Add, Attach, Act` when the role is read after the act |
+| `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at 10c1e32, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
+| `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at 10c1e32, 1,175 states |
+| `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at 10c1e32, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
 
-Forty-five configurations hold. Each one shows what a breach depends on:
+The configurations that hold show what a breach depends on:
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
@@ -84,11 +89,26 @@ Forty-five configurations hold. Each one shows what a breach depends on:
 - `Release-ShippedHasNote.cfg`, `Release-NoReleaseOverStaleNote.cfg` and `Crossing-LeftPlaceRecorded.cfg` hold on the spec as written.
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
+- `Observer-NoActingObserver.cfg`, `Observer-SeenOnce.cfg`, `Observer-SeenAll.cfg` and `Observer-RevokeEndsStream.cfg` hold on the spec as written, at one connection, one observer name, three changes and three record generations. Each one's calibration turns off the condition the code keeps: `Observer-NoActingObserverUngated.cfg` reads the role after the act, `Observer-SeenOnceUnflushed.cfg` attaches ahead of the pending read, and `Observer-RevokeEndsStreamUnchecked.cfg` trusts the record it read at attach.
 - `Ownership-ForeignWorktreeKept.cfg`, `Ownership-OwnWorktreeRetired.cfg` and `Ownership-MainKept.cfg` hold on the spec as written. `OwnershipParentMisdeclares-OwnWorktreeRetired.cfg` and `OwnershipChildNamesOther-OwnWorktreeRetired.cfg` hold too: a parent that claims its own directory, or a child that names one, does not change which worktree the one it made is.
 
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
 ## Verdicts from the model
+
+### The observer connection, at 10c1e32 and this change
+
+An observer watches the fleet and must never act on it, and the credential that
+names it must be the only thing that lets one watch. The spec models one
+connection, the record it presents a token for, the changes the daemon
+schedules, and the read that sends them.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoActingObserver` | Breaks `Add, Attach, Act` with `Gate = FALSE`, which reads the role after the request ran | **Holds**, 1,175 generated and 426 distinct states | **Code right, and the gate is what keeps it.** The refusal is the first branch of the daemon's request handler, so no request that acts reaches a tool, a relay, a report or a resume from a connection that observes. The integration case walks every request type and every tool, and fails on one that is not refused. |
+| `SeenOnce` | Breaks `Add, Change, Attach, Flush` with `FlushFirst = FALSE` | **Holds**, 1,175 states | **Code right.** `settleTopology` reads the pending change before the snapshot, and the snapshot becomes the base of the next read, so a change is never in both. |
+| `SeenAll` | Holds with `FlushFirst = TRUE`; an observer whose record stands sees every change | **Holds**, 1,175 states | **Code right, while the record stands.** A removal ends the stream, which is `RevokeEndsStream`. |
+| `RevokeEndsStream` | Breaks `Add, Attach, Remove, Change, Flush` with `Recheck = FALSE` | **Holds**, 1,175 states | **Code right.** Each push reads the record again, so a removal ends the stream before the next change reaches it. The generation stands for the token: a record made again under the same name takes a new token, and the old connection no longer verifies. |
 
 ### The restart in doubt, at 0bbca8e and this change
 

@@ -139,6 +139,7 @@ export class RelayLinks {
   private memory: Record<string, RelayMemory> = {};
   private accept: AcceptRelayed = () => ({ refused: 'this daemon takes no reports' });
   private readonly connectedHandlers = new Set<(host: string, fresh: boolean) => void>();
+  private readonly statusHandlers = new Set<() => void>();
   private sequence = 0;
   private stopped = true;
 
@@ -171,6 +172,19 @@ export class RelayLinks {
   onConnected(handler: (host: string, fresh: boolean) => void): () => void {
     this.connectedHandlers.add(handler);
     return () => this.connectedHandlers.delete(handler);
+  }
+
+  /**
+   * Run whenever a link appears, changes status, or goes: the daemon's
+   * topology stream reads the change from `states()` (issue #332).
+   */
+  onStatus(handler: () => void): () => void {
+    this.statusHandlers.add(handler);
+    return () => this.statusHandlers.delete(handler);
+  }
+
+  private statusChanged(): void {
+    for (const handler of this.statusHandlers) handler();
   }
 
   stop(): void {
@@ -243,6 +257,7 @@ export class RelayLinks {
       // Ended rather than killed: an acknowledgement written just before, such as the last one a drain waited for, still reaches the far daemon.
       this.close(link, 'no child there needs it', true);
       this.links.delete(host);
+      this.statusChanged();
       this.log(`relay: closed the connection to machine ${host}, which runs no child this daemon waits for`);
     }
   }
@@ -541,6 +556,7 @@ export class RelayLinks {
       waiters: new Set(),
     };
     this.connect(link);
+    this.statusChanged();
     return link;
   }
 
@@ -605,6 +621,7 @@ export class RelayLinks {
     link.state.nextAttemptAt = new Date(this.now() + delay).toISOString();
     this.log(`relay: ${was === 'connected' ? 'lost' : 'could not reach'} machine ${link.host}, retry in ${Math.max(1, Math.round(delay / 1000))} s: ${reason}`);
     this.remember(link);
+    this.statusChanged();
     for (const waiter of [...link.waiters]) waiter();
     link.timer = setTimeout(() => this.connect(link), delay);
     link.timer.unref?.();
@@ -663,6 +680,7 @@ export class RelayLinks {
         this.log(`relay: connected to machine ${link.host} as ${link.state.target}, which runs ${runsOn(reply)}, where ${reply.waiting} report(s) wait`);
       }
       this.remember(link);
+      if (was !== 'connected') this.statusChanged();
       for (const waiter of [...link.waiters]) waiter();
       for (const handler of this.connectedHandlers) handler(link.host, was !== 'connected');
       return;

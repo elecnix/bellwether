@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, type DaemonOffer } from './features.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ParentHello, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock } from './lock.ts';
@@ -18,6 +18,7 @@ import { HANDOVER_TIMEOUT_MS, decideHandOver, type DaemonIdentity } from './hand
 import { canConnect } from './server.ts';
 import type { ModelPair, OutboxEntry } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
+import type { Topology, TopologyEvent } from '../core/topology.ts';
 import { rosterFrom, type RosterChild } from '../core/roster.ts';
 import { handOverAgentNotice } from '../core/ssh-agent.ts';
 
@@ -1208,6 +1209,85 @@ export async function daemonResume(request: { target: string; herdrSocket?: stri
     throw new Error(`the daemon answered ${reply.type} to a resume`);
   }
   throw new Error(`the daemon on ${socketPath} did not take the resume`);
+}
+
+/**
+ * Watch the fleet's topology through the daemon on a socket (issue #332).
+ * Resolves with the snapshot the daemon answered and a stream that calls
+ * `onEvent` for each change. The connection observes and cannot act; a daemon
+ * that predates the observe request names the release that brings it.
+ */
+export async function observeDaemon(options: ConnectOptions & Omit<ObserveRequest, 'type'> & { onEvent: (events: TopologyEvent[]) => void; onSnapshot?: (snapshot: Topology) => void }): Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  if (options.spawn !== false) await ensureDaemon(home, socketPath, options.entry, options.log);
+  const observer: ObserveRequest = { type: 'observe', observer: options.observer, token: options.token, ...(options.machines?.length ? { machines: options.machines } : {}) };
+  let settled = false;
+  const stream = await new Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }>((resolve, reject) => {
+    const socket = net.createConnection(socketPath);
+    let buffer = '';
+    let snapshot: Topology | undefined;
+    let finish: () => void = () => {};
+    const done = new Promise<void>((end) => {
+      finish = end;
+    });
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(error);
+      finish();
+    };
+    socket.setEncoding('utf8');
+    socket.on('connect', () => socket.write(formatRequest(observer)));
+    socket.on('data', (chunk: string) => {
+      buffer += chunk;
+      let index = buffer.indexOf('\n');
+      while (index >= 0) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        index = buffer.indexOf('\n');
+        if (!line.trim()) continue;
+        let reply: DaemonReply;
+        try {
+          reply = JSON.parse(line) as DaemonReply;
+        } catch {
+          continue;
+        }
+        if (reply.type === 'observing') {
+          const answer = reply as ObservingReply;
+          snapshot = answer.snapshot;
+          settled = true;
+          options.onSnapshot?.(answer.snapshot);
+          resolve({
+            snapshot: answer.snapshot,
+            close: () => {
+              if (socket.writable) socket.write(formatRequest({ type: 'bye' }));
+              socket.end();
+            },
+            done,
+          });
+          continue;
+        }
+        if (reply.type === 'topology') {
+          options.onEvent((reply as TopologyPush).events);
+          continue;
+        }
+        if (reply.type === 'error') {
+          const fault = reply as { code: string; message: string };
+          if (fault.code === 'unknown_type') fail(new Error(missingFeatureMessage('observe', { protocol: 0 })));
+          else fail(new Error(fault.message));
+          return;
+        }
+      }
+    });
+    socket.on('error', (error) => fail(new Error(`the daemon on ${socketPath} did not answer: ${error.message}`)));
+    socket.on('close', () => {
+      if (!settled) fail(new Error(`the daemon on ${socketPath} closed the connection before it answered`));
+      finish();
+    });
+  });
+  return stream;
 }
 
 /** The state of every connection the daemon on a socket holds to a remote host. */

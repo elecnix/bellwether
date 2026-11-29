@@ -209,6 +209,8 @@ A machine is in one of three states: `connecting`, `connected` or `reconnecting`
 
 After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. Across a daemon restart, the last drain of each machine stays in `~/.bellwether/relay/hosts.json`.
 
+A machine a build ahead still talks to the other one. When this machine sends a request the daemon on the other one does not serve, that daemon replies `unknown_type` with the type it could not read. The request fails with the release that brings it, and the connection stays up, so one missing feature leaves the rest of the relay working. A connection ends only when a daemon from before the relay refuses the subscription itself: the error then quotes `relay-subscribe`, and the fix is to update Bellwether on that machine.
+
 ## Errors from the child's machine
 
 The parent's daemon runs `bellwether relay-register`, `relay-cleanup`, `relay-bridge` and the `move-*` commands on the child's machine over SSH. When one fails, the error quotes the line that machine meant as its error, plus at most two lines of context after it. Node.js crashes place stack frames and a version banner around that line, so the daemon takes the first match in this order:

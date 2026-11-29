@@ -95,6 +95,12 @@ interface Link {
   drainAskedAt: number;
   closing: boolean;
   reads: Map<string, PendingRead>;
+  /**
+   * The refusals this far end gave by name, so a machine that answers each
+   * request of a type it does not serve is logged once rather than once per
+   * request (issue #318). Cleared when a connection opens.
+   */
+  refusedTypes: Set<string>;
   waiters: Set<() => void>;
   /**
    * Acknowledgements still being worked out, such as a retirement request's,
@@ -511,6 +517,7 @@ export class RelayLinks {
       drainAskedAt: 0,
       closing: false,
       reads: new Map(),
+      refusedTypes: new Set(),
       waiters: new Set(),
     };
     this.connect(link);
@@ -525,6 +532,7 @@ export class RelayLinks {
     link.farError = undefined;
     link.subscribed = false;
     link.answered = false;
+    link.refusedTypes.clear();
     delete link.state.nextAttemptAt;
     this.resolve(link.host)
       .then((profile) => {
@@ -667,23 +675,31 @@ export class RelayLinks {
       else read.resolve(reply.text ?? '');
       return;
     }
-    if (reply.type === 'error' && reply.code === 'unknown_type') {
+    if (reply.type === 'error' && reply.code === 'unknown_type' && link.answered && !reply.message.includes(JSON.stringify('relay-subscribe'))) {
       // A daemon there that predates a request this one sends answers
-      // unknown_type, without the request's id, and keeps the connection. Each
-      // request of that type waiting here gets a refusal that names the
-      // release, and the relay itself carries on.
-      const refused = [...link.reads].filter(([, read]) => reply.message.includes(JSON.stringify(read.type)));
-      if (refused.length) {
-        for (const [id, read] of refused) {
-          link.reads.delete(id);
-          clearTimeout(read.timer);
-          read.reject(new FarPredates(predates(link.state, read.type)));
-        }
-        return;
+      // unknown_type, without the request's id, once for each request of that
+      // type it received, and keeps the connection. Each request of that type
+      // waiting here is refused by name, with the release that brings it. The
+      // requests of one type come many at a time, because a parent confirms
+      // every child it started on a machine as soon as its relay comes back,
+      // so a refusal for a request already answered changes nothing: a machine
+      // one build behind costs its features, never the link that carries every
+      // report (issue #318). A far end that refused the relay itself, before
+      // answering it or on a later subscription, is the branch below instead.
+      for (const [id, read] of [...link.reads]) {
+        if (!reply.message.includes(JSON.stringify(read.type))) continue;
+        link.reads.delete(id);
+        clearTimeout(read.timer);
+        read.reject(new FarPredates(predates(link.state, read.type)));
       }
+      if (!link.refusedTypes.has(reply.message)) {
+        link.refusedTypes.add(reply.message);
+        this.log(`relay: the daemon on machine ${link.host} does not serve a request this one sends, and refused it by name: ${reply.message}`);
+      }
+      return;
     }
     if (reply.type === 'error') {
-      // The far end refused the subscribe: a daemon from before the relay, most likely. End the connection with its reason.
+      // The far end refused the subscribe, a daemon from before the relay, most likely, and no request of this link can be answered without it. End the connection with its reason.
       // The relay stays strict: it began at protocol 4, which is this daemon's own, so no older far daemon has one to speak down to.
       link.farError = `the daemon on machine ${link.host} answered ${reply.code}: ${reply.message}${reply.code === 'protocol_mismatch' || reply.code === 'unknown_type' ? '. Update @elecnix/bellwether on that machine.' : ''}`;
       child.kill('SIGTERM');

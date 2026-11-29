@@ -144,8 +144,12 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   armPendingRestarts(client, record, restart);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
   const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string) => remote.register({ id: parentId }, child, brief), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
-  // And one a child of this parent on another machine asked for over the relay: its own session is on that machine's daemon.
-  for (const child of readParent(record.id)?.children ?? []) if (child.teleportRequest && hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
+  // Every teleport this parent asked for on a child that works waits here, wherever the child runs (issue #398).
+  // And one a child on another machine asked for itself over the relay: its own session is on that machine's daemon (issue #226).
+  for (const child of readParent(record.id)?.children ?? []) {
+    if (!child.teleportRequest) continue;
+    if (child.teleportRequest.by === 'parent' || hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
+  }
   armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
   // The notice a session reads when it comes back on another machine (issue #383).
   const notice = movedNotice(record);

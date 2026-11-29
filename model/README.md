@@ -26,6 +26,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
+| `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
@@ -96,6 +97,28 @@ Fifty-five configurations hold. Each one shows what a breach depends on:
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
 ## Verdicts from the model
+
+### The parent's teleport of a working child, at this change
+
+A parent that teleports a child that works cannot carry it at once without cutting its turn short, so the request waits for herdr to report the turn over (issue #398). The parent can withdraw the request while it waits, and the bound ends it when the turn never comes. `DeferredTeleport.tla` came before the code, because the fields the request writes are a mutation, and because the take and the landing are the two steps where two machines can believe they hold the child.
+
+The spec has one parent, one child and two machines. The record names the machine that serves the child, and a machine that runs the child holds it too. Four constants turn one wrong order on each:
+
+- `GuardAfter`: the cancel guard read the ask once, when the daemon armed its wait, and never again.
+- `BothArmed`: both services arm the same request, so one ask acts twice.
+- `CancelAfterTake`: a cancel reaches a request the crossing already took.
+- `FireOnDeadline`: the wait fires on its bound instead of on the turn, which is the poll this design refuses.
+- `TellBoth`: the crossing tells both machines how it ended.
+
+| Invariant | Calibration | This design | Verdict |
+| --- | --- | --- | --- |
+| `NoTwoOwners` | Breaks in 13 states, on `Ask, TurnEnds, Take, SecondAct`, with `BothArmed = TRUE` | **Holds**, 15 distinct states | **One request, one waiter.** Each service arms only the requests it owns: the child's own service takes `by: self`, and the parent's takes `by: parent`. A second waiter would carry the child while the first carries it. |
+| `NeverStranded` | Breaks in 10 states, on `Ask, TurnEnds, Take, CancelTaken`, with `CancelAfterTake = TRUE` | **Holds**, 15 states | **The take is what a cancel cannot reach.** Once the turn ends, the daemon claims the request under the child lock, and a cancel after that is refused by name, so the crossing always ends by landing the child or by starting it again on the source. |
+| `CancelledNeverMoves` | Breaks in 22 states, on `Ask, CancelUnseen, TakeUnguarded, Cross, Land`, with `GuardAfter = TRUE` | **Holds**, 15 states | **The guard reads the record when the wait ends.** A cancel clears the request and aborts the wait, and the daemon that holds the wait reads the record again before it claims anything. |
+| `TurnBeforeMove` | Breaks in 6 states, on `Ask, TakeOnDeadline`, with `FireOnDeadline = TRUE` | **Holds**, 15 states | **The trigger is herdr's event.** The wait subscribes to the pane's status and acts only on `idle` or `done`. A parent's request also takes one snapshot right after it subscribes, because a child that already ended its turn has nothing to wait for, and the deadline reads the status once more rather than polling. |
+| `ToldOnce` | Breaks in 6 states, on `Ask, Expire`, with `TellBoth = TRUE` | **Holds**, 15 states | **One machine tells the parent.** The watcher of the parent's machine offers `teleportTell` once and clears it, so a restarted daemon does not repeat it. |
+
+Each of `DeferredTeleport-<Invariant>.cfg` runs one invariant against the design, and each `<Name>-<Invariant>.cfg` turns one wrong order on. `DeferredTeleport.cfg` runs all five together.
 
 ### The parent crossing, before its code
 

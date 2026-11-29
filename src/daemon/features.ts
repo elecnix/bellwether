@@ -239,6 +239,8 @@ const BASE: readonly Feature[] = [
   // A daemon that predates these answers unknown_type, and the source refuses the crossing by name.
   ...brought('argument', 6, '0.1.16', {
     'agent_teleport.parent': 'A parent session moves itself to another machine, and the destination takes its record and everything beside it. Each machine that runs a child of the session then records which machine serves the tree.',
+    // A parent teleports a child that works, and withdraws the request before the crossing claims it (issue #398).
+    'agent_teleport.cancel': 'A parent withdraws the teleport it asked for on a child that still works, and the child stays where it runs. The request waits for the child\'s turn to end, and the cancel ends that wait. A daemon that predates the argument ignores it and teleports the child at once, so a client refuses the call by name instead.',
   }, [PR_PARENT_TELEPORT]),
   // A freeing drops the freed session's own record of the session that freed it, matched on every address the request carries (issue #394).
   // A daemon that predates the field matches only the address the request already named, and keeps the mirror.

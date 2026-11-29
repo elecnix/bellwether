@@ -223,8 +223,31 @@ export interface TeleportRequestRecord {
   readonly reason?: string;
   /** Cross though the session would leave a job or an uncommitted worktree behind, which the reply names. */
   readonly acceptLoss?: boolean;
+  /**
+   * Who asked: the child itself (`self`), or its parent (`parent`, issue #398).
+   * The child's own service arms a `self` request, and the parent's a `parent`
+   * one, so one request has one waiter.
+   */
+  readonly by?: 'self' | 'parent';
+  /** The harness the parent asked the child to resume as, which is the child's own unless it says otherwise. */
+  readonly kind?: string;
   /** What the request waits for: the child's pane to end its turn, until a bound. Written only by `src/core/requests.ts`. */
   readonly wait?: RestartWait;
+  /** When the turn ended and the crossing took the request, which is when no cancel reaches it any more. Written only by `src/core/requests.ts`. */
+  readonly takenAt?: string;
+}
+
+/**
+ * What a parent is told about a teleport it asked for on a working child
+ * (issue #398): the child landed, the bound passed, or the preflight refused
+ * it when it would run. Written only by `src/core/requests.ts`, and cleared
+ * once the watcher handed it to the parent.
+ */
+export interface TeleportTell {
+  readonly at: string;
+  /** The request's time, which the text names, so the parent knows which ask this answers. */
+  readonly requestedAt: string;
+  readonly text: string;
 }
 
 /** A crossing that left the child running nowhere (issue #226). */
@@ -648,10 +671,15 @@ export interface ChildRecord {
    * could not be undone. A later resume clears it.
    */
   readonly crossingFailed?: CrossingFailure;
-  /** A teleport this child asked for itself, which waits for its turn to end (issue #226). */
+  /**
+   * A teleport that waits for the child's turn to end (issue #226): its own,
+   * or one its parent asked for on a working child (issue #398).
+   */
   readonly teleportRequest?: TeleportRequestRecord;
-  /** Why the last teleport the child asked for itself did not run, until its next request. */
+  /** Why the last teleport that waited for the child's turn did not run, until its next request. */
   readonly teleportStalled?: RestartStall & { machine?: string };
+  /** How the last teleport its parent asked for ended, until the watcher told the parent (issue #398). */
+  readonly teleportTell?: TeleportTell;
   /**
    * The place the child last moved away from: the newest entry of
    * `departures`. A daemon from before issue #241 reads only this field, so

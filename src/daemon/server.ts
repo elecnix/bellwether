@@ -18,7 +18,7 @@ import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
 import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFactory } from './service.ts';
-import { acquire, isAlive, readLock, release } from './lock.ts';
+import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartAgainForRelay, restartForRelay, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
@@ -90,6 +90,8 @@ export interface DaemonOptions {
   entry?: string;
   /** Whether `bellwether daemon` runs this daemon in the foreground, which the lock records. */
   foreground?: boolean;
+  /** The process that started this daemon, which the lock records so doctor can name the session behind it (issue #131). */
+  starter?: DaemonStarter;
   /** How long a drain waits for calls in flight before it closes anyway. Default 60 s. */
   drainGraceMs?: number;
   /** How often the idle tick prunes the state no live session needs, after the first prune. Default an hour; false never prunes. */
@@ -198,7 +200,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const retireOps = options.retireOps ?? realRetireOps();
 
   if (await canConnect(options.socketPath)) throw new Error(`a daemon already listens on ${options.socketPath}`);
-  const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}) });
+  const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new Error(`a daemon with pid ${lock.record.pid} holds this home`);
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });

@@ -43,6 +43,8 @@ claude plugin install bellwether@elecnix-plugins
 claude --dangerously-load-development-channels plugin:bellwether@elecnix-plugins
 ```
 
+To load another development channel in the same session, put its name in the same value, joined with a comma: `--dangerously-load-development-channels server:your-attention,plugin:bellwether@elecnix-plugins`. Repeating the flag once per channel works too.
+
 Check the result:
 
 ```sh
@@ -67,6 +69,8 @@ Then start your next session by hand. It replaces the daemon with one from the n
 ```sh
 bellwether doctor                        # says upgrade: finished once every session runs the new install
 ```
+
+If doctor keeps naming an older daemon, run `bellwether drain` from the new install, and the next session starts its own daemon. A session that runs an older install never hands the daemon over, and its next call starts its own daemon again after a drain. Doctor's `starter:` line names the process behind the running daemon, and says whether it still runs: end or restart that session.
 
 [docs/upgrading.md](docs/upgrading.md) says what happens while two versions share a machine, and what to do if the hand-over fails.
 

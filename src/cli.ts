@@ -225,6 +225,8 @@ async function doctor(): Promise<number> {
   for (const line of upgradeReport.lines) console.log(`  ${line}`);
   // An upgrade deleted the running daemon's install, so it serves from memory only (issue #309).
   if (upgradeReport.entryGone) failures += 1;
+  // The daemon refuses every call this install makes, so nothing here works until one side changes (issue #131).
+  if (upgradeReport.refused) failures += 1;
   const herdrLine = daemonHerdrLine(upgrade.sessions);
   if (herdrLine) {
     console.log(`  ${herdrLine.line}`);
@@ -254,11 +256,14 @@ async function doctor(): Promise<number> {
     console.log(`  fail  herdr api: ${String(error)}`);
     failures += 1;
   }
-  // A parent with no running child is counted in the state line, not listed.
+  // A parent with no running child is counted in the state line, not listed. A
+  // child of a session that is not connected has no watcher to record its exit,
+  // so the line says so rather than leaving a weeks-old child reading as live (issue #131).
   for (const parent of listParents()) {
     const live = parent.children.filter((child) => !child.exitedAt);
     if (!live.length) continue;
-    console.log(`  ${parent.id}: ${live.length} live of ${parent.children.length} children, updated ${parent.updatedAt}`);
+    const unwatched = listed && !connected.has(parent.id) ? ', and its session is not connected, so nothing here records when they exit' : '';
+    console.log(`  ${parent.id}: ${live.length} live of ${parent.children.length} children, updated ${parent.updatedAt}${unwatched}`);
     for (const child of live) console.log(`    ${child.name} on ${machineLabel(hostOf(child))}, workspace ${workspaceColumn(child)}${child.toolSource ? `, tools from ${describeToolSource(child.toolSource)}` : ''}`);
   }
   // Every secret a child holds, with the path the plaintext went to and never the value.

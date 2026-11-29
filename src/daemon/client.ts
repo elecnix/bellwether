@@ -1275,7 +1275,10 @@ export async function observeDaemon(options: ConnectOptions & Omit<ObserveReques
         }
         if (reply.type === 'error') {
           const fault = reply as { code: string; message: string };
-          if (fault.code === 'unknown_type') fail(new Error(missingFeatureMessage('observe', { protocol: 0 })));
+          if (fault.code === 'unknown_type') {
+            const lock = readLock(home);
+            fail(new Error(missingFeatureMessage('observe', { protocol: lock?.protocol ?? 0, ...versionOf(lock) })));
+          }
           else fail(new Error(fault.message));
           return;
         }

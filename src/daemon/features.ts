@@ -263,7 +263,7 @@ const BASE: readonly Feature[] = [
   }),
   // A parent's daemon that predates the field retires the directory the record holds instead.
   ...brought('argument', 6, '0.1.15', {
-    'relay-report.retire.worktree': "A child on another machine names the worktree its retirement removes, and a parent's daemon that serves protocol 5 would remove the directory its record names instead.",
+    'relay-report.retire-worktree': "A child on another machine names the worktree its retirement removes, and a parent's daemon that serves protocol 5 would remove the directory its record names instead.",
   }),
   // A freeing records the child's harness session, so a read that names only a session is refused once the child is freed (issue #322).
   ...brought('argument', 5, '0.1.11', {

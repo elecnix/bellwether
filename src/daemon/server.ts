@@ -12,7 +12,9 @@ import path from 'node:path';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
-import { listParents, mutateParent, readParent } from '../core/registry.ts';
+import { listParents, mutateParent, onRegistryWrite, readParent } from '../core/registry.ts';
+import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
+import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
 import { HerdrApiError, HerdrClient, parsePane } from '../core/herdr-client.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
@@ -224,6 +226,60 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const closedPromise = new Promise<void>((resolve) => {
     closeResolve = resolve;
   });
+
+  /**
+   * The observers connected now (issue #332), each with the machines it asked
+   * to see and the token its stream is checked against. An observer connection
+   * reads the topology and is refused every act.
+   */
+  const observers = new Map<net.Socket, { name: string; token: string; machines?: string[]; connectedAt: string }>();
+  /** What the current topology was read from, so the next change is a diff and not a whole fleet. */
+  let lastTopologyInput: TopologyInput | undefined;
+  let topologyScheduled = false;
+  const currentTopologyInput = (): TopologyInput => ({
+    parents: listParents(),
+    links: links.states().map((state) => ({ host: state.host, status: state.status, since: state.since, ...(state.lastError ? { lastError: state.lastError } : {}) })),
+    sessions: [...attached.values()].map((entry) => ({ parentId: entry.parentId, connectedAt: entry.connectedAt })),
+    now,
+  });
+  /**
+   * Send every observer what changed since its snapshot. A change is
+   * scheduled once and read once, so a burst of registry writes reaches an
+   * observer as one push, and every observer sees the same record of it.
+   */
+  const flushTopology = (): void => {
+    topologyScheduled = false;
+    if (!observers.size) {
+      lastTopologyInput = undefined;
+      return;
+    }
+    const input = currentTopologyInput();
+    const before = lastTopologyInput ?? input;
+    lastTopologyInput = input;
+    const events = topologyDelta(before, input);
+    if (!events.length) return;
+    for (const [socket, observer] of [...observers]) {
+      // The record is checked at every push, so a removal ends the stream before the next event reaches it.
+      if (!verifyObserver(observer.name, observer.token)) {
+        log(`observer ${observer.name}: its record is gone, so its stream ends`);
+        if (socket.writable) socket.write(formatReply({ type: 'error', code: 'observer_revoked', message: `the observer record ${observer.name} is gone, so this stream ends; \`bellwether observer add ${observer.name}\` opens a new one` }));
+        observers.delete(socket);
+        socket.end();
+        continue;
+      }
+      const kept = events.filter((event) => inScope(event, observer.machines));
+      if (kept.length && socket.writable) socket.write(formatReply({ type: 'topology', observer: observer.name, events: kept }));
+    }
+  };
+  const topologyChanged = (): void => {
+    if (closed || topologyScheduled) return;
+    topologyScheduled = true;
+    setImmediate(flushTopology);
+  };
+  /** A pending change lands before a new observer reads its snapshot, so no change is counted twice or lost. */
+  const settleTopology = (): void => {
+    if (topologyScheduled) flushTopology();
+  };
 
   // A parent's message waits here for the child's session to take it.
   const messageAckMs = options.messageAckMs ?? MESSAGE_ACK_MS;
@@ -641,7 +697,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       wait.settle({ delivered: true, via: 'session', unanswered: "its session's connection to the daemon closed before it answered" });
     }
     sockets.delete(socket);
-    attached.delete(socket);
+    const wasAttached = attached.delete(socket);
+    if (wasAttached) topologyChanged();
+    observers.delete(socket);
     childLeft(socket);
     relaySockets.delete(socket);
     for (const stop of paneWatches.get(socket) ?? []) stop();
@@ -867,6 +925,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const service of services.values()) service.stop();
     services.clear();
     links.stop();
+    stopListening();
+    stopLinkListening();
     fs.rmSync(options.socketPath, { force: true });
     release(home, pid);
     await serverClosed;
@@ -1366,6 +1426,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let buffer = '';
     let session: Session | undefined;
     let relaySubscription: (() => void) | undefined;
+    /** How many requests this connection sent, so observing is first or not at all. */
+    let requests = 0;
 
     const reply = (value: DaemonReply): void => {
       if (socket.writable) socket.write(formatReply(value));
@@ -1391,12 +1453,55 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     const handle = async (line: string): Promise<void> => {
       if (!line.trim()) return;
+      requests += 1;
       let request;
       try {
         request = parseRequest(line);
       } catch (error) {
         const fault = error as ProtocolError;
         reply({ type: 'error', code: fault.code, message: fault.message, ...(fault.code === 'protocol_mismatch' ? servedRange : {}) });
+        return;
+      }
+      // An observer reads the fleet and never drives it (issue #332). The
+      // refusal comes before every branch below, so no request that acts can
+      // reach a tool, a relay, a report or a resume from this connection. The
+      // connection ends here, and only `bye` is answered.
+      const observing = observers.get(socket);
+      if (observing) {
+        if (request.type === 'bye') {
+          observers.delete(socket);
+          log(`observer ${observing.name}: left`);
+          socket.end();
+          return;
+        }
+        const id = 'id' in request && typeof request.id === 'string' ? request.id : undefined;
+        reply({ type: 'error', ...(id ? { id } : {}), code: 'observer_cannot_act', message: `observer ${observing.name} watches the fleet and cannot act on it: this connection takes only the topology, and every other request is refused. Run the tool in a session instead.` });
+        return;
+      }
+      if (request.type === 'observe') {
+        // Only the first request on a connection observes, so a session that
+        // said hello, a relay bridge or a report cannot turn into one later.
+        if (requests > 1 || session || relaySockets.has(socket)) {
+          reply({ type: 'error', code: 'observe_first', message: 'an observe request must be the first request on its connection' });
+          socket.end();
+          return;
+        }
+        const record = verifyObserver(request.observer, request.token);
+        if (!record) {
+          log(`observer ${request.observer}: refused, because no observer record of that name holds that token`);
+          reply({ type: 'error', code: 'observer_refused', message: `no observer named ${request.observer} holds that token; \`bellwether observer list\` names the ones this machine knows, and \`bellwether observer add <name>\` makes one` });
+          socket.end();
+          return;
+        }
+        // A change that is still waiting lands before the snapshot, so the
+        // observer sees it there rather than as a delta it already had.
+        settleTopology();
+        const input = currentTopologyInput();
+        lastTopologyInput = input;
+        const snapshot: Topology = topologyOf(input);
+        observers.set(socket, { name: record.name, token: request.token, ...(request.machines?.length ? { machines: request.machines } : {}), connectedAt: new Date(now()).toISOString() });
+        log(`observer ${record.name}: watching ${request.machines?.length ? `machines ${request.machines.join(', ')}` : 'every machine'}`);
+        reply({ type: 'observing', protocol: DAEMON_PROTOCOL, version: BELLWETHER_VERSION, ...(BELLWETHER_BUILD_ID ? { build: BELLWETHER_BUILD_ID } : {}), minProtocol: MIN_CLIENT_PROTOCOL, observer: record.name, ...(request.machines?.length ? { machines: request.machines } : {}), snapshot });
         return;
       }
       if (request.type === 'sessions') {
@@ -1408,6 +1513,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           daemon: { pid, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, protocol: DAEMON_PROTOCOL, minClientProtocol: MIN_CLIENT_PROTOCOL, startedAt, draining: drainingSince !== undefined, features: SERVED, herdr },
           sessions: [...attached.values()].map(sessionInfo),
           relaySubscribers: relaySockets.size,
+          observers: [...observers].map(([, observer]): ObserverConnection => ({ name: observer.name, connectedAt: observer.connectedAt, ...(observer.machines?.length ? { machines: observer.machines } : {}) })),
         });
         return;
       }
@@ -1724,6 +1830,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         subscribers.set(session.parentId, set);
         const tools = sessionTools(request.parent);
         attached.set(socket, { parentId: session.parentId, parent: request.parent, client: request.client, ...(request.build ? { build: request.build } : {}), protocol: request.protocol, connectedAt: new Date(now()).toISOString(), tools: JSON.stringify(tools) });
+        // The session that just said hello is part of the topology an observer sees (issue #332).
+        topologyChanged();
         // An adapter from an adopted pane is there now, so the record no longer says the child has none (issue #149).
         const adoptedHere = adoptedParentOf(request.parent);
         if (adoptedHere?.where === 'here' && localParentOf(adoptedHere.childId)?.child.noAdapter) {
@@ -1833,6 +1941,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   });
   fs.chmodSync(options.socketPath, 0o600);
   links.start(acceptRelayed);
+  // Each write this daemon makes to the registry, and each relay link it opens, drops or brings up, is a topology change (issue #332).
+  const stopListening = onRegistryWrite(topologyChanged);
+  const stopLinkListening = links.onStatus(topologyChanged);
   // Every upgrade ends in a hand-over, so a new daemon checks every child's files once.
   repairTools();
 

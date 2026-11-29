@@ -12,6 +12,19 @@ import { defaultHost } from './incarnation.ts';
 /** The host of a child started before the registry recorded one. */
 const LOCAL_HOST = 'local';
 
+/**
+ * What a reader is told after a registry write, such as the daemon's topology
+ * stream (issue #332). A listener registered where a process writes the
+ * registry hears each change made there; a CLI or a test that registers none
+ * pays nothing.
+ */
+const writeListeners = new Set<() => void>();
+
+export function onRegistryWrite(listener: () => void): () => void {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
 export { parentId, slug };
 
 function ensure(dir: string): void {
@@ -80,6 +93,7 @@ export function saveParent(record: ParentRecord): ParentRecord {
   const temp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`);
   fs.renameSync(temp, target);
+  for (const listener of writeListeners) listener();
   return record;
 }
 

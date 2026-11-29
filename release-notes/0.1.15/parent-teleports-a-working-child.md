@@ -1,1 +1,4 @@
+---
+prs: [399]
+---
 A parent that teleports a child which is working no longer gets a refusal. The request goes on the child's record, the daemon answers first, and it waits for herdr to report the child's turn over. When that event arrives, the daemon runs the whole preflight again and carries the child, within the 5 minutes a self-restart waits under. The parent hears once how the wait ended, whether the child now runs at the destination, or the turn never ended, or the preflight refused the destination when the crossing would have started. `agent_teleport child=worker cancel=true` withdraws the request while it waits; after the crossing claims it, the tool refuses a cancel by name. Each child has one teleport at a time, and a second request gets a refusal that gives the wait and the command that ends it.

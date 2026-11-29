@@ -497,7 +497,16 @@ class Release {
     const tree = this.worktreePath(top);
     if (existsSync(tree)) {
       await this.refuseDirty(tree);
-      if (commit) await this.must('git', ['checkout', '--quiet', '--detach', commit], { cwd: tree });
+      if (commit) {
+        await this.must('git', ['checkout', '--quiet', '--detach', commit], { cwd: tree });
+        return tree;
+      }
+      // A run that stopped before it pushed left this worktree at the commit it
+      // started from, and every later run would gate that older tree while
+      // releasing the current main. Nothing of this branch is on origin yet, or
+      // the caller would have named a commit, so bringing it up loses nothing.
+      await this.must('git', ['fetch', '--quiet', 'origin'], { cwd: tree });
+      await this.must('git', ['reset', '--quiet', '--hard', 'origin/main'], { cwd: tree });
       return tree;
     }
     if (commit) {

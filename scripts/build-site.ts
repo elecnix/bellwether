@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked, type Token, type Tokens } from 'marked';
+import { runsAsScript } from './entry.ts';
 import { bylineOpening, bylineVersion, SITE_NAME } from './site-version.ts';
 
 export interface Page {
@@ -225,7 +226,7 @@ export function buildSite({ outDir, root = REPO_ROOT }: BuildOptions): BuiltPage
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (runsAsScript(import.meta.url)) {
   const outDir = resolve(process.argv[2] ?? join(REPO_ROOT, '_site'));
   for (const page of buildSite({ outDir })) console.log(`${page.output}  ${page.title}`);
   console.log(`wrote ${PAGES.length} pages to ${outDir}`);

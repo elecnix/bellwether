@@ -83,8 +83,9 @@ function world(t: test.TestContext, here: 'parent' | 'child' = 'parent', childEn
   const closers: (() => Promise<void> | void)[] = [];
   t.after(async () => {
     for (const close of closers.reverse()) await close();
-    await ssh.drop();
     await stopDaemonsUnder(root, childHome);
+    // Last, so nothing left running can start another helper while the tree is removed.
+    await ssh.drop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });

@@ -362,6 +362,7 @@ test('the lock tells a package entry point from a checkout one', async () => {
   try {
     const checkout = path.join(scratch, 'repo');
     fs.mkdirSync(path.join(checkout, 'dist', 'daemon'), { recursive: true });
+    fs.writeFileSync(path.join(checkout, 'dist', 'daemon', 'main.js'), '');
     fs.writeFileSync(path.join(checkout, 'package.json'), '{}');
     // A worktree has .git as a file.
     fs.writeFileSync(path.join(checkout, '.git'), 'gitdir: elsewhere\n');

@@ -66,8 +66,10 @@ const FAKE_PI = `#!/bin/sh
 dir="\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 if [ ! -f "$dir/fake-version" ]; then echo "pi: not installed on this machine" >&2; exit 127; fi
 # A pi that is there and cannot run the program its first line starts, as a
-# launcher does when the interpreter it names is absent from PATH.
-if [ -f "$dir/fake-broken" ]; then exec env "$(cat "$dir/fake-broken")" "$@"; fi
+# launcher does when the interpreter it names is absent from PATH. It prints
+# what env prints then, on BSD and on GNU alike, because running a real env
+# here reads a --version as env's own option on GNU and says something else.
+if [ -f "$dir/fake-broken" ]; then echo "env: $(cat "$dir/fake-broken"): No such file or directory" >&2; exit 127; fi
 case "$1" in
   --version) cat "$dir/fake-version" ;;
   --list-models) printf 'provider  model  context\\n'; cat "$dir/fake-models" 2>/dev/null ;;

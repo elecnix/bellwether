@@ -37,6 +37,7 @@ interface Room {
   events: OutboxEntry[];
   parentSecrets: SecretAdapter;
   childSecrets: SecretAdapter;
+  daemon: Awaited<ReturnType<typeof startDaemon>>;
 }
 
 async function room(t: test.TestContext, kids = [{ id: 'child-bench', name: 'bench', pane: 'w1:p1' }]): Promise<Room> {
@@ -54,7 +55,7 @@ async function room(t: test.TestContext, kids = [{ id: 'child-bench', name: 'ben
   const parent = await DaemonClient.connect({ harness: 'pi', session: parentSession, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fake.socketPath, accepts: ['message', 'tools'] }, { socketPath, home, spawn: false });
   const events: OutboxEntry[] = [];
   parent.onEvents((entries) => events.push(...entries));
-  const child = await DaemonClient.connect({ harness: 'pi', session: 'session-child', cwd: root, host: os.hostname(), paneId: 'w1:p1', depth: 1, herdrSocket: fake.socketPath, childId: kids[0]?.id ?? 'child-bench', reportsTo: parentId, accepts: ['message', 'tools'] }, { socketPath, home, spawn: false });
+  const child = await DaemonClient.connect({ harness: 'pi', session: 'session-child', cwd: root, host: os.hostname(), paneId: 'w1:p1', depth: 1, herdrSocket: fake.socketPath, childId: kids[0]?.id ?? 'child-bench', reportsTo: parentId, accepts: ['message', 'tools'], instance: 'instance-a' }, { socketPath, home, spawn: false });
   const said: string[] = [];
   const parentSaid: string[] = [];
   const childSecrets = new SecretAdapter({ client: child, childId: kids[0]?.id ?? 'child-bench', home, tell: (text) => void said.push(text), log: () => {} });
@@ -69,7 +70,25 @@ async function room(t: test.TestContext, kids = [{ id: 'child-bench', name: 'ben
     await daemon.close();
     await fake.stop();
   });
-  return { root, home, socketPath, fake, world, parentId, parent, child, said, parentSaid, events, parentSecrets, childSecrets };
+  return { root, home, socketPath, fake, world, parentId, parent, child, said, parentSaid, events, parentSecrets, childSecrets, daemon };
+}
+
+/** Another adapter process of the child's session: a new connection, a new instance, and a new secret adapter. */
+async function connectChild(t: test.TestContext, space: Room, instance: string): Promise<{ client: DaemonClient; secrets: SecretAdapter; said: string[] }> {
+  const client = await DaemonClient.connect({ harness: 'pi', session: 'session-child', cwd: space.root, host: os.hostname(), paneId: 'w1:p1', depth: 1, herdrSocket: space.fake.socketPath, childId: 'child-bench', reportsTo: space.parentId, accepts: ['message', 'tools'], instance }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  const said: string[] = [];
+  const secrets = new SecretAdapter({ client, childId: 'child-bench', home: space.home, tell: (text) => void said.push(text), log: () => {} });
+  secrets.start();
+  t.after(async () => {
+    secrets.stop();
+    await client.close();
+  });
+  return { client, secrets, said };
+}
+
+/** Let pushes already written reach the adapter and its answers reach the daemon. */
+async function settle(ms = 300): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function childRecord(kid: { id: string; name: string; pane: string }): ChildRecord {
@@ -244,6 +263,96 @@ test('a request nobody answered leaves nothing to open, and the record says it e
   await assert.rejects(() => space.parent.tool('secret_seal', { request, kid: 'kid', sealed: { alg: 'RSA-OAEP-256+A256GCM', key: 'a', iv: 'b', data: 'c' } }), /expired at/);
   assert.equal(bench(space)?.secrets?.grants.length, 0);
 });
+
+test('a refusal made while the child\'s adapter is away reaches it on its next connection, once (issue #319)', async (t) => {
+  const space = await room(t);
+  const asked = await space.childSecrets.run('secret_request', { name: NAME, purpose: 'run the bench' });
+  const request = /request (sr_[A-Za-z0-9_-]+)/.exec(asked)?.[1];
+  assert.ok(request);
+  // The child's adapter goes away, as a session does between two processes.
+  space.childSecrets.stop();
+  await space.child.close();
+  await until('the daemon to see the child leave', () => space.daemon.connections() === 1);
+
+  const declined = await space.parentSecrets.run('secret_grant', { child: 'bench', request, decline: true, reason: 'not for this run' });
+  assert.match(declined, /the record holds the refusal for the child's next connection/);
+  const waiting = bench(space)?.secrets?.requests.find((entry) => entry.id === request);
+  assert.equal(waiting?.state, 'declined');
+  assert.equal(waiting?.refusalToldAt, undefined, 'no adapter was told yet');
+  assert.ok((await space.parent.tool('agent_list', {})).includes(`the refusal of request ${request} for ${NAME} has not reached the child's adapter`), 'agent_list names the refusal still on its way');
+
+  const next = await connectChild(t, space, 'instance-b');
+  const told = await until('the next adapter to hear the refusal', () => next.said.find((text) => text.includes(`declined request ${request}`)));
+  assert.match(told, /not for this run/);
+  await until('the record to say the child was told', () => bench(space)?.secrets?.requests.find((entry) => entry.id === request)?.refusalToldAt);
+
+  // One more connection hears nothing: the refusal was told once.
+  next.secrets.stop();
+  await next.client.close();
+  await until('the daemon to see the child leave', () => space.daemon.connections() === 1);
+  const third = await connectChild(t, space, 'instance-c');
+  await settle();
+  assert.deepEqual(third.said.filter((text) => text.includes(request)), []);
+});
+
+test('a new adapter process ends the requests and grants the earlier one held, and its file goes (issue #320)', async (t) => {
+  const space = await room(t);
+  allow(t);
+  process.env[NAME] = VALUE;
+  t.after(() => delete process.env[NAME]);
+  const asked = await space.childSecrets.run('secret_request', { name: NAME, purpose: 'run the bench' });
+  const granted = /request (sr_[A-Za-z0-9_-]+)/.exec(asked)?.[1];
+  assert.ok(granted);
+  await space.parentSecrets.run('secret_grant', { child: 'bench', request: granted, source: 'env' });
+  const file = secretFilePath('child-bench', NAME);
+  await until('the record to say it was opened', () => bench(space)?.secrets?.grants.find((entry) => entry.request === granted)?.openedAt);
+  const other = await space.childSecrets.run('secret_request', { name: 'BENCH_OTHER', purpose: 'the second half of the bench' });
+  const waiting = /request (sr_[A-Za-z0-9_-]+)/.exec(other)?.[1];
+  assert.ok(waiting);
+  assert.equal(bench(space)?.secrets?.requests.find((entry) => entry.id === waiting)?.instance, 'instance-a', 'the request names the process that holds its key');
+  assert.equal(bench(space)?.secrets?.grants.find((entry) => entry.request === granted)?.instance, 'instance-a', 'the grant names the process that opened it');
+
+  // The process dies without stopping: its connection closes, and its file stays.
+  await space.child.close();
+  await until('the daemon to see the child leave', () => space.daemon.connections() === 1);
+  assert.ok(fs.existsSync(file));
+
+  const next = await connectChild(t, space, 'instance-b');
+  await until('the earlier file to go', () => !fs.existsSync(file));
+  const ended = await until('the grant to end', () => bench(space)?.secrets?.grants.find((entry) => entry.request === granted && entry.endedAt));
+  assert.match(ended.reason ?? '', /process .* ended/);
+  assert.equal(liveGrantOf(space, NAME), undefined);
+  const request = bench(space)?.secrets?.requests.find((entry) => entry.id === waiting);
+  assert.equal(request?.state, 'ended');
+  assert.match(request?.refusal ?? '', /process .* ended/);
+  await until('the session to hear the request ended', () => next.said.find((text) => text.includes(waiting) && /ended/.test(text)));
+  await until('the session to hear the value is gone', () => next.said.find((text) => text.includes(NAME) && text.includes('went with the Bellwether process')));
+  await until('the record to say the child was told', () => bench(space)?.secrets?.requests.find((entry) => entry.id === waiting)?.refusalToldAt);
+
+  // The child may ask again: nothing it held still counts as granted.
+  assert.match(await next.secrets.run('secret_request', { name: NAME, purpose: 'run the bench again' }), /Asked your parent/);
+  assert.deepEqual(leak(space), []);
+});
+
+test('the same adapter process reconnecting ends nothing it holds', async (t) => {
+  const space = await room(t);
+  allow(t);
+  process.env[NAME] = VALUE;
+  t.after(() => delete process.env[NAME]);
+  const asked = await space.childSecrets.run('secret_request', { name: NAME, purpose: 'run the bench' });
+  const granted = /request (sr_[A-Za-z0-9_-]+)/.exec(asked)?.[1];
+  await space.parentSecrets.run('secret_grant', { child: 'bench', request: granted, source: 'env' });
+  await until('the record to say it was opened', () => bench(space)?.secrets?.grants.find((entry) => entry.request === granted)?.openedAt);
+  // A second connection from the same process, as a hand-over between daemons makes.
+  const again = await DaemonClient.connect({ harness: 'pi', session: 'session-child', cwd: space.root, host: os.hostname(), paneId: 'w1:p1', depth: 1, herdrSocket: space.fake.socketPath, childId: 'child-bench', reportsTo: space.parentId, accepts: ['message', 'tools'], instance: 'instance-a' }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  t.after(() => again.close());
+  await settle();
+  const grant = bench(space)?.secrets?.grants.find((entry) => entry.request === granted);
+  assert.equal(grant?.endedAt, undefined);
+  assert.ok(fs.existsSync(secretFilePath('child-bench', NAME)));
+});
+
+const liveGrantOf = (space: Room, name: string) => bench(space)?.secrets?.grants.find((entry) => entry.name === name && !entry.endedAt && !entry.revokedAt);
 
 /** Every file, event, spool line and tool answer that holds the plaintext, apart from the child's own file. */
 function leak(space: Room): string[] {

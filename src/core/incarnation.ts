@@ -88,6 +88,7 @@ export const LIFETIMES = {
   workspaceId: 'child',
   workspaceLabel: 'child',
   ownsWorkspace: 'child',
+  ownsWorktree: 'child',
   host: 'start',
   origin: 'child',
   resumedAt: 'start',

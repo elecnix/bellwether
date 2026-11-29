@@ -18,8 +18,8 @@ import { childOfCaller, writeReport } from './report.ts';
 import { freedEntry, freedNotice } from './free.ts';
 import { LOCAL_HOST } from './machine.ts';
 import {
-  addRequest, childRequestRefusal, confirmRevoke, declineRequest, findRequest, grantRefusal, grantTtlRefusal, grantUntil, liveGrant, markDelivered, markOpened, nameRefusal,
-  newSecretRequestId, openRequests, pendingGrants, purposeRefusal, recordGrant, requestEvent, requestRevoke, revokeGrant, secretLedger, sweepSecrets, ttlRefusal,
+  addRequest, childRequestRefusal, confirmRevoke, declineRequest, endEarlierInstance, findRequest, grantRefusal, grantTtlRefusal, grantUntil, liveGrant, markDelivered, markOpened, nameRefusal,
+  newSecretRequestId, openRequests, pendingGrants, purposeRefusal, recordGrant, refusalHanded, refusalTold, refusalsToTell, requestEvent, requestRevoke, revokeGrant, secretLedger, sweepSecrets, ttlRefusal,
   type SecretDelivery, type SecretRequest, type SecretTransport,
 } from './secrets.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
@@ -101,6 +101,7 @@ export async function secretRequest(ctx: { parentId: string }, args: Record<stri
     name,
     purpose,
     requestedBy: 'child',
+    ...(caller.instance ? { instance: caller.instance } : {}),
     kid,
     publicKey: jwk,
     now,
@@ -170,6 +171,7 @@ export async function secretOpen(ctx: { parentId: string; secretTransport?: Secr
     name,
     purpose,
     requestedBy: 'parent',
+    ...(key.instance ? { instance: key.instance } : {}),
     kid: key.kid,
     publicKey: key.publicKey,
     recipientLabel: `${child.name}, request ${request}`,
@@ -205,7 +207,11 @@ export async function secretSeal(ctx: { parentId: string; secretTransport?: Secr
     if (refused) throw new Error(refused);
     declineRequest(parent.id, child.id, request.id, reason, by, now);
     const answer = await transport.deliver(hostOfChild(child), parent.id, child.id, { request: request.id, name: request.name, kid: request.kid, decline: true, reason });
-    return `Declined ${child.name}'s request ${request.id} for ${request.name}: ${reason}.${answer.delivered ? ' The child was told.' : ` The child's adapter is not connected, so it will read the refusal when it reconnects: ${answer.reason}`}`;
+    // The refusal is handed over once: the record holds it for the child's
+    // next connection, either here or on the machine that runs the child
+    // (issue #319), so a session that was away still hears why.
+    if (answer.delivered) refusalHanded(parent.id, child.id, request.id, now);
+    return `Declined ${child.name}'s request ${request.id} for ${request.name}: ${reason}.${answer.delivered ? ' The child was told, or its machine holds the refusal for its next connection.' : ` Nothing could be handed over, so the record holds the refusal for the child's next connection: ${answer.reason}`}`;
   }
 
   const kid = typeof args['kid'] === 'string' ? args['kid'].trim() : '';
@@ -216,7 +222,7 @@ export async function secretSeal(ctx: { parentId: string; secretTransport?: Secr
   const refused = grantRefusal(child, request, kid, now);
   if (refused) throw new Error(refused);
   const until = grantUntil(now, typeof args['ttl_minutes'] === 'number' ? (args['ttl_minutes'] as number) : undefined);
-  const grant = recordGrant(parent.id, child.id, { request, kid, sealed: args['sealed'], source: by, until, by, at: now });
+  const grant = recordGrant(parent.id, child.id, { request, kid, sealed: args['sealed'], source: by, until, by, at: now, ...(request.instance ? { instance: request.instance } : {}) });
   const answer = await transport.deliver(hostOfChild(child), parent.id, child.id, { request: request.id, name: request.name, kid, sealed: grant.sealed, until: grant.until });
   if (answer.delivered) markDelivered(parent.id, child.id, request.id, now);
   return [
@@ -303,6 +309,14 @@ export function secretTaken(ctx: { parentId: string }, args: Record<string, unkn
   if (!requestId) throw new Error('secret_taken needs request.');
   const failed = typeof args['failed'] === 'string' && args['failed'].trim() ? args['failed'].trim() : undefined;
   const path = typeof args['path'] === 'string' && args['path'].trim() ? args['path'].trim() : undefined;
+  // A declined or ended request has no value to open, so the adapter's report
+  // is the news that its session was told: the record keeps the refusal from
+  // going out again (issue #319).
+  const request = findRequest(found.child, { request: requestId });
+  if (request && (request.state === 'declined' || request.state === 'ended')) {
+    refusalTold(found.parent.id, found.child.id, requestId, Date.now());
+    return `Recorded that the refusal of request ${requestId} reached its session.`;
+  }
   markOpened(found.parent.id, found.child.id, requestId, { ...(failed ? { failed } : {}), ...(path ? { path } : {}), ...(typeof args['kid'] === 'string' && args['kid'] ? { kid: args['kid'] as string } : {}) }, Date.now());
   return failed ? `Recorded that request ${requestId} could not be opened: ${failed}` : `Recorded that request ${requestId} was opened${path ? ` at ${path}` : ''}.`;
 }
@@ -342,6 +356,24 @@ export function grantsToReplay(child: ChildRecord): SecretDelivery[] {
   ));
 }
 
+/**
+ * The refusals a child's adapter was never told, as the daemon hands them over
+ * on the child's hello: a decline the parent made while the child was away, a
+ * request the record ended when its process went away, and a grant the
+ * parent revoked before it was ever opened. Each goes once, and the adapter
+ * answers that its session was told (issue #319).
+ */
+export function refusalsToReplay(child: ChildRecord): SecretDelivery[] {
+  return refusalsToTell(child).map((request) => ({
+    request: request.id,
+    name: request.name,
+    kid: request.kid,
+    decline: true,
+    ...(request.state === 'ended' ? { ended: true } : {}),
+    ...(request.refusal ? { reason: request.refusal } : {}),
+  }));
+}
+
 /** The grants a parent's daemon hands to a child's adapter from this machine. */
 export function hostOfChild(child: ChildRecord): string {
   return child.host ?? LOCAL_HOST;
@@ -353,7 +385,7 @@ export function hostOfChild(child: ChildRecord): string {
  * this daemon, which holds the child's record, writes the request here and
  * wakes the parent. The answer goes back as the relay acknowledgement.
  */
-export function acceptSecretRequestFromAfar(parentId: string, childId: string, host: string, ask: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey }): { answer?: string; refused?: string } {
+export function acceptSecretRequestFromAfar(parentId: string, childId: string, host: string, ask: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey; instance?: string }): { answer?: string; refused?: string } {
   const parent = readParent(parentId);
   const child = parent?.children.find((entry) => entry.id === childId);
   if (!parent || !child) return { refused: `this machine holds no child ${childId} of parent ${parentId}` };
@@ -374,6 +406,7 @@ export function acceptSecretRequestFromAfar(parentId: string, childId: string, h
     name: ask.name,
     purpose: ask.purpose,
     requestedBy: 'child',
+    ...(ask.instance ? { instance: ask.instance } : {}),
     kid: ask.kid,
     publicKey: ask.publicKey,
     now,
@@ -394,6 +427,21 @@ export function acceptSecretRequestFromAfar(parentId: string, childId: string, h
 /** What a child's adapter did with a grant, reported from the machine it runs on. */
 export function learnSecretTaken(parentId: string, childId: string, taken: { request: string; kid?: string; path?: string; failed?: string }, at: number): boolean {
   const parent = readParent(parentId);
-  if (!parent?.children.some((entry) => entry.id === childId)) return false;
+  const child = parent?.children.find((entry) => entry.id === childId);
+  if (!child) return false;
+  const request = findRequest(child, { request: taken.request });
+  if (request && (request.state === 'declined' || request.state === 'ended')) return Boolean(refusalTold(parentId, childId, taken.request, at));
   return Boolean(markOpened(parentId, childId, taken.request, { ...(taken.path ? { path: taken.path } : {}), ...(taken.kid ? { kid: taken.kid } : {}), ...(taken.failed ? { failed: taken.failed } : {}) }, at));
+}
+
+/**
+ * End what an earlier adapter process of a child held, when a new one says
+ * hello on the parent's machine: the record stops claiming a request waits for
+ * an answer nothing can give, and a grant it opened stops counting as live
+ * (issue #320). The child's adapter reports its own hello to the machine that
+ * runs it, which asks this over the relay, so a far child takes the same end.
+ */
+export function endHeldByEarlierInstance(parentId: string, childId: string, instance: string, at: number): boolean {
+  const { ended } = endEarlierInstance(parentId, childId, instance, at);
+  return ended;
 }

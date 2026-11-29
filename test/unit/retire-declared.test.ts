@@ -1,0 +1,115 @@
+// Tier 1: whose worktree a retirement may remove (issues #341 and #328).
+// Before this, the daemon read a child's recorded cwd as the child's worktree,
+// whoever made it: a stop removed a directory its parent was working in
+// (#341), and a child that stood in the shared main worktree was told to
+// remove it by hand (#328). The spawn's claim, `ownsWorktree` on the record,
+// and `owned` on a departure are the only things that say a directory is the
+// child's to retire.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { recordDeparture } from '../../src/core/departures.ts';
+import { relocated } from '../../src/core/incarnation.ts';
+import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { requestRetirement, retireOnStop } from '../../src/core/retire.ts';
+import type { ChildRecord } from '../../src/core/types.ts';
+import { fakeGit, type FakeGit } from '../fixtures/fake-git.ts';
+import { isolate } from '../fixtures/isolated.ts';
+
+const WORKTREE = '/work/x/feat-x';
+const MAIN = '/work/x/main';
+const OWN = '/work/x/own';
+const FAR = '/elsewhere/feat-x';
+const REPO = '/repos/x.git';
+
+interface World {
+  git: FakeGit;
+  parentId: string;
+  child(): ChildRecord;
+}
+
+function world(t: test.TestContext, overrides: Partial<ChildRecord> = {}): World {
+  isolate(t, 'bellwether-declared-');
+  const git = fakeGit();
+  git.add(WORKTREE, { repo: REPO, branch: 'feat/x' });
+  git.add(MAIN, { repo: REPO, branch: 'main', main: 'it has the default branch main checked out' });
+  git.add(OWN, { repo: REPO, branch: 'feat/own' });
+  for (const branch of ['feat/x', 'feat/own']) git.merged.add(`${REPO}:${branch}`);
+  const long = new Date(Date.now() - 60_000).toISOString();
+  const parent = emptyParent('claude-code', `declared-${process.hrtime.bigint()}`, '/work', { paneId: 'w1:p1' });
+  parent.children.push({
+    id: 'c-retire', name: 'feat-x', kind: 'claude', harness: 'claude-code', paneId: 'w1:p5', tabId: 'w1:t5', host: 'local', origin: 'spawn', cwd: WORKTREE,
+    startedAt: long, lastStatus: 'idle', statusChangedAt: long, lastBusyAt: long, depth: 1, ownsWorktree: true, ...overrides,
+  });
+  saveParent(parent);
+  return { git, parentId: parent.id, child: () => readParent(parent.id)?.children[0] as ChildRecord };
+}
+
+const caller = { childId: 'c-retire', paneId: 'w1:p5' };
+
+test('a spawn that declares the worktree lets a stop retire it', async (t) => {
+  const w = await world(t);
+  assert.equal(await retireOnStop(w.parentId, w.child(), w.git), undefined);
+  assert.deepEqual(w.child().retireIntent, {
+    worktree: WORKTREE, repo: REPO, branch: 'feat/x', head: 'abc123def456', defaultBranch: 'origin/main', reason: 'agent_stop by the parent',
+  });
+});
+
+test('a child in a directory its spawn did not declare keeps it, and the stop says why (issue #341)', async (t) => {
+  const w = await world(t, { ownsWorktree: undefined });
+  const line = await retireOnStop(w.parentId, w.child(), w.git);
+  assert.match(line ?? '', /^Retirement leaves \/work\/x\/feat-x in place: nothing on the child's record says that worktree is its to retire/);
+  assert.match(line ?? '', /passes owns_worktree/);
+  assert.doesNotMatch(line ?? '', /Remove it by hand/);
+  assert.equal(w.child().retireIntent, undefined, 'nothing was written');
+  assert.equal(w.child().retireRequestedAt, undefined);
+});
+
+test('a child in the shared reference checkout is never handed to a person to remove (issue #328)', async (t) => {
+  const w = await world(t, { cwd: MAIN, ownsWorktree: undefined });
+  const line = await retireOnStop(w.parentId, w.child(), w.git);
+  assert.match(line ?? '', /^Retirement leaves \/work\/x\/main in place: it is the repository's main worktree \(it has the default branch main checked out\), and Bellwether never removes a main worktree\./);
+  assert.doesNotMatch(line ?? '', /Remove it by hand/);
+  assert.equal(w.child().retireIntent, undefined);
+});
+
+test('a child on another machine in a directory its spawn did not declare gets no removal instruction (issue #328)', async (t) => {
+  const w = await world(t, { host: 'hawthorne', cwd: FAR, ownsWorktree: undefined });
+  const line = await retireOnStop(w.parentId, w.child(), w.git);
+  assert.match(line ?? '', /\/elsewhere\/feat-x on hawthorne/);
+  assert.match(line ?? '', /nothing on the child's record says that worktree is its to retire/);
+  assert.doesNotMatch(line ?? '', /Remove it by hand/);
+  assert.equal(w.child().retireIntent, undefined, 'the record asks no daemon to retire anything');
+});
+
+test('a child in the shared reference checkout retires the worktree it made itself, when it names it (issue #341)', async (t) => {
+  const w = await world(t, { cwd: MAIN, ownsWorktree: undefined });
+  const text = await requestRetirement(caller, w.git, 'merged', OWN);
+  assert.match(text, /^Retirement requested for feat-x: \/work\/x\/own on branch feat\/own\. Nothing has been removed\./);
+  assert.equal(w.child().retireIntent?.worktree, OWN);
+  assert.equal(w.child().cwd, MAIN, 'the record still says where the child ran');
+});
+
+test('request_retirement refuses the directory the child stands in when its spawn did not give it (issue #341)', async (t) => {
+  const w = await world(t, { ownsWorktree: undefined });
+  await assert.rejects(requestRetirement(caller, w.git), /\/work\/x\/feat-x is not a worktree the record says is yours to retire: your spawn did not declare it.*If you made a worktree of your own, pass its path as worktree\. Nothing was written\./);
+  await assert.rejects(requestRetirement(caller, w.git, undefined, WORKTREE), /is not a worktree the record says is yours to retire/);
+  assert.equal(w.child().retireRequestedAt, undefined);
+  assert.equal(w.child().retireIntent, undefined);
+});
+
+test('request_retirement takes a worktree only as an absolute path', async (t) => {
+  const w = await world(t, { cwd: MAIN, ownsWorktree: undefined });
+  await assert.rejects(requestRetirement(caller, w.git, undefined, 'own'), /takes an absolute path, and own is not one\. Nothing was written\./);
+});
+
+test('a departure keeps whether the record said the place was the child\'s (issue #341)', () => {
+  const record = { id: 'c', name: 'x', host: 'local', cwd: '/a/feat', ownsWorktree: true } as ChildRecord;
+  relocated(record, { host: 'b', cwd: '/b/feat' });
+  recordDeparture(record, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' });
+  assert.equal(record.departures?.[0]?.owned, true, 'the place it left was the child\'s to retire');
+
+  const undeclared = { id: 'c2', name: 'y', host: 'local', cwd: '/a/feat' } as ChildRecord;
+  relocated(undeclared, { host: 'b', cwd: '/b/feat' });
+  recordDeparture(undeclared, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' });
+  assert.equal(undeclared.departures?.[0]?.owned, undefined, 'a place no record declared is not');
+});

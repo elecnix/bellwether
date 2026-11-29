@@ -4,7 +4,7 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 
 | Tool | Who gets it | What it does |
 | -- | -- | -- |
-| `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it. |
+| `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. `owns_worktree` says the directory it starts in is the child's worktree, which retirement may remove. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it. |
 | `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane another session watches or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine |
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
@@ -13,10 +13,10 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `agent_teleport` | any session | carries a live or stopped claude or pi child to another machine under the same id, and the child reads a notice before its first turn. [teleporting.md](teleporting.md) gives the refusals. |
 | `agent_free` | any session | frees a child, which leaves this session's registry and becomes a peer at its child id. Its events, briefs and reports stop being this session's. A child calls it with its parent's address or its own id to end the supervision itself. [liberation.md](liberation.md) gives the refusals and the token |
 | `peer_send` | any session | sends a message to an address this session's record holds, because one of the two freed the other, in either direction and across machines |
-| `agent_stop` | any session | closes a child's tab and retires it, removing its worktree once the work provably merged, and refuses a working child unless you pass `force` |
+| `agent_stop` | any session | closes a child's tab and retires it, removing the worktree its spawn claimed once the work provably merged, and refuses a working child unless you pass `force` |
 | `agent_restart` | any session | closes a child's or a session's pane and reopens the same session in a new one, or restarts the caller when it omits the target |
 | `parent_report` | a child Bellwether started or resumed, and an adopted session that loaded Bellwether at its start | sends `done`, `needs-input` or `progress` to its parent. [Adopted sessions](#adopted-sessions) gives which adopted sessions get it |
-| `request_retirement` | a child Bellwether started | asks the daemon to remove the child's worktree and branch once herdr reports its pane gone; the child leaves the worktree in place |
+| `request_retirement` | a child Bellwether started | asks the daemon to remove the child's worktree and branch once herdr reports its pane gone, and the child leaves the worktree in place. `worktree` names a worktree the child made itself, for a child whose spawn claimed none |
 | `agent_request_depth` | a child Bellwether started or resumed | asks its parent for a deeper ceiling, and returns at once with a request id |
 | `agent_grant_depth` | any session | answers a child's depth request: grants levels, or refuses with 0 |
 | `secret_request` | a child Bellwether started, whose adapter loaded at its start | asks its parent for a named secret, with a purpose and a key its adapter made for that request. The value arrives in a file, and [secrets.md](secrets.md) says where |

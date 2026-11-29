@@ -84,6 +84,12 @@ export interface RelayRecord {
    * disk, and a reconnect is handed it once more.
    */
   secretGrants?: SecretDelivery[];
+  /**
+   * The adapter process this machine last heard say hello for the child. A
+   * different one ends what the earlier process held on the parent's record,
+   * and this machine keeps only what it still has to hand over (issue #320).
+   */
+  secretInstance?: string;
 }
 
 /** One report waiting for the parent's daemon to collect it. */
@@ -109,7 +115,7 @@ export interface ForwardEntry {
    * the child's reason (issue #227). Its status and text read as a request
    * for input, for a parent's daemon that predates the field.
    */
-  retire?: { reason?: string };
+  retire?: { reason?: string; worktree?: string };
   /** Set on an entry that asks the parent's daemon to teleport the child once its turn ends (issue #226). */
   teleport?: { machine?: string; cwd?: string; reason?: string };
   /**
@@ -130,11 +136,17 @@ export interface ForwardEntry {
    * status and text read as a request for input, for a parent's daemon that
    * predates the field.
    */
-  secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey };
+  secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey; instance?: string };
   /** Set on an entry that carries no report but what a child's adapter did with a grant: the path it wrote, or why it failed (issue #209). */
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value, and why not (issue #321). */
   secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string };
+  /**
+   * Set on an entry that carries no report but that the child's adapter
+   * process ended, and which one said hello in its place, so the parent's
+   * record ends every request and grant of the earlier one (issue #320).
+   */
+  secretEnded?: { earlier?: string; now: string };
 }
 
 /** A receipt that names one report, so a retried forward is accepted once. */

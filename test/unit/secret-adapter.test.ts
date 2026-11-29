@@ -90,3 +90,26 @@ test('a revoke that lands while the grant is opening leaves no file and no held 
   // The record never learns of a path, and the daemon's revoke can be answered as done only if the adapter said so.
   assert.equal(fake.calls.some((call) => call.tool === 'secret_taken' && call.args['request'] === 'sr_race001' && call.args['path']), false);
 });
+
+test('a process that stops deletes the file it wrote, so nothing is left for the next start (issue #320)', async (t) => {
+  const file = secretFilePath(CHILD, NAME);
+  fs.rmSync(file, { force: true });
+  t.after(() => fs.rmSync(file, { force: true }));
+  const fake = fakeClient();
+  const secrets = new SecretAdapter({ client: fake.client, childId: CHILD, tell: () => {}, log: () => {} });
+  secrets.start();
+
+  await secrets.run('secret_request', { name: NAME, purpose: 'unit stop' });
+  const asked = fake.calls.find((call) => call.tool === 'secret_request');
+  assert.ok(asked);
+  const kid = String(asked.args['kid']);
+  const sealed = await sealValue(asked.args['publicKey'] as JsonWebKey, VALUE);
+  fake.grant({ request: 'sr_stop0001', name: NAME, kid, sealed, until: new Date(Date.now() + 900_000).toISOString() });
+  await settle();
+  assert.ok(fs.existsSync(file), 'the value was written');
+  assert.deepEqual(secrets.held(), ['sr_stop0001']);
+
+  secrets.stop();
+  assert.equal(fs.existsSync(file), false, 'the plaintext outlived the process that wrote it');
+  assert.deepEqual(secrets.held(), []);
+});

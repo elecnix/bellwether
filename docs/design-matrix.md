@@ -106,7 +106,7 @@ Rows and columns 2 and 4 to 21, apart from 16, form one strongly connected set. 
 | `readAt` | brief-delivery, teleport, server | delivery |
 | `messages`, `relayInDoubt` | send, server | delivery |
 | `origin` | spawn and adopt at creation, read as a policy by eight modules | authority |
-| `retireIntent`, `retireRequestedAt` | retire, carry | retirement |
+| `retireIntent`, `retireRequestedAt`, `ownsWorktree` | retire and carry, at a spawn through `retire.ts` | retirement |
 | `teleportRequest`, `restartRequestedAt`, `moving` | relay-links and teleport, restart, carry and recover-crossing | requests |
 
 No module defines what any of these fields means. Each writer decides for itself what a field means at the moment it writes it.
@@ -274,7 +274,7 @@ A transition into waiting takes the bound as an argument, so the typecheck refus
 
 ### Step 5, the retirement family
 
-`carry.ts` now calls `keepRetirement` in `retire.ts`, so `retire.ts` is the only writer of `retireRequestedAt`, `retireIntent`, `retireStage`, `retiredAt`, `retireOutcome`, `retireReason` and `retireProof`. `test/unit/retirement-owner.test.ts` fails on a write anywhere else. Every intent passes through `intentFor`, which adds each worktree the child has on another machine, so each intent lists all of them ([#273](https://github.com/elecnix/bellwether/issues/273)).
+`carry.ts` now calls `keepRetirement` in `retire.ts`, so `retire.ts` is the only writer of `retireRequestedAt`, `retireIntent`, `retireStage`, `retiredAt`, `retireOutcome`, `retireReason` and `retireProof`. `test/unit/retirement-owner.test.ts` fails on a write anywhere else. Every intent passes through `intentFor`, which adds each worktree the child has on another machine, so each intent lists all of them ([#273](https://github.com/elecnix/bellwether/issues/273)). The same module owns `ownsWorktree`, the spawn's claim on the worktree its child starts in. A spawn writes it through `declaredWorktree`, a move keeps it, and a departure keeps whether its place had it, so retirement removes only a worktree the record claims ([#341](https://github.com/elecnix/bellwether/issues/341), [#328](https://github.com/elecnix/bellwether/issues/328)).
 
 ### Step 6, the placement and turn families
 

@@ -130,6 +130,7 @@ export const parentTools: ToolDefinition[] = [
         args: { type: 'array', items: { type: 'string' }, description: 'Extra arguments for the child harness, passed through unchanged and appended last.' },
         focus: { type: 'boolean', description: 'Move your view to the new tab. Defaults to false, so the child does not steal focus.' },
         reads: { type: 'array', items: { type: 'string' }, description: 'Absolute paths the child reads beside its working directory and the Bellwether home, which holds its brief: a directory with everything under it, or one file. Name what the brief needs, such as another checkout\'s lint config; the root and the operator\'s home are refused. A claude child\'s launch settings list them, so Claude Code never asks about a read there, and a resume or restart keeps them. The list is not a limit: whether a read elsewhere is asked about is the machine\'s decision. Where Claude Code asks, Bellwether answers No and tells you which path it declined. Where the machine already allows such reads, as Claude Code does in auto mode once it has asked on that machine, the child reads outside the list without a question and you hear nothing of it. Refused for a harness whose launch takes no read set.' },
+        owns_worktree: { type: 'boolean', description: 'The parent\'s claim that the directory in cwd is the worktree it made for this child, so retirement removes that worktree and its branch once the child is gone, and only when it can prove the work merged, is on a remote branch or in a merged pull request. Without it, retirement leaves the directory alone: it existed before the child did, so it may be another session\'s worktree or the repository\'s shared checkout, and the stop or the request says so. A child that makes a worktree of its own names it as worktree on request_retirement instead.' },
         stuck_minutes: { type: 'number', description: 'How long the child may be quiet before it counts as stuck. Defaults to 10.' },
         inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440. It cannot be turned off.' },
         max_depth: { type: 'number', description: 'The deepest generation the child\'s own descendants may reach: with 2, your child may spawn children but they may not. Defaults to 2. From the session at the top of the tree, it also sets the tree\'s ceiling, which no grant goes past, and it gates this call: the child itself, one level down, must fit under it, so max_depth 0 refuses the spawn. From any other session, it is held to your own ceiling. A child in a workspace of its own counts the same depth as any other.' },
@@ -392,6 +393,7 @@ export const retireTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         reason: { type: 'string', description: 'Why the work is finished, kept on your record and in the retire log.' },
+        worktree: { type: 'string', description: 'The absolute path of a worktree you made yourself, when the one you stand in is not yours to retire: a child spawned in the repository\'s shared checkout keeps that directory, and names the worktree it made instead. Omit it to retire the worktree its spawn declared, or the one you stand in when its spawn declared that.' },
       },
     },
   },
@@ -678,7 +680,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   if (name === RETIRE_TOOL) {
     // Routed by the caller's identity and this daemon's records, like parent_report.
-    return requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']));
+    return requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']));
   }
 
   if (name === RESTART_TOOL) {
@@ -719,6 +721,11 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   if (name === 'agent_spawn' && optionalString(args['resume'])) {
     const freed = freedEntry(record, optionalString(args['resume']) ?? '');
     if (freed && !record.children.some((entry) => entry.id === freed.id)) throw new Error(freedNotice(freed));
+    const target = optionalString(args['resume']) ?? '';
+    const held = record.children.find((entry) => entry.id === target || entry.name === target || entry.session?.value === target);
+    if (held && args['owns_worktree'] !== undefined) {
+      throw new Error(`owns_worktree applies to a child that starts now: ${held.name} keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree.`);
+    }
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
       target: optionalString(args['resume']) ?? '',
       prompt: optionalString(args['prompt']),
@@ -726,6 +733,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       name: optionalString(args['name']),
       cwd: optionalString(args['cwd']),
       host: optionalString(args['machine']),
+      ownsWorktree: args['owns_worktree'] === true,
       model: optionalString(args['model']),
       via: optionalString(args['via']),
       keyFile: optionalString(args['key_file']),
@@ -778,6 +786,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       host: optionalString(args['machine']) ?? LOCAL_HOST,
       workspace: optionalString(args['workspace']),
       workspaceLabel: optionalString(args['workspace_label']),
+      ownsWorktree: args['owns_worktree'] === true,
     };
     if (!optionalString(args['kind'])) throw new Error('agent_spawn needs a kind for a new child, or resume to message an earlier one.');
     if (!options.name) throw new Error('agent_spawn needs a name for a new child, or resume to message an earlier one.');
@@ -800,6 +809,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const where = child.host === LOCAL_HOST ? '' : ` on machine ${child.host}`;
     const room = child.ownsWorkspace ? `, in workspace ${workspaceName(child)}, which Bellwether created for it` : options.workspace && child.workspaceId ? `, in workspace ${workspaceName(child)}` : '';
     const lines = [`${child.name} started as a ${child.kind} agent${where} in pane ${child.paneId}, tab ${child.tabId ?? child.paneId}${room}${child.route ? `, on route ${routeLabel(child.route)}` : ''}.`, `Bellwether watches it, and your next turn starts when it changes state.`, `herdr link: ${link}`];
+    // The claim shows here, while a person can still stop it (issue #341).
+    if (child.ownsWorktree && child.cwd) lines.push(`Retirement will remove its worktree ${child.cwd} and its branch once it exits, if its work is merged, on a remote branch or in a merged pull request.`);
     if (briefNote) lines.push(briefNote);
     if (depth.note) lines.push(depth.note);
     if (modelNote) lines.push(modelNote);

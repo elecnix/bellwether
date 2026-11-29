@@ -21,11 +21,13 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | --- | --- |
 | `Claims.tla` | Who watches which pane: local and far adoption, a session changing under a pane, resume checks, and the relay's claims |
 | `Lifecycle.tla` | Panes, workspaces and worktrees: restarts, crashes during a restart, a far restart that loses its answer, reaping under the child lock, resumes, and the workspace turn |
+| `Ownership.tla` | Whose worktree a retirement removes: the spawn's claim, a worktree the child makes and names, the shared main checkout, and the inference each replaced (issues #341, #328) |
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy and the hello replay |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
+| `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -64,8 +66,15 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `MeasuredOnly` | No band reaches the record or a line for a signal the machine cannot read | Breaks: `Read`; **holds** in `LoadSettled`, 13 states |
 | `PowerLast` | A machine on battery, or with no reading of its power, is never preferred over a machine on mains that the decision compared | Breaks: `Read`, `Read`, `Decide`; **holds** in `LoadSettled`, 7,681 states |
 | `OneLinePerWindow` | Two lines about one machine are at least a window apart | Breaks: `Read`, `Announce`, `Announce`; **holds** in `LoadSettled`, 1,569 states |
+| `NoLiveGrantWithoutHolder` | The record keeps a grant only under the process whose key opens it, or while no process said hello since | **Holds** at 112cd16, 45 states; breaks on `Hello` twice with `EndingOnHello` off |
+| `FileNeverOlderThanGrant` | A plaintext file never outlives the grant it belongs to | **Holds** at 112cd16, 45 states; breaks on `Hello` twice with `SweepOnStart` off |
+| `RefusalNotForgotten` | A refused request's refusal stays with the record until the child's session hears it | **Holds** at 112cd16, 45 states; breaks on `DropTheRefusal`, which is the code before 0.1.15 |
+| `ToldOnce` | A refusal reaches a session once | **Holds** at 112cd16, 45 states; breaks when the record hands a told refusal over again |
+| `ForeignWorktreeKept` | A retirement removes only a worktree the child's record says is its | **Holds** at 0bbca8e, 64 states; breaks `Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
+| `OwnWorktreeRetired` | A worktree the child made and named is removed with it | **Holds** at 0bbca8e, 64 states; breaks `Make, RequestNamed, Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
+| `MainKept` | The shared main checkout is never removed | **Holds** at 0bbca8e, 64 states, before and after: the removal already refused a main worktree, and #328 was the reply that told a person to remove one |
 
-Twenty-one configurations hold. Each one shows what a breach depends on:
+Forty-five configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
@@ -74,6 +83,8 @@ Twenty-one configurations hold. Each one shows what a breach depends on:
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Release-ShippedHasNote.cfg`, `Release-NoReleaseOverStaleNote.cfg` and `Crossing-LeftPlaceRecorded.cfg` hold on the spec as written.
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
+- `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
+- `Ownership-ForeignWorktreeKept.cfg`, `Ownership-OwnWorktreeRetired.cfg` and `Ownership-MainKept.cfg` hold on the spec as written. `OwnershipParentMisdeclares-OwnWorktreeRetired.cfg` and `OwnershipChildNamesOther-OwnWorktreeRetired.cfg` hold too: a parent that claims its own directory, or a child that names one, does not change which worktree the one it made is.
 
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
@@ -145,6 +156,23 @@ The code paths the new wording covers are the ones that hold a child by adoption
 
 The wording deliberately stops covering the step #256 added: an id that stood for one session under adoption can stand for another after the child's harness starts, and the session it left can later get a second id. The old wording called both a breach, because it tied the id to the session for the id's whole life. The model now says the id follows the process once the parent starts the child, as the adapter carries it.
 
+## Ownership at 0bbca8e
+
+`Ownership.tla` came before the code that adds `ownsWorktree` to a child record and `owned` to a departure (issues #341 and #328), so each verdict below was taken against 0bbca8e with that change applied. Retirement had read the recorded cwd as the child's worktree, whoever made it. Two directions of that one inference are in the record.
+
+The spec has one child and four directories: the one it starts in, the one a move takes it to, one it may make itself, and one of its parent's own. `declared` and `owned` are the spawn's word; `forChild` is the truth it may or may not match. `InferFromCwd` restores the code before the change, so each invariant shows what it replaces.
+
+| Invariant | Verdict at 0bbca8e, with this change applied |
+| --- | --- |
+| `ForeignWorktreeKept` | **Holds**, 64 states. Under `InferFromCwd` it breaks in 22 states on `Stop, Reap`: the daemon removed the directory the parent was working in (#341). |
+| `OwnWorktreeRetired` | **Holds**, 64 states. Under `InferFromCwd` it breaks in 57 states on `Make, RequestNamed, Stop, Reap`: a child spawned in a shared checkout retired its parent's directory instead of the worktree it made (#341, second instance; #328). |
+| `MainKept` | **Holds**, 64 states, and it held before the change too. The removal already refused a main worktree, so #328 is not a state the spec can express: the defect was a reply that told a person to remove one. |
+
+The promise rests on two words the code cannot check.
+
+- `ParentMisdeclares` makes a spawn claim its own directory for the child. `ForeignWorktreeKept` breaks in 40 states on `Stop, Reap`, and no proof the daemon can take tells that claim from a true one.
+- `ChildNamesOther` lets a child name a worktree of its parent's as its own. `ForeignWorktreeKept` breaks in 52 states on `RequestNamed, Stop, Reap`. Retirement's other conditions still hold: such a worktree goes only when it is clean, carries no stash, has provably merged work, and holds no live child and no process.
+
 ## Lifecycle, delivery, release and crossing at f3fe3a7
 
 A comparison on 2026-11-28 set the four specs against the code at f3fe3a7. `Lifecycle.tla`, `Delivery.tla` and `Release.tla` still described 2645cf4, so each changed action now follows the code, and its comment points to the pull request. `Crossing.tla` is new.
@@ -168,7 +196,7 @@ Each invariant keeps its meaning. `EntersOnce` now counts a brief's copies toget
 | --- | --- |
 | `RestartLeavesTrace` | **Model stricter than the code's design.** #213 removed the old `CloseErr` trace. A daemon that stops between the close and the start breaks it now. Nothing re-arms that restart, and nothing writes `restartFailed`. The watcher marks the child exited once the closing mark runs out, so the parent hears about an exit and never about a failed restart. |
 | `RecordNamesPane` | **Code wrong on the far path only.** On this machine, the record gets the new pane in the same step as the close, so nothing breaks the invariant there. On the far path a lost answer leaves `restartInDoubt`, which `Learn` settles. A far daemon that stops before it keeps its answer leaves the doubt forever, because `restartInDoubt` has no expiry, and the watcher ignores the child while it lasts. |
-| `LiveWorktreeKept` | **Code wrong, in a narrow window.** The old trace no longer exists: reap holds the child lock and reads the record again. If a daemon stops after `git worktree remove` and before it writes the outcome, the lock keeps a dead pid. The next resume takes that lock. Its guard refuses only a worktree that retirement recorded as removed (`resume.ts:158`), so the child resumes into a missing directory. A reap that holds the lock past 5 minutes reaches the same end. |
+| `LiveWorktreeKept` | **Code wrong, in a narrow window.** The old trace no longer exists: reap holds the child lock and reads the record again. If a daemon stops after `git worktree remove` and before it writes the outcome, the lock keeps a dead pid. The next resume takes that lock. Its guard read only a worktree that retirement recorded as removed (`resume.ts:158`), so the child resumed into a missing directory. Since this change, the guard reads the retirement's intent as well, which still names the removed directory (issue #367). A reap that holds the lock past 5 minutes reaches the same end. |
 | `LiveWorkspaceKept` | **Holds within one daemon.** The workspace turn closes the old trace. Some openers stand outside the turn. A far daemon's `restartForRelay` opens a tab there. A second daemon on one home does too. A person can, as well. Real herdr 0.9.5 removes an empty workspace, as `EMPIRICAL.md` shows, so the premise fails there too. |
 | `TakenMeansTurn` | **Code permissive, needs a stray status.** The turn signal does not identify a message, and a read can come without a turn. A `working` that the brief did not cause, plus a read, writes `takenAt`. Without a stray status, it holds. In 80 s of idle harnesses, the runs in `EMPIRICAL.md` saw only `idle`. |
 | `EntersOnce` | **Code wrong, narrowly, and a resend by design.** A new adapter process says hello while a copy still waits in the harness's queue. It checks the transcript, and it pushes the copy again because the transcript lacks it. Separately, `DeliveryOneAdapterSessionUp` shows the resend that #248 keeps. A copy that entered, but whose read took longer than 20 s, gets a second copy. #248 accepts that trade against `BriefNotTaken`. |

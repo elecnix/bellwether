@@ -261,7 +261,7 @@ const BASE: readonly Feature[] = [
   // A far daemon that predates it answers unknown_type, and the doubt stays on the parent's record, because asking that machine to act again could start the session twice (issue #366).
   ...brought('request', 4, '0.1.15', {
     'relay-restart-again': 'The daemon on a child\'s machine answers what a restart left, from the answer it kept or, when it stopped before keeping one, from the panes its herdr shows, so a restart in doubt settles once the relay returns.',
-  }),
+  }, [370]),
 ];
 
 /**

@@ -136,6 +136,7 @@ export const LIFETIMES = {
   crossingFailed: 'end',
   teleportRequest: 'child',
   teleportStalled: 'child',
+  teleportTell: 'child',
   movedFrom: 'child',
   departures: 'child',
   teleports: 'child',

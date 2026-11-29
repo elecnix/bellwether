@@ -31,6 +31,10 @@ import {
   restartTaken,
   teleportAnswered,
   teleportArmed,
+  teleportCancelled,
+  teleportTaken,
+  teleportTells,
+  teleportTold,
   teleportInFlight,
   teleportPhase,
   teleportRequested,
@@ -209,6 +213,55 @@ test('a teleport that gives up keeps its machine and request time', () => {
   assert.deepEqual(record.teleportStalled, { at: at(9), requestedAt: at(0), paneId: 'w1:p1', machine: 'box', reason: 'the turn never ended' });
   assert.equal(teleportAnswered(record), true, 'an answer with nothing asked changes nothing');
   assert.ok(record.teleportStalled);
+});
+
+/** A teleport its parent asked for on a child that works (issue #398). */
+function parentAsked(record: ChildRecord): void {
+  assert.ok(teleportRequested(record, { at: at(0), machine: 'box', by: 'parent', reason: 'it needs room' }, bound()));
+}
+
+test('a teleport its parent asked for is taken once the wait ends, and no cancel reaches it after that', () => {
+  const record = child();
+  parentAsked(record);
+  assert.equal(record.teleportRequest?.by, 'parent');
+  assert.equal(teleportPhase(record), 'waiting');
+  assert.ok(teleportTaken(record, at(3)));
+  assert.equal(teleportPhase(record), 'acted', 'the crossing owns it now');
+  assert.equal(record.teleportRequest?.takenAt, at(3));
+  assert.equal(teleportInFlight(record, 'w')?.until, at(3 + 15 * 60_000), 'the crossing bounds the act, from the take');
+  assert.equal(teleportCancelled(record), false, 'a crossing that took the request cannot be cancelled');
+  assert.ok(record.teleportRequest);
+});
+
+test('a parent cancels the teleport it asked for while it waits, and a second cancel finds nothing', () => {
+  const record = child();
+  parentAsked(record);
+  assert.ok(teleportCancelled(record));
+  assert.equal(record.teleportRequest, undefined);
+  assert.equal(teleportPhase(record), 'none');
+  assert.equal(teleportCancelled(record), false, 'nothing left to cancel');
+  assert.equal(teleportTaken(record), false, 'a cancelled request is never taken');
+});
+
+test('how a teleport its parent asked for ended reaches the parent once, and a self-teleport leaves no tell', () => {
+  const asked = child();
+  parentAsked(asked);
+  assert.ok(teleportStalled(asked, 'the turn never ended', 'w1:p1', at(9)));
+  assert.deepEqual(asked.teleportTell, { at: at(9), requestedAt: at(0), text: `The teleport of worker you asked for at ${at(0)} did not run: the turn never ended` });
+  assert.equal(asked.teleportStalled?.reason, 'the turn never ended', 'the record keeps the reason alone');
+  assert.ok(teleportTold(asked));
+  assert.equal(asked.teleportTell, undefined);
+  assert.equal(teleportTold(asked), false, 'the parent hears it once');
+
+  const own = child();
+  assert.ok(teleportRequested(own, { at: at(0), machine: 'box' }, bound()));
+  assert.ok(teleportStalled(own, 'the turn never ended', 'w1:p1', at(9)));
+  assert.equal(own.teleportTell, undefined, 'a child that teleported itself has no parent to tell');
+
+  const landed = child();
+  parentAsked(landed);
+  teleportTells(landed, 'The teleport of worker you asked for at T ran once its turn ended: worker teleported.', at(20), at(0));
+  assert.deepEqual(landed.teleportTell, { at: at(20), requestedAt: at(0), text: 'The teleport of worker you asked for at T ran once its turn ended: worker teleported.' });
 });
 
 test('a crossing writes its steps only from the daemon that runs it', () => {

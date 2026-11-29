@@ -82,6 +82,15 @@ export interface CarryRequest {
    * no entry for the session's pair, the destination must offer it exactly.
    */
   modelMap?: Record<string, string>;
+  /**
+   * Run every refusal check and stop before the crossing (issue #398). A
+   * parent that teleports a working child asks this first, so the reply names
+   * what would stop the teleport now; the same checks run again when the move
+   * fires.
+   */
+  preflightOnly?: boolean;
+  /** Judge the child as one whose turn a wait ends, so a working status is no refusal. A preflight passes it; a crossing never does. */
+  deferTurn?: boolean;
 }
 
 export interface CarryDeps {
@@ -159,6 +168,15 @@ export interface CarryResult {
   link: string;
 }
 
+/** What a preflight checked, on both machines, for a crossing that has not begun (issue #398). */
+export interface CarryPreflight {
+  child: ChildRecord;
+  target: string;
+  targetCwd: string;
+  /** The lines the carry would leave behind, which an `accept_loss` lets it pass. */
+  leftBehind: string[];
+}
+
 export function where(host: string): string {
   return host === LOCAL_HOST ? 'this machine' : `machine ${host}`;
 }
@@ -232,7 +250,7 @@ export async function routeOnTarget(deps: Pick<CarryDeps, 'resolveRemoteRoute'>,
   }
 }
 
-export async function carryChild(deps: CarryDeps, parentId: string, request: CarryRequest, policy: CarryPolicy): Promise<CarryResult> {
+export async function carryChild(deps: CarryDeps, parentId: string, request: CarryRequest, policy: CarryPolicy, preflight?: (checked: CarryPreflight) => void): Promise<CarryResult> {
   const log = deps.log ?? (() => {});
   const verb = policy.verb;
   const appendLog = (line: Record<string, unknown>): void => {
@@ -270,7 +288,10 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       childName: child.name,
       harness: child.harness,
       requestedHarness,
-      status: child.lastStatus,
+      // A preflight runs while the child still works, for a crossing that waits for
+      // its turn: the turn is no reason to refuse it, and the wait is the reason it
+      // does not cut one (issue #398). The crossing itself reads the status again.
+      status: request.deferTurn ? 'idle' : child.lastStatus,
       state,
       ...authorityFor(child, policy.verb, target),
       source,
@@ -353,6 +374,13 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     const chosen = modelPreflight(modelFacts({ ...facts, exited: state === 'stopped' }) ?? { childName: child.name, harness: child.harness, verb, where: where(target) });
     if (chosen.kind === 'refuse') throw policy.refused(child.name, target, [chosen.reason]);
     const modelChange: ModelChange | undefined = chosen.kind === 'map' ? { from: labelOf(chosen.from), to: labelOf(chosen.to) } : undefined;
+
+    // A preflight stops here: every check the crossing makes has passed, and
+    // nothing on either machine was touched yet (issue #398).
+    if (request.preflightOnly) {
+      preflight?.({ child, target, targetCwd, leftBehind });
+      return { child, state, from: { host: source, cwd: child.cwd ?? targetCwd, ...(child.paneId ? { paneId: child.paneId } : {}) }, to: { host: target, cwd: targetCwd, paneId: child.paneId ?? '' }, at: askedAt.toISOString(), by, sessionFile: '', bytes: 0, leftBehind, link: '' };
+    }
 
     const sourceClient = await deps.clientFor(source);
     const targetClient = await deps.clientFor(target);

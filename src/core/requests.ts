@@ -63,29 +63,44 @@
 //   restartStalled        stalled       restartStalled                     restartRequested
 //   restartedAt           answered      restartAnswered                    never
 //   teleportRequest       waiting,      teleportRequested, teleportArmed,  teleportAnswered, teleportStalled,
-//                         acted         waitStatusSeen                     crossingEnded
+//                         acted         waitStatusSeen, teleportTaken      teleportCancelled, crossingEnded
 //   teleportStalled       stalled       teleportStalled, crossingEnded     teleportRequested
+//   teleportTell          stalled,      teleportAnswered, teleportStalled   teleportTold
+//                         answered      (a teleport its parent asked for)
 //   moving                acted         crossingBegun, crossingStep,       crossingEnded
 //                                       keepCrossing
 //   retireRequest,        requested     relayRequestSaved                  relayRequestAnswered
 //   teleportRequest
 //   (relay record)
+//
+// A parent that asks for a teleport on a working child gets a request of its
+// own, with `by: 'parent'` (issue #398). The parent's service waits on it and
+// acts on it, and the child's own service leaves it alone, so one request has
+// one waiter. Only such a request can be cancelled: the child asked for its
+// own, and its parent ends that by asking the child.
 import type { RelayRecord } from './relay-records.ts';
-import type { ChildRecord, Crossing, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord } from './types.ts';
+import type { ChildRecord, Crossing, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
 
 /** How long a self-restart or a self-teleport waits for its session's turn to end (issue #188). */
 export const RESTART_DEFER_MS = 5 * 60_000;
 
 /** How long a restart's act may run once it took the request: the close hold, the startup hold and the harness's start, with room. */
 export const ACT_BOUND_MS = 5 * 60_000;
+/**
+ * How long a crossing may run, which bounds a teleport whose request the
+ * crossing took and whose mark has not gone on yet. It names the same window
+ * `MOVE_WINDOW_MS` does in carry.ts, which re-exports nothing from here and
+ * would close a cycle if it did.
+ */
+const CROSSING_WINDOW_MS = 15 * 60_000;
 /** How long a lost far answer may stay in doubt before doctor fails it. The relay retries with backoff well inside this. */
 export const IN_DOUBT_BOUND_MS = 60 * 60_000;
 
 export type RequestPhase = 'requested' | 'waiting' | 'acted' | 'answered' | 'stalled' | 'failed' | 'in-doubt';
 export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire';
 
-/** What can happen to a request. */
-export type RequestEvent = 'request' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail';
+/** What can happen to a request. Only a teleport a parent asked for can be cancelled (issue #398). */
+export type RequestEvent = 'request' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel';
 
 /** The phases a request is in flight in, each of which carries a bound. */
 export const IN_FLIGHT: readonly RequestPhase[] = ['requested', 'waiting', 'acted', 'in-doubt'];
@@ -111,6 +126,8 @@ export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEv
     answer: 'answered',
     stall: 'stalled',
     fail: 'failed',
+    // Its parent withdrew it before anything waited on it (issue #398).
+    cancel: 'none',
   },
   waiting: {
     // A second call while one waits is answered with the wait, and never writes. A new daemon arms the wait again.
@@ -123,10 +140,14 @@ export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEv
     // The bound passed, or the act refused before it closed anything (issues #220, #228).
     stall: 'stalled',
     fail: 'failed',
+    // Its parent withdrew it while it waited for a turn to end (issue #398).
+    cancel: 'none',
   },
   acted: {
     status: 'acted',
     answer: 'answered',
+    // The daemon stopped between the take and the crossing's mark: the next service waits on it again.
+    arm: 'waiting',
     // The act refused or threw without a failure mark: the reason stays rather than nothing.
     stall: 'stalled',
     fail: 'failed',
@@ -271,15 +292,16 @@ export function restartRanSince(holder: RestartHolder): boolean {
   return Boolean(holder.restartRequestedAt && holder.restartedAt && holder.restartedAt >= holder.restartRequestedAt);
 }
 
-// Teleport a child asked for itself (issue #226).
+// A teleport that waits for the child's turn to end: the child's own ask
+// (issue #226), or its parent's on a working child (issue #398).
 
-type TeleportHolder = Pick<ChildRecord, 'teleportRequest' | 'teleportStalled' | 'moving' | 'crossingFailed'>;
+type TeleportHolder = Pick<ChildRecord, 'name' | 'teleportRequest' | 'teleportStalled' | 'teleportTell' | 'moving' | 'crossingFailed'>;
 
-/** The phase of a teleport a child asked for, from the stored fields. */
+/** The phase of a teleport that waits for the child's turn, from the stored fields. */
 export function teleportPhase(child: TeleportHolder): RequestPhase | 'none' {
   const asked = child.teleportRequest;
   if (asked) {
-    if (child.moving?.verb === 'teleport') return 'acted';
+    if (child.moving?.verb === 'teleport' || asked.takenAt) return 'acted';
     return asked.wait ? 'waiting' : 'requested';
   }
   if (child.crossingFailed?.verb === 'teleport') return 'failed';
@@ -293,42 +315,102 @@ export interface TeleportAsk {
   cwd?: string;
   reason?: string;
   acceptLoss?: boolean;
+  /** Who asked, and the harness it asked to resume as (issue #398). Absent reads as the child's own ask. */
+  by?: 'self' | 'parent';
+  kind?: string;
+  /** The pi pair the child runs on at the destination, when the pair its session uses is not offered there. */
+  modelMap?: Record<string, string>;
 }
 
-/** A child asked to be teleported once its turn ends. */
+/** A teleport waits for the child's turn to end: its own ask, or its parent's. */
 export function teleportRequested(child: TeleportHolder, ask: TeleportAsk, bound: Bound): boolean {
   return move(teleportPhase(child), 'request', () => {
     const entry = writable(child);
-    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), wait: { until: bound.until, paneId: bound.paneId } };
+    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.modelMap ? { modelMap: ask.modelMap } : {}), wait: { until: bound.until, paneId: bound.paneId } };
     delete entry.teleportStalled;
   });
 }
 
-/** A daemon waits on a teleport request again, with a fresh bound, so doctor never reads the bound of a wait that ended with its daemon. */
+/**
+ * A daemon waits on a teleport request again, with a fresh bound, so doctor
+ * never reads the bound of a wait that ended with its daemon. A request the
+ * crossing took but never marked moving came from a daemon that stopped before
+ * it began the crossing: the take goes with it, and the wait starts over.
+ */
 export function teleportArmed(child: TeleportHolder, bound: Bound): boolean {
   const asked = child.teleportRequest;
   if (!asked) return false;
   return move(teleportPhase(child), 'arm', () => {
-    writable(child).teleportRequest = { ...asked, wait: { until: bound.until, paneId: bound.paneId } };
+    const entry = writable(child);
+    if (child.moving) return;
+    const { takenAt: _taken, ...waiting } = asked;
+    entry.teleportRequest = { ...waiting, wait: { until: bound.until, paneId: bound.paneId } };
   });
 }
 
-/** The teleport ran. */
-export function teleportAnswered(child: TeleportHolder): boolean {
-  return move(teleportPhase(child), 'answer', () => {
+/**
+ * The turn ended and the crossing takes the request (issue #398). From here no
+ * cancel reaches the child: its session is about to stop, and the crossing
+ * either carries it or puts it back where it was.
+ */
+export function teleportTaken(child: TeleportHolder, at = new Date().toISOString()): boolean {
+  return move(teleportPhase(child), 'take', () => {
+    const entry = writable(child);
+    if (entry.teleportRequest) entry.teleportRequest = { ...entry.teleportRequest, takenAt: at };
+  });
+}
+
+/**
+ * The parent withdrew the teleport it asked for, while it still waited for the
+ * child's turn (issue #398). A teleport the child asked for is not the
+ * parent's to withdraw: it ends that by asking the child to stop.
+ */
+export function teleportCancelled(child: TeleportHolder): boolean {
+  return move(teleportPhase(child), 'cancel', () => {
     delete writable(child).teleportRequest;
   });
 }
 
+/**
+ * The teleport ran. One the parent asked for leaves the text that tells the
+ * parent so, which `teleportTold` clears once the watcher offered it.
+ */
+export function teleportAnswered(child: TeleportHolder, tell?: string, at = new Date().toISOString()): boolean {
+  const asked = child.teleportRequest;
+  return move(teleportPhase(child), 'answer', () => {
+    const entry = writable(child);
+    delete entry.teleportRequest;
+    if (tell && asked?.by === 'parent') entry.teleportTell = { at, requestedAt: asked.at, text: tell };
+  });
+}
+
+/** How the teleport a parent asked for ended, once the crossing answered it (issue #398). */
+export function teleportTells(child: TeleportHolder, text: string, at = new Date().toISOString(), requestedAt = new Date().toISOString()): void {
+  const entry = writable(child);
+  entry.teleportTell = { at, requestedAt, text };
+}
+
 /** The teleport gave up: its bound passed, or the crossing refused. */
+/**
+ * The teleport gave up: its bound passed, or the crossing refused. A parent
+ * that asked reads it as one line that names the ask, which the watcher offers
+ * once.
+ */
 export function teleportStalled(child: TeleportHolder, reason: string, paneId: string | undefined, at = new Date().toISOString()): boolean {
   const asked = child.teleportRequest;
-  if (!asked) return false;
   return move(teleportPhase(child), 'stall', () => {
     const entry = writable(child);
-    entry.teleportStalled = { at, requestedAt: asked.at, ...(paneId ? { paneId } : {}), machine: asked.machine, reason };
+    entry.teleportStalled = { at, ...(asked?.at ? { requestedAt: asked.at } : {}), ...(paneId ? { paneId } : {}), machine: asked?.machine, reason };
     delete entry.teleportRequest;
+    if (asked?.by === 'parent' && asked.at) entry.teleportTell = { at, requestedAt: asked.at, text: `The teleport of ${child.name} you asked for at ${asked.at} did not run: ${reason}` };
   });
+}
+
+/** The watcher handed the parent how its teleport ended; the parent hears it once. */
+export function teleportTold(child: Pick<ChildRecord, 'teleportTell'>): boolean {
+  if (!child.teleportTell) return false;
+  delete writable(child).teleportTell;
+  return true;
 }
 
 // A teleport a parent session asked for itself (issue #383).
@@ -553,6 +635,8 @@ function teleportDeadline(child: ChildRecord): { since: string; until: string } 
   if (phase === 'requested') return { since: asked.at, until: addMs(asked.at, RESTART_DEFER_MS) };
   if (phase === 'waiting') return { since: asked.at, until: asked.wait?.until as string };
   if (phase === 'acted' && child.moving) return { since: asked.at, until: child.moving.until };
+  // A request the crossing took before its mark went on: the crossing bounds it, from the take.
+  if (phase === 'acted' && asked.takenAt) return { since: asked.at, until: addMs(asked.takenAt, CROSSING_WINDOW_MS) };
   return undefined;
 }
 
@@ -564,21 +648,24 @@ function teleportDeadline(child: ChildRecord): { since: string; until: string } 
  */
 export function teleportOrphaned(child: ChildRecord, now: number): string | undefined {
   const phase = teleportPhase(child);
-  if (phase !== 'requested' && phase !== 'waiting') return undefined;
+  const taken = phase === 'acted' && !child.moving;
+  if (phase !== 'requested' && phase !== 'waiting' && !taken) return undefined;
   const until = teleportDeadline(child)?.until;
   return until && Date.parse(until) <= now ? until : undefined;
 }
 
-/** The teleport a child asked for itself, in flight, with its bound and owner. */
+/** The teleport that waits for a child's turn, in flight, with its bound and owner. */
 export function teleportInFlight(child: ChildRecord, who: string): InFlight | undefined {
   const asked = child.teleportRequest;
   const deadline = teleportDeadline(child);
   if (!asked || !deadline) return undefined;
   const phase = teleportPhase(child);
-  if (phase === 'requested') return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: 'no daemon waits on it; the service of the parent that holds the record arms it when it starts' };
-  if (phase === 'waiting') return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the parent's deferred teleport, waiting for pane ${asked.wait?.paneId} to end its turn (${statusWords(asked.wait)})` };
-  if (phase === 'acted' && child.moving) return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: `the crossing run by daemon ${child.moving.daemon ?? '(unknown)'}` };
-  return undefined;
+  const askedBy = asked.by === 'parent' ? 'the parent' : 'the child';
+  if (phase === 'requested') return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `no daemon waits on it; the service of the parent that holds the record arms it when it starts` };
+  if (phase === 'waiting') return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the ${askedBy}'s deferred teleport, waiting for pane ${asked.wait?.paneId} to end its turn (${statusWords(asked.wait)})` };
+  if (phase !== 'acted') return undefined;
+  if (child.moving) return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: `the crossing run by daemon ${child.moving.daemon ?? '(unknown)'}` };
+  return { kind: 'teleport', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: 'the crossing, which took the request and has not marked the child moving yet' };
 }
 
 /** A crossing mark, with its bound and owner. A self-teleport's crossing is listed once, under the teleport. */
@@ -628,4 +715,4 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
 }
 
 /** The fields this module owns, which the ownership gate reads: on a child record, a parent record and a relay record. */
-export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'moving', 'retireRequest'] as const;
+export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest'] as const;

@@ -81,11 +81,11 @@ export function teleportState(child: Pick<ChildRecord, 'paneId' | 'exitedAt'>): 
 }
 
 export function teleportRefusals(input: TeleportRefusalInput): string[] {
-  return refusalText(teleportPreflight(input));
+  return refusalText(teleportRefusalList(input));
 }
 
 /** The same refusals, each with the fact it judges, so a carry orders them with its own. */
-export function teleportPreflight(input: TeleportRefusalInput): PreflightRefusal[] {
+export function teleportRefusalList(input: TeleportRefusalInput): PreflightRefusal[] {
   // A stopped agent has no turn to cut, whatever its last status said, so move's
   // rule about a running child does not apply to it. That is the one rule a
   // teleport loosens, and the reply says so.

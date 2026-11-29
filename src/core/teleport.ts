@@ -15,7 +15,7 @@
 import { noticeOf, noticeState, noticeTaken } from './delivery.ts';
 import { authorityFor } from './authority.ts';
 import path from 'node:path';
-import { carryChild, routeOnTarget, where, type CarryDeps, type CarryPolicy, type CarryRequest } from './carry.ts';
+import { carryChild, routeOnTarget, where, type CarryDeps, type CarryPolicy, type CarryPreflight, type CarryRequest } from './carry.ts';
 import type { FarRoute } from './routes.ts';
 import { harnessFor } from './harnesses/index.ts';
 import type { MoveStage } from './move-plan.ts';
@@ -24,7 +24,7 @@ import { updateChild } from './registry.ts';
 import type { NoticeOutcome } from './resume.ts';
 import type { ModelChange } from './model-map.ts';
 import { machineLabel, teleportNotice } from './teleport-notice.ts';
-import { teleportPreflight, teleportRefusals, type TeleportEntry, type TeleportNoticeRecord, type TeleportState } from './teleport-plan.ts';
+import { teleportRefusalList, teleportRefusals, type TeleportEntry, type TeleportNoticeRecord, type TeleportState } from './teleport-plan.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { pickTarget } from './move-plan.ts';
@@ -34,7 +34,7 @@ import { RESTART_DEFER_MS, noteStatus, waitForTurnEnd, type RestartHooks } from 
 import type { RegisterRemote } from './spawn.ts';
 import { statusSeen } from './incarnation.ts';
 import { statusChanged } from './turn.ts';
-import { teleportAnswered, teleportArmed, teleportRequested, teleportStalled } from './requests.ts';
+import { teleportArmed, teleportCancelled, teleportRequested, teleportStalled, teleportTaken, teleportTells } from './requests.ts';
 
 export function teleportLogPath(): string {
   return path.join(bellwetherHome(), 'teleport.log');
@@ -100,10 +100,11 @@ async function inboundGap(deps: TeleportDeps, target: string, kind: string): Pro
 /** The notice as the record keeps it, which `src/core/delivery.ts` writes. */
 export const noticeRecord = noticeOf;
 
-export async function teleportChild(deps: TeleportDeps, parentId: string, request: TeleportRequest): Promise<TeleportResult> {
-  const policy: CarryPolicy = {
+/** The carry's teleport policy, from the deps a crossing runs with. */
+function teleportPolicyPrimed(deps: TeleportDeps): CarryPolicy {
+  return {
     verb: 'teleport',
-    refuse: teleportPreflight,
+    refuse: teleportRefusalList,
     early: async (child, target) => {
       const gap = await inboundGap(deps, target, child.kind);
       return gap ? { inbound: gap } : {};
@@ -114,6 +115,10 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     logPath: teleportLogPath,
     outcome: (notice) => (noticeTaken(notice) ? 'teleported' : 'teleported-untold'),
   };
+}
+
+export async function teleportChild(deps: TeleportDeps, parentId: string, request: TeleportRequest): Promise<TeleportResult> {
+  const policy = teleportPolicyPrimed(deps);
   const result = await carryChild(deps, parentId, request, policy);
   const told = noticeRecord(result.notice);
   const doneAt = new Date().toISOString();
@@ -187,11 +192,63 @@ export interface SelfTeleportRequest {
   kind?: string;
 }
 
+/**
+ * What a parent asks for when it teleports a child that is working (issue
+ * #398). It carries what the request keeps, and it is the deferred job's input
+ * when a daemon arms the request again.
+ */
+export interface ParentTeleportRequest extends SelfTeleportRequest {
+  acceptLoss?: boolean;
+  /** The pi pair the child runs on at the destination, when the pair its session uses is not offered there. */
+  modelMap?: Record<string, string>;
+}
+
 /** The crossing's deps for a child, given the parent whose registry lists it: its relay registration is that parent's. */
-export type SelfTeleportDeps = Omit<TeleportDeps, 'registerRemote' | 'by' | 'requester'> & { registerFor?: (parentId: string) => RegisterRemote | undefined };
+export type SelfTeleportDeps = Omit<TeleportDeps, 'registerRemote' | 'by' | 'requester'> & {
+  registerFor?: (parentId: string) => RegisterRemote | undefined;
+  /** Who asked for the crossing a wait runs: the parent's service, or the child's own (issue #398). */
+  requester?: 'parent' | 'self';
+};
 
 function seconds(ms: number): string {
   return ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} min` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+/**
+ * Who a waiting request belongs to. One request has one waiter: the child's own
+ * service arms a `self` request, and the parent's service a `parent` one, so a
+ * child whose session reconnects during its parent's wait never arms a second
+ * (issue #398).
+ */
+function askedBy(child: ChildRecord): 'self' | 'parent' {
+  return child.teleportRequest?.by === 'parent' ? 'parent' : 'self';
+}
+
+/**
+ * One wait at a time for one child. Cancelling while the child works aborts
+ * the wait in the daemon that runs it; a wait a restarted daemon arms again
+ * takes its place, so a stale one never acts on the same request.
+ */
+const waiting = new Map<string, AbortController>();
+
+function beginWait(key: string): { controller: AbortController; done: () => void } {
+  waiting.get(key)?.abort();
+  const controller = new AbortController();
+  waiting.set(key, controller);
+  return {
+    controller,
+    done: () => {
+      if (waiting.get(key) === controller) waiting.delete(key);
+    },
+  };
+}
+
+/** Abort the wait a daemon holds on a child, when its parent cancels the request (issue #398). */
+export function stopWaiting(childId: string): boolean {
+  const held = waiting.get(childId);
+  if (!held) return false;
+  held.abort();
+  return true;
 }
 
 /**
@@ -207,9 +264,67 @@ export async function requestSelfTeleport(deps: SelfTeleportDeps, caller: Caller
   if (!found) throw new Error(`agent_teleport was called for child ${caller.childId}, which no registry on this machine holds, and this machine holds no relay record that names its parent either, so the request has nowhere to go. Ask your parent with parent_report to teleport you. Nothing was recorded.`);
   const { parent, child } = found;
   const timeoutMs = hooks.deferTimeoutMs ?? RESTART_DEFER_MS;
-  const reply = await recordSelfTeleport(deps, parent.id, child, request, timeoutMs);
-  hooks.defer?.(`teleport:${child.id}`, () => deferredSelfTeleport(deps, parent.id, child.id, request, hooks));
+  const reply = await recordTeleportRequest(deps, parent.id, child, request, { by: 'self', timeoutMs });
+  hooks.defer?.(`teleport:${child.id}`, () => deferredTeleport({ ...deps, requester: 'self' }, parent.id, child.id, { ...request }, hooks));
   return reply;
+}
+
+/**
+ * A parent teleports a child that is working (issue #398). The preflight runs
+ * first, so the reply names what would stop the teleport now, and the request
+ * goes on the child's record with the parent's service as its waiter. The
+ * reply comes first, and the daemon acts once herdr reports the child's turn
+ * over, within the same bound a self-teleport waits under. A second request
+ * while one waits is refused, naming the wait and how to cancel it: tests and
+ * `docs/teleporting.md` state that rule.
+ */
+export async function deferChildTeleport(deps: SelfTeleportDeps, parentId: string, child: ChildRecord, request: ParentTeleportRequest, hooks: RestartHooks): Promise<string> {
+  const timeoutMs = hooks.deferTimeoutMs ?? RESTART_DEFER_MS;
+  const pending = child.teleportRequest;
+  if (pending) {
+    const state = pending.takenAt ? 'already took its turn, and the crossing carries it now' : `already waits until ${pending.wait?.until ?? 'its turn ends'}`;
+    const way = pending.by === 'parent' ? `. Cancel it with agent_teleport child=${child.name} cancel=true, then ask again` : ', and only the child can withdraw its own ask';
+    throw new TeleportRefusedError(child.name, request.machine ?? pending.machine, [`a teleport of ${child.name} to ${where(pending.machine)}, asked at ${pending.at}, ${state}${way}`]);
+  }
+  // What the preflight finds now, before the record says anything.
+  const preflight = await teleportPreflight(deps, parentId, child, request);
+  const reply = await recordTeleportRequest(deps, parentId, child, { ...request, ...preflight }, { by: 'parent', timeoutMs });
+  hooks.defer?.(`teleport:${child.id}`, () => deferredTeleport({ ...deps, requester: 'parent' }, parentId, child.id, { ...request, acceptLoss: preflight.acceptLoss, ...(preflight.machine ? { machine: preflight.machine } : {}) }, hooks));
+  return [
+    `${child.name} is ${child.lastStatus}, so Bellwether teleports it to machine ${machineLabel(preflight.machine)}, directory ${preflight.cwd ?? '(its current directory)'}, once its turn ends, within ${seconds(timeoutMs)}.`,
+    reply,
+  ].join('\n');
+}
+
+/** What the preflight settled, which the deferred job runs again from the record. */
+interface Preflight {
+  machine: string;
+  cwd?: string;
+  acceptLoss?: boolean;
+}
+
+/**
+ * Every refusal a crossing would make, run now and nothing carried: the same
+ * function the crossing calls, so the checks a later release adds are run
+ * here and again when the move fires (issue #398).
+ */
+async function teleportPreflight(deps: SelfTeleportDeps, parentId: string, child: ChildRecord, request: ParentTeleportRequest): Promise<Preflight> {
+  const machine = namedTarget(request.machine) ?? pickTarget(await deps.knownHosts(), hostOf(child));
+  const cwd = request.cwd?.trim() || child.cwd || undefined;
+  let checked: CarryPreflight | undefined;
+  const policy = teleportPolicyPrimed(deps);
+  await carryChild(deps, parentId, { child: child.id, machine, ...(cwd ? { cwd } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.modelMap ? { modelMap: request.modelMap } : {}), acceptLoss: true, preflightOnly: true, deferTurn: true }, policy, (found) => {
+    checked = found;
+  });
+  if (!checked) throw new TeleportRefusedError(child.name, machine, ['the preflight ended without checking the destination, so Bellwether did not record the request']);
+  return { machine, ...(cwd ? { cwd } : {}), ...(request.acceptLoss ? { acceptLoss: true } : {}) };
+}
+
+/** The destination a request names, or undefined so that `pickTarget` settles it. The saved machines are read only for a request that names none. */
+function namedTarget(machine: string | undefined): string | undefined {
+  const named = machine?.trim();
+  if (!named) return undefined;
+  return named === 'local' ? LOCAL_HOST : named;
 }
 
 /**
@@ -223,78 +338,144 @@ export async function requestSelfTeleport(deps: SelfTeleportDeps, caller: Caller
 export async function acceptTeleportFromAfar(parentId: string, childId: string, request: SelfTeleportRequest, knownHosts: () => Promise<string[]>, timeoutMs = RESTART_DEFER_MS, resolveRemoteRoute?: FarRoute): Promise<string> {
   const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
   if (!child) throw new TeleportRefusedError(childId, request.machine ?? 'another machine', [`the daemon of parent ${parentId} holds no child ${childId}`]);
-  return `The daemon of parent ${parentId}, which holds your record, took the request.\n${await recordSelfTeleport({ knownHosts, resolveRemoteRoute }, parentId, child, request, timeoutMs)}`;
+  return `The daemon of parent ${parentId}, which holds your record, took the request.\n${await recordTeleportRequest({ knownHosts, resolveRemoteRoute }, parentId, child, request, { by: 'self', timeoutMs })}`;
 }
 
-/** Start the wait for a teleport the record asks for, in the service of the parent whose registry lists the child. */
+/**
+ * Start the wait for a teleport the record asks for, in the service of the
+ * parent whose registry lists the child. A request the child made for itself
+ * is armed by the child's own service, unless the child runs on another
+ * machine, whose daemon does not keep the record.
+ */
 export function armTeleportFor(deps: SelfTeleportDeps, parentId: string, childId: string, hooks: RestartHooks): boolean {
   const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
   const asked = child?.teleportRequest;
-  if (!child || !asked) return false;
+  // A crossing under way is recovered by the daemon that starts, never waited on again.
+  if (!child || !asked || child.moving) return false;
+  const by = askedBy(child);
+  if (by === 'self' && hostOf(child) === LOCAL_HOST) return false;
   // The wait starts again with a full bound, so the record never shows the bound of a wait that ended with its daemon.
   updateChild(parentId, childId, (entry) => {
     teleportArmed(entry, { paneId: child.paneId, until: new Date(Date.now() + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() });
   });
-  hooks.defer?.(`teleport:${childId}`, () => deferredSelfTeleport(deps, parentId, childId, { ...(asked.reason ? { reason: asked.reason } : {}) }, hooks));
+  const request: ParentTeleportRequest = { ...(asked.reason ? { reason: asked.reason } : {}), acceptLoss: asked.acceptLoss === true, ...(asked.kind ? { kind: asked.kind } : {}), ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.machine ? { machine: asked.machine } : {}) };
+  hooks.defer?.(`teleport:${childId}`, () => deferredTeleport({ ...deps, requester: by }, parentId, childId, request, hooks));
   return true;
 }
 
 /**
- * Refuse what the record alone can refuse, so the child hears it in the reply
- * rather than after its turn, then write the request on the child's record
- * and return the reply.
+ * The whole of a request's reply, apart from the line the caller puts above
+ * it: what happens, and what to do with it while it waits.
  */
-async function recordSelfTeleport(deps: Pick<SelfTeleportDeps, 'knownHosts' | 'resolveRemoteRoute'>, parentId: string, child: ChildRecord, request: SelfTeleportRequest, timeoutMs: number): Promise<string> {
-  const source = hostOf(child);
-  const machine = request.machine?.trim();
-  // The saved machines are read only when the request names none: a named destination needs no herdr here to resolve it.
-  const target = machine ? (machine === 'local' ? LOCAL_HOST : machine) : pickTarget(await deps.knownHosts(), source);
+async function recordTeleportRequest(deps: Pick<SelfTeleportDeps, 'knownHosts' | 'resolveRemoteRoute'>, parentId: string, child: ChildRecord, request: ParentTeleportRequest, options: { by: 'self' | 'parent'; timeoutMs: number }): Promise<string> {
+  const target = namedTarget(request.machine) ?? pickTarget(await deps.knownHosts(), hostOf(child));
   const cwd = request.cwd?.trim() || child.cwd;
-  const routeRefused = await routeOnTarget(deps, child, target, 'teleport');
-  const early = teleportRefusals({ childName: child.name, harness: child.harness, status: 'idle', state: 'live', ...authorityFor(child, 'teleport', target), source, target, hasSession: Boolean(child.session), ...(routeRefused ? { routeRefused } : {}) });
-  if (early.length) throw new TeleportRefusedError(child.name, target, early);
-  const now = Date.now();
+  // What the record alone refuses is refused now, so the child reads it in the reply rather than after its turn. The parent's
+  // request has run the fuller preflight already, and the crossing runs every check again when it fires (issue #398).
+  if (options.by === 'self') {
+    const routeRefused = await routeOnTarget(deps, child, target, 'teleport');
+    const early = teleportRefusals({ childName: child.name, harness: child.harness, status: 'idle', state: 'live', ...authorityFor(child, 'teleport', target), source: hostOf(child), target, hasSession: Boolean(child.session), ...(routeRefused ? { routeRefused } : {}) });
+    if (early.length) throw new TeleportRefusedError(child.name, target, early);
+  }
   let recorded = false;
+  const now = Date.now();
   updateChild(parentId, child.id, (entry) => {
-    recorded = teleportRequested(entry, { at: new Date(now).toISOString(), machine: target, ...(cwd ? { cwd } : {}), ...(request.reason ? { reason: request.reason } : {}) }, { until: new Date(now + timeoutMs).toISOString(), paneId: child.paneId });
+    recorded = teleportRequested(entry, { at: new Date(now).toISOString(), machine: target, ...(cwd ? { cwd } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(request.modelMap ? { modelMap: request.modelMap } : {}), by: options.by }, { until: new Date(now + options.timeoutMs).toISOString(), paneId: child.paneId });
   });
   const pending = readParent(parentId)?.children.find((entry) => entry.id === child.id)?.teleportRequest;
   if (!recorded) throw new TeleportRefusedError(child.name, target, [`a teleport to machine ${machineLabel(pending?.machine ?? target)} asked at ${pending?.at ?? 'an earlier time'} is already under way${pending?.wait ? `, and it waits until ${pending.wait.until}` : ''}, so this request was not recorded`]);
+  if (options.by === 'parent') {
+    return [
+      `The preflight passed, and the request waits for herdr to report ${child.name}'s turn over. Bellwether then stops its session on ${where(hostOf(child))} and resumes it on ${machineLabel(target)} under the same child id, and its next input there is the notice that says where it came from.`,
+      `If its turn has not ended within ${seconds(options.timeoutMs)}, nothing moves and you hear why. Cancel it before then with agent_teleport child=${child.name} cancel=true. The folder on the destination must be there already: Bellwether carries the conversation, never the worktree or the shell jobs.`,
+    ].join('\n');
+  }
   return [
-    `${child.name} is teleported to machine ${machineLabel(target)}, directory ${cwd ?? '(its current directory)'}, once this turn ends, within ${seconds(timeoutMs)}. Bellwether then stops this session and resumes it there under the same child id, and your next input there is the notice that says where you came from.`,
+    `${child.name} is teleported to machine ${machineLabel(target)}, directory ${cwd ?? '(its current directory)'}, once this turn ends, within ${seconds(options.timeoutMs)}. Bellwether then stops this session and resumes it there under the same child id, and your next input there is the notice that says where you came from.`,
     `Prepare the directory before your turn ends: Bellwether carries the conversation, never the worktree or the shell jobs. When the turn does not end within the bound, or the teleport is refused when it would run, nothing moves, and your record and bellwether doctor say why.`,
   ].join('\n');
 }
 
+/**
+ * Cancel the teleport a parent asked for, while the child still works (issue
+ * #398). The request leaves the record and the wait in this daemon ends, so
+ * the turn's end moves nothing. A request the child made is the child's, and
+ * a crossing that took its request has already stopped the child to carry it.
+ */
+export function cancelTeleport(parentId: string, child: ChildRecord): string {
+  const asked = child.teleportRequest;
+  if (!asked) throw new TeleportRefusedError(child.name, 'another machine', [`${child.name} has no teleport waiting, so there is nothing to cancel`]);
+  if (asked.by !== 'parent') {
+    throw new TeleportRefusedError(child.name, asked.machine, [`${child.name} asked Bellwether for this teleport itself, at ${asked.at}, so only the child can withdraw it. Send it a message with agent_send, or let the request run.`]);
+  }
+  let cancelled = false;
+  updateChild(parentId, child.id, (entry) => {
+    cancelled = teleportCancelled(entry);
+  });
+  if (!cancelled) {
+    throw new TeleportRefusedError(child.name, asked.machine, [`${child.name} is already crossing to ${where(asked.machine)}, so the teleport can no longer be cancelled: Bellwether has stopped its session and is carrying it, or is putting it back`]);
+  }
+  stopWaiting(child.id);
+  return `Cancelled the teleport of ${child.name} to ${where(asked.machine)}, asked at ${asked.at}. ${child.name} stays on ${where(hostOf(child))}, and nothing was copied.`;
+}
+
 /** The deferred half: wait for the child's turn to end, then teleport it as its parent. */
-async function deferredSelfTeleport(deps: SelfTeleportDeps, parentId: string, childId: string, request: SelfTeleportRequest, hooks: RestartHooks): Promise<void> {
+async function deferredTeleport(deps: SelfTeleportDeps, parentId: string, childId: string, request: ParentTeleportRequest, hooks: RestartHooks): Promise<void> {
   const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
   const asked = child?.teleportRequest;
   if (!child || !asked) return;
+  // A crossing under way belongs to the daemon that runs it, or to the recovery that finishes it.
+  if (child.moving) return;
+  const by = askedBy(child);
+  const madeItself = by === 'self';
   const timeoutMs = hooks.deferTimeoutMs ?? RESTART_DEFER_MS;
+  const wait = beginWait(childId);
   const stall = (reason: string): void => {
     updateChild(parentId, childId, (entry) => {
       teleportStalled(entry, reason, child.paneId);
     });
-    hooks.log?.(`self-teleport of ${child.name} (child ${childId}) did not run: ${reason}`);
+    hooks.log?.(`${madeItself ? 'self-' : ''}teleport of ${child.name} (child ${childId}) did not run: ${reason}`);
   };
   try {
+    if (!child.paneId) {
+      stall(`${child.name} runs in no pane on ${where(hostOf(child))}, so there is no turn to wait for. Teleport a stopped child directly.`);
+      return;
+    }
     const client = await deps.clientFor(hostOf(child));
     const onStatus = noteStatus((change) =>
       updateChild(parentId, childId, (entry) => {
         if (entry.teleportRequest?.wait) change(entry.teleportRequest.wait);
       }),
     );
-    await waitForTurnEnd(client, child.name, { paneId: child.paneId, ...(child.tabId ? { tabId: child.tabId } : {}) }, { timeoutMs, freshOnly: true, readAtDeadline: true, signal: hooks.signal, onStatus });
+    const how = await waitForTurnEnd(client, child.name, { paneId: child.paneId, ...(child.tabId ? { tabId: child.tabId } : {}) }, {
+      timeoutMs,
+      // The child is mid-turn when it asks, so only the turn after the ask counts. A parent asks about a child it saw working,
+      // and a child herdr already reports idle has ended the turn the parent would wait for.
+      freshOnly: madeItself,
+      readAtDeadline: madeItself,
+      signal: wait.controller.signal,
+      onStatus,
+      timeoutText: (status) => `${child.name} did not end its turn within ${seconds(timeoutMs)}${status !== 'unknown' ? `, and herdr last reported it ${status}` : ''}`,
+    });
+    if (how?.ended === 'gone') {
+      stall(`the pane ${child.paneId} that ${child.name} ran in went away as the teleport waited, so nothing moved. Run agent_list to see where the child stands, then teleport it again.`);
+      return;
+    }
   } catch (error) {
-    // A daemon that stops mid-wait leaves the request for its next start.
-    if (hooks.signal?.aborted) return;
+    // A daemon that stops mid-wait leaves the request for its next start; a
+    // parent who cancels ended the wait on purpose and hears the reply.
+    if (hooks.signal?.aborted || wait.controller.signal.aborted) return;
     const status = readParent(parentId)?.children.find((entry) => entry.id === childId)?.teleportRequest?.wait?.status;
     const message = (error as Error).message;
-    stall(/ wait; /.test(message) ? `${child.name} did not end its turn within ${seconds(timeoutMs)}${status ? `, and herdr last reported it ${status}` : ''}, so nothing moved. Ask again once it is idle, or ask your parent to teleport you.` : `the wait for ${child.name}'s turn to end failed, so nothing moved: ${message}`);
+    if (/ did not end its turn within /.test(message)) stall(`${message}, so nothing moved. Ask again once it is idle${madeItself ? ', or ask your parent to teleport you' : ''}.`);
+    else stall(`the wait for ${child.name}'s turn to end failed, so nothing moved: ${message}`);
     return;
+  } finally {
+    wait.done();
   }
-  if (!readParent(parentId)?.children.find((entry) => entry.id === childId)?.teleportRequest) return;
+  const current = readParent(parentId)?.children.find((entry) => entry.id === childId);
+  const askedNow = current?.teleportRequest;
+  if (!askedNow) return;
   // herdr just reported the turn over. The watcher records that only after its
   // settle time, and the crossing refuses a child its record still calls
   // working, so the record takes the status the wait saw.
@@ -304,32 +485,48 @@ async function deferredSelfTeleport(deps: SelfTeleportDeps, parentId: string, ch
     statusSeen(entry, seen === 'done' ? 'done' : 'idle');
     statusChanged(entry, new Date().toISOString());
   });
+  // The crossing takes the request, and no cancel reaches the child from here on.
+  let taken = false;
+  updateChild(parentId, childId, (entry) => {
+    taken = teleportTaken(entry);
+  });
+  if (!taken) return;
   try {
     const { registerFor, ...rest } = deps;
     const registerRemote = registerFor?.(parentId);
-    await teleportChild({ ...rest, ...(registerRemote ? { registerRemote } : {}), by: 'self', requester: 'self' }, parentId, { child: childId, machine: asked.machine, ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.reason ? { reason: asked.reason } : {}), ...(request.kind ? { kind: request.kind } : {}) });
-    updateChild(parentId, childId, (entry) => {
-      teleportAnswered(entry);
-    });
+    // The crossing answers the request on the record it ends, so this only reads
+    // what it wrote: the entry the child now holds, and how its notice landed.
+    const result = await teleportChild({ ...rest, ...(registerRemote ? { registerRemote } : {}), by: madeItself ? 'self' : parentId, requester: madeItself ? 'self' : 'parent' }, parentId, { child: childId, machine: askedNow.machine, ...(askedNow.cwd ? { cwd: askedNow.cwd } : {}), ...(askedNow.reason ? { reason: askedNow.reason } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(askedNow.acceptLoss ? { acceptLoss: true } : {}), ...(askedNow.modelMap ? { modelMap: askedNow.modelMap } : {}) });
+    if (!madeItself) {
+      const ran = result.notice.takenAt
+        ? `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended: ${teleportReply(result)[0]}`
+        : `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended, and Bellwether did not see it take the notice that it was teleported: ${(result.notice.undelivered ?? 'no reason was recorded').replace(/\.$/, '')}. The notice is never typed, and its session is offered it when it next connects.`;
+      updateChild(parentId, childId, (entry) => {
+        teleportTells(entry, ran, new Date().toISOString(), askedNow.at);
+      });
+    }
   } catch (error) {
-    stall(`the teleport did not run: ${(error as Error).message}`);
+    const reasons = error instanceof TeleportRefusedError ? error.reasons : [(error as Error).message];
+    stall(`the teleport was refused when it would have run: ${reasons.join(' ')}`);
   }
 }
 
 /**
  * Arm again a teleport this session asked for itself and a stopped daemon
  * never ran: the request is on the child's record, and the session that
- * reconnects is the child's own, so its service starts the wait afresh.
+ * reconnects is the child's own, so its service starts the wait afresh. A
+ * request the child's parent made belongs to the parent's service.
  */
 export function armPendingTeleports(deps: SelfTeleportDeps, session: Pick<ParentRecord, 'childId' | 'paneId'>, hooks: RestartHooks): boolean {
   if (!session.childId) return false;
   const found = childOfCaller({ childId: session.childId });
   const asked = found?.child.teleportRequest;
-  if (!found || !asked) return false;
+  if (!found || !asked || found.child.moving) return false;
+  if (askedBy(found.child) === 'parent') return false;
   const timeoutMs = hooks.deferTimeoutMs ?? RESTART_DEFER_MS;
   updateChild(found.parent.id, found.child.id, (entry) => {
     teleportArmed(entry, { until: new Date(Date.now() + timeoutMs).toISOString(), paneId: found.child.paneId });
   });
-  hooks.defer?.(`teleport:${found.child.id}`, () => deferredSelfTeleport(deps, found.parent.id, found.child.id, { ...(asked.reason ? { reason: asked.reason } : {}) }, hooks));
+  hooks.defer?.(`teleport:${found.child.id}`, () => deferredTeleport({ ...deps, requester: 'self' }, found.parent.id, found.child.id, { ...(asked.reason ? { reason: asked.reason } : {}) }, hooks));
   return true;
 }

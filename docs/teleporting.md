@@ -44,21 +44,31 @@ Bellwether performs three steps and no others.
 
 Whoever asks for the teleport prepares the destination before the child arrives, including any folder, worktree or assets the child needs. Bellwether never copies a worktree or creates a directory, and it moves only the conversation. Shell jobs and files outside the session stay on the source machine, and so does the worktree.
 
-## A child that teleports itself
+## A working child
 
-A child Bellwether started can teleport itself. It calls `agent_teleport` with no `child`, naming `machine` and `cwd`. The reply comes first and says where the child goes. Then the daemon waits for the turn to end, within the 5 minutes a self-restart waits, because a teleport never cuts a turn short and the child is mid-turn when it asks.
+A crossing cuts a turn short, so a child that works cannot move straight away. Its teleport waits for the turn to end instead, and the tool answers before anything moves, whichever side asks.
 
-After herdr reports the turn over, the daemon teleports the child as its parent would, and the notice says the child asked: `at your own request`. On the record, `self` is the teleport's `by`. A child stays where it is when its turn doesn't end within the bound, or when the daemon refuses its teleport at run time. Its record keeps the reason under `teleportStalled`, and `bellwether doctor` prints a `warn` line.
+**The child's own call, which leaves out `child`.** It names `machine` and `cwd`, and its reply says where the child goes. Its daemon waits for the turn in which the child asked, then teleports the child as its parent would. The notice says the child asked: `at your own request`. On the record, `self` is the request's `by`. If the daemon stops during the wait, the child's own session arms the request again when it reconnects.
 
-If the daemon stops during the wait, the request stays on the record, and the child's session arms it again when it reconnects.
+**The parent's call, which names `child`, on one that is working or blocked.** It answers first. The daemon runs the preflight before it writes the record, so the reply refuses a missing destination directory, a harness that is too old and an adopted child. The daemon of the parent's machine then waits, wherever the child runs. When herdr reports the turn over, that daemon runs the whole preflight again and carries the child. The record keeps `parent` as the request's `by`, and the notice says `at your parent's request`. If the daemon stops during the wait, the parent's service arms the request again when the child reconnects, and the new wait gets a full bound.
 
-A child whose parent runs on another machine teleports itself the same way. Its machine's daemon doesn't keep its record, so the request crosses the relay to the parent's daemon, as a report does. The answer comes back to the child. [Children on another machine](remote-machines.md#teleporting-itself-from-there) lists the three replies a child can receive.
+Both waits give up at the 5 minutes a self-restart waits under. No one knows how long the turn has left.
+
+Each child has one teleport at a time. While one waits, a second request gets a refusal that gives the wait, the bound and the command that cancels it. A parent can cancel the teleport it asked for until the crossing claims it:
+
+```text
+agent_teleport child=worker cancel=true
+```
+
+A cancel ends the wait and leaves the child where it runs, with nothing copied. Once herdr reports the turn over and the crossing claims the request, the tool refuses a cancel by name, because the crossing has stopped the child and is carrying it or putting it back. A child that asked for its own teleport withdraws the ask after the wait, so that refusal tells the parent to message the child.
+
+The parent hears how the wait ended. A teleport that lands leaves the reply of a direct teleport on the parent's next event. A turn that never ends, a preflight that refuses the destination when the crossing would start, and a crossing that fails each record the reason under `teleportStalled`. The parent reads it once, as an event about the child: `The teleport of worker you asked for at ... did not run: ...`. A cancel leaves nothing to tell.
 
 ## Live and stopped children
 
 - Bellwether carries a live, idle child the way `agent_move` does. It copies the session, then stops the child's tab on the source. If the session grew, it copies again. Finally, it starts the child at the destination.
 - Bellwether also moves a stopped child, which `agent_move` refuses. The source machine must still answer the copy. Bellwether starts the child at the destination at once, because a child has to run to read its notice.
-- Bellwether refuses a working or blocked child, because a teleport never cuts a turn short.
+- Bellwether does not refuse a live child because it is working or blocked. Its teleport waits for the turn, as above. The crossing itself still refuses a working child, because a wait that ended is what a crossing expects.
 
 ## The notice
 
@@ -68,7 +78,7 @@ When the session receives the notice but its model never starts a turn on it, th
 
 ## What it refuses
 
-Bellwether checks every condition below before it changes anything on either machine. Each refusal says what failed, and every reason arrives in one reply.
+Bellwether checks every condition below before it changes anything on either machine, and runs the same checks again when a deferred teleport fires. Each refusal says what failed, and every reason arrives in one reply.
 
 The reply orders them by kind. Authority over the child comes first, then the place it runs and its route. The session, the machines and the harness version follow, then the directory, the model and the notice. Work left behind comes last. One list means one repair. Where Bellwether cannot move the harness at all, no further fact has meaning, and that refusal arrives by itself.
 
@@ -77,6 +87,7 @@ The reply orders them by kind. Authority over the child comes first, then the pl
 - a destination with no inbound path for the notice, such as a machine whose Bellwether predates `relay-message`. Bellwether refuses to teleport a child it cannot notify. This refusal is separate from the one for an older harness, because the repair differs.
 - an adopted child. Its parent's record and the daemon that watches its pane can disagree about it ([#219](https://github.com/elecnix/bellwether/issues/219)), and a teleport would carry that disagreement along.
 - a pi pair the destination doesn't offer, with no `model_map` naming another. The refusal lists every pair the destination offers and points at `model_map`.
+- a second teleport while one waits on the same child
 - every other refusal of `agent_move` (see [moving.md](moving.md)), including a move to the same machine, a missing recorded session and a route that the destination's own routes file does not define
 
 ## A harness that cannot run
@@ -97,8 +108,12 @@ When the destination can't start the child, Bellwether removes the copy there. I
 
 Each child record keeps a `teleports` list, newest last. An entry gives the time, who asked and why, whether the child was live or stopped, the source and destination with their directories and panes, the session file and its size, how the notice arrived, and the proof that the child is alive. Bellwether writes one line per outcome to `teleport.log` in the Bellwether home.
 
-`bellwether doctor` prints an `info` line for a teleport in the last day. Until the child reads its notice, doctor prints a `warn` line instead, with the reason Bellwether recorded.
+A request that waits for a turn stays on the record under `teleportRequest`. Its `by` says whether the child asked or its parent did, and `takenAt` records when the crossing claimed it. A teleport that never ran keeps its reason under `teleportStalled`. A parent's own reading of that reason stays under `teleportTell` until the parent's next event carries it.
+
+`bellwether doctor` prints an `info` line for a teleport in the last day. It prints one line for each request in flight, with that request's bound and owner, and a `fail` line once one passes its bound. Until the child reads its notice, doctor prints a `warn` line instead, with the reason Bellwether recorded. A child waiting on a turn also shows in this list.
 
 ## Limits
 
 A parent session teleports itself with `agent_teleport` and no child. Its registry, spool, outbox and relay connections belong to the daemon on its own machine, and the crossing moves them to the destination. The move runs once the session's turn ends, and the session resumes at the destination with its history. [Parent teleport](parent-teleport.md) gives the order, what a stop leaves behind, and the model ([#235](https://github.com/elecnix/bellwether/issues/235)).
+
+A cancel goes to the daemon whose service holds the wait. So a request waiting on a stopped daemon has no wait to end, and the record keeps it until a service arms it again. That service reads the record when it arms, so a cancel sent after the restart removes the request before a new wait begins.

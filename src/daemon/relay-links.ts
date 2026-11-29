@@ -25,7 +25,7 @@ import { adoptionClaim } from '../core/adopt.ts';
 import { farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import type { ChildRecord } from '../core/types.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer, nextStartOf } from './protocol.ts';
 import { featureNamed } from './features.ts';
 import { BRIEF_SESSION_WAIT_MS, type InboxAnswer, type InboxOptions } from '../core/send.ts';
 import { ClaimRefused, FarPredates, type PaneClaim, type StartedAsk, type StartedHold } from '../core/pane-claims.ts';
@@ -288,7 +288,8 @@ export class RelayLinks {
     const text = await this.ask(host, 'relay-adopt', (id) => ({ type: 'relay-adopt', id, ...claim }));
     const answer = JSON.parse(text) as Partial<RelayAdoptAnswer>;
     if (typeof answer.childId !== 'string' || !answer.childId) throw new Error(`machine ${host} answered the adoption without a child id`);
-    return { childId: answer.childId, held: answer.held === true, ...(answer.session === 'tools' || answer.session === 'older' || answer.session === 'none' ? { session: answer.session } : {}), ...(typeof answer.messages === 'boolean' ? { messages: answer.messages } : {}) };
+    const nextStart = nextStartOf(answer.nextStart);
+    return { childId: answer.childId, held: answer.held === true, ...(answer.session === 'tools' || answer.session === 'older' || answer.session === 'none' ? { session: answer.session } : {}), ...(typeof answer.messages === 'boolean' ? { messages: answer.messages } : {}), ...(nextStart ? { nextStart } : {}) };
   }
 
   /**

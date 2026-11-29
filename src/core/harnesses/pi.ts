@@ -4,7 +4,7 @@
 // the caller names both.
 import { argValue } from '../args.ts';
 import { LOCAL_HOST } from '../machine.ts';
-import { piExtensionEntry, piFallback, piSavedDefault, resolvePiExtension } from '../pi-extension.ts';
+import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, resolvePiExtension } from '../pi-extension.ts';
 import { locatePiTranscript, piSessionModel } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
@@ -30,7 +30,12 @@ export const pi: HarnessEntry = {
   },
   // herdr learns the session from its pi extension, which `herdr integration install pi` writes.
   session: { from: 'herdr', kind: 'path', integration: 'pi' },
-  adoption: { can: true },
+  adoption: {
+    can: true,
+    // Pi loads an extension at its start, from -e, and the extension of this
+    // install answers for the pane in a session Bellwether did not start (issue #149).
+    adapterArgs: () => ['-e', piExtensionForLine()],
+  },
   reports: {
     via: 'extension',
     // Resolved before anything else is written, so a missing extension writes nothing.

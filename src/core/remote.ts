@@ -66,7 +66,7 @@ export interface RemoteOps {
   /** The child's last assistant message, read on its own machine, or undefined when it has none. */
   lastMessage(child: ChildRecord): Promise<string | undefined>;
   /** Ask the pane's machine to record an adoption, or say who already watches the pane there. Absent when the session holds no relay. */
-  claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean }>;
+  claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string } }>;
   /** Ask the child's machine to restart the child there. Absent when the session holds no relay. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
   /** Ask a started child's machine whether the child still holds its pane there (issue #298). Absent when the session holds no relay. */
@@ -139,7 +139,7 @@ export function installedThere(registration: Pick<RemoteRegistration, 'version' 
 export interface RemoteReader {
   lastMessage(child: ChildRecord): Promise<string | undefined>;
   /** Record an adoption on the pane's machine, over the same connection. */
-  adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean }>;
+  adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string } }>;
   /** Restart a child on its own machine, over the same connection. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
   /** Ask whether a started child still holds its pane on its machine, over the same connection. */

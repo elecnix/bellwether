@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { removeBrief, removeBriefAt, workdirBriefPath } from './brief.ts';
 import { childReadSet, removeClaudeSettings, writeClaudeSettings } from './claude-hooks.ts';
 import type { RouteSettings } from './harnesses/types.ts';
-import { mcpConfigPath, mcpDir } from './paths.ts';
+import { adoptedMcpConfigPath, mcpConfigPath, mcpDir } from './paths.ts';
 import { CHILD_SERVER_NAME, findAmbientServers, planToolSource, type ToolSource } from './tool-source.ts';
 import { nodeCommand, stablePath } from './stable-path.ts';
 
@@ -54,6 +54,24 @@ export function writeMcpConfig(childId: string, standDown: readonly string[] = [
   fs.chmodSync(dir, 0o700);
   const file = mcpConfigPath(childId);
   fs.writeFileSync(file, `${JSON.stringify(mcpConfig(childId, standDown), null, 2)}\n`, { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  return file;
+}
+
+/**
+ * The configuration an adopted session starts with (issue #149). It names the
+ * channel entry with no child id, because a session Bellwether did not start
+ * answers for the pane it runs in and the harness session it names, and one
+ * file serves every adopted session on the machine. Bellwether writes it when
+ * a parent adopts a session with no adapter, so the person can start the
+ * session again with a line that gives it one.
+ */
+export function writeAdoptedMcpConfig(): string {
+  const file = adoptedMcpConfigPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.dirname(file), 0o700);
+  const config = { mcpServers: { [MCP_SERVER_NAME]: { type: 'stdio', command: nodeCommand(), args: ['--disable-warning=ExperimentalWarning', stablePath(channelEntry())] } } };
+  fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   fs.chmodSync(file, 0o600);
   return file;
 }

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
-import { addRequest, childRequestRefusal, declineRequest, describeSecrets, findRequest, grantRefusal, grantUntil, liveGrant, markOpened, newSecretRequestId, openRequests, pendingGrants, recordGrant, requestEvent, revokeGrant, sweepSecrets } from '../../src/core/secrets.ts';
+import { addRequest, childRequestRefusal, declineRequest, describeSecrets, endEarlierInstance, findRequest, grantRefusal, grantUntil, liveGrant, markDelivered, markOpened, newSecretRequestId, openRequests, pendingGrants, recordGrant, refusalTold, refusalsToTell, requestEvent, revokeGrant, sweepSecrets } from '../../src/core/secrets.ts';
 import { saveParent } from '../../src/core/registry.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { bellwetherHome, registryPath } from '../../src/core/paths.ts';
@@ -146,4 +146,59 @@ test('only a grant whose ciphertext is still here awaits delivery or can be open
   assert.equal(findRequest(opened, { name: 'TOKEN' })?.name, 'TOKEN');
   assert.equal(liveGrant(opened, 'TOKEN', new Date(now))?.path, '/home/x/.bellwether/secrets/child-1/TOKEN');
   assert.equal(openRequests(opened, new Date(now)).length, 0);
+});
+
+test('a new adapter process ends the requests and grants the earlier one held, and leaves the rest', () => {
+  const { parentId, childId } = scratch();
+  const now = Date.now();
+  const asked = addRequest(parentId, childId, { name: 'TOKEN', purpose: 'p', requestedBy: 'child', instance: 'ai_one', kid: 'kid-1', publicKey: KEY, now });
+  const granted = addRequest(parentId, childId, { name: 'OTHER', purpose: 'p', requestedBy: 'parent', instance: 'ai_one', kid: 'kid-2', publicKey: KEY, now });
+  const handed = recordGrant(parentId, childId, { request: granted, kid: 'kid-2', sealed: SEALED, source: 'env', until: now + 60_000, by: 'env', at: now, instance: 'ai_one' });
+  markOpened(parentId, childId, granted.id, { path: '/tmp/does-not-matter', kid: 'kid-2' }, now);
+  // A grant the earlier process was handed and never opened has no file and no key left either.
+  const pending = addRequest(parentId, childId, { name: 'THIRD', purpose: 'p', requestedBy: 'parent', instance: 'ai_one', kid: 'kid-3', publicKey: KEY, now });
+  recordGrant(parentId, childId, { request: pending, kid: 'kid-3', sealed: SEALED, source: 'env', until: now + 60_000, by: 'env', at: now, instance: 'ai_one' });
+  markDelivered(parentId, childId, pending.id, now);
+  // A request from an adapter that never named itself is left alone.
+  const unnamed = addRequest(parentId, childId, { name: 'OLD', purpose: 'p', requestedBy: 'child', kid: 'kid-4', publicKey: KEY, now });
+
+  assert.deepEqual(endEarlierInstance(parentId, childId, 'ai_two', now + 1000), { ended: true });
+  const child = stored().children[0];
+  assert.ok(child);
+  assert.equal(findRequest(child, { request: asked.id })?.state, 'ended');
+  assert.match(findRequest(child, { request: asked.id })?.refusal ?? '', /ai_one/);
+  const ended = child.secrets?.grants.find((entry) => entry.request === granted.id);
+  assert.ok(ended?.endedAt);
+  assert.equal(ended?.sealed, undefined, 'the new process holds no key that opens it');
+  assert.ok(child.secrets?.grants.find((entry) => entry.request === pending.id)?.endedAt, 'a grant only handed over is ended too');
+  assert.equal(findRequest(child, { request: unnamed.id })?.state, 'open', 'nothing ends what an adapter never named');
+  assert.equal(liveGrant(child, 'OTHER', new Date(now)), undefined);
+  // Nothing changed by a hello of the same process.
+  assert.deepEqual(endEarlierInstance(parentId, childId, 'ai_two', now + 2000), { ended: false });
+  assert.ok(handed.grantedAt);
+});
+
+test('a refusal the child never heard is asked for again, in the order the record made them, and stops once its adapter says so', () => {
+  const { parentId, childId } = scratch();
+  const now = Date.now();
+  const first = addRequest(parentId, childId, { name: 'TOKEN_A', purpose: 'p', requestedBy: 'child', instance: 'ai_one', kid: 'kid-a', publicKey: KEY, now });
+  const second = addRequest(parentId, childId, { name: 'TOKEN_B', purpose: 'p', requestedBy: 'child', instance: 'ai_one', kid: 'kid-b', publicKey: KEY, now });
+  const third = addRequest(parentId, childId, { name: 'TOKEN_C', purpose: 'p', requestedBy: 'child', instance: 'ai_one', kid: 'kid-c', publicKey: KEY, now });
+  // The parent answers out of order: the newest request first, the oldest last.
+  // The record hands them over in the order they were made, not in this one.
+  declineRequest(parentId, childId, third.id, 'not for this run', 'env', now);
+  declineRequest(parentId, childId, first.id, 'not for this run', 'env', now);
+  declineRequest(parentId, childId, second.id, 'not for this run', 'env', now);
+  const child = stored().children[0];
+  assert.ok(child);
+  assert.deepEqual(refusalsToTell(child).map((entry) => entry.id), [first.id, second.id, third.id]);
+  assert.match(describeSecrets(child)[0] ?? '', /has not reached/);
+  refusalTold(parentId, childId, first.id, now + 1000);
+  refusalTold(parentId, childId, second.id, now + 1000);
+  refusalTold(parentId, childId, third.id, now + 1000);
+  const told = stored().children[0];
+  assert.ok(told);
+  assert.deepEqual(refusalsToTell(told), []);
+  assert.ok(findRequest(told, { request: third.id })?.refusalToldAt);
+  assert.deepEqual(describeSecrets(told), []);
 });

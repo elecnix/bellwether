@@ -318,11 +318,11 @@ export class RelayLinks {
    * (issue #209). Over the same open connection. A daemon there that predates
    * the request is refused by name, with the release that brings it.
    */
-  async secretOpen(host: string, parentId: string, childId: string, ask: { request: string; name: string }): Promise<{ kid: string; publicKey: JsonWebKey }> {
+  async secretOpen(host: string, parentId: string, childId: string, ask: { request: string; name: string }): Promise<{ kid: string; publicKey: JsonWebKey; instance?: string }> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine makes its key here');
     const text = await this.ask(host, 'relay-secret-open', (id) => ({ type: 'relay-secret-open', id, parentId, childId, request: ask.request, name: ask.name }));
-    const answer = JSON.parse(text) as Partial<{ kid: string; publicKey: JsonWebKey }>;
-    if (typeof answer.kid === 'string' && answer.kid && answer.publicKey && typeof answer.publicKey === 'object') return { kid: answer.kid, publicKey: answer.publicKey };
+    const answer = JSON.parse(text) as Partial<{ kid: string; publicKey: JsonWebKey; instance: string }>;
+    if (typeof answer.kid === 'string' && answer.kid && answer.publicKey && typeof answer.publicKey === 'object') return { kid: answer.kid, publicKey: answer.publicKey, ...(typeof answer.instance === 'string' && answer.instance ? { instance: answer.instance } : {}) };
     throw new Error(`machine ${host} answered the key request without a key`);
   }
 
@@ -330,8 +330,11 @@ export class RelayLinks {
   async secretDeliver(host: string, parentId: string, childId: string, delivery: SecretDelivery): Promise<{ delivered: boolean; reason?: string }> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine takes its grant here');
     const text = await this.ask(host, 'relay-secret', (id) => ({ type: 'relay-secret', id, parentId, childId, delivery }));
-    const answer = JSON.parse(text) as Partial<{ delivered: boolean; reason: string }>;
+    const answer = JSON.parse(text) as Partial<{ delivered: boolean; kept: boolean; reason: string }>;
     if (answer.delivered === true) return { delivered: true };
+    // A machine that kept a refusal holds it for the child's next connection,
+    // so the record stops handing it over (issue #319).
+    if (answer.kept === true) return { delivered: true };
     return { delivered: false, reason: typeof answer.reason === 'string' && answer.reason ? answer.reason : `machine ${host} did not hand it to the child's adapter` };
   }
 

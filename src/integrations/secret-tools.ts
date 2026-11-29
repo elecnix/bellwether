@@ -16,6 +16,7 @@
 // value the model pasted never travels: the daemon records ciphertext only.
 //
 // This file is shared by the pi extension and the Claude Code channel server.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bellwetherHome, secretFilePath, secretsDir } from '../core/paths.ts';
@@ -25,6 +26,16 @@ import { SECRET_GRANT_MAX_MIN, SECRET_TTL_MAX, SECRET_TTL_MIN, SECRET_NAME_RULE 
 import { allowRefusal, secretsFile } from '../core/secret-allow.ts';
 import type { DaemonClient, SecretKeyAsk, SecretRevoke } from '../daemon/client.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
+
+/**
+ * An id for one adapter process, made once as it starts and sent in its hello.
+ * The private key that opens a grant lives in that process alone, so the daemon
+ * keeps the id with each request and grant, and a new process of the same
+ * session ends what the earlier one held (issue #320).
+ */
+export function newAdapterInstance(): string {
+  return `ai_${crypto.randomBytes(8).toString('hex')}`;
+}
 
 /** The tools this module runs in the adapter, rather than handing to the daemon. */
 export const SECRET_MODEL_TOOLS: readonly string[] = [SECRET_REQUEST_TOOL, SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REVOKE_TOOL];
@@ -119,9 +130,22 @@ export class SecretAdapter {
     this.queue = this.queue.then(job, job).catch((error: Error) => this.log(`secret push failed: ${error.message}`));
   }
 
+  /**
+   * Stop listening, and delete the files this process wrote. The timer that
+   * would have deleted each one belongs to this process, so nothing else can
+   * do it once the process ends (issue #320).
+   */
   stop(): void {
     for (const stop of this.stops.splice(0)) stop();
-    for (const value of this.values.values()) if (value.timer) clearTimeout(value.timer);
+    for (const [request, value] of this.values) {
+      if (value.timer) clearTimeout(value.timer);
+      try {
+        fs.rmSync(value.path, { force: true });
+      } catch (error) {
+        this.log(`could not remove ${value.path} as the process ended: ${(error as Error).message}`);
+      }
+      this.log(`removed the value for request ${request} at ${value.path}, because the process that wrote it is ending`);
+    }
     this.values.clear();
     this.keys.clear();
   }
@@ -232,31 +256,41 @@ export class SecretAdapter {
   private async takeGrant(delivery: SecretDelivery): Promise<void> {
     if (!this.childId) return;
     if (delivery.decline) {
-      await this.client.tool('secret_taken', { request: delivery.request, failed: 'the parent declined it' }).catch(() => {});
-      await this.say(`Your parent declined request ${delivery.request} for ${delivery.name}${delivery.reason ? `: ${delivery.reason}` : '.'} You can ask again with a different purpose only if the work still needs it.`);
+      // A refusal is handed over until an adapter says its session was told,
+      // so this process may be the first to hear a decline made while an
+      // earlier one was away (issue #319). An ending is not a refusal to
+      // repeat: the process that made the key is the one that ended.
+      const ended = delivery.ended === true;
+      await this.client.tool('secret_taken', { request: delivery.request, failed: ended ? 'the process that made its key ended' : 'the parent declined it' }).catch(() => {});
+      await this.say(
+        ended
+          ? `Bellwether ended request ${delivery.request} for ${delivery.name}: the Bellwether process that made its key is gone, so no answer could open. Ask again if the work still needs it.`
+          : `Your parent declined request ${delivery.request} for ${delivery.name}${delivery.reason ? `: ${delivery.reason}` : '.'} You can ask again with a different purpose only if the work still needs it.`,
+      );
       return;
     }
-    const held = this.keys.get(delivery.kid);
+    const kid = delivery.kid ?? '';
+    const held = kid ? this.keys.get(kid) : undefined;
     if (!held) {
-      const why = `this adapter holds no key ${delivery.kid}: the request was made by an earlier Bellwether process of this session, or the grant was sealed to another key`;
-      await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, failed: why }).catch(() => {});
+      const why = `this adapter holds no key ${kid}: the request was made by an earlier Bellwether process of this session, or the grant was sealed to another key`;
+      await this.client.tool('secret_taken', { request: delivery.request, kid, failed: why }).catch(() => {});
       await this.say(`Bellwether could not open the value for ${delivery.name} under request ${delivery.request}: ${why}. Ask again.`);
       return;
     }
     if (!delivery.sealed) {
-      await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, failed: 'the grant carried no ciphertext' }).catch(() => {});
+      await this.client.tool('secret_taken', { request: delivery.request, kid, failed: 'the grant carried no ciphertext' }).catch(() => {});
       return;
     }
     let value: string;
     try {
       value = await this.opener(held.privateKey, delivery.sealed);
     } catch {
-      await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, failed: 'the ciphertext did not open with the key this request made' }).catch(() => {});
+      await this.client.tool('secret_taken', { request: delivery.request, kid, failed: 'the ciphertext did not open with the key this request made' }).catch(() => {});
       await this.say(`Bellwether could not open the value for ${delivery.name}: the ciphertext does not match the key request ${delivery.request} made. Nothing was written. Ask again.`);
       return;
     }
     // One grant, one open: the key that opened it is gone whatever happens next.
-    this.keys.delete(delivery.kid);
+    this.keys.delete(kid);
     // A revoke arrived while this value was opening. Opening it is done, but
     // writing it would leave a value the parent already took back.
     if (this.revoked.has(delivery.request)) {
@@ -272,12 +306,12 @@ export class SecretAdapter {
       fs.writeFileSync(file, value, { mode: 0o600 });
       fs.chmodSync(file, 0o600);
     } catch (error) {
-      await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, failed: `the file could not be written: ${(error as Error).message}` }).catch(() => {});
+      await this.client.tool('secret_taken', { request: delivery.request, kid, failed: `the file could not be written: ${(error as Error).message}` }).catch(() => {});
       await this.say(`Bellwether opened the value for ${delivery.name} but could not write it to ${file}: ${(error as Error).message}. Nothing was saved.`);
       return;
     }
     this.hold(delivery.request, { path: file, until });
-    await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, path: file }).catch(() => {});
+    await this.client.tool('secret_taken', { request: delivery.request, kid, path: file }).catch(() => {});
     await this.say(
       `Bellwether: your parent granted ${delivery.name}, under request ${delivery.request}. The value is in ${file}, readable only by you, and it is deleted at ${new Date(until).toISOString()}. Read it from a command as $(cat ${file}); never paste it into this conversation, where it would be recorded.`,
     );
@@ -332,14 +366,21 @@ export class SecretAdapter {
     if (!this.childId || this.swept.has(this.childId)) return;
     this.swept.add(this.childId);
     const dir = secretsDir(this.childId);
+    const removed: string[] = [];
     try {
       for (const entry of fs.readdirSync(dir)) {
         if (entry.startsWith('.')) continue;
         fs.rmSync(path.join(dir, entry), { force: true });
+        removed.push(entry);
         this.log(`removed ${entry}, left by an earlier Bellwether process of this session`);
       }
     } catch {
       // No directory yet, or nothing readable: there is nothing to clear.
+    }
+    // A session that still holds the path would read a file that is gone. Say
+    // so once, here, rather than at its next command (issue #320).
+    if (removed.length) {
+      void this.say(`Bellwether: ${removed.join(', ')} went with the Bellwether process that wrote ${removed.length > 1 ? 'them' : 'it'}, because a new one started for this session. A grant whose process ends is not kept: ask again if the work still needs the value.`);
     }
   }
 

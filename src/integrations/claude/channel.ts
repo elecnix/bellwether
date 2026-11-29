@@ -29,7 +29,7 @@ import type { OutboxEntry } from '../../core/types.ts';
 import type { InboxMessage } from '../../daemon/protocol.ts';
 import { BELLWETHER_VERSION } from '../../core/version.ts';
 import { fallbackTools } from '../tools.ts';
-import { SecretAdapter, isSecretTool } from '../secret-tools.ts';
+import { SecretAdapter, isSecretTool, newAdapterInstance } from '../secret-tools.ts';
 import { ReceiptScan, claudeConfigDir } from './transcript.ts';
 import { bellwetherChannelFlag, currentClaudeSession, processArgv } from './launch.ts';
 
@@ -377,6 +377,9 @@ ready = (async () => {
       // it found (issue #308).
       accepts: childId || asChannel ? ['message', 'tools'] : ['tools'],
       channel: channelFlag ?? null,
+      // One id for this server's process, so the daemon can end what an
+      // earlier process of the session held (issue #320).
+      instance: newAdapterInstance(),
     }, { log });
     secrets = new SecretAdapter({
       client: daemon,

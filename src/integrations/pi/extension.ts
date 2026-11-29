@@ -19,7 +19,7 @@ import { hostName } from '../../core/spawn.ts';
 import { PROMPT_NOTICE, maxDepthFromEnv } from '../../core/report.ts';
 import type { OutboxEntry } from '../../core/types.ts';
 import { fallbackTools } from '../tools.ts';
-import { SecretAdapter, isSecretTool } from '../secret-tools.ts';
+import { SecretAdapter, isSecretTool, newAdapterInstance } from '../secret-tools.ts';
 import { composeBurst } from '../alert.ts';
 import type { InboxMessage, ServedTool } from '../../daemon/protocol.ts';
 
@@ -203,6 +203,9 @@ export default function bellwether(pi: PiApi): void {
 
   pi.on('session_start', async (_event, ctx) => {
     session = ctx;
+    // One id for this extension's process, so the daemon can end what an
+    // earlier process of the session held (issue #320).
+    const instance = newAdapterInstance();
     try {
       daemon = await DaemonClient.connect({
         harness: 'pi',
@@ -220,6 +223,7 @@ export default function bellwether(pi: PiApi): void {
         // child from its start, and a session a parent adopts from then on,
         // along with the new tool list that brings parent_report (issue #168).
         accepts: ['message', 'tools'],
+        instance,
       }, { log: (message) => console.error('[bellwether]', message) });
       daemon.onMessage(takeMessage);
       // The secret tools run here, where the value and the key live.

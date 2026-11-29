@@ -212,6 +212,28 @@ export class RelayOutbox {
   }
 
   /**
+   * A child's adapter process here ended, and another said hello in its place:
+   * the machine that keeps the child's record ends what the earlier process
+   * held, because the keys and the file timers went with it (issue #320). It
+   * carries no report, and a parent's daemon that predates the field reads its
+   * text as progress.
+   */
+  secretEnded(record: RelayRecord, ended: { earlier?: string; now: string }): void {
+    const entry: ForwardEntry = {
+      receipt: newReportReceipt(),
+      childId: record.childId,
+      parentId: record.parentId,
+      status: 'progress',
+      text: `${record.name}: a new Bellwether process of its session said hello, so the requests and grants of ${ended.earlier ? `process ${ended.earlier}` : 'an earlier process'} ended.`,
+      at: new Date(this.now()).toISOString(),
+      secretEnded: ended,
+    };
+    if (overLong(entry)) return;
+    saveForward(entry);
+    for (const listener of this.subscribers) if (listener.parentIds.has(entry.parentId)) listener.send(toReport(entry));
+  }
+
+  /**
    * A child's adapter here opened a grant, or could not: the outcome goes to
    * the machine that holds its record, so the parent reads the path rather
    * than nothing at all (issue #209).
@@ -487,7 +509,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */

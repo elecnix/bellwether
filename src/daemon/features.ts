@@ -65,6 +65,9 @@ const PR_REVOKE = 324;
 /** The pull request that keeps a freed child out of its former parent's supervision on the wire (issue #322). */
 const PR_FREEING_WIRE = 329;
 
+/** The pull request that gave a secret grant the one adapter process that can open it, and a refusal its next connection (issues #319, #320). */
+const PR_SECRET_PROCESS = 368;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -258,6 +261,15 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 5, '0.1.11', {
     'relay-free.session': 'A freeing records which harness session the child ran in. The machine that runs the child refuses a transcript read for that session after the freeing.',
   }, [PR_FREE, PR_FREEING_WIRE]),
+  // A secret grant belongs to one adapter process of the child's session, and
+  // a refusal waits for the child rather than its expiry (issues #319, #320).
+  // A daemon that predates these ignores the hello's process id and ends
+  // nothing, so a grant it holds stays as it did.
+  ...brought('argument', 5, '0.1.15', {
+    'hello.instance': "A session's hello specifies the adapter process behind it, so a daemon ends the secret requests and grants an earlier process of the same session left open.",
+    'relay-report.secretEnded': "The news that a child's adapter process ended, and which one said hello in its place, crosses to the machine that keeps its record.",
+    'relay-secret.kept': "A machine that runs a child keeps a refusal for the child's next connection while no adapter holds one, and reports it in its answer.",
+  }, [PR_SECRET_PROCESS]),
 ];
 
 /**

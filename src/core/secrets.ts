@@ -46,6 +46,12 @@ export interface SecretRequest {
   purpose: string;
   /** Who opened it: the child with `secret_request`, or the parent with `secret_recipient` or `secret_grant`. */
   requestedBy: 'child' | 'parent';
+  /**
+   * The adapter process that made the key this request names, as its hello
+   * gave it. The private half lives in that process alone, so a request whose
+   * process ended can never be answered (issue #320).
+   */
+  instance?: string;
   /** The id of the key the answer is sealed to. */
   kid: string;
   /** The public half of that key. A record holds no private member. */
@@ -54,12 +60,25 @@ export interface SecretRequest {
   recipientLabel?: string;
   madeAt: string;
   expiresAt: string;
-  state: 'open' | 'granted' | 'declined' | 'revoked' | 'expired';
+  /**
+   * `ended` is a request whose adapter process went away before an answer
+   * came: the key it named went with that process, so nothing can answer it,
+   * and the child may ask again (issue #320).
+   */
+  state: 'open' | 'granted' | 'declined' | 'revoked' | 'expired' | 'ended';
   decidedAt?: string;
   /** Who answered: `env`, `sealed`, or the name the parent's adapter gave. */
   decidedBy?: string;
-  /** Why a request was declined or revoked. */
+  /** Why a request was declined, revoked or ended. */
   refusal?: string;
+  /**
+   * When the machine that holds the record handed the child's machine the
+   * refusal, or its own adapter where the child runs here. A refusal the child
+   * never read is handed over again on its next hello (issue #319).
+   */
+  refusalHandedAt?: string;
+  /** When the child's adapter said it told its session, so the refusal is not handed over twice (issue #319). */
+  refusalToldAt?: string;
 }
 
 /** One sealed value sent for one request. */
@@ -69,6 +88,12 @@ export interface SecretGrant {
   kid: string;
   /** Where the value came from: `env` for a parent's own environment, `sealed` for a ciphertext the caller already held. */
   source: string;
+  /**
+   * The adapter process whose key the value was sealed to, as its hello gave
+   * it. That process is the only one that can open the ciphertext, and the
+   * only one that deletes the file at its ceiling (issue #320).
+   */
+  instance?: string;
   /**
    * The ciphertext, kept only while the grant can still be opened. A grant
    * that is revoked, expires or is opened loses it.
@@ -96,6 +121,13 @@ export interface SecretGrant {
   revokeRequestedAt?: string;
   /** Why the child's machine has not confirmed the revocation. */
   revokeFailed?: string;
+  /**
+   * When the adapter process closed the grant by ending: a new process of the
+   * same session said hello, and the plaintext it wrote went with the old one
+   * (issue #320). The file is deleted by the process that wrote it, or by the
+   * new process as it starts.
+   */
+  endedAt?: string;
 }
 
 /** Everything a child's record keeps about secrets. */
@@ -127,7 +159,7 @@ export function openRequests(child: Pick<ChildRecord, 'secrets'>, at = new Date(
 
 /** The grant a record keeps for one request, and whether it can still be opened. */
 export function liveGrant(child: Pick<ChildRecord, 'secrets'>, name: string, at = new Date()): SecretGrant | undefined {
-  return secretLedger(child).grants.find((entry) => entry.name === name && !entry.revokedAt && !entry.failed && Date.parse(entry.until) > at.getTime());
+  return secretLedger(child).grants.find((entry) => entry.name === name && !entry.revokedAt && !entry.endedAt && !entry.failed && Date.parse(entry.until) > at.getTime());
 }
 
 /** The record as this module alone may write it, so the ledger's fields stay readonly everywhere else. */
@@ -205,6 +237,7 @@ export function grantRefusal(child: ChildRecord, request: SecretRequest, kid: st
   if (request.state === 'granted') return `request ${request.id} already has a grant. A request takes one answer; ask the parent to revoke it before another.`;
   if (request.state === 'declined') return `request ${request.id} was declined, so it takes no grant.`;
   if (request.state === 'revoked') return `request ${request.id} was revoked, so it takes no grant.`;
+  if (request.state === 'ended') return `request ${request.id} ended when the adapter process that made its key went away, so nothing can open a value for it. Ask the child again.`;
   if (request.state === 'expired' || Date.parse(request.expiresAt) <= now) return `request ${request.id} expired at ${request.expiresAt}, so it takes no grant. Ask again.`;
   if (kid !== request.kid) return `the value is sealed to key ${kid}, and request ${request.id} names key ${request.kid}. It would not open where it is going, so nothing was recorded.`;
   const other = secretLedger(child).grants.find((entry) => entry.request === request.id);
@@ -221,6 +254,7 @@ export function addRequest(parentId: string, childId: string, input: {
   name: string;
   purpose: string;
   requestedBy: 'child' | 'parent';
+  instance?: string;
   kid: string;
   publicKey: JsonWebKey;
   recipientLabel?: string;
@@ -236,6 +270,7 @@ export function addRequest(parentId: string, childId: string, input: {
     name: input.name,
     purpose: input.purpose.replace(/\s+/g, ' ').trim(),
     requestedBy: input.requestedBy,
+    ...(input.instance ? { instance: input.instance } : {}),
     kid: input.kid,
     publicKey: { kty: 'RSA', n: input.publicKey.n, e: input.publicKey.e },
     ...(input.recipientLabel ? { recipientLabel: input.recipientLabel } : {}),
@@ -247,6 +282,84 @@ export function addRequest(parentId: string, childId: string, input: {
     ledger.requests.push(request);
   });
   return request;
+}
+
+/**
+ * Record that the child's machine holds a refusal now, so nothing hands it
+ * over again: its own adapter took the push, or the machine that runs the
+ * child kept it for the child's next connection (issue #319).
+ */
+export function refusalHanded(parentId: string, childId: string, requestId: string, at: number): SecretRequest | undefined {
+  return write(parentId, childId, (ledger) => {
+    const request = ledger.requests.find((entry) => entry.id === requestId);
+    if (!request || request.refusalHandedAt) return;
+    request.refusalHandedAt = new Date(at).toISOString();
+  })?.requests.find((entry) => entry.id === requestId);
+}
+
+/**
+ * Record that the child's adapter put a refusal in front of its session, so a
+ * reconnect never repeats it (issue #319).
+ */
+export function refusalTold(parentId: string, childId: string, requestId: string, at: number): SecretRequest | undefined {
+  return write(parentId, childId, (ledger) => {
+    const request = ledger.requests.find((entry) => entry.id === requestId);
+    if (!request) return;
+    if (!request.refusalHandedAt) request.refusalHandedAt = new Date(at).toISOString();
+    if (!request.refusalToldAt) request.refusalToldAt = new Date(at).toISOString();
+  })?.requests.find((entry) => entry.id === requestId);
+}
+
+/**
+ * The refusals a child's adapter was never told: a decline or an ending that
+ * happened while it had no connection. Its next hello hands each one over once
+ * (issue #319). Removed from the ledger once every adapter that comes back
+ * hears it, so the ledger keeps no reason for a session to hear twice.
+ */
+export function refusalsToTell(child: Pick<ChildRecord, 'secrets'>): SecretRequest[] {
+  return secretLedger(child).requests.filter((entry) => (entry.state === 'declined' || entry.state === 'ended') && !entry.refusalToldAt);
+}
+
+/**
+ * Close what an adapter process held when a new process of the same session
+ * says hello. The private keys went with the old process, so no request it
+ * made can be answered, and no grant it opened can be kept: the ciphertext of
+ * a grant it was handed no longer opens, and the file it wrote has no timer
+ * left to delete it. The new process deletes the file as it starts.
+ *
+ * Only a process the record already names changes anything: a request or
+ * grant whose instance is unstated comes from an adapter too old to name one
+ * (issue #320).
+ */
+export function endEarlierInstance(parentId: string, childId: string, instance: string, at: number): { ended: boolean } {
+  const child = childOf(parentId, childId);
+  if (!child) return { ended: false };
+  const earlier = (held: { instance?: string }): boolean => held.instance !== undefined && held.instance !== instance;
+  const requests = secretLedger(child).requests.filter((entry) => entry.state === 'open' && earlier(entry));
+  const grants = secretLedger(child).grants.filter((entry) => !entry.revokedAt && !entry.endedAt && earlier(entry) && (entry.openedAt !== undefined || entry.deliveredAt !== undefined));
+  if (!requests.length && !grants.length) return { ended: false };
+  write(parentId, childId, (ledger) => {
+    for (const request of ledger.requests) {
+      if (request.state !== 'open' || !earlier(request)) continue;
+      request.state = 'ended';
+      request.decidedAt = new Date(at).toISOString();
+      request.refusal = reasonFor(request.instance, instance);
+    }
+    for (const grant of ledger.grants) {
+      if (grant.revokedAt || grant.endedAt || !earlier(grant)) continue;
+      if (grant.openedAt === undefined && grant.deliveredAt === undefined) continue;
+      grant.endedAt = new Date(at).toISOString();
+      grant.reason = reasonFor(grant.instance, instance);
+      // The new process holds no key that opens it, so the daemon keeps no copy.
+      delete grant.sealed;
+    }
+  });
+  return { ended: true };
+}
+
+/** Why the record ended what an earlier adapter process held, in one line a parent reads. */
+export function reasonFor(earlier: string | undefined, now: string): string {
+  return `the Bellwether process that made it (${earlier ?? 'an unnamed process'}) ended, and this session now runs process ${now}`;
 }
 
 /** Record the public key a child's adapter answered a parent's request with. */
@@ -273,11 +386,15 @@ export function recordGrant(parentId: string, childId: string, input: {
   until: number;
   by: string;
   at: number;
+  instance?: string;
 }): SecretGrant {
   const grant: SecretGrant = {
     request: input.request.id,
     name: input.request.name,
     kid: input.kid,
+    // The key belongs to the request's adapter process, and a grant from a
+    // parent's environment is opened by the same one (issue #320).
+    ...(input.instance ? { instance: input.instance } : {}),
     source: input.source,
     sealed: input.sealed,
     grantedAt: new Date(input.at).toISOString(),
@@ -396,7 +513,7 @@ export function markDelivered(parentId: string, childId: string, requestId: stri
  * not revoked, not past its ceiling, and whose ciphertext is still here.
  */
 export function pendingGrants(child: Pick<ChildRecord, 'secrets'>, at = new Date()): SecretGrant[] {
-  return secretLedger(child).grants.filter((grant) => grant.sealed !== undefined && !grant.openedAt && !grant.revokedAt && !grant.failed && Date.parse(grant.until) > at.getTime());
+  return secretLedger(child).grants.filter((grant) => grant.sealed !== undefined && !grant.openedAt && !grant.revokedAt && !grant.endedAt && !grant.failed && Date.parse(grant.until) > at.getTime());
 }
 
 /**
@@ -430,6 +547,12 @@ export function describeSecrets(child: ChildRecord, at = new Date()): string[] {
   for (const request of openRequests(child, at)) {
     lines.push(`${child.name}: secret request ${request.id} for ${request.name} is open until ${request.expiresAt}: ${request.purpose}`);
   }
+  for (const request of secretLedger(child).requests) {
+    if (!request.refusalToldAt && (request.state === 'declined' || request.state === 'ended')) {
+      lines.push(`${child.name}: the refusal of request ${request.id} for ${request.name} has not reached the child's adapter: it reads it on its next connection`);
+    }
+    if (request.state === 'ended') lines.push(`${child.name}: request ${request.id} for ${request.name} ended: ${request.refusal ?? 'the process that made its key ended'}`);
+  }
   for (const grant of secretLedger(child).grants) {
     if (grant.revokeRequestedAt && !grant.revokedAt) {
       lines.push(`fail  ${child.name}: the value for ${grant.name}${grant.path ? ` at ${grant.path}` : ''} could not be deleted: ${grant.revokeFailed ?? 'the child\'s machine has not confirmed it'}; the grant stays open until its adapter confirms, and secret_revoke asks again`);
@@ -437,6 +560,10 @@ export function describeSecrets(child: ChildRecord, at = new Date()): string[] {
     }
     if (grant.revokedAt) {
       lines.push(`${child.name}: the grant for ${grant.name} was revoked at ${grant.revokedAt}: ${grant.reason ?? 'no reason given'}`);
+      continue;
+    }
+    if (grant.endedAt) {
+      lines.push(`${child.name}: the grant for ${grant.name} ended at ${grant.endedAt}: ${grant.reason ?? 'the process that opened it ended'}`);
       continue;
     }
     if (Date.parse(grant.until) <= at.getTime()) continue;
@@ -467,7 +594,7 @@ function write(parentId: string, childId: string, change: (ledger: SecretLedger,
 /** Keep the ledger small: the newest 20 of each, and never a live one. */
 export function pruneLedger(ledger: SecretLedger, at = Date.now()): SecretLedger {
   const live = (request: SecretRequest): boolean => request.state === 'open' && Date.parse(request.expiresAt) > at;
-  const needed = (grant: SecretGrant): boolean => grant.sealed !== undefined && !grant.revokedAt && Date.parse(grant.until) > at;
+  const needed = (grant: SecretGrant): boolean => grant.sealed !== undefined && !grant.revokedAt && !grant.endedAt && Date.parse(grant.until) > at;
   const requests = ledger.requests.filter((entry, index) => live(entry) || index >= ledger.requests.length - 20);
   const grants = ledger.grants.filter((entry, index) => needed(entry) || index >= ledger.grants.length - 20);
   return { requests, grants };
@@ -492,6 +619,7 @@ export interface SecretAsk {
 export interface SecretDelivery {
   request: string;
   name: string;
+  /** The key the value was sealed to. A refusal names it too, though it carries no ciphertext. */
   kid: string;
   /** The ciphertext. Absent on a decline. */
   sealed?: SealedValue;
@@ -499,14 +627,20 @@ export interface SecretDelivery {
   until?: string;
   /** Set when the parent refused the request. */
   decline?: boolean;
-  /** Why the parent refused, or why a grant was revoked. */
+  /** Why the parent refused, why a grant was revoked, or why the record ended it. */
   reason?: string;
+  /**
+   * Set on a refusal the record ended rather than the parent declined: the
+   * adapter process that made the request's key went away, and a new one of
+   * the same session said hello (issue #320).
+   */
+  ended?: boolean;
 }
 
 /** The transport a daemon needs to reach a child's adapter, on this machine or another. */
 export interface SecretTransport {
   /** Ask a child's adapter for a fresh recipient key. */
-  askKey(host: string, parentId: string, childId: string, ask: SecretAsk): Promise<{ kid: string; publicKey: JsonWebKey }>;
+  askKey(host: string, parentId: string, childId: string, ask: SecretAsk): Promise<{ kid: string; publicKey: JsonWebKey; instance?: string }>;
   /** Hand a sealed grant, or a decline, to the child's adapter. */
   deliver(host: string, parentId: string, childId: string, delivery: SecretDelivery): Promise<{ delivered: boolean; reason?: string }>;
   /**

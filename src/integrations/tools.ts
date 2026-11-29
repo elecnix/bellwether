@@ -751,6 +751,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, optionalString(args['target']), typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change);
   }
 
+  if (name === 'agent_teleport' && !optionalString(args['child']) && args['model_map'] !== undefined) {
+    throw new Error('model_map applies to a child that agent_teleport carries, and this call moves the session itself. Add the pair to the destination models.json there, then ask again.');
+  }
+
   if (name === 'agent_teleport' && !optionalString(args['child']) && !caller.childId) {
     // A parent session teleports itself, and its registry follows it (issues #235, #383).
     return requestParentTeleport(

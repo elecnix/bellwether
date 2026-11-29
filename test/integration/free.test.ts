@@ -24,7 +24,7 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { runEnds } from '../../src/core/incarnation.ts';
@@ -86,6 +86,53 @@ function factory(near: HerdrClient): ServiceFactory {
   };
 }
 
+
+/**
+ * Answer the watcher's subscription slowly, as a loaded runner does. The
+ * watcher closes one subscription before it opens the next, and herdr never
+ * replays what it sent in that gap, so a status change emitted inside the gap
+ * is lost for good (issue #385).
+ */
+function slowSubscribe(delayMs: number): NonNullable<FakeHerdrOptions['subscribe']> {
+  return (socket, request) => {
+    setTimeout(() => {
+      if (!socket.destroyed) socket.write(`${JSON.stringify({ id: request.id, result: { type: 'subscription_started' } })}\n`);
+    }, delayMs);
+    return true;
+  };
+}
+
+/**
+ * Wait until the watcher watches these panes and nothing else, and has
+ * reconciled since. A freeing takes a pane out of its subscription, so this
+ * proves the handover that follows a freeing has finished before a test emits
+ * at those panes.
+ */
+async function watchingAgain(fake: FakeHerdr, from: number, panes: readonly string[], timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let newest: string[] = [];
+  for (;;) {
+    // The newest subscription after `from`, and a snapshot recorded after it, which proves its acknowledgement landed.
+    const after = fake.requests.slice(from);
+    let at = -1;
+    for (const [index, request] of after.entries()) if (request.method === 'events.subscribe') at = index;
+    if (at >= 0) {
+      newest = paneIdsOf(after[at] as RecordedRequest);
+      const reconciled = after.slice(at + 1).some((request) => request.method === 'session.snapshot');
+      if (reconciled && newest.slice().sort().join(',') === [...panes].sort().join(',')) return;
+    }
+    if (Date.now() > deadline) throw new Error(`the watcher never watched ${panes.join(', ')} again; its newest subscription names ${newest.join(', ') || 'nothing'}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** The panes one `events.subscribe` request names, from its subscription list. */
+function paneIdsOf(request: RecordedRequest): string[] {
+  const subscriptions = Array.isArray(request.params['subscriptions']) ? (request.params['subscriptions'] as unknown[]) : [];
+  const panes = subscriptions.flatMap((entry) => (typeof entry === 'object' && entry !== null && typeof (entry as Record<string, unknown>)['pane_id'] === 'string' ? [(entry as { pane_id: string }).pane_id] : []));
+  return [...new Set(panes)];
+}
+
 interface Room {
   root: string;
   home: string;
@@ -100,11 +147,11 @@ interface Room {
   ack: { on: boolean };
 }
 
-async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
+async function room(t: test.TestContext, kids: Kid[], fakeOptions: FakeHerdrOptions = {}): Promise<Room> {
   const { root, home } = isolate(t, 'bellwether-free-');
   const world = fakeWorld('w1');
   for (const kid of kids) world.add({ pane_id: kid.pane, agent: 'claude', agent_status: 'idle', name: kid.name });
-  const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request), ...fakeOptions });
   world.emit = (frame) => fake.send(frame);
   process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
   const near = new HerdrClient({ socketPath: fake.socketPath });
@@ -203,9 +250,12 @@ test('freeing moves the child out of its parent\'s registry, and both sides keep
 });
 
 test('a freed child\'s events no longer wake its former parent, and its parent_report has nowhere to go', async (t) => {
-  const space = await room(t, [WRITER, SIBLING]);
+  const space = await room(t, [WRITER, SIBLING], { subscribe: slowSubscribe(150) });
+  const mark = space.fake.requests.length;
   await space.parent.tool('agent_free', { child: 'writer' });
   space.events.length = 0;
+  // The watcher re-subscribes without the freed child's pane, and a status change emitted before that handover finishes is lost.
+  await watchingAgain(space.fake, mark, [SIBLING.pane]);
 
   for (const pane of [WRITER.pane, SIBLING.pane]) space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'working', state_change_seq: 2 } });
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -347,8 +397,9 @@ test('an adopted session frees itself, and its daemon still finds its peer addre
 });
 
 test('a child frees itself from its parent, and its former parent hears of it once and never again', async (t) => {
-  const space = await room(t, [WRITER, SIBLING]);
+  const space = await room(t, [WRITER, SIBLING], { subscribe: slowSubscribe(150) });
   const writer = kid(space, WRITER.id).client;
+  const mark = space.fake.requests.length;
 
   // An event about the child that the parent has not read yet must not outlive the freeing.
   space.ack.on = false;
@@ -391,6 +442,8 @@ test('a child frees itself from its parent, and its former parent hears of it on
   assert.ok(stillWaiting.some((entry) => /freed itself/.test(entry.text)), 'the freeing event waited for the parent');
   space.ack.on = true;
   space.events.length = 0;
+  // The watcher drops the freed child's pane from its subscription, and a status emitted before the new one is watched is lost.
+  await watchingAgain(space.fake, mark, [SIBLING.pane]);
 
   // Then it is woken by nothing the child does: work, a report, idle, an exit.
   for (const pane of [WRITER.pane, SIBLING.pane]) space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'working', state_change_seq: 2 } });

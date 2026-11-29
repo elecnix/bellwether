@@ -968,7 +968,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const record = readRelayRecord(childId);
     if (!record || record.adopted || record.retiredAt) return undefined;
     const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? args['reason'].trim() : undefined;
-    return outbox.retire(record, reason);
+    const worktree = typeof args['worktree'] === 'string' && args['worktree'].trim() ? args['worktree'].trim() : undefined;
+    return outbox.retire(record, reason, worktree);
   };
 
   /**
@@ -1191,9 +1192,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
 
-  const acceptRetire = async (host: string, parentId: string, childId: string, reason: string | undefined): Promise<{ answer: string }> => {
+  const acceptRetire = async (host: string, parentId: string, childId: string, reason: string | undefined, worktree: string | undefined): Promise<{ answer: string }> => {
     try {
-      const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason);
+      const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason, worktree);
       log(`retirement of child ${childId} requested from machine ${host} for parent ${parentId}`);
       const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
       if (child?.exitedAt && retirementPending(child)) services.get(parentId)?.retire?.(childId);
@@ -1220,7 +1221,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // Not a report: the child asks from that machine to be freed, at its own request.
     if (report.free) return acceptFree(host, route.parent.id, route.child.id, report.free.reason);
     // Not a report: the child asks from that machine to be retired.
-    if (report.retire) return acceptRetire(host, route.parent.id, route.child.id, report.retire.reason);
+    if (report.retire) return acceptRetire(host, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree);
     // Not a report: the child asks from that machine to be teleported.
     if (report.teleport) return acceptTeleport(host, route.parent.id, route.child.id, report.teleport);
     if (report.retireAnswer) {

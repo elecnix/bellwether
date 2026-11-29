@@ -70,7 +70,7 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 // the bump breaks the protocol before it. Each bump costs a hand-over on every
 // machine (docs/upgrading.md), and the daemon still serves every protocol back
 // to the last breaking bump, so the sessions already running keep working.
-export const DAEMON_PROTOCOL = 5;
+export const DAEMON_PROTOCOL = 6;
 
 /**
  * Each protocol bump, and whether it breaks a peer on the protocol before it.
@@ -109,6 +109,14 @@ export const PROTOCOL_HISTORY: readonly { protocol: number; breaks: boolean; cha
   // that stated protocol 5 in its relay-subscribe, and leaves it refused, with
   // the release named, for one that did not.
   { protocol: 5, breaks: false, change: 'a child asks to be freed from another machine' },
+  // Protocol 6 adds one field to a retirement request that crosses from a
+  // child's machine, so a child can name the worktree it made itself (issues
+  // #341, #328). A daemon that serves protocol 5 takes the entry as the
+  // request it describes and retires the directory the record holds instead,
+  // so the child's machine sends it only to a subscriber that stated protocol
+  // 6 in its relay-subscribe, and leaves it refused, with the release named,
+  // for one that did not.
+  { protocol: 6, breaks: false, change: 'a far child names the worktree its retirement removes' },
 ];
 
 /**
@@ -828,7 +836,7 @@ export interface RelayReport {
    * text read as a request for input, so a parent's daemon that predates the
    * field shows the parent what the child asked for.
    */
-  retire?: { reason?: string };
+  retire?: { reason?: string; worktree?: string };
   /**
    * Set on an entry that asks the parent's daemon to teleport the child, which
    * runs on the machine the entry comes from, once its turn ends (issue #226).

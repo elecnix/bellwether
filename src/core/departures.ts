@@ -33,11 +33,15 @@ export function departuresOf(child: Pick<ChildRecord, 'departures' | 'movedFrom'
  * place the child now runs in, since it is no longer left. So it never holds
  * more entries than the places the child really left and nothing retired.
  */
-export function recordDeparture(record: ChildRecord, departure: Departure): void {
+export function recordDeparture(record: Pick<ChildRecord, 'ownsWorktree' | 'departures' | 'movedFrom' | 'host' | 'cwd'>, departure: Departure): void {
   const now = { host: hostOf(record), ...(record.cwd ? { cwd: record.cwd } : {}) };
+  // The place keeps whether the record said it was the child's to retire, because
+  // a record that moves on still has to retire only what it made (issues #341, #328).
+  const owned: Pick<Departure, 'owned'> = record.ownsWorktree === true ? { owned: true } : {};
   const list = departuresOf(record).filter((entry) => !samePlace(entry, departure) && !samePlace(entry, now));
-  record.departures = [...list, departure];
-  record.movedFrom = departure;
+  const kept = { ...departure, ...owned };
+  record.departures = [...list, kept];
+  record.movedFrom = kept;
 }
 
 /**

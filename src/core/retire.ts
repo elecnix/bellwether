@@ -129,9 +129,46 @@ function leftBehindHere(child: ChildRecord): boolean {
  */
 function leftHere(child: ChildRecord): string[] {
   return departuresOf(child)
-    .filter((entry) => entry.host === LOCAL_HOST && entry.cwd)
+    .filter((entry) => entry.host === LOCAL_HOST && entry.cwd && entry.owned === true)
     .map((entry) => entry.cwd as string)
     .reverse();
+}
+
+/**
+ * Whether the record says a directory the child sits in is the child's own
+ * worktree, which retirement may remove (issues #341, #328). The spawn's
+ * `owns_worktree` is what puts it there, and a move keeps it.
+ */
+export function ownsWorktree(child: Pick<ChildRecord, 'ownsWorktree'>): boolean {
+  return child.ownsWorktree === true;
+}
+
+/**
+ * The claim a spawn puts on a new child's record for `declaredWorktree`, so
+ * no file but this one writes it: the directory in the spawn's cwd is the
+ * child's worktree, made for it, and retirement removes it with the branch
+ * once the child is gone (issues #341, #328).
+ */
+export function declaredWorktree(owns: boolean): Pick<ChildRecord, 'ownsWorktree'> {
+  return owns ? { ownsWorktree: true } : {};
+}
+
+/**
+ * The line that says why retirement leaves a directory in place that no
+ * record declared the child's to retire: it existed before the child did, so
+ * it may be another session's worktree, and the shared main checkout is never
+ * removed whoever asks (issues #341, #328). It never asks a person to remove
+ * the directory, because the child does not own it.
+ */
+function undeclaredLine(dir: string, host: string): string {
+  const where = host === LOCAL_HOST ? dir : `${dir} on ${host}`;
+  return `Retirement leaves ${where} in place: nothing on the child's record says that worktree is its to retire, so it may belong to another session, or be the repository's shared checkout, which is never removed. A parent that makes the worktree for its child passes owns_worktree to agent_spawn, and a child that made one of its own passes worktree to request_retirement.`;
+}
+
+/** The same refusal for the child that asks: nothing is written. */
+function undeclaredRefusal(dir: string, host: string, end = 'Nothing was written.'): string {
+  const where = host === LOCAL_HOST ? dir : `${dir} on ${host}`;
+  return `${where} is not a worktree the record says is yours to retire: your spawn did not declare it, so it may belong to whoever made it. If you made a worktree of your own, pass its path as worktree. ${end}`;
 }
 
 /**
@@ -143,12 +180,12 @@ function leftHere(child: ChildRecord): string[] {
 export function farWorktrees(child: ChildRecord): FarWorktree[] {
   if (refusal(child, 'retire')) return [];
   const found: FarWorktree[] = [];
-  const add = (host: string, worktree: string | undefined, runs: boolean): void => {
-    if (!worktree || host === LOCAL_HOST || found.some((entry) => entry.host === host && path.resolve(entry.worktree) === path.resolve(worktree))) return;
+  const add = (host: string, worktree: string | undefined, runs: boolean, owned: boolean): void => {
+    if (!owned || !worktree || host === LOCAL_HOST || found.some((entry) => entry.host === host && path.resolve(entry.worktree) === path.resolve(worktree))) return;
     found.push({ host, worktree, ...(runs ? { runs: true as const } : {}) });
   };
-  add(hostOf(child), child.cwd, true);
-  for (const entry of departuresOf(child)) add(entry.host, entry.cwd, false);
+  add(hostOf(child), child.cwd, true, ownsWorktree(child));
+  for (const entry of departuresOf(child)) add(entry.host, entry.cwd, false, entry.owned === true);
   return found;
 }
 
@@ -183,7 +220,7 @@ function mainRefusal(worktree: string, why: string): string {
  * alive, writes `retireRequestedAt` and the intent on the child record, and
  * returns one line per check. It removes nothing.
  */
-export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string): Promise<string> {
+export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string): Promise<string> {
   if (!caller.childId) {
     throw new RetireRefused(`${RETIRE_TOOL} needs a child id, and this session sent none: its environment carries no BELLWETHER_CHILD, so it is not a child Bellwether spawned. Nothing was written.`);
   }
@@ -192,8 +229,18 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
   const { parent, child } = found;
   const bounds = outOfBounds(child);
   if (bounds) throw new RetireRefused(`${bounds} Nothing was written.`);
+  const named = worktree?.trim();
+  if (named && !path.isAbsolute(named)) {
+    throw new RetireRefused(`${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
+  }
   const far = farWorktrees(child);
-  return recordRequest(parent.id, child, child.cwd as string, ops, reason, { left: leftHere(child), tail: farTail(far, parent.id), far });
+  const dir = named ?? (child.cwd as string);
+  // A directory the child was spawned in existed before it did, so the child's
+  // word does not make it the child's, even when it names that directory
+  // (issues #341, #328). Only a worktree it names elsewhere, or one its spawn
+  // declared, is retirement's to remove.
+  const ours = ownsWorktree(child) || (named !== undefined && !samePlace(named, child.cwd as string));
+  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far });
 }
 
 /**
@@ -205,24 +252,32 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
  * Any other worktree sits where this daemon cannot look, and the request is
  * refused with nothing written.
  */
-export async function requestRetirementFromAfar(parentId: string, childId: string, host: string, ops: RetireOps, reason?: string): Promise<string> {
+export async function requestRetirementFromAfar(parentId: string, childId: string, host: string, ops: RetireOps, reason?: string, worktree?: string): Promise<string> {
   const parent = readParent(parentId);
   const child = parent?.children.find((entry) => entry.id === childId);
   if (!parent || !child) throw new RetireRefused(`no parent ${parentId} with child ${childId} on the parent's machine, so there is nothing to retire. Nothing was written.`);
   const refused = refusal(child, 'retire');
   if (refused) throw new RetireRefused(`${refused} Nothing was written.`);
+  const named = worktree?.trim();
+  if (named && !path.isAbsolute(named)) throw new RetireRefused(`${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
   // Every place the child left counts, not only the last (issue #241).
-  const here = departuresOf(child).filter((entry) => entry.host === LOCAL_HOST);
+  const here = departuresOf(child).filter((entry) => entry.host === LOCAL_HOST && entry.cwd && entry.owned === true);
   const far = farWorktrees(child);
+  // The worktree the child named on its machine is the one this daemon asks that
+  // machine to retire, in place of the directory its record holds (issues #341, #328).
+  if (named && !far.some((entry) => path.resolve(entry.worktree) === path.resolve(named))) far.push({ host, worktree: named });
   const tail = farTail(far, parentId);
   if (!here.length) {
     // Every worktree it has sits on another machine, whose daemon takes the proofs there (issue #242).
-    if (!far.length) throw new RetireRefused(`${child.name} runs on machine ${host}, and its record names no working directory, so there is no worktree to retire. Nothing was written. Close your tab.`);
+    if (!far.length) {
+      if (child.cwd) throw new RetireRefused(undeclaredRefusal(child.cwd, host, 'Nothing was written. Close your tab.'));
+      throw new RetireRefused(`${child.name} runs on machine ${host}, and its record names no working directory, so there is no worktree to retire. Nothing was written. Close your tab.`);
+    }
     return recordFarRequest(parentId, child, reason, far);
   }
   const [first, ...others] = leftHere(child);
-  if (!first) throw new RetireRefused(`${child.name} moved to ${host} before Bellwether recorded where a moved child worked, so the daemon of parent ${parentId} cannot tell which worktree it left behind and removes nothing. Nothing was written. Remove the worktree you left on the parent's machine by hand once its work is safe.`);
-  return recordRequest(parentId, child, first, ops, reason, { movedAway: host, lead: `The daemon of parent ${parentId} took your request, and retires the worktree you left on its machine when you moved away from it.`, tail, left: others, far });
+  if (!first) throw new RetireRefused(`${child.name}'s record names no directory on the parent's machine that it may retire, so the daemon of parent ${parentId} removes nothing there. Nothing was written.`);
+  return recordRequest(parentId, child, first, ops, reason, { ours: true, movedAway: host, lead: `The daemon of parent ${parentId} took your request, and retires the worktree you left on its machine when you moved away from it.`, tail, left: others, far });
 }
 
 /**
@@ -270,7 +325,7 @@ function writeIntent(parentId: string, childId: string, intent: RetireIntent, go
  * write `retireRequestedAt` and the intent on the child record, and return
  * one line per check. It removes nothing.
  */
-async function recordRequest(parentId: string, child: ChildRecord, dir: string, ops: RetireOps, reason: string | undefined, extra: { movedAway?: string; lead?: string; tail?: string; left?: string[]; far?: FarWorktree[] }): Promise<string> {
+async function recordRequest(parentId: string, child: ChildRecord, dir: string, ops: RetireOps, reason: string | undefined, extra: { ours?: boolean; movedAway?: string; lead?: string; tail?: string; left?: string[]; far?: FarWorktree[] }): Promise<string> {
   const afar = extra.movedAway && extra.lead ? { movedAway: extra.movedAway, lead: extra.lead, tail: extra.tail ?? '' } : undefined;
   const yours = afar ? `The worktree you left behind, ${dir},` : `Your working directory ${dir}`;
   if (!ops.dirExists(dir)) {
@@ -280,6 +335,9 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   const facts = await ops.inspect(dir);
   if ('error' in facts) throw new RetireRefused(`${dir} is not a git worktree Bellwether can retire: ${facts.error}. Nothing was written.${afar?.tail ?? ''}`);
   if (facts.main) throw new RetireRefused(`${mainRefusal(facts.worktree, facts.main)}${afar?.tail ?? ''}`);
+  // A directory the child was spawned in, and no spawn declared, is not the
+  // child's to retire: whoever made it may still be working there (issues #341, #328).
+  if (!extra.ours) throw new RetireRefused(`${undeclaredRefusal(facts.worktree, LOCAL_HOST)}${afar?.tail ?? ''}`);
   if (!facts.branch) throw new RetireRefused(`${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
 
   const { passed, failing } = await workChecks(ops, { ...facts, branch: facts.branch });
@@ -405,6 +463,22 @@ export function retiredItsWorktree(child: ChildRecord): boolean {
   return child.retireOutcome === 'removed' || child.retireOutcome === 'partial';
 }
 
+/**
+ * The directory a retirement removed, or may have removed, from the record of
+ * a child on this machine: the worktree its intent names when that is the
+ * directory the child ran in, or the cwd of a record that says a retirement
+ * removed its worktree. A resume refuses to start a child in a directory that
+ * is gone (issues #143, #367). The intent counts because a daemon that stops
+ * between removing the worktree and writing its stage leaves the intent
+ * naming a directory that no longer exists, with no outcome to read.
+ */
+export function removedWorktree(child: ChildRecord): string | undefined {
+  if (!child.cwd || hostOf(child) !== LOCAL_HOST) return undefined;
+  const named = child.retireIntent?.worktree;
+  if (named && path.resolve(named) === path.resolve(child.cwd)) return named;
+  return retiredItsWorktree(child) ? child.cwd : undefined;
+}
+
 /** The intent records the parent's stop as its reason, where a child gives its own words. */
 export const STOP_REASON = 'agent_stop by the parent';
 
@@ -480,6 +554,9 @@ export async function retireOnStop(parentId: string, child: ChildRecord, ops: Re
   if (!dir) {
     // Every worktree sits on another machine, whose daemon retires it on this one's request (issue #242).
     if (far.length) writeIntent(parentId, child.id, { reason: STOP_REASON, far });
+    // A directory no record declared the child's is not retirement's to remove:
+    // the spawn never made it for the child, so whoever made it keeps it (issues #341, #328).
+    if (!far.length && child.cwd) return undeclaredLine(child.cwd, hostOf(child));
     return undefined;
   }
   const subject = runsHere ? `Its working directory ${dir}` : `The worktree ${child.name} left on this machine when it moved away, ${dir},`;
@@ -487,6 +564,9 @@ export async function retireOnStop(parentId: string, child: ChildRecord, ops: Re
   const facts = await ops.inspect(dir);
   if ('error' in facts) return `${subject} is not a git worktree, so retirement leaves it in place.`;
   if (facts.main) return `Retirement leaves ${facts.worktree} in place: it is the repository's main worktree (${facts.main}), and Bellwether never removes a main worktree.`;
+  // The place the child ran in here is the child's only when its spawn said so,
+  // or when it moved here from a place that was (issues #341, #328).
+  if (runsHere && !ownsWorktree(child)) return undeclaredLine(facts.worktree, LOCAL_HOST);
   if (!facts.branch) return `Retirement leaves ${facts.worktree} in place: it has a detached HEAD at ${facts.head.slice(0, 12)}, so Bellwether cannot tell whether its work merged.`;
   const earlier = await leftWorktrees(child, facts.worktree, others, ops);
   const intent: RetireIntent = { worktree: facts.worktree, repo: facts.repo, branch: facts.branch, head: facts.head, ...(facts.defaultBranch ? { defaultBranch: facts.defaultBranch } : {}), reason: STOP_REASON, ...(runsHere ? {} : { movedAway: hostOf(child) }), ...(earlier.left.length ? { left: earlier.left } : {}), ...(far.length ? { far } : {}) };
@@ -802,7 +882,7 @@ async function reapFar(parentId: string, child: ChildRecord, deps: ReapDeps, log
       continue;
     }
     if (!deps.retireFar) {
-      const reason = `${now.worktree} on ${now.host} stays in place: this daemon holds no relay connection to machine ${now.host}, so it cannot ask the daemon there to take retirement's proofs. Remove it by hand on ${now.host} once its work is safe.`;
+      const reason = `${now.worktree} on ${now.host} stays in place: this daemon holds no relay connection to machine ${now.host}, so it cannot ask the daemon there to take retirement's proofs. Remove it by hand on ${now.host} once its work is safe, unless it is a main worktree, which Bellwether never removes.`;
       settleFar(parentId, child.id, now.host, now.worktree, { outcome: 'refused', reason }, log);
       refusals.push(reason);
       continue;
@@ -823,7 +903,7 @@ async function reapFar(parentId: string, child: ChildRecord, deps: ReapDeps, log
         log(`retire ${child.name}: the answer for ${now.worktree} on ${now.host} was lost (${error.message}); it waits in that machine's relay outbox`);
         continue;
       }
-      answer = { outcome: 'refused', reason: `${now.worktree} on ${now.host} stays in place: machine ${now.host} could not be asked to retire it (${(error as Error).message.trim()}). Remove it by hand on ${now.host} once its work is safe.` };
+      answer = { outcome: 'refused', reason: `${now.worktree} on ${now.host} stays in place: machine ${now.host} could not be asked to retire it (${(error as Error).message.trim()}). Remove it by hand on ${now.host} once its work is safe, unless it is a main worktree, which Bellwether never removes.` };
     }
     // The same answer also crosses in that machine's relay outbox, and may be written first, so read the entry as saved.
     const outcome = settleFar(parentId, child.id, now.host, now.worktree, answer, log, requestId) ?? readParent(parentId)?.children.find((item) => item.id === child.id)?.retireIntent?.far?.find((item) => item.host === now.host && item.worktree === now.worktree);
@@ -1083,6 +1163,11 @@ function realpath(dir: string): string {
 
 function inside(candidate: string, dir: string): boolean {
   return candidate === dir || candidate.startsWith(`${dir}${path.sep}`);
+}
+
+/** Whether two paths name one directory, one of them sitting inside the other, after resolving both. */
+function samePlace(a: string, b: string): boolean {
+  return inside(realpath(a), realpath(b)) || inside(realpath(b), realpath(a));
 }
 
 export interface RealOpsOptions {

@@ -77,7 +77,8 @@ async function world(t: test.TestContext, overrides: Partial<ChildRecord> = {}):
   git.add(MAIN, { repo: REPO, branch: 'main', main: 'it has the default branch main checked out' });
   const long = new Date(Date.now() - 60_000).toISOString();
   const parent = emptyParent('claude-code', `retire-${path.basename(home)}`, '/work', { paneId: 'w1:p1' });
-  parent.children.push({ id: 'c-retire', name: 'feat-x', kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: TAB, host: 'local', origin: 'spawn', cwd: WORKTREE, startedAt: long, lastStatus: 'idle', statusChangedAt: long, lastBusyAt: long, depth: 1, ...overrides });
+  // The spawn declared the worktree, as a parent that makes one for its child does, unless a case says otherwise (issues #341, #328).
+  parent.children.push({ id: 'c-retire', name: 'feat-x', kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: TAB, host: 'local', origin: 'spawn', cwd: WORKTREE, startedAt: long, lastStatus: 'idle', statusChangedAt: long, lastBusyAt: long, depth: 1, ownsWorktree: true, ...overrides });
   saveParent(parent);
   const client = new HerdrClient({ socketPath: herdr.socketPath });
   const watchers: Watcher[] = [];
@@ -298,6 +299,62 @@ test('the main worktree of a repository is never removed, whoever asks', async (
   assert.match(w.child().retireReason ?? '', /^condition 2 \(main worktree\)/);
   assert.deepEqual(w.git.calls, []);
   assert.equal(w.git.worktrees.has(MAIN), true);
+});
+
+// A parent's worktree is not its child's to retire, whoever stands in it
+// (issues #341 and #328). Only the spawn's claim, `owns_worktree`, puts a
+// directory in retirement's hands.
+
+test('a stopped child in a directory its spawn did not give it keeps it, and the reply says why (issue #341)', async (t) => {
+  const w = await world(t, { ownsWorktree: undefined });
+  w.git.merged.add(`${REPO}:feat/x`);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  await assert.rejects(runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller), /\/work\/x\/feat-x is not a worktree the record says is yours to retire: your spawn did not declare it/);
+  const text = await stop(w, watcher, () => {
+    w.panes.delete(PANE);
+  });
+  assert.match(text, /^Closed feat-x\. Retirement leaves \/work\/x\/feat-x in place: nothing on the child's record says that worktree is its to retire/);
+  assert.doesNotMatch(text, /Remove it by hand/);
+  assert.equal(w.child().retireRequestedAt, undefined, 'nothing was written');
+  assert.equal(w.child().retireIntent, undefined);
+  assert.ok(w.git.worktrees.has(WORKTREE), 'the directory the parent may be working in stays');
+  assert.deepEqual(w.git.calls, []);
+  assert.deepEqual(w.log(), []);
+});
+
+test('a stopped child in the shared reference checkout is told it stays, never to remove it (issue #328)', async (t) => {
+  const w = await world(t, { cwd: MAIN, ownsWorktree: undefined });
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const text = await stop(w, watcher, () => {
+    w.panes.delete(PANE);
+  });
+  assert.match(text, /^Closed feat-x\. Retirement leaves \/work\/x\/main in place: it is the repository's main worktree/);
+  assert.match(text, /Bellwether never removes a main worktree/);
+  assert.doesNotMatch(text, /Remove it by hand/);
+  assert.deepEqual(w.git.calls, []);
+});
+
+test('a child that made its own worktree is retired with it, even from the shared reference checkout (issue #341)', async (t) => {
+  const own = '/work/x/own';
+  const w = await world(t, { cwd: MAIN, ownsWorktree: undefined });
+  w.git.add(own, { repo: REPO, branch: 'feat/own' });
+  w.git.merged.add(`${REPO}:feat/own`);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const text = await runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, { worktree: own, reason: 'merged' }, caller);
+  assert.match(text, /Retirement requested for feat-x: \/work\/x\/own on branch feat\/own/);
+  assert.equal(w.child().retireIntent?.worktree, own);
+  w.exit();
+  await until('the outcome', () => w.child().retireOutcome);
+  await watcher.retirements();
+  assert.equal(w.child().retireOutcome, 'removed', w.child().retireReason);
+  assert.deepEqual(w.git.calls, [`worktree remove ${own}`, 'branch -D feat/own']);
+  assert.ok(w.git.worktrees.has(MAIN), 'the shared checkout stays');
 });
 
 test('a daemon restarted after the worktree is removed finishes the job, and does not repeat a completed removal', async (t) => {
@@ -674,7 +731,7 @@ test('a read declined just before retirement reaches the parent with the exit, a
 // as out of bounds: the worktree it left here and its proofs are here.
 
 const FAR = '/far/x/feat-x';
-const movedAway = (): Partial<ChildRecord> => ({ host: 'hawthorne', cwd: FAR, departures: [{ host: 'local', at: new Date(Date.now() - 60_000).toISOString(), cwd: WORKTREE, verb: 'move' }], movedFrom: { host: 'local', at: new Date(Date.now() - 60_000).toISOString(), cwd: WORKTREE, verb: 'move' } });
+const movedAway = (): Partial<ChildRecord> => ({ host: 'hawthorne', cwd: FAR, departures: [{ host: 'local', at: new Date(Date.now() - 60_000).toISOString(), cwd: WORKTREE, verb: 'move', owned: true }], movedFrom: { host: 'local', at: new Date(Date.now() - 60_000).toISOString(), cwd: WORKTREE, verb: 'move', owned: true } });
 
 test("agent_stop of a moved child retires the worktree it left on the parent's machine, and names the one on the far machine (issue #243)", async (t) => {
   const w = await world(t, movedAway());
@@ -733,7 +790,7 @@ test('agent_stop of a child that only ever ran on another machine asks for its f
 // the retirement removed everything (issue #273).
 
 const LEFT_FAR = '/far/x/practice-tele';
-const crossedBack = (): Partial<ChildRecord> => ({ departures: [{ host: 'vandenberg', at: new Date(Date.now() - 60_000).toISOString(), cwd: LEFT_FAR, verb: 'teleport' }] });
+const crossedBack = (): Partial<ChildRecord> => ({ departures: [{ host: 'vandenberg', at: new Date(Date.now() - 60_000).toISOString(), cwd: LEFT_FAR, verb: 'teleport', owned: true }] });
 
 test('agent_stop of a child that teleported here never writes removed while the worktree it left on another machine stays, and names it in the reply, the record and retire.log (issue #273)', async (t) => {
   const w = await world(t, crossedBack());

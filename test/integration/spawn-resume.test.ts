@@ -5,6 +5,7 @@
 // and fails if its herdr or daemon socket resolves to the live one.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
@@ -143,6 +144,30 @@ test('a retired session comes back in a tab with --resume, the same child id, an
   assert.equal(child?.harnessEnded, undefined);
   assert.notEqual(child?.paneId, 'w1:p3');
   assert.equal(local.world.panes.get(child?.paneId ?? '')?.agent_session?.value, 'sess-1');
+});
+
+// Issue #367: a reap removes the worktree and then writes the stage that says
+// so. A daemon that stops between the two leaves a record whose outcome is
+// unset and whose intent still names the removed directory, and the lock the
+// dead daemon held is taken at once. The resume reads the intent too.
+test('a resume of a child whose retirement removed its worktree refuses when no outcome was written (issue #367)', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('reap-stopped');
+  const gone = path.join(root, 'gone-worktree');
+  upsertChild(id, worker({
+    cwd: gone,
+    exitedAt: new Date().toISOString(),
+    exitCode: 0,
+    harnessSeenAt: new Date().toISOString(),
+    harnessEnded: 'in-pane',
+    retireRequestedAt: '2026-11-29T04:00:00.000Z',
+    retireIntent: { worktree: gone, repo: '/repos/x.git', branch: 'feat/x', head: 'abc123def456', reason: 'agent_stop by the parent' },
+  }));
+  await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'worker', prompt }), new RegExp(`${gone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} no longer exists: its retirement removed it, and the daemon stopped before it wrote the outcome, so Bellwether refused to resume the child there`));
+  assert.equal(calls(local.fake, 'tab.create').length, 0, 'no tab opens at a directory that is gone');
+  assert.equal(harnessStarts(local.fake).length, 0);
+  assert.ok(children(id)[0]?.retireIntent, 'the refusal leaves the record as it was');
 });
 
 test('two concurrent resumes of one retired child open one tab, and the loser says who is bringing it back', async (t) => {

@@ -109,7 +109,7 @@ export interface ForwardEntry {
    * the child's reason (issue #227). Its status and text read as a request
    * for input, for a parent's daemon that predates the field.
    */
-  retire?: { reason?: string };
+  retire?: { reason?: string; worktree?: string };
   /** Set on an entry that asks the parent's daemon to teleport the child once its turn ends (issue #226). */
   teleport?: { machine?: string; cwd?: string; reason?: string };
   /**

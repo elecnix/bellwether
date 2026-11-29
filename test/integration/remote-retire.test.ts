@@ -82,12 +82,12 @@ function inHome<T>(home: string, fn: () => T): T {
 function parentHolds(childId: string, extra: Partial<ChildRecord> = {}): void {
   const at = new Date().toISOString();
   if (!readParent(PARENT_ID)) saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
-  upsertChild(PARENT_ID, { id: childId, name: `child-${childId}`, kind: 'claude', harness: 'claude-code', paneId: 'w2:p7', tabId: 'w2:t7', host: 'child-box', cwd: FAR_CWD, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, ...extra });
+  upsertChild(PARENT_ID, { id: childId, name: `child-${childId}`, kind: 'claude', harness: 'claude-code', paneId: 'w2:p7', tabId: 'w2:t7', host: 'child-box', cwd: FAR_CWD, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, ownsWorktree: true, ...extra });
 }
 
 /** A child that moved from the parent's machine to `child-box`, leaving its worktree behind. */
 function movedChild(childId: string): void {
-  parentHolds(childId, { movedFrom: { host: 'local', at: new Date().toISOString(), cwd: LEFT } });
+  parentHolds(childId, { movedFrom: { host: 'local', at: new Date().toISOString(), cwd: LEFT, owned: true } });
 }
 
 /** The relay record that `relay-register` writes on the child's machine, at a spawn there or a move there. */
@@ -192,7 +192,7 @@ test("a child that moved twice, from the parent's machine to mid-box and on to c
   const first = new Date(Date.now() - 60_000).toISOString();
   const second = new Date().toISOString();
   // As this release writes it: every place the child left, and movedFrom naming the last for an older daemon.
-  parentHolds('c-twice', { departures: [{ host: 'local', at: first, cwd: LEFT, verb: 'move' }, { host: 'mid-box', at: second, cwd: MID, verb: 'teleport' }], movedFrom: { host: 'mid-box', at: second, cwd: MID, verb: 'teleport' } });
+  parentHolds('c-twice', { departures: [{ host: 'local', at: first, cwd: LEFT, verb: 'move', owned: true }, { host: 'mid-box', at: second, cwd: MID, verb: 'teleport', owned: true }], movedFrom: { host: 'mid-box', at: second, cwd: MID, verb: 'teleport', owned: true } });
   childHolds(w, 'c-twice');
   const links = await parentDaemon(w, git);
   await until(() => links.state('child-box')?.status === 'connected', 'the parent to connect to child-box');
@@ -227,7 +227,7 @@ test("a child that left two worktrees on the parent's machine has both retired, 
   git.merged.add(`${REPO}:feat-y`);
   const at = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
   // Parent's machine, then mid-box, then back to the parent's machine in another worktree, then child-box.
-  parentHolds('c-three', { departures: [{ host: 'local', at: at(3), cwd: LEFT }, { host: 'mid-box', at: at(2), cwd: MID }, { host: 'local', at: at(1), cwd: LEFT2 }], movedFrom: { host: 'local', at: at(1), cwd: LEFT2 } });
+  parentHolds('c-three', { departures: [{ host: 'local', at: at(3), cwd: LEFT, owned: true }, { host: 'mid-box', at: at(2), cwd: MID, owned: true }, { host: 'local', at: at(1), cwd: LEFT2, owned: true }], movedFrom: { host: 'local', at: at(1), cwd: LEFT2, owned: true } });
   childHolds(w, 'c-three');
   const links = await parentDaemon(w, git);
   await until(() => links.state('child-box')?.status === 'connected', 'the parent to connect to child-box');

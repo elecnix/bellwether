@@ -22,8 +22,9 @@ import type { MoveStage } from './move-plan.ts';
 import { bellwetherHome } from './paths.ts';
 import { updateChild } from './registry.ts';
 import type { NoticeOutcome } from './resume.ts';
+import type { ModelChange } from './model-map.ts';
 import { machineLabel, teleportNotice } from './teleport-notice.ts';
-import { teleportRefusals, type TeleportEntry, type TeleportNoticeRecord, type TeleportState } from './teleport-plan.ts';
+import { teleportPreflight, teleportRefusals, type TeleportEntry, type TeleportNoticeRecord, type TeleportState } from './teleport-plan.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { pickTarget } from './move-plan.ts';
@@ -55,6 +56,8 @@ export interface TeleportResult {
   to: { host: string; cwd: string };
   sessionFile: string;
   bytes: number;
+  /** The pair the child runs on at the destination, in place of the one its session used, when they differ. */
+  model?: ModelChange;
   notice: TeleportNoticeRecord;
   /** What stayed on the source because the caller accepted the loss, one line each. */
   leftBehind: string[];
@@ -100,12 +103,12 @@ export const noticeRecord = noticeOf;
 export async function teleportChild(deps: TeleportDeps, parentId: string, request: TeleportRequest): Promise<TeleportResult> {
   const policy: CarryPolicy = {
     verb: 'teleport',
-    refuse: teleportRefusals,
+    refuse: teleportPreflight,
     early: async (child, target) => {
       const gap = await inboundGap(deps, target, child.kind);
       return gap ? { inbound: gap } : {};
     },
-    notice: (places) => teleportNotice({ from: { machine: machineLabel(places.source), cwd: places.sourceCwd }, to: { machine: machineLabel(places.target), cwd: places.targetCwd }, at: places.at, requester: deps.requester ?? 'parent', ...(places.reason ? { reason: places.reason } : {}), state: places.state }),
+    notice: (places) => teleportNotice({ from: { machine: machineLabel(places.source), cwd: places.sourceCwd }, to: { machine: machineLabel(places.target), cwd: places.targetCwd }, at: places.at, requester: deps.requester ?? 'parent', ...(places.reason ? { reason: places.reason } : {}), state: places.state, ...(places.model ? { model: places.model } : {}) }),
     refused: (name, target, reasons) => new TeleportRefusedError(name, target, reasons),
     failed: (message, stage, restoredPane) => new TeleportFailedError(message, stage, restoredPane),
     logPath: teleportLogPath,
@@ -123,6 +126,7 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     to: result.to,
     sessionFile: result.sessionFile,
     bytes: result.bytes,
+    ...(result.model ? { model: result.model } : {}),
     notice: told,
     alive: { at: told.takenAt ?? doneAt, proof: told.takenAt ? 'took-notice' : 'detected' },
   };
@@ -130,7 +134,7 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     record.teleports = [...(record.teleports ?? []), entry];
   });
   const child = saved ?? { ...result.child, teleports: [...(result.child.teleports ?? []), entry] };
-  return { child, state: result.state, from: { host: result.from.host, cwd: result.from.cwd }, to: { host: result.to.host, cwd: result.to.cwd }, sessionFile: result.sessionFile, bytes: result.bytes, notice: told, leftBehind: result.leftBehind, link: result.link };
+  return { child, state: result.state, from: { host: result.from.host, cwd: result.from.cwd }, to: { host: result.to.host, cwd: result.to.cwd }, sessionFile: result.sessionFile, bytes: result.bytes, ...(result.model ? { model: result.model } : {}), notice: told, leftBehind: result.leftBehind, link: result.link };
 }
 
 /** The reply to agent_teleport. Its first line says whether the child was told, because a child that was not told needs the caller's attention. */
@@ -142,6 +146,7 @@ export function teleportReply(result: TeleportResult): string[] {
     : `${name} runs on ${where(result.to.host)} in pane ${result.child.paneId}, as the same child ${result.child.id}, but Bellwether did not see it take the notice that it was teleported: ${(result.notice.undelivered ?? 'no reason was recorded').replace(/\.$/, '')}. The notice is never typed, and its session is offered it when it next connects.`;
   return [
     lead,
+    ...(result.model ? [`${name} left its session running on ${result.model.from}, and it runs there on ${result.model.to}, the pair the caller mapped it to because ${where(result.to.host)} does not offer ${result.model.from}. The change is on the child's record and in teleport.log.`] : []),
     ...(result.state === 'stopped' ? [`${name} was stopped on ${where(result.from.host)}, which agent_move refuses, and it runs now.`] : []),
     `Its session crossed as ${result.bytes} bytes and was verified at ${result.sessionFile}, in ${result.to.cwd}. The worktree, the shell jobs and any file outside the session stayed on ${where(result.from.host)}.`,
     ...(result.leftBehind.length ? ['Left behind, as accept_loss allowed:', ...result.leftBehind.map((line) => `- ${line}`)] : []),

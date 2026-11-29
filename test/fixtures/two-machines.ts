@@ -65,6 +65,9 @@ echo "$(cat "$dir/fake-version") (Claude Code)"
 const FAKE_PI = `#!/bin/sh
 dir="\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 if [ ! -f "$dir/fake-version" ]; then echo "pi: not installed on this machine" >&2; exit 127; fi
+# A pi that is there and cannot run the program its first line starts, as a
+# launcher does when the interpreter it names is absent from PATH.
+if [ -f "$dir/fake-broken" ]; then exec env "$(cat "$dir/fake-broken")" "$@"; fi
 case "$1" in
   --version) cat "$dir/fake-version" ;;
   --list-models) printf 'provider  model  context\\n'; cat "$dir/fake-models" 2>/dev/null ;;
@@ -175,6 +178,16 @@ export function dir(...parts: string[]): string {
   const full = path.join(...parts);
   fs.mkdirSync(full, { recursive: true });
   return full;
+}
+
+/**
+ * Make a machine's `pi` a launcher that cannot run the program it starts, as
+ * an install whose first line is `env node` is on a machine where Bellwether's
+ * commands do not find node. The probe reads a missing program, not an old pi.
+ */
+export function brokenPi(m: Machine, interpreter = 'example-missing-runner'): void {
+  fs.mkdirSync(m.pi, { recursive: true });
+  fs.writeFileSync(path.join(m.pi, 'fake-broken'), `${interpreter}\n`);
 }
 
 export function childRecord(extra: Partial<ChildRecord>): ChildRecord {

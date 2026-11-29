@@ -5,9 +5,8 @@
 // different repair: a destination directory Bellwether will not create, a
 // destination with no inbound path for the notice, and an adopted child.
 import type { ChildRecord } from './types.ts';
-import { LOCAL_HOST } from './machine.ts';
-import { moveRefusals, type RefusalInput } from './move-plan.ts';
-
+import { movePreflight, refusalText, withTeleportRefusals, type PreflightRefusal, type RefusalInput } from './move-plan.ts';
+import type { ModelChange } from './model-map.ts';
 /** Whether the agent ran when the teleport began. A stopped one has no tab to close. */
 export type TeleportState = 'live' | 'stopped';
 
@@ -38,6 +37,19 @@ export interface TeleportNoticeRecord {
  * when the model read the notice and began a turn on it, and `detected` when
  * herdr only saw the harness start on the session, the weaker proof.
  */
+/**
+ * The model a teleport ran a child on in place of the one its session used,
+ * each pair as `provider/model`. The child record, the teleport entry and the
+ * log keep it, so a session running on a model other than the one it started
+ * with says so afterwards.
+ */
+export interface ModelSubstitution {
+  at: string;
+  from: string;
+  to: string;
+  by: string;
+}
+
 export interface TeleportEntry {
   at: string;
   by: string;
@@ -47,6 +59,8 @@ export interface TeleportEntry {
   to: TeleportPlace;
   sessionFile: string;
   bytes: number;
+  /** The pair the session ran on there, in place of the one it ran on before, when they differ. */
+  model?: ModelChange;
   notice: TeleportNoticeRecord;
   alive: { at: string; proof: 'took-notice' | 'detected' };
 }
@@ -59,38 +73,26 @@ export interface TeleportRefusalInput extends Omit<RefusalInput, 'exited'> {
   /** Why this parent may not carry the child, from src/core/authority.ts's decision table (issue #279). */
   authority?: string;
   /** Why the destination has no way to put the notice into the agent's session, when it has none. */
-  inbound?: string;
-}
+  inbound?: string;}
 
 /** A child is stopped when its record says it exited, or names no pane to close. */
 export function teleportState(child: Pick<ChildRecord, 'paneId' | 'exitedAt'>): TeleportState {
   return child.exitedAt || !child.paneId ? 'stopped' : 'live';
 }
 
-function machineName(host: string): string {
-  return host === LOCAL_HOST ? 'this machine' : `machine ${host}`;
+export function teleportRefusals(input: TeleportRefusalInput): string[] {
+  return refusalText(teleportPreflight(input));
 }
 
-/**
- * Every reason the teleport must not start, each naming what failed and what
- * a person does about it. An empty list means it may begin.
- */
-export function teleportRefusals(input: TeleportRefusalInput): string[] {
-  const where = machineName(input.target);
+/** The same refusals, each with the fact it judges, so a carry orders them with its own. */
+export function teleportPreflight(input: TeleportRefusalInput): PreflightRefusal[] {
   // A stopped agent has no turn to cut, whatever its last status said, so move's
   // rule about a running child does not apply to it. That is the one rule a
   // teleport loosens, and the reply says so.
   const live = input.state === 'live';
-  const { state: _state, authority: _authority, inbound: _inbound, targetCwdExists, ...move } = input;
-  const reasons = moveRefusals({ ...move, exited: false, status: live ? input.status : 'idle' });
+  const { state: _state, inbound, targetCwdExists, ...move } = input;
+  const refusals = movePreflight({ ...move, verb: 'teleport', exited: false, status: live ? input.status : 'idle' });
   // The harness check returns alone: nothing else can be judged about a harness Bellwether cannot carry.
-  if (reasons.length === 1 && /Bellwether moves only/.test(reasons[0] ?? '')) return reasons;
-  if (input.authority) reasons.push(input.authority);
-  if (input.targetCwd && targetCwdExists === false) {
-    reasons.push(`The working directory ${input.targetCwd} does not exist on ${where}, and Bellwether does not create it. Whoever asks for the teleport prepares the destination first: the folder, the worktree and anything the agent needs there. Then teleport it, or pass cwd with a directory that exists.`);
-  }
-  if (input.inbound) {
-    reasons.push(`There is no inbound path into ${input.childName}'s ${input.harness} session on ${where}: ${input.inbound.replace(/\.$/, '')}. A teleported agent must be told it was teleported before its first turn, and Bellwether never types that notice into a pane, so it does not teleport an agent it cannot tell.`);
-  }
-  return reasons;
+  if (refusals.length === 1 && refusals[0]?.check === 'harness') return refusals;
+  return withTeleportRefusals(refusals, { childName: input.childName, harness: input.harness, target: input.target, ...(input.targetCwd ? { targetCwd: input.targetCwd } : {}), ...(targetCwdExists === false ? { targetCwdExists: false } : {}), ...(inbound ? { inbound } : {}) });
 }

@@ -18,9 +18,9 @@ import { spoolPath } from '../../src/core/paths.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
 import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
-import { claudeProjectDir } from '../../src/core/transcript.ts';
+import { claudeProjectDir, sessionFrom } from '../../src/core/transcript.ts';
 import { remoteOps } from '../../src/core/remote.ts';
-import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
+import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient, daemonSessions } from '../../src/daemon/client.ts';
 import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
@@ -51,8 +51,9 @@ function inHome<T>(home: string, fn: () => T): T {
   }
 }
 
-function farHerdr(): (request: RecordedRequest) => { result: unknown } | undefined {
-  const info = { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent: 'claude', name: NAME, agent_status: 'idle', agent_session: { value: SESSION }, completion_seq: 1, state_change_seq: 1 };
+/** The far herdr, reporting the child's session under the spelling `session` names (issue #358). */
+function farHerdr(session: string = SESSION): (request: RecordedRequest) => { result: unknown } | undefined {
+  const info = { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent: 'claude', name: NAME, agent_status: 'idle', agent_session: { value: session }, completion_seq: 1, state_change_seq: 1 };
   return (request) => {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: info } };
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [info] } };
@@ -99,6 +100,8 @@ interface Room {
   parentHello: ParentHello;
   socketPath: string;
   parentHome: string;
+  /** The spelling herdr reports the child's session under, which the parent's child record keeps. */
+  session: string;
   /** Stop the daemon and start another on the same home and socket, as an upgrade's hand-over does. */
   restart: () => Promise<void>;
 }
@@ -117,7 +120,7 @@ function adoptParentPane(space: Room): void {
   inHome(space.parentHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: ADOPTED_AS, name: 'watcher', kind: 'claude', parentId: ADOPTER, cwd: '/work', registeredAt: new Date().toISOString(), adopted: true, paneId: 'w1:p1', session: 'the-parent' }));
 }
 
-async function room(t: test.TestContext, adopted = false): Promise<Room> {
+async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path' = 'id'): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-free-');
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -127,12 +130,14 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
   const userHome = path.dirname(childHome);
   const cwd = path.join(userHome, 'work');
   fs.mkdirSync(cwd, { recursive: true });
+  // herdr reports a pi child's session as its transcript path, and any other child's as its id.
+  const session = spelling === 'id' ? SESSION : path.join(userHome, '.claude', 'projects', claudeProjectDir(cwd), `2026-11-26T23-18-45-072Z_${SESSION}.jsonl`);
   const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome } });
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
 
-  const far = await startFakeHerdr({ respond: farHerdr() });
+  const far = await startFakeHerdr({ respond: farHerdr(session) });
   const near = await startFakeHerdr();
   const farClient = new HerdrClient({
     label: 'machine:child-box',
@@ -146,7 +151,7 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
   const clientFor = async (host: string): Promise<HerdrClient> => (host === 'local' ? nearClient : (await resolve(host), farClient));
 
   const at = new Date(Date.now() - 60_000).toISOString();
-  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: adopted ? 'adopt' : 'spawn', cwd, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION }, lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
+  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: adopted ? 'adopt' : 'spawn', cwd, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: sessionFrom({ value: session }), lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   upsertChild(PARENT_ID, record);
   inHome(childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, cwd, registeredAt: at, ...(adopted ? { adopted: true, paneId: PANE, session: SESSION } : { brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }) }));
@@ -179,7 +184,7 @@ async function room(t: test.TestContext, adopted = false): Promise<Room> {
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, restart };
+  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, session, restart };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
@@ -457,5 +462,39 @@ test('a former parent reaches its freed child over the relay when the child runs
   // freeing gave it.
   assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still reachable from here?' }), /first-mate's session took it/);
   await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still reachable from here?'));
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('a session the freeing names by path, beside a record that keeps its id, learns its address on the next hello (issue #358)', async (t) => {
+  // herdr reports a pi child's session as its transcript path, so the parent's
+  // child record keeps the path while the child's own record keeps the id its
+  // adapter says hello with: one session under two spellings.
+  const space = await room(t, false, 'path');
+  const transcript = space.session;
+  // The child's adapter connected without the child id its start gave it, so only the freeing can name it (issue #347).
+  const child = await farSession(t, space, false, false);
+  const ownRecord = (): ParentRecord | undefined => inHome(space.childHome, () => listParents().find((entry) => entry.session === SESSION));
+
+  const reply = await space.parent.tool('agent_free', { child: NAME });
+  assert.match(reply, new RegExp(`address ${CHILD_ID}`), 'the freeing reports the child as a peer');
+
+  // The book keeps the path the freeing carried, and the record keeps the id its hello carries, so
+  // the freeing could not find the record on its own. Nothing but the healing names the session.
+  assert.equal(inHome(space.childHome, () => readPeerBook(CHILD_ID))?.freed?.session, transcript, 'the book names the session by path');
+  assert.equal(ownRecord()?.session, SESSION, 'the record names the session by id');
+  assert.equal(ownRecord()?.peerAddress, undefined, 'the freeing found no record by the path it carried');
+
+  // The next hello is where the address comes back, found by the identity the two spellings share.
+  const again = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/work', host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, accepts: ['message', 'tools'] }, { socketPath: path.join(space.childHome, 'daemon.sock'), home: space.childHome, spawn: false });
+  t.after(() => again.close());
+  assert.equal(ownRecord()?.peerAddress, CHILD_ID, 'the next hello restores the address the freeing gave it');
+  assert.equal(ownRecord()?.childId, CHILD_ID, 'the address is the child id the freeing gave it');
+
+  // The former parent is among the child's contacts again, so peer_send reaches it.
+  space.events.length = 0;
+  assert.match(await again.tool('peer_send', { to: PARENT_ID, text: 'Still here on the far box.' }), /Sent to/);
+  const event = await until('the peer event on the former parent', () => space.events.find((entry) => entry.event === 'peer-message'));
+  assert.equal(event.childId, CHILD_ID);
+  assert.match(event.text, /Still here on the far box\./);
   assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
 });

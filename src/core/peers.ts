@@ -174,10 +174,47 @@ export function sessionAddresses(record: Pick<ParentRecord, 'id' | 'childId' | '
  * the address that session goes by. A daemon that holds a record rewritten
  * after the freeing finds the name there, since nothing else keeps it
  * (issue #347).
+ *
+ * The two sides can spell one session differently: a record's `session` field
+ * keeps the id its adapter says hello with, while the freeing kept what herdr
+ * reported for the child, which for a pi child is the transcript's path
+ * (issue #358). So the exact spelling comes first, then the identity both
+ * spellings carry, and containment is the last resort. Only this lookup is
+ * loosened: the addresses a session answers to and the pair's token stay as
+ * they are.
  */
 export function freedBookOfSession(session: string | undefined): PeerBook | undefined {
   if (!session) return undefined;
-  return listPeerBooks().find((book) => book.freed?.session === session);
+  const books = listPeerBooks().filter((book) => book.freed?.session);
+  const exact = books.find((book) => book.freed?.session === session);
+  if (exact) return exact;
+  const identity = sessionIdentity(session);
+  const sameId = books.filter((book) => sessionIdentity(book.freed?.session ?? '') === identity);
+  if (sameId.length === 1) return sameId[0];
+  if (sameId.length > 1) return undefined;
+  const containing = books.filter((book) => containsSession(book.freed?.session ?? '', session));
+  return containing.length === 1 ? containing[0] : undefined;
+}
+
+/** How short a spelling may be and still count as containing another: shorter ones are too easy to find by accident. */
+const SESSION_CONTAINMENT_MIN = 8;
+
+/**
+ * The identity a spelling carries: an id is its own, and a transcript path's is
+ * the file's id, taken from after the timestamp pi writes in front of it.
+ */
+function sessionIdentity(spelling: string): string {
+  if (!spelling.includes('/')) return spelling;
+  const file = spelling.slice(spelling.lastIndexOf('/') + 1).replace(/\.jsonl?$/, '');
+  const underscore = file.lastIndexOf('_');
+  return underscore >= 0 ? file.slice(underscore + 1) : file;
+}
+
+/** Whether one spelling of a session contains the other, which is the last resort when neither side parses as an id. */
+function containsSession(kept: string, given: string): boolean {
+  if (kept === given) return true;
+  const [shorter, longer] = kept.length <= given.length ? [kept, given] : [given, kept];
+  return shorter.length >= SESSION_CONTAINMENT_MIN && longer.includes(shorter);
 }
 
 /** The peer book a session goes by, under the first of its addresses that has one. */

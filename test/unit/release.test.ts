@@ -84,6 +84,20 @@ async function harness(overrides: Partial<World> = {}) {
   const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
   const content = (text: string) => ok(JSON.stringify({ content: Buffer.from(text).toString('base64'), sha: 'blob1' }));
 
+  /** The files the release worktree holds, written afresh by its creation or by a reset. */
+  const seed = async (tree: string): Promise<void> => {
+    await mkdir(path.join(tree, 'src/daemon'), { recursive: true });
+    await writeFile(path.join(tree, 'src/daemon/protocol.ts'), 'export const DAEMON_PROTOCOL = 3;\n');
+    await writeFile(path.join(tree, 'src/daemon/features.ts'), `export const FEATURES = ${JSON.stringify(world.treeFeatures)};\n`);
+    for (const note of world.treeNotes) {
+      await mkdir(path.dirname(path.join(tree, note.file)), { recursive: true });
+      await writeFile(path.join(tree, note.file), note.text);
+    }
+    await writeFile(path.join(tree, 'package.json'), JSON.stringify({ type: 'module', version: world.mainVersion }));
+    await mkdir(path.join(tree, '.claude-plugin'), { recursive: true });
+    await writeFile(path.join(tree, '.claude-plugin/plugin.json'), `${JSON.stringify({ name: 'bellwether', version: world.mainVersion }, null, 2)}\n`);
+  };
+
   const run = async (cmd: string, args: string[], options: RunOptions = {}): Promise<RunResult> => {
     const line = `${cmd} ${args.join(' ')}`;
     calls.push(line);
@@ -126,17 +140,12 @@ async function harness(overrides: Partial<World> = {}) {
     if (line.startsWith('git status --porcelain')) return ok(world.dirty);
     if (line.startsWith('git rev-parse --verify')) return { code: 1, stdout: '', stderr: '' };
     if (line.startsWith('git worktree add')) {
-      const tree = args.find((arg) => arg.includes('release-'))!;
-      await mkdir(path.join(tree, 'src/daemon'), { recursive: true });
-      await writeFile(path.join(tree, 'src/daemon/protocol.ts'), 'export const DAEMON_PROTOCOL = 3;\n');
-      await writeFile(path.join(tree, 'src/daemon/features.ts'), `export const FEATURES = ${JSON.stringify(world.treeFeatures)};\n`);
-      for (const note of world.treeNotes) {
-        await mkdir(path.dirname(path.join(tree, note.file)), { recursive: true });
-        await writeFile(path.join(tree, note.file), note.text);
-      }
-      await writeFile(path.join(tree, 'package.json'), JSON.stringify({ type: 'module', version: world.mainVersion }));
-      await mkdir(path.join(tree, '.claude-plugin'), { recursive: true });
-      await writeFile(path.join(tree, '.claude-plugin/plugin.json'), `${JSON.stringify({ name: 'bellwether', version: world.mainVersion }, null, 2)}\n`);
+      await seed(args.find((arg) => arg.includes('release-'))!);
+      return ok();
+    }
+    // A reused worktree comes up to origin/main, as the real git would rewrite it.
+    if (line === 'git reset --quiet --hard origin/main') {
+      await seed(options.cwd!);
       return ok();
     }
     if (line === 'vale sync') {
@@ -545,6 +554,22 @@ test('a release whose merged pull request added a note under its version opens t
   const h = await harness({ merged: [MERGED], treeNotes: [{ file: 'release-notes/0.1.4/retire-worktree.md', text: 'Retirement removes a child worktree.\n', addedBy: 170 }] });
   await release({ version: '0.1.4' }, h.deps);
   assert.ok(h.calls.some((call) => call === 'gh pr view 170 -R elecnix/bellwether --json number,title,labels'), h.calls.join('\n'));
+  assert.ok(h.bodies[0]!.includes('- Retirement removes a child worktree. (#170)'), h.bodies[0]);
+});
+
+test('a run that stopped before pushing brings its leftover worktree up to origin/main', async () => {
+  // The first attempt stopped on the note it was missing, and left the worktree
+  // at the commit it started from. The second attempt must gate the current
+  // main, not that older tree (the 0.1.15 release met this on 2026-11-29).
+  const h = await harness({ merged: [MERGED] });
+  await release({ version: '0.1.4' }, h.deps).then(() => undefined, () => undefined);
+  h.world.treeNotes = [{ file: 'release-notes/0.1.4/retire-worktree.md', text: 'Retirement removes a child worktree.\n', addedBy: 170 }];
+  h.calls.length = 0;
+  await release({ version: '0.1.4' }, h.deps);
+  assert.ok(h.calls.includes('git reset --quiet --hard origin/main'), h.calls.join('\n'));
+  const reset = h.calls.indexOf('git reset --quiet --hard origin/main');
+  const gate = h.calls.findIndex((call) => call === 'npm run typecheck');
+  assert.ok(reset > -1 && reset < gate, 'the tree is brought up before its gates run');
   assert.ok(h.bodies[0]!.includes('- Retirement removes a child worktree. (#170)'), h.bodies[0]);
 });
 

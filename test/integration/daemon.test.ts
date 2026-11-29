@@ -93,6 +93,16 @@ async function until(predicate: () => boolean, timeoutMs = 2000): Promise<void> 
   }
 }
 
+/** Whether the condition holds within the bound, so a case asserts rather than times out. */
+async function soon(predicate: () => boolean, timeoutMs = 2000): Promise<boolean> {
+  try {
+    await until(predicate, timeoutMs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 test('two clients of one parent share one service', async () => {
   const space = workspace();
   const fake = fakeFactory();
@@ -199,6 +209,36 @@ test('the last bye stops the parent service, and a reconnect builds a new one', 
   await second.close();
   await daemon.close();
   space.cleanup();
+});
+
+test('the last socket closing without a bye stops the parent service, and a reconnect builds a new one', async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  const socket = net.createConnection(space.socket);
+  try {
+    // An adapter whose process ends closes its socket without saying bye. Its
+    // service and watcher must not outlive it, or they tick against herdr for a
+    // session that is gone (issue #407).
+    await new Promise((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('error', reject);
+    });
+    socket.setEncoding('utf8');
+    socket.write(`${JSON.stringify({ type: 'hello', protocol: DAEMON_PROTOCOL, client: 'test', parent: parent() })}\n`);
+    await until(() => fake.services.length === 1);
+    socket.destroy();
+    const stopped = await soon(() => fake.services[0]?.stopped === true);
+    assert.equal(stopped, true, 'the service stops when its session\'s last socket closes without a bye');
+    assert.equal(daemon.parents().length, 0, 'no service is left behind');
+    const second = await DaemonClient.connect(parent(), { home: space.home, spawn: false });
+    assert.equal(fake.services.length, 2, 'a session that comes back gets a service of its own');
+    await second.close();
+  } finally {
+    socket.destroy();
+    await daemon.close();
+    space.cleanup();
+  }
 });
 
 test('drain closes the daemon and its socket', async () => {

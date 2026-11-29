@@ -231,6 +231,16 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           const pane = panes.get(String(params['pane_id']));
           return paneReadAnswer(params, pane?.screen ?? '');
         }
+        case 'pane.process_info': {
+          // A pane's shell, and the process group in its foreground: a harness
+          // runs in the foreground, so it is never the shell's own group. The
+          // pids are synthetic, and the shape is what a move's background-job
+          // check reads: with it, a process that carries BELLWETHER_CHILD is
+          // judged as a job rather than read as "cannot tell" (issue #405).
+          const pane = panes.get(String(params['pane_id']));
+          if (!pane) return { error: { code: 'pane_not_found', message: 'no such pane' } };
+          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: 900_001, foreground_processes: [] } };
+        }
         case 'agent.send_keys': {
           const pane = panes.get(String(params['target']));
           const keys = Array.isArray(params['keys']) ? (params['keys'] as string[]) : [];

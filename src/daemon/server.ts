@@ -15,7 +15,7 @@ import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, onRegistryWrite, readParent } from '../core/registry.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, parsePane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane } from '../core/herdr-client.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
@@ -719,6 +719,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const [parentId, set] of subscribers) {
       if (!set.delete(socket)) continue;
       if (set.size === 0) {
+        // The session's last adapter socket closed without a bye, as a harness
+        // whose process ended leaves it. Its service and watcher must not
+        // outlive it (issue #407): they would keep reconciling against herdr,
+        // and keep a subscription open, for a session that no longer exists.
+        // This mirrors what the last bye does, and what a restart act already
+        // assumes when it closes the caller's own pane.
+        services.get(parentId)?.stop();
+        services.delete(parentId);
         subscribers.delete(parentId);
         leftDaemon(parentId);
       }
@@ -1060,6 +1068,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       connectedAt: entry.connectedAt,
       liveChildren: record ? record.children.filter((child) => !child.exitedAt).length : 0,
       unread: service ? service.pending().length : 0,
+      ...(service?.herdrConnections ? { herdrConnections: service.herdrConnections() } : {}),
     };
     if (entry.parent.childId) info.childId = entry.parent.childId;
     if (entry.parent.paneId) info.paneId = entry.parent.paneId;
@@ -1536,7 +1545,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({
           type: 'sessions',
           id: request.id,
-          daemon: { pid, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, protocol: DAEMON_PROTOCOL, minClientProtocol: MIN_CLIENT_PROTOCOL, startedAt, draining: drainingSince !== undefined, features: SERVED, herdr },
+          daemon: { pid, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, protocol: DAEMON_PROTOCOL, minClientProtocol: MIN_CLIENT_PROTOCOL, startedAt, draining: drainingSince !== undefined, features: SERVED, herdr, herdrConnections: openHerdrConnections() },
           sessions: [...attached.values()].map(sessionInfo),
           relaySubscribers: relaySockets.size,
           observers: [...observers].map(([, observer]): ObserverConnection => ({ name: observer.name, connectedAt: observer.connectedAt, ...(observer.machines?.length ? { machines: observer.machines } : {}) })),

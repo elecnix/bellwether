@@ -29,6 +29,9 @@ import { harnessStarts } from '../fixtures/fake-herdr.ts';
 import { piSessionDirName } from '../../src/core/move-plan.ts';
 import { claudeHere, dir, harness, inHome, twoMachines, type TwoMachines } from '../fixtures/two-machines.ts';
 
+/** This file's own child id, so a process from a test file running beside it never carries it (issue #405). */
+const CHILD = 'child-deferred-worker';
+
 /** A session that takes each push at once: a read receipt, and a turn herdr reports. `onPush` runs as the push arrives. */
 function takingInbox(w: TwoMachines, pushes: string[], onPush?: () => Promise<void>): Inbox {
   const reads = new Map<string, string>();
@@ -94,13 +97,13 @@ async function room(t: test.TestContext, options: { deferTimeoutMs?: number; onP
   harness(w.here, { claude: '2.1.300' });
   harness(w.box, { claude: '2.1.300' });
   const hereCwd = dir(w.here.user, 'src', 'repo');
-  claudeHere(w, hereCwd, { extra: { lastStatus: 'working' } });
+  claudeHere(w, hereCwd, { extra: { id: CHILD, lastStatus: 'working' } });
   w.here.world.panes.get('w1:p3')!.agent_status = 'working';
   return toolRoom(w, options);
 }
 
 function record(w: TwoMachines): ChildRecord | undefined {
-  return readParent(w.parentId)?.children.find((entry) => entry.id === 'child-worker');
+  return readParent(w.parentId)?.children.find((entry) => entry.id === CHILD);
 }
 
 /** herdr reports the child's turn over, after the deferred act has subscribed to its pane. */
@@ -125,9 +128,9 @@ async function subscribedTo(w: TwoMachines, paneId: string): Promise<void> {
 function holders(w: TwoMachines): string[] {
   const child = record(w);
   const held: string[] = [];
-  if (w.here.world.panes.has('w1:p3') || (child?.host === LOCAL_HOST && !child?.exitedAt) || fs.existsSync(mcpConfigPath('child-worker'))) held.push(LOCAL_HOST);
+  if (w.here.world.panes.has('w1:p3') || (child?.host === LOCAL_HOST && !child?.exitedAt) || fs.existsSync(mcpConfigPath(CHILD))) held.push(LOCAL_HOST);
   const boxPane = [...w.box.world.panes.values()].some((pane) => pane.agent_session?.value === 'sess-1');
-  if (boxPane || inHome(w.box.home, () => readRelayRecord('child-worker'))) held.push('box');
+  if (boxPane || inHome(w.box.home, () => readRelayRecord(CHILD))) held.push('box');
   return held;
 }
 
@@ -270,7 +273,7 @@ test('a wait a stopped daemon left behind is armed again from the record by the 
   const armed = armTeleportFor(
     { clientFor: w.deps.clientFor, endpointFor: w.deps.endpointFor, knownHosts: w.deps.knownHosts, inbox: ctx.inbox, registerFor: (parentId) => (child, brief) => (remoteOps(async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true }))).register({ id: parentId }, child, brief) },
     w.parentId,
-    'child-worker',
+    CHILD,
     { deferTimeoutMs: 2_000, startupTimeoutMs: 5_000, redrawMs: 20, defer: (_key, job) => again.push(job()) },
   );
   assert.equal(armed, true);
@@ -295,7 +298,7 @@ test('a child its parent teleports is held by one machine at every step: during 
   await runBellwetherTool(ctx, 'agent_teleport', { child: 'worker', machine: 'box', cwd: boxCwd });
   assert.deepEqual(holders(w), [LOCAL_HOST], 'while it waits, only this machine holds it');
   // The child's own session reconnecting does not arm a second wait on the parent's request.
-  const own = saveParent(emptyParent('claude-code', 'sess-1', boxCwd, { paneId: 'w1:p3', childId: 'child-worker', depth: 1 })).id;
+  const own = saveParent(emptyParent('claude-code', 'sess-1', boxCwd, { paneId: 'w1:p3', childId: CHILD, depth: 1 })).id;
   const extra: Promise<void>[] = [];
   const armed = armPendingTeleports({ clientFor: w.deps.clientFor, endpointFor: w.deps.endpointFor, knownHosts: w.deps.knownHosts }, readParent(own)!, { deferTimeoutMs: 2_000, defer: (_key, job) => extra.push(job()) });
   assert.equal(armed, false, "the parent's service owns the parent's request");
@@ -327,7 +330,7 @@ async function piRoom(t: test.TestContext, pair: string): Promise<Room> {
   fs.writeFileSync(file, [JSON.stringify({ type: 'session', version: 3, id: '01a1e201', cwd: hereCwd }), JSON.stringify({ type: 'model_change', provider: pair.slice(0, slash), modelId: pair.slice(slash + 1) }), '{"type":"message","message":{"role":"assistant","content":"working"}}', ''].join('\n'));
   w.here.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'pi', name: 'worker', agent_status: 'working', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file } });
   const at = new Date(Date.now() - 3_600_000).toISOString();
-  upsertChild(w.parentId, { id: 'child-worker', name: 'worker', kind: 'pi', harness: 'pi', paneId: 'w1:p3', tabId: 'w1:t3', host: LOCAL_HOST, startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, cwd: hereCwd, session: { kind: 'path', value: file }, model: { provider: pair.slice(0, slash), id: pair.slice(slash + 1), source: 'session' } });
+  upsertChild(w.parentId, { id: CHILD, name: 'worker', kind: 'pi', harness: 'pi', paneId: 'w1:p3', tabId: 'w1:t3', host: LOCAL_HOST, startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, cwd: hereCwd, session: { kind: 'path', value: file }, model: { provider: pair.slice(0, slash), id: pair.slice(slash + 1), source: 'session' } });
   return toolRoom(w, {});
 }
 

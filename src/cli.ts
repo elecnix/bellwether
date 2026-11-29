@@ -33,7 +33,7 @@ import { relayChildPath, relayOutboxDir } from './core/paths.ts';
 import { removeBriefAt, writeBrief, writeBriefIn } from './core/brief.ts';
 import { removeChildFiles } from './core/mcp-config.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
-import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade } from './daemon/upgrade-status.ts';
+import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade, herdrConnectionLines } from './daemon/upgrade-status.ts';
 import { describeState } from './core/hygiene.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
@@ -344,6 +344,10 @@ async function doctor(): Promise<number> {
   // Each tool file that names, or named, an install path an upgrade deleted (issue #266).
   for (const line of toolFileLines()) console.log(`  ${line}`);
   failures += await checkRelay(daemonLive, daemonSocket);
+  // The daemon's open herdr connections, per session and in total: a watcher
+  // that leaks one per reconcile held thousands before herdr ran out of file
+  // handles (issue #407).
+  for (const line of herdrConnectionLines(upgrade.sessions)) console.log(`  ${line.line}`);
   // The size of the home, and what the next prune would remove, before it becomes a problem.
   const connected = new Set(upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions.map((session) => session.parentId) : []);
   const listed = Boolean(upgrade.sessions && 'sessions' in upgrade.sessions);

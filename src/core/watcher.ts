@@ -188,6 +188,12 @@ export class Watcher {
   private evaluating: Promise<void> | undefined;
   private nextEvaluation: Promise<void> | undefined;
   private reconnecting = false;
+  /** The reconcile pass that runs now. A later call joins it and asks for one more pass. */
+  private reconciling: Promise<void> | undefined;
+  /** Whether a call arrived during the running pass, so one more pass follows it. */
+  private reconcileAgain = false;
+  /** Which pass owns the `reconciling` field, so only the newest clears it. */
+  private reconcileGeneration = 0;
   private spoolOffset = 0;
   private stopped = true;
 
@@ -221,6 +227,9 @@ export class Watcher {
     // replays old reports nor drops one written while the parent was down.
     this.spoolOffset = readParent(this.parentId)?.spoolOffset ?? 0;
     this.controller = new AbortController();
+    // A pass left over from before the stop belongs to the controller that just went away.
+    this.reconciling = undefined;
+    this.reconcileAgain = false;
     this.ticker = setInterval(() => void this.tick(), this.tickMs);
     this.ticker.unref?.();
     void this.reconcileAndSubscribe();
@@ -290,10 +299,13 @@ export class Watcher {
     this.stopped = true;
     if (this.ticker) clearInterval(this.ticker);
     this.ticker = undefined;
+    // A pass in flight sees the aborted signal, and closes the subscription it
+    // opens after the stop rather than leaving it behind (issue #407).
     for (const link of this.links.values()) link.subscription.close();
     this.links.clear();
     this.controller?.abort();
     this.controller = undefined;
+    this.reconcileAgain = false;
   }
 
   /**
@@ -378,11 +390,46 @@ export class Watcher {
    * A pane that has gone away must be dropped first: herdr rejects the whole
    * subscription when one pane id no longer exists, which would silence every
    * other child.
+   *
+   * One pass runs at a time, and a call that arrives while one runs asks for a
+   * single more pass once it ends. A burst of close events therefore costs one
+   * rebuild, not one per event, which is the leak of issue #407: two overlapping
+   * passes each opened an `events.subscribe`, the later one took the map entry,
+   * and the earlier one was never closed.
    */
-  private async reconcileAndSubscribe(): Promise<void> {
+  private reconcileAndSubscribe(): Promise<void> {
+    const running = this.reconciling;
+    if (running) {
+      this.reconcileAgain = true;
+      return running;
+    }
+    const controller = this.controller;
+    this.reconcileGeneration += 1;
+    const generation = this.reconcileGeneration;
+    const run = (async (): Promise<void> => {
+      try {
+        do {
+          this.reconcileAgain = false;
+          await this.reconcileOnce();
+          // A watcher that stopped, or restarted under a fresh controller, takes
+          // no more passes from this run.
+        } while (this.reconcileAgain && !this.stopped && this.controller === controller);
+      } finally {
+        // Cleared here rather than in a chained handler, so a caller that runs
+        // in the same drain as the loop's last pass finds no stale run to join.
+        if (this.reconcileGeneration === generation) this.reconciling = undefined;
+      }
+    })();
+    this.reconciling = run;
+    return run;
+  }
+
+  /** One reconcile pass: the work a single call of {@link reconcileAndSubscribe} does. */
+  private async reconcileOnce(): Promise<void> {
     if (this.stopped) return;
-    const signal = this.controller?.signal;
-    if (!signal) return;
+    const controller = this.controller;
+    const signal = controller?.signal;
+    if (!controller || !signal) return;
     const record = readParent(this.parentId);
     const byHost = groupByHost((record?.children ?? []).filter(watched));
     // A host whose last child left needs no subscription.
@@ -437,8 +484,11 @@ export class Watcher {
         this.retryAt.set(host, { at: Date.now() + delay, delay });
         // One unreachable host must not silence the children on the others.
         this.log(`reconcile failed on ${host}: ${String(error)}`);
-        this.links.get(host)?.subscription.close();
-        this.links.delete(host);
+        // A pass from before a stop and restart must not close the link the fresh one opened.
+        if (this.controller === controller) {
+          this.links.get(host)?.subscription.close();
+          this.links.delete(host);
+        }
         failed = true;
       }
     }
@@ -688,8 +738,20 @@ export class Watcher {
     // it sent into one. An event both subscriptions deliver reaches the
     // classifier twice and raises one turn.
     const subscription = await client.subscribe(subscriptions, (event) => void this.onHerdrEvent(host, event), signal);
+    // The pass that asked may have ended while herdr answered: the watcher
+    // stopped, or it restarted under a fresh controller. Nothing else knows
+    // this subscription exists, so this pass closes it (issue #407).
+    if (this.stopped || signal.aborted) {
+      subscription.close();
+      return;
+    }
+    // Read the entry again rather than trust the one captured before the
+    // await: a pass from another controller may have replaced it, and both
+    // that entry and the captured one are this pass's to close.
+    const held = this.links.get(host);
     this.links.set(host, { subscription, key, panes });
-    current?.subscription.close();
+    held?.subscription.close();
+    if (current && current !== held) current.subscription.close();
     this.log(`subscribed to ${children.length} child pane(s) on ${host}`);
     void subscription.closed.catch((error: unknown) => {
       this.log(`subscription lost on ${host}: ${String(error)}`);

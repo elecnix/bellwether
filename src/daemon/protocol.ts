@@ -934,6 +934,11 @@ export interface SessionInfo {
   liveChildren: number;
   /** Events that wait for this parent to read them. */
   unread: number;
+  /**
+   * The herdr connections this session's service holds open now. Added without
+   * a protocol bump: a daemon that predates it leaves it out (issue #407).
+   */
+  herdrConnections?: number;
 }
 
 /** The answer to a sessions request. */
@@ -953,6 +958,11 @@ export interface SessionsReply {
     features?: string[];
     /** The herdr binary the daemon runs, and where it found it, or why it found none. A daemon from before 0.1.9 leaves it out. */
     herdr?: HerdrLocation;
+    /**
+     * Every herdr connection this daemon holds open now. Added without a
+     * protocol bump: a daemon that predates it leaves it out (issue #407).
+     */
+    herdrConnections?: number;
   };
   sessions: SessionInfo[];
   /** Connections from parents' daemons on other machines, through relay-bridge. */

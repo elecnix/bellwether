@@ -13,7 +13,7 @@ import { locateTranscript } from './harnesses/index.ts';
 import { bellwetherHome } from './paths.ts';
 import { BELLWETHER_VERSION } from './version.ts';
 import { findLeftBehind, type LeftBehind, type LeftBehindRequest } from './move-leftovers.ts';
-import { parsePiModelList, piModelOf, claudeVersionsOf, sha256, targetSessionLayout, type HarnessDirs, type HarnessProbe, type ModelPair, type MovableHarness } from './move-plan.ts';
+import { parsePiModelList, piModelOf, claudeVersionsOf, readBrokenProbe, sha256, targetSessionLayout, type HarnessDirs, type HarnessProbe, type ModelPair, type MovableHarness } from './move-plan.ts';
 
 /** This machine's harness directories, from its environment. */
 export function harnessDirs(): HarnessDirs {
@@ -57,6 +57,12 @@ export async function probeHarness(harness: MovableHarness, signal?: AbortSignal
     const version = /(\d+\.\d+\.\d+[^\s]*)/.exec(`${result.stdout}\n${result.stderr}`)?.[1];
     if (result.code === 0 && version) return { path: binary, version };
     const detail = result.stderr.trim() ? `: ${result.stderr.trim().split('\n').pop()}` : '';
+    const said = result.stderr.trim() ? (result.stderr.trim().split('\n').pop() ?? '') : '';
+    // A launcher that is there and cannot run its own program, such as a `pi`
+    // that starts with `env node` where node is not on this daemon's PATH. The
+    // version is unknown, which is a failed probe and not an old harness.
+    const broken = said ? readBrokenProbe(binary, said) : undefined;
+    if (broken) return { path: binary, error: `${binary} --version exited with ${result.code}: ${said}`, broken };
     // A launcher whose program is gone, such as a shim left by an uninstall, exits with 127.
     first ??= result.code === 127 ? { error: `${binary} is there, but the program it starts is missing${detail}` } : { path: binary, error: `${binary} --version exited with ${result.code}${detail}` };
   }

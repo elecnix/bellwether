@@ -5,6 +5,7 @@
 import os from 'node:os';
 import { LOCAL_HOST } from './machine.ts';
 import type { TeleportState } from './teleport-plan.ts';
+import type { ModelChange } from './model-map.ts';
 
 export interface NoticePlace {
   /** The machine's name as a person knows it. */
@@ -21,6 +22,8 @@ export interface NoticeInput {
   requester: 'parent' | 'self';
   reason?: string;
   state: TeleportState;
+  /** The pair this session runs on at the destination, in place of the one it ran on before. */
+  model?: ModelChange;
 }
 
 /** A host as the notice names it: a saved herdr machine by its label, and this machine by its hostname, since the agent will not be on this machine when it reads it. */
@@ -31,8 +34,12 @@ export function machineLabel(host: string): string {
 export function teleportNotice(input: NoticeInput): string {
   const before = input.state === 'stopped' ? 'You were stopped, and you' : 'You';
   const why = input.reason ? `, because ${input.reason.replace(/\.$/, '')}` : '';
+  const model = input.model
+    ? `Your session ran on ${input.model.from} before, and it runs here on ${input.model.to}: ${input.to.machine} does not offer ${input.model.from}, and ${input.requester === 'self' ? 'the person who asked for this teleport' : 'your parent'} chose ${input.model.to} in its place. The change is on your record and in teleport.log.`
+    : undefined;
   return [
     `${before} were teleported from machine ${input.from.machine}, directory ${input.from.cwd}, to machine ${input.to.machine}, directory ${input.to.cwd}, at ${input.at}, at ${input.requester === 'self' ? 'your own' : "your parent's"} request${why}.`,
+    ...(model ? ['', model] : []),
     '',
     `Your conversation crossed. Your worktree, the shell jobs you ran and any file outside the session did not cross: ${input.requester === 'self' ? `you prepared ${input.to.cwd} yourself before you asked` : `your parent prepared ${input.to.cwd} for you`}. A background command you started before the teleport will not report back. Check the state of ${input.to.cwd} before you rely on anything you did there.`,
   ].join('\n');

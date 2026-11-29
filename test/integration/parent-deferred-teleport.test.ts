@@ -16,7 +16,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { mcpConfigPath } from '../../src/core/paths.ts';
-import { readParent, saveParent, emptyParent } from '../../src/core/registry.ts';
+import { readParent, saveParent, emptyParent, upsertChild } from '../../src/core/registry.ts';
 import { readRelayRecord } from '../../src/core/relay-records.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import type { Inbox } from '../../src/core/send.ts';
@@ -26,6 +26,7 @@ import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { harnessStarts } from '../fixtures/fake-herdr.ts';
+import { piSessionDirName } from '../../src/core/move-plan.ts';
 import { claudeHere, dir, harness, inHome, twoMachines, type TwoMachines } from '../fixtures/two-machines.ts';
 
 /** A session that takes each push at once: a read receipt, and a turn herdr reports. `onPush` runs as the push arrives. */
@@ -67,14 +68,8 @@ interface Room {
   boxCwd: string;
 }
 
-/** A child working in pane w1:p3 on this machine, and its parent's tool context, whose deferred acts are captured. */
-async function room(t: test.TestContext, options: { deferTimeoutMs?: number; onPush?: (ctx: ToolContext) => Promise<void> } = {}): Promise<Room> {
-  const w = await twoMachines(t);
-  harness(w.here, { claude: '2.1.300' });
-  harness(w.box, { claude: '2.1.300' });
-  const hereCwd = dir(w.here.user, 'src', 'repo');
-  claudeHere(w, hereCwd, { extra: { lastStatus: 'working' } });
-  w.here.world.panes.get('w1:p3')!.agent_status = 'working';
+/** The parent's tool context for `w`, with its deferred acts captured so a case awaits them. */
+function toolRoom(w: TwoMachines, options: { deferTimeoutMs?: number; onPush?: (ctx: ToolContext) => Promise<void> }): Room {
   const resolve = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
   const watcher = new Watcher({ client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, onEntries: () => {} });
   const jobs: Promise<void>[] = [];
@@ -91,6 +86,17 @@ async function room(t: test.TestContext, options: { deferTimeoutMs?: number; onP
   };
   ctx.inbox = takingInbox(w, pushes, options.onPush ? () => (options.onPush as (ctx: ToolContext) => Promise<void>)(ctx) : undefined);
   return { w, ctx, jobs, pushes, boxCwd: dir(w.box.user, 'repo') };
+}
+
+/** A child working in pane w1:p3 on this machine, and its parent's tool context, whose deferred acts are captured. */
+async function room(t: test.TestContext, options: { deferTimeoutMs?: number; onPush?: (ctx: ToolContext) => Promise<void> } = {}): Promise<Room> {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { lastStatus: 'working' } });
+  w.here.world.panes.get('w1:p3')!.agent_status = 'working';
+  return toolRoom(w, options);
 }
 
 function record(w: TwoMachines): ChildRecord | undefined {
@@ -302,4 +308,57 @@ test('a child its parent teleports is held by one machine at every step: during 
   assert.match(cancels[0] ?? '', /worker is already crossing to machine box, so the teleport can no longer be cancelled/);
   assert.equal(record(w)?.host, 'box');
   assert.deepEqual(holders(w), ['box'], 'after it lands, only box holds it');
+});
+
+// The model map rides on the request, so a teleport that waits for a turn ends
+// on the pair the caller chose, not on the pair the destination lacks.
+const FRONTIER = 'example-hosted/deepseek-v4.1-frontier';
+const FLASH = 'example-hosted/deepseek-v4.1-flash';
+
+/** A pi child working in pane w1:p3 on this machine, whose session last used `pair`. */
+async function piRoom(t: test.TestContext, pair: string): Promise<Room> {
+  const w = await twoMachines(t);
+  harness(w.here, { pi: '1.6.1', models: [pair] });
+  harness(w.box, { pi: '1.6.1', models: [FLASH] });
+  const hereCwd = dir(w.here.user, 'Source', 'repo', 'main');
+  const name = '2026-11-16T01-38-19-939Z_01a1e201.jsonl';
+  const file = path.join(dir(w.here.pi, 'sessions', piSessionDirName(hereCwd)), name);
+  const slash = pair.indexOf('/');
+  fs.writeFileSync(file, [JSON.stringify({ type: 'session', version: 3, id: '01a1e201', cwd: hereCwd }), JSON.stringify({ type: 'model_change', provider: pair.slice(0, slash), modelId: pair.slice(slash + 1) }), '{"type":"message","message":{"role":"assistant","content":"working"}}', ''].join('\n'));
+  w.here.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'pi', name: 'worker', agent_status: 'working', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file } });
+  const at = new Date(Date.now() - 3_600_000).toISOString();
+  upsertChild(w.parentId, { id: 'child-worker', name: 'worker', kind: 'pi', harness: 'pi', paneId: 'w1:p3', tabId: 'w1:t3', host: LOCAL_HOST, startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, cwd: hereCwd, session: { kind: 'path', value: file }, model: { provider: pair.slice(0, slash), id: pair.slice(slash + 1), source: 'session' } });
+  return toolRoom(w, {});
+}
+
+test('a deferred teleport of a pi child carries the model map, so the turn it waits for ends on the pair the caller chose', async (t) => {
+  const room = await piRoom(t, FRONTIER);
+  const { w, ctx, jobs, boxCwd } = room;
+  const boxPi = path.join(w.box.user, 'Source', 'repo', 'main');
+  dir(boxPi);
+
+  // Without a map the preflight refuses before anything is recorded, and lists the pairs box offers.
+  const refused = await runBellwetherTool(ctx, 'agent_teleport', { child: 'worker', machine: 'box', cwd: boxPi }).then(() => undefined, (error: unknown) => error as Error);
+  assert.ok(refused instanceof Error, String(refused));
+  assert.match(refused.message, /which machine box does not offer/);
+  assert.match(refused.message, new RegExp(`Machine box offers ${FLASH.replace(/[./]/g, '\\$&')}`));
+  assert.equal(record(w)?.teleportRequest, undefined, 'a refused preflight records nothing');
+
+  const reply = await runBellwetherTool(ctx, 'agent_teleport', { child: 'worker', machine: 'box', cwd: boxPi, model_map: { [FRONTIER]: FLASH } });
+  assert.match(reply, /^worker is working, so Bellwether teleports it to machine box/);
+  assert.deepEqual(record(w)?.teleportRequest?.modelMap, { [FRONTIER]: FLASH }, 'the request keeps the map for the run that fires later');
+
+  await endTurn(w);
+  await jobs[0];
+
+  const moved = record(w);
+  assert.equal(moved?.host, 'box', JSON.stringify({ stalled: moved?.teleportStalled, tell: moved?.teleportTell }));
+  assert.equal(moved?.model?.id, 'deepseek-v4.1-flash');
+  assert.deepEqual(moved?.modelChanges?.map((change) => [change.from, change.to]), [[FRONTIER, FLASH]]);
+  assert.deepEqual(moved?.teleports?.at(-1)?.model, { from: FRONTIER, to: FLASH });
+  const [start] = harnessStarts(w.box.herdr);
+  const args = start?.args ?? [];
+  assert.deepEqual([args[args.indexOf('--provider') + 1], args[args.indexOf('--model') + 1]], ['example-hosted', 'deepseek-v4.1-flash']);
+  assert.equal(room.pushes.length, 1);
+  assert.match(room.pushes[0] ?? '', /it runs here on example-hosted\/deepseek-v4\.1-flash/);
 });

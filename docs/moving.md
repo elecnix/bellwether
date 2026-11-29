@@ -24,10 +24,13 @@ To carry a stopped child, or to tell the child where it went before its first tu
 
 ## What it refuses
 
-Bellwether checks every condition below before it changes anything on either machine. Each refusal says what failed.
+Bellwether checks every condition below before it changes anything on either machine. Each refusal says what failed, and every reason arrives in one reply, in a fixed order.
+
+A move takes no `model_map`: to run a pi child on another pair at the destination, [teleport](teleporting.md#the-model-a-pi-child-runs-on) it with the table instead.
 
 - a different harness on the target, such as `kind: pi` for a claude child, because a session belongs to the harness that wrote it
 - a harness that is missing on the target, or one with no reported version
+- a harness that is present and cannot run its own program, so the probe failed. The refusal gives the program it could not run and the `PATH` that needs it. It says that Bellwether never read the harness version, so it compared no session, and the failure reads as a failed probe rather than an incompatible session.
 - a target harness older than the one that wrote the session. An older harness may not read a newer session format, and the move would lose the conversation.
 - a pi pair the target doesn't offer. The error gives the pair, and the `models.json` on the target that would need to declare it.
 - a working directory that doesn't exist on the target

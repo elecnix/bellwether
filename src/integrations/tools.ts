@@ -25,6 +25,7 @@ import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { moveChild } from '../core/move.ts';
 import { isMoving } from '../core/move-plan.ts';
+import { readModelMap } from '../core/model-map.ts';
 import { crossingState } from '../core/recover-crossing.ts';
 import { compareVersions } from '../core/move-plan.ts';
 import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
@@ -627,8 +628,17 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
   const name = child.agentName ? `${child.name} (${child.agentName})` : child.name;
-  const kind = child.model ? `${child.kind} (${child.model.provider}/${child.model.id})` : child.kind;
+  // A session running on a pair other than the one it started on says so in its own column.
+  const substituted = child.modelChanges?.at(-1);
+  const current = child.model ? `${child.model.provider}/${child.model.id}` : undefined;
+  const mapped = substituted && current === substituted.to ? `, mapped from ${substituted.from}` : '';
+  const kind = `${child.model ? `${child.kind} (${current ?? ''})` : child.kind}${mapped}`;
   return `${name}\t${kind}\t${routeLabel(child.route)}\t${state}\t${age}s\t${hostColumn(child, relayState)}\t${workspaceColumn(child)}\t${child.paneId}\t${child.depth}/${ceilingOf(child)}\tunread ${unread}\t${child.cwd ?? ''}\t${ended}`;
+}
+
+/** Each child a teleport runs on a pair other than the one its session used, with when and by whom. */
+function describeModelChanges(children: readonly ChildRecord[]): string[] {
+  return children.flatMap((child) => (child.modelChanges ?? []).map((change) => `${child.name} ran on ${change.from} and a teleport put it on ${change.to} at ${change.at}, asked by ${change.by}.`));
 }
 
 /** The children a parent freed, and who asked for each freeing, in the parent's own list. */
@@ -756,6 +766,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const remote = ctx.remote;
     const relay = remote?.restart ? (host: string, ask: Parameters<NonNullable<typeof remote.restart>>[1]) => (remote.restart as NonNullable<typeof remote.restart>)(host, ask) : undefined;
     return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, optionalString(args['target']), typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change);
+  }
+
+  if (name === 'agent_teleport' && !optionalString(args['child']) && args['model_map'] !== undefined) {
+    throw new Error('model_map applies to a child that agent_teleport carries, and this call moves the session itself. Add the pair to the destination models.json there, then ask again.');
   }
 
   if (name === 'agent_teleport' && !optionalString(args['child']) && !caller.childId) {
@@ -963,12 +977,13 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const secrets = record.children.flatMap((child) => describeSecrets(child));
     const briefs = record.children.flatMap((child) => describeBrief(child));
     const messages = record.children.flatMap((child) => describeMessages(child));
+    const modelChanges = describeModelChanges(record.children);
     // One look at herdr says whether an exited child's workspace went with its pane.
     const view = record.children.some((child) => child.exitedAt && hostOf(child) === LOCAL_HOST) ? await herdrView(ctx.client) : undefined;
     const reports = describeLastReports(record.children);
     const adapters = describeNoAdapter(record.children);
     const watch = describeWatch(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === FREE_TOOL) {
@@ -1024,7 +1039,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (!target) throw new Error('agent_teleport needs a child');
     const known = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
     if (!known) throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
-    const request = { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true };
+    const request = { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true, ...(args['model_map'] !== undefined ? { modelMap: readModelMap(args['model_map']) } : {}) };
     const remote = ctx.remote;
     // What a teleport needs of this daemon, whichever path runs it: the same deps serve a direct crossing and a deferred one.
     const crossing = {

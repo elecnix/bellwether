@@ -21,6 +21,7 @@ import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
 import { retirementInFlight } from './core/retire.ts';
 import { teleportLines } from './core/teleport.ts';
+import { modelMapFlag } from './core/model-map.ts';
 import { crossingLines } from './core/recover-crossing.ts';
 import { claimUnconfirmedLines, cleanupPendingLines, farRecordLines } from './core/remote.ts';
 import { goneSessionLines, herdrView } from './core/pane-fate.ts';
@@ -726,7 +727,7 @@ async function main(argv: string[]): Promise<number> {
     } else if (command === 'teleport') {
       const child = positional[0];
       if (!child) throw new Error('teleport needs a child');
-      console.log(await daemon.tool('agent_teleport', { child, machine: str(flags, 'to') ?? str(flags, 'machine'), cwd: str(flags, 'cwd'), reason: str(flags, 'reason'), ...(flags['accept-loss'] === true ? { accept_loss: true } : {}) }));
+      console.log(await daemon.tool('agent_teleport', { child, machine: str(flags, 'to') ?? str(flags, 'machine'), cwd: str(flags, 'cwd'), reason: str(flags, 'reason'), ...(modelMapFlag(str(flags, 'model-map')) ? { model_map: modelMapFlag(str(flags, 'model-map')) } : {}), ...(flags['accept-loss'] === true ? { accept_loss: true } : {}) }));
     } else if (command === 'free') {
       const child = positional[0];
       if (!child) throw new Error('free needs a child');

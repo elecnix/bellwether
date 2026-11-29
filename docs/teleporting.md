@@ -9,6 +9,27 @@ bellwether teleport worker --to hawthorne --cwd /home/me/Source/repo/main --reas
 
 Leave out `machine` when the parent's machine knows exactly one other machine. `local` refers to the parent's own machine. Leave out `cwd` when the child resumes at the same path it runs in now, which must exist at the destination.
 
+## The model a pi child runs on
+
+A pi child runs on a provider and model pair. A destination may not offer that pair.
+
+The caller then chooses which pair the child runs on there, and `model_map` is the table that says so. Every key is a pair a session runs on, and every value is a pair chosen for that session at the destination. One entry reads `{"example-a/example-large": "example-a/example-small"}`: a session on `example-a/example-large` runs there on `example-a/example-small`.
+
+```text
+agent_teleport child=worker machine=hawthorne model_map={"example-a/example-large": "example-a/example-small"}
+bellwether teleport worker --to hawthorne --model-map example-a/example-large=example-a/example-small
+```
+
+A model id may hold slashes, so the pair splits at the first one. Bellwether substitutes nothing on its own, because a session on a model nobody chose may cost more or answer worse with nothing to say so. With no entry for the session's pair, the destination must offer that pair exactly, and its refusal lists every pair it offers.
+
+Each key is the pair itself, so no entry applies to a session that changed model after the request.
+
+A teleport that runs later, once a turn ends or a daemon returns, reads the model again and refuses when no entry names that pair.
+
+The child's record keeps each change under `modelChanges`, and each teleport entry keeps its pair under `model`. `agent_list` appends `mapped from` to the child's kind and prints the changes below its table. `teleport.log` holds the pair on its line. The notice gives both pairs, so a session that continues on another model knows why.
+
+On a route, the launcher picks the model at the destination, so Bellwether refuses `model_map` for a child that runs through one.
+
 ## What Bellwether does
 
 Bellwether performs three steps and no others.
@@ -57,14 +78,25 @@ When the session receives the notice but its model never starts a turn on it, th
 
 ## What it refuses
 
-Bellwether checks every condition below before it changes anything on either machine, and runs the same checks again when a deferred teleport fires. Each refusal says what failed:
+Bellwether checks every condition below before it changes anything on either machine, and runs the same checks again when a deferred teleport fires. Each refusal says what failed, and every reason arrives in one reply.
+
+The reply orders them by kind. Authority over the child comes first, then the place it runs and its route. The session, the machines and the harness version follow, then the directory, the model and the notice. Work left behind comes last. One list means one repair. Where Bellwether cannot move the harness at all, no further fact has meaning, and that refusal arrives by itself.
 
 - a destination directory that doesn't exist. Bellwether doesn't create it.
 - a destination harness older than the one that wrote the session, as `agent_move` refuses it
 - a destination with no inbound path for the notice, such as a machine whose Bellwether predates `relay-message`. Bellwether refuses to teleport a child it cannot notify. This refusal is separate from the one for an older harness, because the repair differs.
 - an adopted child. Its parent's record and the daemon that watches its pane can disagree about it ([#219](https://github.com/elecnix/bellwether/issues/219)), and a teleport would carry that disagreement along.
+- a pi pair the destination doesn't offer, with no `model_map` naming another. The refusal lists every pair the destination offers and points at `model_map`.
 - a second teleport while one waits on the same child
-- every other refusal of `agent_move` (see [moving.md](moving.md)), including a move to the same machine, a missing recorded session, a pi pair the destination lacks, and a route that the destination's own routes file does not define
+- every other refusal of `agent_move` (see [moving.md](moving.md)), including a move to the same machine, a missing recorded session and a route that the destination's own routes file does not define
+
+## A harness that cannot run
+
+Before it copies anything, Bellwether reads both machines. One read asks each machine which harness it has, at which version. Another checks that the directory exists and, for pi, lists the models on offer.
+
+Sometimes the harness is present and cannot run. One install starts with `env node`, and node is not on the `PATH` that the daemon's commands receive, so `pi --version` exits 127 with `env: node: No such file or directory`.
+
+That is a failed probe, and the refusal says as much. It gives the binary and the program it could not run. Alongside the repair, it quotes what the binary printed: put that program on `PATH` for the daemon, or point the binary at a harness that runs without it. It also says that Bellwether never read the harness version, so it compared no session. A failed probe is not an old harness and not a model the destination lacks, so no second refusal about the session follows.
 
 ## Recovering from a failed start
 

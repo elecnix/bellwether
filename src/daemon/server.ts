@@ -13,7 +13,7 @@ import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolE
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, onRegistryWrite, readParent } from '../core/registry.ts';
-import { observerDoctorLines, verifyObserver, type ObserverConnection } from '../core/observers.ts';
+import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
 import { HerdrApiError, HerdrClient, parsePane } from '../core/herdr-client.ts';
 import { resumeSession } from '../core/session-resume.ts';

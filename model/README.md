@@ -74,10 +74,10 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ForeignWorktreeKept` | A retirement removes only a worktree the child's record says is its | **Holds** at 0bbca8e, 64 states; breaks `Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `OwnWorktreeRetired` | A worktree the child made and named is removed with it | **Holds** at 0bbca8e, 64 states; breaks `Make, RequestNamed, Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `MainKept` | The shared main checkout is never removed | **Holds** at 0bbca8e, 64 states, before and after: the removal already refused a main worktree, and #328 was the reply that told a person to remove one |
-| `NoActingObserver` | No request that acts ever dispatches on a connection that observes | **Holds** at 10c1e32, 1,175 generated and 426 distinct states, one connection, one name, three changes and three record generations; breaks `Add, Attach, Act` when the role is read after the act |
-| `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at 10c1e32, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
-| `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at 10c1e32, 1,175 states |
-| `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at 10c1e32, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
+| `NoActingObserver` | No request that acts ever dispatches on a connection that observes | **Holds** at e30b9c7, 1,175 generated and 426 distinct states, one connection, one name, three changes and three record generations; breaks `Add, Attach, Act` when the role is read after the act |
+| `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at e30b9c7, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
+| `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
+| `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at e30b9c7, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
 
 Fifty-five configurations hold. Each one shows what a breach depends on:
 
@@ -96,7 +96,7 @@ Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` 
 
 ## Verdicts from the model
 
-### The observer connection, at 10c1e32 and this change
+### The observer connection, at e30b9c7 and this change
 
 An observer watches the fleet and must never act on it, and the credential that
 names it must be the only thing that lets one watch. The spec models one

@@ -4,10 +4,10 @@ An observer connection gives a person visibility into fleet changes without the
 power to change it. When a session requests observe, the daemon sends its topology
 and refuses every other request that would act on the fleet.
 
-The topology records which session holds which child, which child another session
-claimed rather than started, which child left its parent to become a peer, which
-machine holds which pane, and which relay link is up. Each change arrives on the
-stream as it happens. No polling is necessary.
+The topology records which session has which child, which child came by adoption
+rather than from a spawn, which child left its parent to become a peer, which
+machine has which pane, and which relay link is up. Each change arrives on the
+stream as it happens, and nobody has to ask again.
 
 ## Make an observer
 
@@ -18,10 +18,10 @@ bellwether observer list
 bellwether observer remove dash
 ```
 
-An observer's record lives at `~/.bellwether/observers/<name>.json`, mode 0600,
-held as only the SHA-256 of the token. When you create the record, the command
-prints the token once, then never again. The daemon refuses a name that already
-exists, so each token is unique to one observer.
+An observer's record is a file at `~/.bellwether/observers/<name>.json`, mode
+0600. It contains only the SHA-256 of the token. `bellwether observer add` prints
+the token once and never again, and it refuses a name that already exists, so
+one observer never gets another one's token.
 
 Removing the record ends every stream using it. The daemon reads the record
 again before each push, so a removed observer receives nothing after removal.
@@ -72,54 +72,52 @@ machine, the pane, and the time when the record says the change happened. The
 daemon that holds the parent's record reports a child on another machine, so one
 observer sees the whole tree without connecting to each machine.
 
-The stream provides names, ids, harness sessions, hosts, panes, and times.
-It does not provide brief text, messages, transcripts, secret values, or names.
+The stream provides names, ids, harness sessions, hosts, panes, and times. It
+does not provide brief text, messages, transcripts, or secret values.
 
 ## What it refuses
 
 An observer connection accepts the snapshot, the pushes, and `bye`. The daemon
-refuses every other request with `observer_cannot_act` before any dispatch.
-So an observer cannot spawn, adopt, send, stop, restart, move, teleport, free,
-read a transcript, grant or revoke a secret, report, resume, or take part in the
-relay. Tests walk every request type and every tool that a session can call,
-confirming the daemon refuses each one.
+refuses every other request with `observer_cannot_act` before any dispatch. So an
+observer cannot spawn, adopt, send, stop, restart, move, teleport, free, read a
+transcript, grant or revoke a secret, report, resume, or take part in the relay.
+Tests verify this by walking every request type and tool that a session can call.
 
-Observing must be the first request on its connection. The daemon refuses an
-observe request from a connection that already said hello, joined a relay, or
-posted a report. An observing connection serves only this purpose.
+Observing must be the first request on its connection. The daemon refuses requests
+from a connection that already said hello, joined a relay, or posted a report. An
+observing connection serves only this purpose.
 
-A daemon from a release before this one answers `unknown_type`. `bellwether
-observe` names the release that brings the request. Every other tool keeps
-working.
+Older daemons answer `unknown_type` to this new request. `bellwether observe`
+names the release that brings it. Every other tool keeps working.
 
 ## Credential security
 
-The daemon's socket is mode 0600. It accepts the session's identity on trust,
-as always. The observer token represents a stream. The record enables that stream
-to run. Without a valid token, the daemon answers `observer_refused`. The token
-does not prevent a process of the same user from opening its own connection and
-saying hello, because the socket itself has no controls.
+The daemon's socket is mode 0600, and the daemon accepts a session's identity on
+trust, as it always has. Any process of the same user can open its own connection
+and say hello, and the observer token does not close that path.
 
-The token establishes a boundary that matters in one direction. A connection that
-observes cannot act. A program or account without socket access receives this
-credential and cannot drive the fleet.
+A party that cannot open the socket still gets a real limit from the credential.
+An observer token belongs to one stream, and its record lets that stream run.
+Without a valid token the daemon answers `observer_refused`. A connection that
+observes cannot act, whatever it sends, so an account that receives the
+credential cannot change the fleet through it.
 
 To let a party on another machine observe, run the command over SSH. Restrict
 that key with a forced command, so the far side can run only the observer:
 
 ```
-command="bellwether observe --observer dash --token-env BELLWETHER_OBSERVER_TOKEN",no-pty ssh-ed25519 AAAA... dash
+command="bellwether observe --observer dash --token-file /home/dash/.config/bellwether/dash.token",no-pty ssh-ed25519 AAAA... dash
 ```
 
-The record must be on the machine that runs the daemon. The relay includes
-nothing for an observer. This is intentional. A new relay request could break the
-link on a daemon that predates it. An observer does not justify new traffic
-between machines.
+Keep the record on the machine that runs the daemon. No relay data crosses the
+link for an observer. By design, a new relay request could break the connection
+to a daemon that predates the observer feature. An observer does not justify new
+traffic between machines.
 
 ## Doctor
 
-`bellwether doctor` lists each observer record, whether it currently watches, and
-which machines it requested:
+`bellwether doctor` lists each observer record, the current watch status, and
+machines it requested:
 
 ```
 info  observer dash, added 2026-11-29T05:30:00.000Z, watching since 2026-11-29T05:45:00.000Z machines box

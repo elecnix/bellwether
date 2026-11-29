@@ -7,7 +7,7 @@
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
-import { describeRoutes, readRoutes, resolveRouteHere } from './core/routes.ts';
+import { describeRoutes, readRoutes, resolveRouteHere, routeSettingsFrom } from './core/routes.ts';
 import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { workspaceColumn } from './core/workspace.ts';
@@ -475,7 +475,7 @@ async function main(argv: string[]): Promise<number> {
     console.log('  ancestry AGENT [--json] [--socket PATH]  the agent\'s ancestors, nearest first, and which still run; AGENT is <harness>:<session>, such as claude:<id> or pi:<id>');
     console.log('  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]');
     console.log('  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout');
-    console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--brief-stdin yes]');
+    console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]');
     console.log('  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote');
   console.log('  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH');
     console.log('  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH');
@@ -786,7 +786,7 @@ function farEnd(command: string, run: () => number): number {
  * machine, which it names in `envDropped`. The record holds none of them.
  */
 function relayRegister(argv: string[]): number {
-  const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'brief-stdin']);
+  const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'settings', 'brief-stdin']);
   const childId = values['child'];
   const parentId = values['parent'];
   if (!childId || !parentId) throw new Error('relay-register needs --child and --parent');
@@ -797,7 +797,9 @@ function relayRegister(argv: string[]): number {
   // before anything else is written, when it is missing.
   // The paths the parent named for the child, checked again here against this machine's home.
   const reads = values['reads'] === undefined ? undefined : checkReads(JSON.parse(values['reads']));
-  const { env, dropped, ...tools } = farChildFiles({ id: childId, kind: values['kind'] ?? 'other', ...(cwd ? { cwd } : {}), ...(reads ? { reads } : {}) });
+  // The settings documents the child's route hands its harness, read here, on the machine whose files they name.
+  const settings = values['settings'] === undefined ? undefined : routeSettingsFrom(JSON.parse(values['settings']));
+  const { env, dropped, ...tools } = farChildFiles({ id: childId, kind: values['kind'] ?? 'other', ...(cwd ? { cwd } : {}), ...(reads ? { reads } : {}) }, settings);
   let brief: string | undefined;
   if (values['brief-stdin'] === 'yes') {
     const text = fs.readFileSync(0, 'utf8');

@@ -23,6 +23,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { harnessFor } from './harnesses/index.ts';
+import type { RouteSettings } from './harnesses/types.ts';
 import { LOCAL_HOST } from './machine.ts';
 import type { ChildRoute } from './types.ts';
 
@@ -52,7 +54,9 @@ export interface RouteConfig {
   /**
    * Arguments a harness needs on this route, by kind, placed right after the
    * harness name. A shell function that adds flags to a bare start does not
-   * run behind a launcher, so the route carries those flags itself.
+   * run behind a launcher, so the route carries those flags itself. A
+   * `--settings` here is a settings document the harness takes: it folds into
+   * the child's own settings file, so one flag reaches the harness (#330).
    */
   harnessArgs?: Record<string, string[]>;
   /** One line: what a child on this route sees that a bare one does not. doctor prints it. */
@@ -81,6 +85,19 @@ export function routesPath(env: NodeJS.ProcessEnv = process.env): string {
   if (override) return override;
   const config = env['XDG_CONFIG_HOME'] || path.join(os.homedir(), '.config');
   return path.join(config, 'bellwether', 'routes.json');
+}
+
+/** Whether a harness's arguments end on a --settings that names no document. */
+function danglingSettings(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') return false;
+    if (arg === '--settings') {
+      if (args[index + 1] === undefined) return true;
+      index += 1;
+    }
+  }
+  return false;
 }
 
 /** A routes file that is there but cannot be used, named by its path. */
@@ -113,6 +130,9 @@ function checkRoute(file: string, name: string, value: unknown): RouteConfig {
   if (route['description'] !== undefined && typeof route['description'] !== 'string') fail('has a description that is not a string');
   const extra = route['harnessArgs'];
   if (extra !== undefined && (typeof extra !== 'object' || extra === null || Array.isArray(extra) || !Object.values(extra).every((value) => Array.isArray(value) && value.every((arg) => typeof arg === 'string')))) fail('has harnessArgs that are not lists of strings by harness kind');
+  for (const [kind, args] of Object.entries((extra ?? {}) as Record<string, string[]>)) {
+    if (danglingSettings(args)) fail(`names --settings at the end of harnessArgs for ${kind}, so the flag has no value. Give it the settings file or the JSON string, or drop it.`);
+  }
   const key = route['key'];
   if (key !== undefined) {
     const entry = typeof key === 'object' && key !== null ? (key as Record<string, unknown>) : {};
@@ -282,6 +302,13 @@ export function resolveRoute(request: RouteRequest, routes: RoutesFile): Resolve
     if (!route.key) throw new Error(`${lead(request)} route ${via} declares no key, so it cannot take key_file. Drop key_file, or add key to the route in ${routes.file}.`);
     checkKeyFile(request.name, keyFile, request.verb);
   }
+  // A route's settings document folds into the child's own file, so a harness
+  // whose launch takes none has nowhere to put it: refusing here says so
+  // before a record exists, rather than dropping the flag or the document.
+  if (routeSettingsArgs(route, kind).documents.length && !takesSettings(kind)) {
+    const label = harnessFor(kind)?.label ?? kind;
+    throw new Error(`${lead(request)} route ${via} hands ${kind} a --settings, and a ${label} child's launch takes no settings document to fold it into. Drop it from harnessArgs for ${kind} in ${routes.file}.`);
+  }
   const tier = model ?? route.defaultTier;
   return { route: { name: via, ...(tier ? { tier } : {}), ...(keyFile ? { keyFile: path.resolve(expandHome(keyFile)) } : {}) } };
 }
@@ -341,6 +368,75 @@ export function checkKeyFile(name: string, keyFile: string, verb = 'started'): v
   if (stat.size === 0) throw new Error(`${name} was not ${verb}: key_file ${file} is empty. Put the key in it, or drop key_file.`);
 }
 
+/**
+ * The settings documents a route hands one harness, and the arguments that
+ * stay. A `--settings` on a route is the harness's own settings document: it
+ * folds into the child's own file instead of reaching the harness as a second
+ * flag, because Claude Code keeps the last `--settings` and no other (issue
+ * #330). Arguments after `--` are positional and stay as they are.
+ */
+export function routeSettingsArgs(config: RouteConfig, kind: string): { documents: string[]; args: string[] } {
+  const documents: string[] = [];
+  const args: string[] = [];
+  const said = config.harnessArgs?.[kind] ?? [];
+  for (let index = 0; index < said.length; index += 1) {
+    const arg = said[index] as string;
+    if (arg === '--') {
+      args.push(...said.slice(index));
+      break;
+    }
+    if (arg === '--settings') {
+      const value = said[index + 1];
+      // A config built in code can end on the flag, which readRoutes refuses;
+      // the flag then stays where it is rather than naming no document.
+      if (value === undefined) {
+        args.push(arg);
+        break;
+      }
+      index += 1;
+      documents.push(value);
+      continue;
+    }
+    if (arg.startsWith('--settings=')) {
+      documents.push(arg.slice('--settings='.length));
+      continue;
+    }
+    args.push(arg);
+  }
+  return { documents, args };
+}
+
+/**
+ * The settings a route hands one harness, for the child's own settings file,
+ * or undefined when it hands none: what a spawn, a resume and a restart pass
+ * on to the machine that writes that file.
+ */
+export function routeSettings(config: RouteConfig | undefined, route: ChildRoute | undefined, kind: string): RouteSettings | undefined {
+  if (!config || !route) return undefined;
+  const { documents } = routeSettingsArgs(config, kind);
+  return documents.length ? { route: route.name, values: documents } : undefined;
+}
+
+/**
+ * The settings a `bellwether relay-register` carries, checked on the machine
+ * that writes the child's file: the route's name, and the documents it hands
+ * the harness, in order.
+ */
+export function routeSettingsFrom(value: unknown): RouteSettings {
+  const said = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  const route = said['route'];
+  const values = said['values'];
+  if (typeof route !== 'string' || !route || !Array.isArray(values) || !values.length || !values.every((entry) => typeof entry === 'string' && entry.length)) {
+    throw new Error(`--settings needs the route's name and its settings documents, as {"route":"example-router","values":["<file or JSON>","..."]}. Give them, or drop --settings.`);
+  }
+  return { route, values: values as string[] };
+}
+
+/** Whether a harness's launch takes a settings document of its own, which a route's documents fold into. */
+function takesSettings(kind: string): boolean {
+  return harnessFor(kind)?.launchSettings === true;
+}
+
 /** The command a routed child runs: an environment the pane's shell fills, then argv. */
 export interface RouteLaunch {
   /** Variables the pane's shell sets from a file when the line runs, by name. */
@@ -360,7 +456,7 @@ export function routeLaunch(config: RouteConfig, route: ChildRoute, kind: string
     if ('env' in config.key) envFromFile[config.key.env] = route.keyFile;
     else keyArgs.push(config.key.flag, route.keyFile);
   }
-  return { envFromFile, argv: [...config.launcher, ...keyArgs, ...tierArgs, kind, ...(config.harnessArgs?.[kind] ?? []), ...harnessArgs] };
+  return { envFromFile, argv: [...config.launcher, ...keyArgs, ...tierArgs, kind, ...routeSettingsArgs(config, kind).args, ...harnessArgs] };
 }
 
 /**

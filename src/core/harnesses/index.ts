@@ -14,7 +14,7 @@ import { pi } from './pi.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { HarnessEntry } from './types.ts';
 
-export type { HarnessEntry, HarnessHooks, HerdrRequester, HarnessSession, ChildFiles, LaunchInput, VersionProbe } from './types.ts';
+export type { HarnessEntry, HarnessHooks, HerdrRequester, HarnessSession, ChildFiles, LaunchInput, LocalContext, RouteSettings, VersionProbe } from './types.ts';
 
 /** The entries, in the order agent_spawn lists its kinds. */
 const HARNESSES: HarnessEntry[] = [pi, claude, codex, opencode, kilo, cline, omp];

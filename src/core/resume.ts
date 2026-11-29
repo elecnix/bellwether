@@ -21,7 +21,7 @@ import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from '
 import { openReturnTab, returnPlacement, undoChildTab, type ChildTab } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, routeSource, startHarness, type RegisterRemote } from './spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
-import { routeLaunch, type FarRoute } from './routes.ts';
+import { routeLaunch, routeSettings, type FarRoute } from './routes.ts';
 import { watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { briefHoldMs, deliverBrief } from './brief-delivery.ts';
@@ -264,7 +264,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
-    const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, next?.brief.n);
+    const route = routeSettings(launch.config, launch.route, kind);
+    const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n);
     registered = there;
     toolsChosen(child, files.toolSource);
     const placement = await returnPlacement(client, child, fallback, signal);

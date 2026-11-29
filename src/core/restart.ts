@@ -63,7 +63,7 @@ import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, routeSource, startHarness, startWithRetry, type NextLaunch } from './spawn.ts';
-import { BARE, launchLine, routeLabel, routeLaunch, type RouteChange } from './routes.ts';
+import { BARE, launchLine, routeLabel, routeLaunch, routeSettings, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, requireHarness, resolveTranscript } from './harnesses/index.ts';
@@ -441,7 +441,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     decisions: (decisions) => recordDecisions(parentId, child.id, decisions),
     // The same start files a spawn and a resume give it: a Claude Code
     // child's own MCP configuration, and the extension a pi child loads.
-    startFiles: (entry, model) => childStartFiles(parent, entry, undefined, undefined, hooks.piExtension, model),
+    startFiles: (entry, model) => childStartFiles(parent, entry, undefined, undefined, hooks.piExtension, model, routeSettings(launch.config, launch.route, entry.kind)),
   };
   return restartInPlace(client, store, child, session, launch, hooks, options);
 }
@@ -925,18 +925,6 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
   const decisions: DialogDecision[] = [];
   // The parent's registry is on its own machine. The act reads only its id, for the child's environment.
   const parent: ParentRecord = { schema: REGISTRY_SCHEMA, id: parentId, harness: wanted.harness as ParentRecord['harness'], session: parentId, host: 'another machine', cwd: cwd ?? '', depth: Math.max(0, wanted.depth - 1), children: [], updatedAt: at };
-  const store: RestartStore = {
-    parent,
-    update: (change) => {
-      const next = structuredClone(held);
-      change(next);
-      held = next;
-    },
-    decisions: (list) => void decisions.push(...list),
-    // The files relay-register wrote at the spawn, written again here, so the
-    // new tab gets this machine's paths and variables.
-    startFiles: async (child) => farChildFiles(child),
-  };
   // The route resolves here, against this machine's own file, exactly as a
   // spawn's does: only a name crossed the relay, and the launcher that runs is
   // the one an operator installed on this machine. A refusal here changes
@@ -949,6 +937,19 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     const reason = (error as Error).message.replace(new RegExp(`^${wanted.name} was not restarted: `), '');
     return { restarted: false, reason };
   }
+
+  const store: RestartStore = {
+    parent,
+    update: (change) => {
+      const next = structuredClone(held);
+      change(next);
+      held = next;
+    },
+    decisions: (list) => void decisions.push(...list),
+    // The files relay-register wrote at the spawn, written again here, so the
+    // new tab gets this machine's paths and variables.
+    startFiles: async (child) => farChildFiles(child, routeSettings(launch.config, launch.route, child.kind)),
+  };
   const hooks = options.hooks ?? {};
   try {
     const outcome = await withChildLock(childId, `${wanted.name} (child ${childId})`, `restart of ${wanted.name} for a parent on another machine`, () =>

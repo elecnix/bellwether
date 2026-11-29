@@ -134,7 +134,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   for (const child of readParent(record.id)?.children ?? []) if (child.teleportRequest && hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
   armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
   // Finish or undo a move or a teleport a stopped daemon left half done (issue #226).
-  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief) => remote.register({ id: record.id }, child, brief), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), log: deps.log }, record.id).then((done) => {
+  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings) => remote.register({ id: record.id }, child, brief, settings), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), log: deps.log }, record.id).then((done) => {
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);
   });
   // A session whose restart failed is connected again, so it came back by hand.

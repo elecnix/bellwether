@@ -19,13 +19,13 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
-import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks } from './harnesses/index.ts';
+import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
 import { recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
 import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
-import { BARE, bareLaunch, launchLine, placedConfig, resolveRouteHere, resolveRouteOn, routeLaunch, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
+import { BARE, bareLaunch, launchLine, placedConfig, resolveRouteHere, resolveRouteOn, routeLaunch, routeSettings, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import type { ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
 import { firstRun, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
@@ -170,7 +170,7 @@ export function modelNote(child: Pick<ChildRecord, 'name' | 'kind' | 'model' | '
  * Record a child on the machine it runs on, so that machine's daemon carries
  * its reports back here, and copy its brief there when it has one.
  */
-export type RegisterRemote = (child: ChildRecord, brief?: string) => Promise<RemoteRegistration>;
+export type RegisterRemote = (child: ChildRecord, brief?: string, settings?: RouteSettings) => Promise<RemoteRegistration>;
 
 export interface SpawnHooks {
   /** Drop whatever the watcher holds for a child whose spawn failed. */
@@ -217,12 +217,12 @@ export interface ChildStartFiles extends ChildFiles {
  * (`promptPath(child.id, briefNumber)`), wherever the harness reads it, so a
  * person and a later resume find each one the child was given.
  */
-export async function childStartFiles(parent: ParentRecord, child: ChildRecord, prompt: string | undefined, register?: RegisterRemote, piExtension?: () => string, model?: string, briefNumber = 1): Promise<ChildStartFiles> {
+export async function childStartFiles(parent: ParentRecord, child: ChildRecord, prompt: string | undefined, register?: RegisterRemote, piExtension?: () => string, model?: string, settings?: RouteSettings, briefNumber = 1): Promise<ChildStartFiles> {
   const entry = requireHarness(child.kind);
   const reports = entry.reports;
   if (reports.via === 'none') throw new Error(spawnRefusal(entry, child.name));
   if ((child.host ?? LOCAL_HOST) === LOCAL_HOST) {
-    const tools = reports.local(child, { env: childEnv(parent, child), model, piExtension });
+    const tools = reports.local(child, { env: childEnv(parent, child), model, piExtension, ...(settings ? { settings } : {}) });
     const history = prompt === undefined ? undefined : writeBrief(child.id, prompt, briefNumber);
     const briefFile = prompt === undefined ? undefined : entry.brief.where === 'workdir' && child.cwd ? writeBriefIn(child.cwd, child.id, prompt, briefNumber) : history;
     return { ...tools, ...(briefFile ? { briefFile } : {}), registered: false };
@@ -236,7 +236,7 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
   }
   let registration: RemoteRegistration;
   try {
-    registration = await register(child, prompt);
+    registration = await register(child, prompt, settings);
   } catch (error) {
     if (needsExtension) throw new Error(`${child.name} was not started on machine ${child.host}, because Bellwether could not register it there to name the ${entry.label} extension it would load: ${(error as Error).message}`);
     if (prompt !== undefined) throw new Error(`${child.name} was not started on machine ${child.host}, because its brief could not be copied there: ${(error as Error).message}`);
@@ -268,9 +268,9 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
  * `bellwether relay-register` writes them at a spawn, and the daemon here
  * writes them again for a restart the parent asks for over the relay.
  */
-export function farChildFiles(child: Pick<ChildRecord, 'id' | 'kind' | 'cwd' | 'reads'>): ChildFiles & { env: Record<string, string>; dropped: DroppedVariable[] } {
+export function farChildFiles(child: Pick<ChildRecord, 'id' | 'kind' | 'cwd' | 'reads'>, settings?: RouteSettings): ChildFiles & { env: Record<string, string>; dropped: DroppedVariable[] } {
   const reports = harnessFor(child.kind)?.reports;
-  const tools = reports && reports.via !== 'none' && reports.remote ? reports.local({ id: child.id, cwd: child.cwd, host: LOCAL_HOST, ...(child.reads?.length ? { reads: child.reads } : {}) }, { env: {}, farEnd: true }) : undefined;
+  const tools = reports && reports.via !== 'none' && reports.remote ? reports.local({ id: child.id, cwd: child.cwd, host: LOCAL_HOST, ...(child.reads?.length ? { reads: child.reads } : {}) }, { env: {}, farEnd: true, ...(settings ? { settings } : {}) }) : undefined;
   const { env, dropped } = farEnvironment(tools?.env);
   return { ...tools, env, dropped };
 }
@@ -362,7 +362,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
   try {
-    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, options.prompt || undefined, hooks.registerRemote, hooks.piExtension, harnessOptions.model);
+    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, options.prompt || undefined, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind));
     const { briefFile } = files;
     registered = there;
     envNote = droppedNote(child.name, host, envDropped);

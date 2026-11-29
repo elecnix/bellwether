@@ -27,6 +27,12 @@
 // these lists to the ones in the operator's settings: the launch decides what
 // the child can always read, and the operator's settings can only add to it.
 //
+// The file also holds the settings a route hands the harness. Claude Code
+// keeps the last `--settings` on its line and no other, so a route's document
+// folds into this one instead of arriving beside it as a second flag: the
+// route's credential and this child's hook reach the harness together (issue
+// #330). The documents are read here, on the machine whose files they name.
+//
 // The set is a floor, not a limit. Whether Claude Code asks about a read
 // outside it is the machine's decision: in auto mode, Claude Code 2.1.332 asks
 // only until `hasSeenAutoModeOutsideReadPrompt` is set in `~/.claude.json`,
@@ -41,6 +47,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { RouteSettings } from './harnesses/types.ts';
 import { bellwetherHome, claudeSettingsDir, claudeSettingsPath } from './paths.ts';
 import { nodeCommand, stablePath } from './stable-path.ts';
 
@@ -87,13 +94,86 @@ export interface ClaudeSettingsParts {
   disablePlugins?: readonly string[];
   /** The directories the child reads beside its working directory. The Bellwether home by default (`childReadSet`). */
   reads?: readonly string[];
+  /**
+   * The settings documents the child's route hands its harness. They fold into
+   * this file, so the harness reads one document: Claude Code keeps the last
+   * `--settings` on its line and no other, so a second flag would drop the
+   * route's credential (issue #330).
+   */
+  settings?: RouteSettings;
 }
 
-export interface ClaudeChildSettings {
+export type ClaudeChildSettings = {
   hooks?: { Notification: { matcher: string; hooks: { type: 'command'; command: string; timeout: number }[] }[] };
   enabledPlugins?: Record<string, false>;
   permissions: { additionalDirectories: string[] };
   sandbox: { filesystem: { allowRead: string[] } };
+};
+
+/** One settings document, as Claude Code reads one: a JSON object with any fields. */
+export type SettingsDocument = Record<string, unknown>;
+
+/**
+ * The document a route's `--settings` value names: inline JSON when it starts
+ * with a brace, and otherwise a file the launcher keeps. Both are spellings
+ * Claude Code takes, so the leading brace decides between them.
+ */
+export function readSettingsDocument(value: string, route: string): SettingsDocument {
+  const text = value.trim();
+  if (text.startsWith('{')) return settingsObject(text, `route ${route}'s --settings is inline JSON that `);
+  let body: string;
+  try {
+    body = fs.readFileSync(value, 'utf8');
+  } catch (error) {
+    throw new Error(`route ${route}'s --settings file ${value} cannot be read: ${(error as Error).message}`);
+  }
+  return settingsObject(body, `route ${route}'s --settings file ${value} `);
+}
+
+/** One document, parsed, refusing anything that is not an object of settings. */
+function settingsObject(text: string, lead: string): SettingsDocument {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${lead}is not JSON: ${(error as Error).message}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error(`${lead}is not a JSON object of settings.`);
+  return parsed as SettingsDocument;
+}
+
+/**
+ * Two values under one key: objects merge recursively, lists keep every entry
+ * of both, and anything else the route states wins. Bellwether writes only
+ * objects, so every key it states survives whatever the route says.
+ */
+function overlayValue(own: unknown, over: unknown): unknown {
+  if (isSettingsObject(own) && isSettingsObject(over)) return overlaySettings(own, over);
+  if (Array.isArray(own) && Array.isArray(over)) {
+    const merged = [...own];
+    for (const entry of over) if (!merged.some((held) => JSON.stringify(held) === JSON.stringify(entry))) merged.push(entry);
+    return merged;
+  }
+  return over;
+}
+
+function isSettingsObject(value: unknown): value is SettingsDocument {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * One settings object from the child's own keys and the route's documents,
+ * folded left to right: a later document wins a key an earlier one states.
+ */
+export function foldSettings<T extends object>(own: T, documents: readonly SettingsDocument[]): T & SettingsDocument {
+  return documents.reduce<T & SettingsDocument>((held, document) => overlaySettings(held, document) as T & SettingsDocument, own as T & SettingsDocument);
+}
+
+/** `over` folded onto `base`, keeping base's key order. */
+function overlaySettings(base: SettingsDocument, over: SettingsDocument): SettingsDocument {
+  const merged: SettingsDocument = { ...base };
+  for (const [key, value] of Object.entries(over)) merged[key] = key in merged ? overlayValue(merged[key], value) : value;
+  return merged;
 }
 
 /**
@@ -108,12 +188,14 @@ export function childReadSet(): string[] {
 }
 
 /** The settings one Claude Code child starts with. */
-export function claudeChildSettings(childId: string, parts: ClaudeSettingsParts = { hook: true }): ClaudeChildSettings {
+export function claudeChildSettings(childId: string, parts: ClaudeSettingsParts = { hook: true }): ClaudeChildSettings & SettingsDocument {
   const reads = [...(parts.reads ?? childReadSet())];
   const settings: ClaudeChildSettings = { permissions: { additionalDirectories: reads }, sandbox: { filesystem: { allowRead: reads } } };
   if (parts.hook) settings.hooks = { Notification: [{ matcher: DIALOG_NOTIFICATIONS.join('|'), hooks: [{ type: 'command', command: hookCommand(childId), timeout: HOOK_TIMEOUT_S }] }] };
   if (parts.disablePlugins?.length) settings.enabledPlugins = Object.fromEntries(parts.disablePlugins.map((id) => [id, false] as const));
-  return settings;
+  // The route's documents are read here, on the machine whose files they name, so a child on another machine merges its own.
+  const documents = (parts.settings?.values ?? []).map((value) => readSettingsDocument(value, parts.settings?.route ?? 'the route'));
+  return documents.length ? foldSettings(settings, documents) : settings;
 }
 
 /**

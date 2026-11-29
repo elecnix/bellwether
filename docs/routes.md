@@ -39,7 +39,7 @@ Each machine keeps its own file, and every parent may use the routes that machin
 | `defaultTier` | The tier for a child whose spawn names none. |
 | `key` | How the launcher receives a key file. `{ "env": "NAME" }` has the pane's shell read the file into that variable, and `{ "flag": "--some-flag" }` passes the file's path with that flag. A route without `key` refuses `key_file`. |
 | `harnesses` | The harness kinds the launcher runs. Defaults to claude, pi and codex. |
-| `harnessArgs` | Arguments a harness needs on this route, by kind, placed right after the harness name. Bellwether starts every child past the shell's functions and aliases, so a flag that a `claude` function adds reaches no child, and the route lists such flags itself. |
+| `harnessArgs` | Arguments a harness needs on this route, by kind, placed right after the harness name. Bellwether starts every child past the shell's functions and aliases, so a flag that a `claude` function adds arrives at no child, and the route lists such flags itself. A `--settings` here is a settings document the harness takes: it merges into the child's own file, so the harness gets one flag ([settings for a harness on a route](#settings-for-a-harness-on-a-route)). |
 | `description` | One line on what a child on this route sees that a bare one does not. `bellwether doctor` prints it. |
 
 Bellwether reserves `via none` for a bare start, so no route can take that name.
@@ -68,6 +68,28 @@ herdr's `agent.start` would type the bare name `claude`, and a shell function or
 
 Restarting a parent session is different. That session belongs to the operator and still starts through `agent.start`. A shell function of the harness's name applies to it, just as when the operator starts it by hand.
 
+## Settings for a harness on a route
+
+Claude Code keeps the last `--settings` on its command line and drops every other one without saying so. A launcher that supplies a credential or model aliases through a `--settings` of its own, and a child that needs Bellwether's settings file, would each lose the other side. A child on a route gets one `--settings`, and it points at one document with both.
+
+A route supplies that document through `harnessArgs`, in either spelling:
+
+```json
+"harnessArgs": { "claude": ["--settings", "{\"apiKeyHelper\": \"/usr/local/bin/example-token\"}"] }
+```
+
+```json
+"harnessArgs": { "claude": ["--settings=/etc/example/launcher-settings.json"] }
+```
+
+Bellwether merges each document into the child's own settings file, then starts the harness with one `--settings` that points at that file. Inline JSON stays in the route. Bellwether reads a path on the machine that runs the child, so a child there merges a document that machine keeps. Both sides arrive. Objects under one key merge, a list both documents state keeps every entry of both, and a value both state comes from the route. Every key Bellwether writes is an object, so its dialog hook, its read set and the plugin it turns off always arrive. A route may supply several documents, and a later one overrides a key an earlier one states.
+
+When a route supplies `--settings` for a harness whose launch takes no settings document, Bellwether refuses the spawn before it writes a record, because nothing would read that document. The refusal gives the route, the harness and the file.
+
+### A launcher that supplies its own settings
+
+The merge covers the documents a route supplies. A launcher that builds a `--settings` of its own after the harness name, without one in `harnessArgs`, builds the one document itself. It reads the harness's own settings document from that line, merges its own keys into that document, then passes one flag. A launcher that puts its document beside the harness's leaves Claude Code with two, and Claude Code keeps the last one. The child then starts, takes its brief and cannot think. Its screen shows `Please run /login · API Error: 401 Invalid API key.` Where both documents state one key, the launcher's own value overrides the other, so its credential and model aliases keep working.
+
 ## Key files
 
 `key_file` gives a file that contains a key, such as another tenant's, and the launcher runs under that key. Only the path travels. Bellwether turns that path into an absolute one against the filesystem of the machine that runs the child, then checks that the file is there. A record keeps the path that machine found, so a child on another machine reads a file that exists there.
@@ -91,6 +113,7 @@ Each refusal happens before Bellwether writes a record or opens a tab, and names
 | `key_file` without `via`, or on a route with no `key` | says to add `via`, or to add `key` to the route |
 | `provider` on a route | says to drop `provider`, because the tier picks the model |
 | `via` a name that the child's machine does not define | names the routes that machine does define, or the file to create there |
+| `via` a route whose `harnessArgs` supply `--settings` for a harness whose launch takes no settings document | gives the route, the harness and the file |
 
 ## A route on another machine
 

@@ -8,10 +8,12 @@
 // side, both reporting. Every route, tier and variable name is synthetic.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
+import { DIALOG_NOTIFICATIONS } from '../../src/core/claude-hooks.ts';
 import { bellwetherHome, claudeSettingsPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
@@ -37,6 +39,12 @@ const ROUTES = {
   },
 };
 
+/** The credential document a launcher hands Claude Code on this route's behalf. */
+const CREDENTIAL_SETTINGS = { apiKeyHelper: '/usr/local/bin/example-token', modelOverrides: { 'claude-opus-5': 'example-fast[1m]' } };
+
+/** A route whose launcher supplies a credential through `--settings` of its own, as a routed harness does (issue #330). */
+const CREDENTIAL_ROUTER = { routes: { 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { claude: ['--settings', JSON.stringify(CREDENTIAL_SETTINGS), '--dangerously-load-development-channels=server:example-one'] } } } };
+
 interface Rig {
   fake: FakeHerdr;
   world: FakeWorld;
@@ -47,12 +55,12 @@ interface Rig {
   parentId: string;
 }
 
-async function rig(t: test.TestContext, name: string): Promise<Rig> {
+async function rig(t: test.TestContext, name: string, routes: unknown = ROUTES): Promise<Rig> {
   const { root } = isolate(t, 'bellwether-routes-');
   // The preload points BELLWETHER_ROUTES into its own root; each case writes its own file.
   const before = process.env['BELLWETHER_ROUTES'];
   const routesFile = path.join(root, 'routes.json');
-  fs.writeFileSync(routesFile, JSON.stringify(ROUTES));
+  fs.writeFileSync(routesFile, JSON.stringify(routes));
   process.env['BELLWETHER_ROUTES'] = routesFile;
   t.after(() => {
     if (before === undefined) delete process.env['BELLWETHER_ROUTES'];
@@ -157,6 +165,58 @@ test('via a route with a tier passes that tier, and a bare spawn types the harne
   assert.equal(starts[0]?.kind, 'claude');
   assert.deepEqual((starts[0]?.args as string[]).slice(0, 2), ['--model', 'haiku']);
   assert.equal(pane(r, plain.paneId).launcher, undefined);
+});
+
+test('a route that supplies its own --settings reaches claude as one document, holding the route\'s credential and Bellwether\'s own settings (issue #330)', async (t) => {
+  const r = await rig(t, 'routes-settings', CREDENTIAL_ROUTER);
+  await r.tool('agent_spawn', { kind: 'claude', name: 'credentialed', cwd: '/work/repo', via: 'example-router' });
+  const record = child(r, 'credentialed');
+  const started = pane(r, record.paneId);
+  const flags = (started.args ?? []).filter((arg) => arg === '--settings' || arg.startsWith('--settings='));
+  assert.equal(flags.length, 1, `Claude Code keeps one --settings, so one reaches it: ${JSON.stringify(started.args)}`);
+  const file = claudeSettingsPath(record.id);
+  assert.deepEqual(started.args, [
+    '--dangerously-load-development-channels=server:example-one',
+    `--mcp-config=${path.join(bellwetherHome(), 'mcp', `${record.id}.json`)}`,
+    `--settings=${file}`,
+    '--dangerously-load-development-channels=server:bellwether',
+  ]);
+  // The document the harness reads holds both sides: the route's credential,
+  // and the hook, read set and channel that make the child report.
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, any>;
+  assert.equal(settings['apiKeyHelper'], '/usr/local/bin/example-token', "the route's credential survived the merge");
+  assert.deepEqual(settings['modelOverrides'], { 'claude-opus-5': 'example-fast[1m]' }, "and so did the route's model overrides");
+  assert.equal(settings['hooks']?.Notification?.[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'), "Bellwether's dialog hook is in the same document");
+  assert.deepEqual(settings['permissions']?.additionalDirectories, [path.resolve(bellwetherHome())], 'and so is the read set');
+  assert.deepEqual(settings['sandbox']?.filesystem?.allowRead, [path.resolve(bellwetherHome())]);
+});
+
+test('a route may name its settings file instead of inline JSON, and a key both documents state is decided by name', async (t) => {
+  const routeFile = path.join(os.tmpdir(), `bw-route-settings-${process.pid}.json`);
+  fs.writeFileSync(routeFile, JSON.stringify({ apiKeyHelper: '/usr/local/bin/example-token', permissions: { additionalDirectories: ['/example/route-dir'] } }));
+  t.after(() => fs.rmSync(routeFile, { force: true }));
+  const routes = { routes: { 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { claude: [`--settings=${routeFile}`] } } } };
+  const r = await rig(t, 'routes-settings-file', routes);
+  await r.tool('agent_spawn', { kind: 'claude', name: 'filed', cwd: '/work/repo', via: 'example-router' });
+  const record = child(r, 'filed');
+  const settings = JSON.parse(fs.readFileSync(claudeSettingsPath(record.id), 'utf8')) as Record<string, any>;
+  assert.equal(settings['apiKeyHelper'], '/usr/local/bin/example-token', 'the file the route names was read');
+  // A list both documents state keeps every entry, so neither side loses a directory.
+  assert.deepEqual(settings['permissions']?.additionalDirectories, [path.resolve(bellwetherHome()), '/example/route-dir']);
+
+  // A restart writes the document again, from the route that child still runs on.
+  await r.tool('agent_restart', { target: 'filed' });
+  const restarted = child(r, 'filed');
+  const again = JSON.parse(fs.readFileSync(claudeSettingsPath(restarted.id), 'utf8')) as Record<string, any>;
+  assert.equal(again['apiKeyHelper'], '/usr/local/bin/example-token', 'the restarted child keeps the route\'s credential');
+  assert.equal(again['hooks']?.Notification?.[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'));
+});
+
+test('a route that names --settings for a harness whose launch takes no settings document is refused by name', async (t) => {
+  const r = await rig(t, 'routes-settings-refused', { routes: { 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { pi: ['--settings', '{"apiKeyHelper":"/x"}'] } } } });
+  await assert.rejects(r.tool('agent_spawn', { kind: 'pi', name: 'piped', cwd: '/work/repo', via: 'example-router' }), /piped was not started: route example-router hands pi a --settings, and a pi child's launch takes no settings document to fold it into\. Drop it from harnessArgs for pi in .*routes\.json\./);
+  assert.equal(calls(r.fake, 'tab.create').length, 0, 'no tab opened');
+  assert.deepEqual(readParent(r.parentId)?.children, []);
 });
 
 test('a bare child starts behind `command`, so a shell function named after its harness cannot change its arguments (issue #133)', async (t) => {
@@ -317,7 +377,13 @@ test('a pi child on a route runs behind the launcher with its extension, and inh
   const r = await rig(t, 'routes-pi');
   const caller = { model: { provider: 'openrouter', id: 'example-parent-model' } };
   const ctxTool = (args: Record<string, unknown>): Promise<string> => runBellwetherTool({ client: r.client, clientFor: async () => r.client, parentId: r.parentId, watcher: new Watcher({ client: r.client, parentId: r.parentId, onEntries: () => {} }) }, 'agent_spawn', args, caller);
-  await ctxTool({ kind: 'pi', name: 'pirouted', cwd: '/work/repo', prompt: 'Do it.', via: 'example-router', model: 'example-fast' });
+  // pi's own settings name a model the route never uses, so a guessed pair would contradict the route.
+  const agentDir = process.env['PI_CODING_AGENT_DIR'] ?? '';
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ enabledModels: ['example-hosted/deepseek-v4.1-flash'] }));
+  const reply = await ctxTool({ kind: 'pi', name: 'pirouted', cwd: '/work/repo', prompt: 'Do it.', via: 'example-router', model: 'example-fast' });
+  assert.match(reply, /pirouted runs on route example-router on tier example-fast, and the launcher picks the provider and model there, so Bellwether names no pair it guessed\./);
+  assert.doesNotMatch(reply, /deepseek-v4\.1-flash/, 'a prediction that contradicts the route is not made (issue #330)');
   const record = child(r, 'pirouted');
   assert.deepEqual(record.route, { name: 'example-router', tier: 'example-fast' });
   assert.equal(record.model, undefined, 'the tier picks the model, not the parent pair');

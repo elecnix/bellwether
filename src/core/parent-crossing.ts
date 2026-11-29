@@ -479,6 +479,8 @@ async function tellMachines(deps: ParentCrossDeps, parentId: string, host: strin
       delete current.crossing;
       delete current.parentCrossingFailed;
     });
+    // With the crossing committed, the staged list has served its purpose.
+    dropStagedCross(parentId);
   } else {
     mutateParent(parentId, (current) => {
       current.parentCrossingFailed = { at: new Date().toISOString(), from: current.crossing?.from ?? 'another machine', to: host, stage: 'started', error: `machine ${untold.join(', ')} could not be told where the tree is served`, reopen: 'Bellwether retries on the next daemon start' };

@@ -175,6 +175,42 @@ test("a child that ran only on another machine has its worktree there retired by
   assert.ok(log.includes(w.far) && log.includes('child-box'), log);
 });
 
+// Issues #341 and #328: a child on another machine that made a worktree of its
+// own names it, and that path crosses with the request. A parent's daemon that
+// predates the field refuses the request by name rather than retiring the
+// directory its record names, so this proves the one path the code takes.
+test('a far child names a worktree it made itself, and that machine\'s daemon retires it instead of the directory the record names', async (t) => {
+  const w = world(t);
+  const local = fakeGit();
+  // The child stands in the far worktree its parent made, without a claim, and made one of its own beside it.
+  farChild(w, 'c-made', { ownsWorktree: undefined });
+  git(w.repo, 'worktree', 'add', '-q', '-b', 'made-by-child', path.join(w.root, 'far', 'repo', 'made-by-child'));
+  const made = fs.realpathSync(path.join(w.root, 'far', 'repo', 'made-by-child'));
+  fs.writeFileSync(path.join(made, 'notes'), 'work\n');
+  git(made, 'add', 'notes');
+  git(made, 'commit', '-q', '-m', 'the work');
+  git(w.repo, 'merge', '-q', '--ff-only', 'made-by-child');
+  const links = await parentDaemon(w, local);
+  await until(() => links.state('child-box')?.status === 'connected', 'the parent to connect to child-box');
+
+  const client = await childSession(w, 'c-made');
+  const answer = await client.tool('request_retirement', { worktree: made });
+  await client.close();
+  assert.ok(answer.includes(made), `the answer names the worktree the child made: ${answer}`);
+  assert.doesNotMatch(answer, /Nothing was written/, answer);
+  assert.deepEqual(childOf('c-made')?.retireIntent?.far?.map((entry) => [entry.host, entry.worktree]), [['child-box', made]], 'the intent names the named worktree, not the directory the record names');
+
+  updateChild(PARENT_ID, 'c-made', (entry) => {
+    runEnds(entry, { at: new Date().toISOString() });
+  });
+  const result = await reapChild(PARENT_ID, 'c-made', { ops: local, paneOrTabLive: async () => false, busyRetries: 0, retireFar: (host, ask) => links.retire(host, ask) });
+  assert.equal(result.outcome, 'removed', JSON.stringify(result));
+  assert.ok(!fs.existsSync(made), 'the worktree the child made is gone');
+  assert.ok(fs.existsSync(w.far), 'the directory the record names stays, because nothing claimed it');
+  assert.doesNotMatch(git(w.repo, 'branch', '--list', 'made-by-child'), /made-by-child/, 'the named branch went with it');
+  assert.match(git(w.repo, 'branch', '--list', 'feat-x'), /feat-x/, 'the branch of the directory the record names stays');
+});
+
 test("a far worktree that fails a proof there is refused by that machine's daemon, with the reason on the parent's record, and stays", async (t) => {
   const w = world(t);
   const local = fakeGit();

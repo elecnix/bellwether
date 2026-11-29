@@ -48,6 +48,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `PaneOneLiveChildCurrent` | The same, for live children | Breaks in both configurations |
 | `RestartLeavesTrace` | A restart that closes a pane and fails leaves a record | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `Crash` |
 | `RecordNamesPane` | A record points at a pane that exists | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `RelayLost`; **holds** for a restart on the parent's machine |
+| `DoubtSettles` | A restart in doubt ends once the relay returns | **Holds** when the far daemon serves `relay-restart-again`; breaks when it does not |
 | `LiveWorktreeKept` | The daemon never removes a worktree a live child works in | Breaks: `ReapLock`, `ReapBusy`, `ReapRemove`, `ResumeLock`, `ResumeClear`, with or without the lock's age takeover |
 | `LiveWorkspaceKept` | The daemon never removes a workspace holding a live session | Breaks: `OwnerCloses`, `RelList`, `SpawnInto`, `RelClose`; **holds** when every opener takes the workspace turn, and when herdr removes an empty workspace |
 | `TakenMeansTurn` | A brief counts as taken only if the model began a turn on it | Breaks: `Push`, `AdapterQueue`, `Enter`, `Read`, `Stray`, `Record`; **holds** without a stray status, with or without a resend |
@@ -64,11 +65,11 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `PowerLast` | A machine on battery, or with no reading of its power, is never preferred over a machine on mains that the decision compared | Breaks: `Read`, `Read`, `Decide`; **holds** in `LoadSettled`, 7,681 states |
 | `OneLinePerWindow` | Two lines about one machine are at least a window apart | Breaks: `Read`, `Announce`, `Announce`; **holds** in `LoadSettled`, 1,569 states |
 
-Twenty configurations hold. Each one shows what a breach depends on:
+Twenty-one configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
-- `LifecycleLocal-RecordNamesPane.cfg` holds for a restart on the parent's machine.
+- `LifecycleLocal-RecordNamesPane.cfg` holds for a restart on the parent's machine, and `Lifecycle-DoubtSettles.cfg` needs the far daemon to serve the question, which is what `LifecycleNoAsk-DoubtSettles.cfg` turns off.
 - `DeliveryNoStrayNoResend-TakenMeansTurn.cfg` and `DeliveryNoStray-TakenMeansTurn.cfg` need a session that never reports a stray `working`, with one copy or two.
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Release-ShippedHasNote.cfg`, `Release-NoReleaseOverStaleNote.cfg` and `Crossing-LeftPlaceRecorded.cfg` hold on the spec as written.
@@ -77,6 +78,16 @@ Twenty configurations hold. Each one shows what a breach depends on:
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
 ## Verdicts from the model
+
+### The restart in doubt, at 0bbca8e and this change
+
+A restart on another machine that loses its answer leaves `restartInDoubt`, and until this change only the far daemon's kept answer or a new start of the child cleared it. A far daemon that stopped between closing the old pane and keeping that answer therefore left a doubt nothing ended: the watcher skipped the child on every pass, and doctor's hour-old `fail` line advised a daemon restart that changed nothing (issue #366).
+
+The spec gains `AskAgain`, and the constant `AsksAgain` names a machine whose Bellwether serves `relay-restart-again`. When the relay returns, the parent's daemon asks about that very request, and the far daemon answers from the panes its herdr shows: the session in a new pane, in no pane, or still in the old one. `Learn` still covers the kept answer, which settles the doubt before the question goes out. `DoubtSettles` states the result: a doubt ends when the far daemon kept its answer or serves the question.
+
+| Invariant | At 0bbca8e | This change | Verdict |
+| --- | --- | --- | --- |
+| `DoubtSettles` | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `RelayLost`, `Crash` | **Holds**, 11,264 states, and 43,906 generated | **Code right, with one limit the model states.** The answer comes from the panes, so a harness herdr has not reported in the new pane yet reads as gone, and the parent records a failed restart that the child may survive. The far machine's own start window makes that unlikely, and nothing closes the pane there. A machine whose Bellwether predates the question leaves the doubt as it was, and `LifecycleNoAsk-DoubtSettles.cfg` shows that breach: asking it to act again could start the session twice. |
 
 `Claims.tla` declares three conditions as constants. When one evaluates to `TRUE`, something goes wrong that the code can't prevent alone:
 

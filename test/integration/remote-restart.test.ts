@@ -301,7 +301,7 @@ test("a freed child's former parent restarts nothing over the relay that outlive
 });
 
 /** A daemon on the child's machine from 0.1.9: it serves the relay and answers anything newer with unknown_type. */
-async function olderDaemon(socketPath: string): Promise<() => Promise<void>> {
+async function olderDaemon(socketPath: string, seen: string[] = []): Promise<() => Promise<void>> {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
@@ -316,6 +316,7 @@ async function olderDaemon(socketPath: string): Promise<() => Promise<void>> {
         buffer = buffer.slice(index + 1);
         if (!line.trim()) continue;
         const request = JSON.parse(line) as { type: string };
+        seen.push(request.type);
         if (request.type === 'relay-subscribe') {
           socket.write(`${JSON.stringify({ type: 'relay-hello', protocol: 4, pid: process.pid, waiting: 0, version: '0.1.9', build: '150094f' })}\n`);
           socket.write(`${JSON.stringify({ type: 'relay-drained', sent: 0 })}\n`);
@@ -412,5 +413,74 @@ test('a child whose restart outcome is unknown is refused a second restart, and 
   await assert.rejects(space.parent.tool('agent_restart', { target: NAME }), /the outcome of the last restart of first-mate on machine child-box is unknown since .*, so a second restart could start the session twice/);
   assert.equal(calls(space.far, 'tab.create').length, 0, 'nothing opened there');
   const lines = requestLines(requestsInFlight(listParents()));
-  assert.ok(lines.some((line) => /^info  request: restart of first-mate \(child child-far of claude-code-the-parent\), in-doubt since \S+, ends by \S+\. Owner: the relay link to child-box, which asks the daemon there for the answer it kept; the connection ended with: the connection to machine child-box ended: example/.test(line)), JSON.stringify(lines));
+  assert.ok(lines.some((line) => /^info  request: restart of first-mate \(child child-far of claude-code-the-parent\), in-doubt since \S+, ends by \S+\. Owner: the relay link to child-box, which asks the daemon there for the answer it kept, or, when that daemon stopped before it kept one, for the pane that holds the session \(issue #366\); the connection ended with: the connection to machine child-box ended: example/.test(line)), JSON.stringify(lines));
+});
+
+// Issue #366: the far daemon stopped between closing the old pane and keeping
+// its answer, so its relay outbox holds nothing for the request. Each fixture
+// writes the doubt for a request the far daemon never kept, then leaves that
+// machine's herdr as the stopped restart left it, and drops the relay. Once
+// the relay is back, the parent's daemon asks again with relay-restart-again,
+// and the daemon there answers from its own pane list.
+const LOST = 'rs-never-kept';
+
+function lostAnswer(): void {
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    answerLost(entry, { host: 'child-box', requestId: LOST, at: new Date().toISOString(), oldPane: PANE, oldTab: TAB, error: 'the connection to machine child-box ended: example', launch: {} });
+  });
+}
+
+test('a doubt the far daemon never kept an answer for settles once the relay returns: the session runs in a new pane there', async (t) => {
+  const space = await room(t);
+  // The stopped restart opened its tab, closed the old one and started the session in the new pane.
+  const cwd = space.world.panes.get(PANE)?.cwd;
+  space.world.panes.delete(PANE);
+  space.world.add({ pane_id: 'w1:p9', tab_id: 'w1:t9', agent: 'claude', name: NAME, agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, ...(cwd ? { cwd } : {}) });
+  lostAnswer();
+  await space.ssh.drop();
+
+  const record = await until('the parent to settle the doubt from child-box', () => (child().restartInDoubt === undefined ? child() : undefined));
+  assert.equal(record.paneId, 'w1:p9', 'the record names the pane the session runs in');
+  assert.equal(record.tabId, 'w1:t9');
+  assert.equal(record.restartFailed, undefined);
+  assert.equal(parentRestartLog().at(-1)?.['outcome'], 'restarted');
+  assert.equal(parentRestartLog().at(-1)?.['learned'], true);
+  assert.equal(calls(space.far, 'tab.create').length + calls(space.far, 'tab.close').length, 0, 'asking again changes nothing there');
+});
+
+test('a doubt the far daemon never kept an answer for settles as a failed restart when the session runs in no pane there', async (t) => {
+  const space = await room(t);
+  // The stopped restart closed the old tab and never started the session again.
+  space.world.panes.delete(PANE);
+  space.world.add({ pane_id: 'w1:p9', tab_id: 'w1:t9' });
+  lostAnswer();
+  await space.ssh.drop();
+
+  const record = await until('the parent to settle the doubt from child-box', () => (child().restartInDoubt === undefined ? child() : undefined));
+  assert.equal(record.restartFailed?.oldPane, PANE, 'the record says the restart closed the old pane and the session did not come back');
+  assert.match(record.restartFailed?.error ?? '', new RegExp(`no pane on that machine holds session ${SESSION}`));
+  assert.equal(parentRestartLog().at(-1)?.['outcome'], 'failed');
+  assert.equal(parentRestartLog().at(-1)?.['learned'], true);
+});
+
+test('a doubt the far daemon never kept an answer for settles as nothing changed when the old pane still holds the session', async (t) => {
+  const space = await room(t);
+  lostAnswer();
+  await space.ssh.drop();
+
+  const record = await until('the parent to settle the doubt from child-box', () => (child().restartInDoubt === undefined ? child() : undefined));
+  assert.equal(record.paneId, PANE, 'the record still names the pane the session runs in');
+  assert.equal(record.restartFailed, undefined);
+  assert.equal(parentRestartLog().at(-1)?.['outcome'], 'refused');
+});
+
+test('a far daemon that predates relay-restart-again leaves the doubt in place and keeps the relay', async (t) => {
+  const seen: string[] = [];
+  const space = await room(t, { farDaemon: (socketPath) => olderDaemon(socketPath, seen) });
+  lostAnswer();
+  await space.ssh.drop();
+  await until('the parent to ask child-box again', () => seen.includes('relay-restart-again'));
+  await until('the relay to child-box', () => space.links.state('child-box')?.status === 'connected');
+  assert.equal(child().restartInDoubt?.requestId, LOST, 'an answer that cannot come leaves the doubt as it was');
+  assert.equal(child().paneId, PANE);
 });

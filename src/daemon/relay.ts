@@ -425,6 +425,15 @@ export class RelayOutbox {
   }
 
   /**
+   * The answer kept for a restart whose request lost its connection, while it
+   * waits to be taken. A parent's daemon that asks about that request again
+   * takes it from here (issue #366).
+   */
+  keptRestartAnswer(requestId: string): RelayRestartAnswer | undefined {
+    return listForwards().find((entry) => entry.restartAnswer?.requestId === requestId)?.restartAnswer?.answer;
+  }
+
+  /**
    * A freed child on this machine sends its former parent a message (issue
    * #262). It waits in the outbox as a report does, under the parent's
    * registry id, which that parent's daemon subscribes to, and carries the

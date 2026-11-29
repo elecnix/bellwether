@@ -21,7 +21,7 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { acquire, isAlive, readLock, release } from './lock.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
-import { learnRelayRestart, restartForRelay, type RelayRestartAnswer } from '../core/restart.ts';
+import { learnRelayRestart, restartAgainForRelay, restartForRelay, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
@@ -505,20 +505,38 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return answering;
   };
 
+  /** The restarts this daemon runs for parents on other machines, by request id, so a question about one waits for its answer (issue #366). */
+  const relayRestartsInFlight = new Map<string, Promise<RelayRestartAnswer>>();
+
   /** Messages to children on a machine whose relay answer was lost and that are asked about again now, by message id. */
   const askingAgain = new Set<string>();
 
+  /** Restarts on another machine whose answer was lost and that are asked about again now, by request id. */
+  const askingAgainRestart = new Set<string>();
+
   /**
    * The relay to a machine is up: ask its daemon again about each message to
-   * a child there whose first answer was lost (issue #218). Its answer settles
-   * the record. A lost answer leaves the message in doubt for the next
-   * connection, and a far daemon that predates relay-message-again leaves it
-   * in doubt for good, because asking it again could push a second copy.
+   * a child there whose first answer was lost (issue #218), and about each
+   * restart there whose answer was lost and whose daemon kept none of its own
+   * (issue #366). Its answer settles the record. A lost answer leaves the
+   * record in doubt for the next connection, and a far daemon that predates
+   * the request leaves it in doubt for good, because asking it to act again
+   * could push a second copy or start the session twice.
    */
   const askAgain = (host: string): void => {
     for (const parent of listParents()) {
       for (const child of parent.children) {
         if (hostOf(child) !== host) continue;
+        const doubt = child.restartInDoubt;
+        if (doubt && doubt.host === host && !askingAgainRestart.has(doubt.requestId)) {
+          askingAgainRestart.add(doubt.requestId);
+          void settleRestartDoubt(parent.id, child.id, host, (where, ask) => links.restartAgain(where, ask), { log })
+            .then(
+              (line) => log(`relay-restart-again ${doubt.requestId} for child ${child.id}: ${line}`),
+              (error: unknown) => log(`relay-restart-again ${doubt.requestId} for child ${child.id}: ${(error as Error).message}`),
+            )
+            .finally(() => askingAgainRestart.delete(doubt.requestId));
+        }
         for (const message of inRelayDoubt(child)) {
           if (askingAgain.has(message.id)) continue;
           askingAgain.add(message.id);
@@ -1487,16 +1505,35 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (freed) {
           answer = { restarted: false, reason: freed };
         } else {
-          try {
-            answer = await restartForRelay(request.parentId, request.childId, request.child, { ...(request.machine ? { machine: request.machine } : {}), ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
-          } catch (error) {
-            answer = { restarted: false, reason: `the restart there failed before it closed anything: ${(error as Error).message}` };
-          }
+          const acting = (async (): Promise<RelayRestartAnswer> => {
+            try {
+              return await restartForRelay(request.parentId, request.childId, request.child, { ...(request.machine ? { machine: request.machine } : {}), ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
+            } catch (error) {
+              return { restarted: false, reason: `the restart there failed before it closed anything: ${(error as Error).message}` };
+            }
+          })();
+          // A parent's daemon that lost the answer may ask about this very request before it is answered (issue #366).
+          const requestId = request.requestId;
+          if (requestId) relayRestartsInFlight.set(requestId, acting);
+          answer = await acting.finally(() => {
+            if (requestId && relayRestartsInFlight.get(requestId) === acting) relayRestartsInFlight.delete(requestId);
+          });
         }
         log(`relay-restart of child ${request.childId} for ${request.parentId}: ${answer.restarted ? `closed ${answer.outcome.oldPane}, opened ${answer.outcome.newPane}` : answer.reason}`);
         // Kept as well, for a parent's daemon whose connection ends before this reply reaches it (issue #211).
         const kept = request.requestId ? readRelayRecord(request.childId) : undefined;
         if (request.requestId && kept && kept.parentId === request.parentId) outbox.restartAnswer(kept, request.requestId, answer);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-restart-again') {
+        // A parent's daemon on another machine asks what became of a restart whose answer it lost (issue #366).
+        // The answer kept here settles it, and so does this machine's own panes when the act stopped before it kept one.
+        const answer = await restartAgainForRelay(
+          { parentId: request.parentId, childId: request.childId, requestId: request.requestId, name: request.name, kind: request.kind, harness: request.harness, session: request.session, oldPane: request.oldPane, ...(request.oldTab ? { oldTab: request.oldTab } : {}), ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}), ...(request.workspaceLabel ? { workspaceLabel: request.workspaceLabel } : {}), ...(request.ownsWorkspace ? { ownsWorkspace: true } : {}), ...(request.machine ? { machine: request.machine } : {}) },
+          { ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), running: (id) => relayRestartsInFlight.get(id), kept: (id) => outbox.keptRestartAnswer(id) },
+        );
+        log(`relay-restart-again ${request.requestId} of child ${request.childId} for ${request.parentId}: ${answer.restarted ? `the session runs in ${answer.outcome.newPane}` : answer.reason}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }

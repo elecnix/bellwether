@@ -141,7 +141,13 @@ The parent's record keeps naming the old pane, marked as closing, for as long as
 
 A connection can end after the request went out and before the answer came back. By then the daemon on that machine may have restarted the child, so the parent doesn't claim an outcome. Bellwether replies that the outcome is unknown. `restartInDoubt` sits on the record, `restart.log` records `outcome: unknown`, and `bellwether doctor` prints a `warn` line. Bellwether turns away a second restart while the record is in doubt, since a second start could run the session twice on the far machine.
 
-The answer isn't lost. On the far side, the daemon keeps it in the relay outbox, and the parent's daemon takes it when the connection returns, after which the record shows the new pane or the failure and `restart.log` records the outcome with `learned: true`.
+The answer usually isn't lost. On the far side, the daemon keeps it in the relay outbox, and the parent's daemon takes it when the connection returns, after which the record shows the new pane or the failure and `restart.log` records the outcome with `learned: true`.
+
+A daemon that stops between closing the old pane and keeping that answer has nothing to hand over. When the relay returns, the parent's daemon sends `relay-restart-again` for that same restart. That machine settles the record from the panes its herdr lists. A pane that holds the session gives the new pane. With no such pane, the record shows the restart failed, because the act closed the old pane and did not start the session again. A pane list that still holds the session in the old pane means the act stopped before the close, and nothing changed there.
+
+A machine whose Bellwether predates the question answers `unknown_type`, and the doubt stays as it was. Asking that daemon to act again could start the session twice.
+
+One window remains, and the far machine's own start covers it. A restart that opened its tab and started the harness on a daemon that stopped before herdr reported that harness leaves a pane herdr lists as an empty shell. The question reads that pane as a session that never came back, and the record says the restart failed while the session may run there. No step on that machine closes the pane, so the session keeps running until its work ends.
 
 Each case below refuses a restart, and the refusal gives the reason that applied:
 

@@ -33,7 +33,7 @@ import { STARTUP_TIMEOUT_MS } from '../core/spawn.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
 import { retireAnswerReceipt } from '../core/relay-records.ts';
-import type { RelayRestartAnswer, RelayRestartAsk } from '../core/restart.ts';
+import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { RelayFreeAsk } from '../core/free.ts';
 
@@ -69,7 +69,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-retire' | 'relay-free' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -369,6 +369,23 @@ export class RelayLinks {
   }
 
   /**
+   * Ask the daemon on a child's machine what became of a restart whose answer
+   * this daemon lost and that machine never kept (issue #366). The answer is
+   * the same shape the restart's own answer takes, and carries `unknown` when
+   * that machine cannot say. A daemon there that predates the request is
+   * refused by name, with the release that brings it.
+   */
+  async restartAgain(host: string, ask: RelayRestartAgainAsk): Promise<RelayRestartAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine is restarted here');
+    const herdrSession = (await this.resolve(host).catch(() => undefined))?.session;
+    const text = await this.ask(host, 'relay-restart-again', (id) => ({ type: 'relay-restart-again', id, ...ask, ...(herdrSession ? { herdrSession } : {}) }));
+    const answer = JSON.parse(text) as Partial<RelayRestartAnswer>;
+    if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return answer as RelayRestartAnswer;
+    if (answer.restarted === false && typeof answer.reason === 'string' && answer.reason) return answer as RelayRestartAnswer;
+    throw new Error(`machine ${host} answered the question about a restart without a pane or a reason`);
+  }
+
+  /**
    * Ask the daemon on a child's machine to retire the worktree at a directory
    * the parent's record names, over the open connection (issue #242). That
    * daemon takes every proof against its own git and process table, and
@@ -422,7 +439,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });

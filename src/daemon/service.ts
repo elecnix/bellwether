@@ -11,7 +11,7 @@ import { armPendingRestarts, type RestartHooks } from '../core/restart.ts';
 import { recoverCrossings } from '../core/recover-crossing.ts';
 import { armPendingTeleports, armTeleportFor } from '../core/teleport.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
-import { armParentTeleport, abandonParentCrossing, finishParentCrossing } from '../core/parent-crossing.ts';
+import { armParentTeleport, abandonParentCrossing, finishParentCrossing, movedNotice } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { emptyParent, mutateParent, parentId, readParent, saveParent } from '../core/registry.ts';
 import { Watcher } from '../core/watcher.ts';
@@ -55,6 +55,11 @@ export interface ParentService {
 /** What the daemon lends every parent service: the connections to remote hosts it holds. */
 export interface ServiceDeps {
   links?: RelayLinks;
+  /**
+   * Push a message into this session's own adapter, as agent_send does for a
+   * child. Answers whether a connected adapter took it (issue #383).
+   */
+  notifySelf?: (parentId: string, text: string) => boolean;
   /** The daemon's log, for what a tool does that a person may need to trace, such as a move. */
   log?: (message: string) => void;
   /** The daemon's way into a child's own session, for a parent's message. */
@@ -135,6 +140,13 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // And one a child of this parent on another machine asked for over the relay: its own session is on that machine's daemon.
   for (const child of readParent(record.id)?.children ?? []) if (child.teleportRequest && hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
   armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
+  // The notice a session reads when it comes back on another machine (issue #383).
+  const notice = movedNotice(record);
+  if (notice && deps.notifySelf?.(record.id, notice)) {
+    mutateParent(record.id, (current) => {
+      current.movedNoticeAt = new Date().toISOString();
+    });
+  }
   // A parent teleport this session asked for itself, which a stopped daemon never ran (issue #383).
   const crossingDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log: deps.log };
   armParentTeleport({ ...crossingDeps, restart }, readParent(record.id) ?? record);

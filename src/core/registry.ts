@@ -102,6 +102,20 @@ export function saveParent(record: ParentRecord): ParentRecord {
   return record;
 }
 
+/** Every record on disk, including the tombstones a crossing leaves behind (issue #383). */
+export function listAllParents(): ParentRecord[] {
+  let files: string[];
+  try {
+    files = fs.readdirSync(parentsDir());
+  } catch {
+    return [];
+  }
+  return files
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => readParent(file.slice(0, -'.json'.length)))
+    .filter((record): record is ParentRecord => record !== undefined);
+}
+
 /**
  * Mark a record as served by another machine now. It stays on disk as a
  * tombstone, so doctor on this machine can still name the crossing, its

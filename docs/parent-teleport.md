@@ -52,6 +52,12 @@ A stopped daemon leaves its records and the mark on disk, and each step above be
 - A crossing the old machine has already released is one the destination's next daemon finishes, from the verified list and its mark.
 - A record released while the destination's copy fails its check shows as a `fail` line in `bellwether doctor`, never as silence.
 
+## Reading a crossing afterwards
+
+On the machine a session left, `bellwether doctor` prints an `info` line for its tombstone. The line gives the machine that serves it now, and the time. When a crossing stopped after the release, the line is a `fail` one instead: what went wrong, and the `bellwether resume` that finishes it. Doctor then exits nonzero until the session runs there.
+
+A session that starts at its destination reads a notice first. It gives the machine it came from, the machine it runs on now, and the children that stayed where they were.
+
 ## The model's invariants
 
 `model/ParentCrossing.tla` states three invariants, and a configuration breaks each one by turning its guard off.

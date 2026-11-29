@@ -53,7 +53,7 @@ import { LOCAL_HOST, hostOf, knownHosts, machineClients } from './core/machine.t
 import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
-import { dropStagedCross } from './core/parent-crossing.ts';
+import { dropStagedCross, movedSessionLines } from './core/parent-crossing.ts';
 import { runRemoteBellwether } from './core/ssh.ts';
 import { resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
@@ -382,6 +382,10 @@ async function doctor(): Promise<number> {
   failures += routeLines.filter((line) => line.startsWith('fail')).length;
   // A restart that closed a session's pane and never brought it back (issue #185).
   const lostRestarts = restartFailureLines(listParents());
+  // A session this machine handed to another one (issue #383): an info line once it runs there, and a fail line while the crossing is unfinished.
+  const moved = movedSessionLines();
+  for (const line of moved) console.log(`  ${line.line}`);
+  failures += moved.filter((line) => line.failed).length;
   for (const line of lostRestarts) console.log(`  ${line}`);
   failures += lostRestarts.length;
   // Every request in flight, with its bound and its owner. A request no session could end is information: the next prune gives it up (issue #338). A live daemon that lists its sessions says which are connected, and with no daemon at all none is, because a session holds a socket connection to it.

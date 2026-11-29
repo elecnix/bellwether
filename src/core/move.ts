@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { carryChild, where, type CarryDeps, type CarryPolicy, type CarryRequest } from './carry.ts';
 import { LOCAL_HOST } from './machine.ts';
-import { moveRefusals, type MoveStage } from './move-plan.ts';
+import { movePreflight, type MoveStage } from './move-plan.ts';
 import { bellwetherHome } from './paths.ts';
 import type { ChildRecord } from './types.ts';
 
@@ -58,12 +58,9 @@ export class MoveFailedError extends Error {
 
 const MOVE: CarryPolicy = {
   verb: 'move',
-  refuse: (facts) => {
-    const reasons = moveRefusals({ ...facts, exited: facts.state === 'stopped' });
-    // Whether this parent may move the child at all is authority's to answer (issue #279).
-    if (facts.authority) reasons.push(facts.authority);
-    return reasons;
-  },
+  // Whether this parent may move the child at all is part of the same ordered
+  // list, so a caller reads every reason at once (issue #279).
+  refuse: (facts) => movePreflight({ ...facts, verb: 'move', exited: facts.state === 'stopped' }),
   refused: (name, target, reasons) => new MoveRefusedError(name, target, reasons),
   failed: (message, stage, restoredPane) => new MoveFailedError(message, stage, restoredPane),
   logPath: moveLogPath,

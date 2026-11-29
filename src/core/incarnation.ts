@@ -141,6 +141,7 @@ export const LIFETIMES = {
   movedFrom: 'child',
   departures: 'child',
   teleports: 'child',
+  modelChanges: 'child',
   exitedAt: 'end',
   exitCode: 'end',
   paneEnd: 'end',

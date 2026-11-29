@@ -1,6 +1,6 @@
 import type { ToolSource } from './tool-source.ts';
 import type { SecretLedger } from './secrets.ts';
-import type { TeleportEntry } from './teleport-plan.ts';
+import type { ModelSubstitution, TeleportEntry } from './teleport-plan.ts';
 import type { TurnError } from './transcript.ts';
 /** The lifecycle states herdr reports for an agent in a pane. */
 export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown';
@@ -232,6 +232,8 @@ export interface TeleportRequestRecord {
   readonly by?: 'self' | 'parent';
   /** The harness the parent asked the child to resume as, which is the child's own unless it says otherwise. */
   readonly kind?: string;
+  /** The pi pair the child runs on at the destination, from `provider/model` to `provider/model`, when the pair its session uses is not offered there. */
+  readonly modelMap?: Record<string, string>;
   /** What the request waits for: the child's pane to end its turn, until a bound. Written only by `src/core/requests.ts`. */
   readonly wait?: RestartWait;
   /** When the turn ended and the crossing took the request, which is when no cancel reaches it any more. Written only by `src/core/requests.ts`. */
@@ -704,6 +706,14 @@ export interface ChildRecord {
   departures?: Departure[];
   /** Each teleport of this child, newest last (issue #226): where from and to, who asked, how the notice arrived, and the proof it runs. */
   teleports?: TeleportEntry[];
+  /**
+   * Each time a teleport ran this child on a model other than the one its
+   * session used, oldest first: the pair it ran on, the pair it ran on there,
+   * when and by whom. A record that keeps no entry says the child still runs
+   * on the pair it started with. A later restart or resume of the mapped
+   * child does not clear it, because the substitution is still what happened.
+   */
+  modelChanges?: ModelSubstitution[];
   /** Set once the child is gone, so its events stop. */
   readonly exitedAt?: string;
   readonly exitCode?: number;

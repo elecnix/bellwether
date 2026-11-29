@@ -25,6 +25,7 @@ import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { moveChild } from '../core/move.ts';
 import { isMoving } from '../core/move-plan.ts';
+import { readModelMap } from '../core/model-map.ts';
 import { crossingState } from '../core/recover-crossing.ts';
 import { compareVersions } from '../core/move-plan.ts';
 import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
@@ -46,6 +47,7 @@ import { transcriptFound } from '../core/turn.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
 import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
 import { describeSecrets } from '../core/secrets.ts';
+import { WATCH_TOOL, changeWatch, describeWatch } from '../core/watch.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 
 export interface ToolContext {
@@ -143,7 +145,7 @@ export const parentTools: ToolDefinition[] = [
         reads: { type: 'array', items: { type: 'string' }, description: 'Absolute paths the child reads beside its working directory and the Bellwether home, which holds its brief: a directory with everything under it, or one file. Name what the brief needs, such as another checkout\'s lint config; the root and the operator\'s home are refused. A claude child\'s launch settings list them, so Claude Code never asks about a read there, and a resume or restart keeps them. The list is not a limit: whether a read elsewhere is asked about is the machine\'s decision. Where Claude Code asks, Bellwether answers No and tells you which path it declined. Where the machine already allows such reads, as Claude Code does in auto mode once it has asked on that machine, the child reads outside the list without a question and you hear nothing of it. Refused for a harness whose launch takes no read set.' },
         owns_worktree: { type: 'boolean', description: 'The parent\'s claim that the directory in cwd is the worktree it made for this child, so retirement removes that worktree and its branch once the child is gone, and only when it can prove the work merged, is on a remote branch or in a merged pull request. Without it, retirement leaves the directory alone: it existed before the child did, so it may be another session\'s worktree or the repository\'s shared checkout, and the stop or the request says so. A child that makes a worktree of its own names it as worktree on request_retirement instead.' },
         stuck_minutes: { type: 'number', description: 'How long the child may be quiet before it counts as stuck. Defaults to 10.' },
-        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440. It cannot be turned off.' },
+        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440, and agent_watch changes it later. It cannot be turned off.' },
         max_depth: { type: 'number', description: 'The deepest generation the child\'s own descendants may reach: with 2, your child may spawn children but they may not. Defaults to 2. From the session at the top of the tree, it also sets the tree\'s ceiling, which no grant goes past, and it gates this call: the child itself, one level down, must fit under it, so max_depth 0 refuses the spawn. From any other session, it is held to your own ceiling. A child in a workspace of its own counts the same depth as any other.' },
         machine: { type: 'string', description: `${MACHINE_DESCRIPTION} With resume, a known child always goes back to its own machine.` },
         workspace: { type: 'string', description: 'The herdr workspace for the child\'s tab. "new" creates a workspace for the child, on the child\'s machine, and starts the child in its first tab; the child\'s own children then open there too, so its subtree stays out of your workspace, and Bellwether closes that workspace once nothing is left in it. An existing workspace\'s id or label puts the child there, on the child\'s machine, and Bellwether never closes it; a name that matches nothing is refused. Omit it to open the child in your own workspace, as before.' },
@@ -161,14 +163,28 @@ export const parentTools: ToolDefinition[] = [
         name: { type: 'string', description: 'The handle to use for the child. Defaults to its herdr name.' },
         machine: { type: 'string', description: 'A saved herdr machine, by label or id as `herdr machine list` shows it. Omit it for this machine. Bellwether reads the pane from that machine\'s herdr, and asks the Bellwether daemon there, over the SSH connection this machine\'s daemon holds, to record the adoption, so that machine needs Bellwether 0.1.6 or later. That machine never connects back.' },
         stuck_minutes: { type: 'number', description: 'How long the child may be quiet before it counts as stuck. Defaults to 10.' },
+        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440. It cannot be turned off.' },
       },
       required: ['target'],
     },
   },
   {
     name: 'agent_list',
-    description: 'List this session\'s children with status, age and unread events, then each child\'s depth requests, how its newest brief arrived, and its newest messages from you, with the path each took and whether its model has read it. The record keeps a brief\'s delivery on the brief, at children[].briefs[].delivery, because each resume that brings a prompt adds a brief of its own.',
+    description: 'List this session\'s children with status, age and unread events, then each child\'s depth requests, how its newest brief arrived, and its newest messages from you, with the path each took and whether its model has read it. The record keeps a brief\'s delivery on the brief, at children[].briefs[].delivery, because each resume that brings a prompt adds a brief of its own. It also lists the children whose watch thresholds differ from the defaults.',
     schema: { type: 'object', properties: {} },
+  },
+  {
+    name: WATCH_TOOL,
+    description: 'Change how closely Bellwether watches a live child, with no restart: the stuck threshold and the inactivity threshold. A turn end is not what these set. The idle event already follows herdr\'s turn signal about 5 s after each turn ends, so a parent hears every turn boundary already, and a child that stops on a dialog gives a blocked event after 3 s. The thresholds are the backstops for a turn that raises no event: stuck for a child that went quiet in the middle of one, and inactive for a child whose screen moved in no way at all. The default is 10 minutes and 5 minutes. Lower them on a child you need to hear from soon after it goes quiet, one child at a time: with a dozen children, tight thresholds wake you for every quiet spell, and the child that matters is lost among them. Neither threshold can be turned off: the inactivity one has a floor of 1 min and a cap of 1440 min, and the stuck one a floor of 1 s. The child record keeps both, so agent_list names the children watched this way and a daemon that starts again keeps them. Called with no threshold, it reports the current ones.',
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
+        stuck_minutes: { type: 'number', description: 'How long the child may be quiet in the middle of a turn before you are told it is stuck, in minutes. It has a floor of 1 s, and there is no way to switch it off. Omit it to keep the current value.' },
+        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told, in minutes. Clamped to between 1 and 1440, and it cannot be turned off. Omit it to keep the current value.' },
+      },
+      required: ['child'],
+    },
   },
   {
     name: 'agent_read',
@@ -614,8 +630,17 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
   const name = child.agentName ? `${child.name} (${child.agentName})` : child.name;
-  const kind = child.model ? `${child.kind} (${child.model.provider}/${child.model.id})` : child.kind;
+  // A session running on a pair other than the one it started on says so in its own column.
+  const substituted = child.modelChanges?.at(-1);
+  const current = child.model ? `${child.model.provider}/${child.model.id}` : undefined;
+  const mapped = substituted && current === substituted.to ? `, mapped from ${substituted.from}` : '';
+  const kind = `${child.model ? `${child.kind} (${current ?? ''})` : child.kind}${mapped}`;
   return `${name}\t${kind}\t${routeLabel(child.route)}\t${state}\t${age}s\t${hostColumn(child, relayState)}\t${workspaceColumn(child)}\t${child.paneId}\t${child.depth}/${ceilingOf(child)}\tunread ${unread}\t${child.cwd ?? ''}\t${ended}`;
+}
+
+/** Each child a teleport runs on a pair other than the one its session used, with when and by whom. */
+function describeModelChanges(children: readonly ChildRecord[]): string[] {
+  return children.flatMap((child) => (child.modelChanges ?? []).map((change) => `${child.name} ran on ${change.from} and a teleport put it on ${change.to} at ${change.at}, asked by ${change.by}.`));
 }
 
 /** The children a parent freed, and who asked for each freeing, in the parent's own list. */
@@ -743,6 +768,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const remote = ctx.remote;
     const relay = remote?.restart ? (host: string, ask: Parameters<NonNullable<typeof remote.restart>>[1]) => (remote.restart as NonNullable<typeof remote.restart>)(host, ask) : undefined;
     return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, optionalString(args['target']), typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change);
+  }
+
+  if (name === 'agent_teleport' && !optionalString(args['child']) && args['model_map'] !== undefined) {
+    throw new Error('model_map applies to a child that agent_teleport carries, and this call moves the session itself. Add the pair to the destination models.json there, then ask again.');
   }
 
   if (name === 'agent_teleport' && !optionalString(args['child']) && !caller.childId) {
@@ -915,7 +944,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       throw new Error(`Cannot adopt ${target} on machine ${host}: ${(error as Error).message}`);
     }
     const claim = ctx.remote?.claim?.bind(ctx.remote);
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}) }).catch(async (error: unknown) => {
+    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -952,11 +981,13 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const secrets = record.children.flatMap((child) => describeSecrets(child));
     const briefs = record.children.flatMap((child) => describeBrief(child));
     const messages = record.children.flatMap((child) => describeMessages(child));
+    const modelChanges = describeModelChanges(record.children);
     // One look at herdr says whether an exited child's workspace went with its pane.
     const view = record.children.some((child) => child.exitedAt && hostOf(child) === LOCAL_HOST) ? await herdrView(ctx.client) : undefined;
     const reports = describeLastReports(record.children);
     const adapters = describeNoAdapter(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    const watch = describeWatch(record.children);
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === FREE_TOOL) {
@@ -1012,7 +1043,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (!target) throw new Error('agent_teleport needs a child');
     const known = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
     if (!known) throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
-    const request = { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true };
+    const request = { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true, ...(args['model_map'] !== undefined ? { modelMap: readModelMap(args['model_map']) } : {}) };
     const remote = ctx.remote;
     // What a teleport needs of this daemon, whichever path runs it: the same deps serve a direct crossing and a deferred one.
     const crossing = {
@@ -1047,6 +1078,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (freed) throw new Error(freedNotice(freed));
     throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
   }
+  if (name === WATCH_TOOL) return changeWatch(ctx.parentId, child, args);
+
   // Pane ids are scoped to one herdr server, so every call goes to the child's host.
   const herdr = await clientFor(ctx, hostOf(child));
 

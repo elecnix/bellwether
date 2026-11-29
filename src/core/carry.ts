@@ -31,7 +31,8 @@ import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import type { EndpointFor } from './move-endpoint.ts';
 import { leftBehindLines } from './move-leftovers.ts';
-import { isMoving, pickTarget, rewriteForTarget, rollbackPlan, sha256, type MovableHarness, type MoveStage } from './move-plan.ts';
+import { isMoving, modelFacts, pickTarget, refusalText, rewriteForTarget, rollbackPlan, sha256, type MovableHarness, type MoveStage, type PreflightRefusal } from './move-plan.ts';
+import { labelOf, modelPreflight, type ModelChange } from './model-map.ts';
 import { childById, listParents, readParent, updateChild, upsertChild } from './registry.ts';
 import { holdsSession, resumeChild, sessionOf, type HarnessSession, type NoticeOutcome } from './resume.ts';
 import type { Inbox } from './send.ts';
@@ -76,6 +77,12 @@ export interface CarryRequest {
    */
   acceptLoss?: boolean;
   /**
+   * From the pi pair the session runs on, as `provider/model`, to the pair it
+   * runs on at the destination. A teleport takes it; a move does not. With
+   * no entry for the session's pair, the destination must offer it exactly.
+   */
+  modelMap?: Record<string, string>;
+  /**
    * Run every refusal check and stop before the crossing (issue #398). A
    * parent that teleports a working child asks this first, so the reply names
    * what would stop the teleport now; the same checks run again when the move
@@ -119,14 +126,16 @@ export interface CarryPlaces {
   by: string;
   reason?: string;
   state: TeleportState;
+  /** The model change the carry made, when the destination does not offer the pair the session ran on. */
+  model?: ModelChange;
 }
 
 /** What agent_move and agent_teleport each decide on their own. */
 export interface CarryPolicy {
   /** `move` or `teleport`, for the lock, the log lines and the messages. */
   verb: 'move' | 'teleport';
-  /** Every reason the carry must not start, from the facts found so far. */
-  refuse: (facts: TeleportRefusalInput) => string[];
+  /** Every reason the carry must not start, from the facts found so far, each with the fact it judges. */
+  refuse: (facts: TeleportRefusalInput) => PreflightRefusal[];
   /** Facts the policy finds before any machine is read, such as the destination's inbound path. */
   early?: (child: ChildRecord, target: string) => Promise<Partial<TeleportRefusalInput>>;
   /** The notice the child reads as its first input at the destination. Without it, the child is told nothing. */
@@ -153,6 +162,8 @@ export interface CarryResult {
   bytes: number;
   /** What stayed on the source because the caller accepted the loss, one line each. */
   leftBehind: string[];
+  /** The model change the carry made at the destination, when the pair it ran on was not offered there. */
+  model?: ModelChange;
   notice?: NoticeOutcome;
   link: string;
 }
@@ -292,8 +303,11 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       ...(policy.early ? await policy.early(child, target) : {}),
     };
     const early = policy.refuse(base);
-    if (!cwd && early.length === 0) early.push(`${child.name} has no recorded working directory, so Bellwether cannot tell where it resumes on ${where(target)}. Pass cwd.`);
-    if (early.length) throw policy.refused(child.name, target, early);
+    // A harness Bellwether cannot carry, a child with no session, or a child
+    // with no directory to resume in leaves nothing for the machines to add:
+    // there is nothing to copy, and no place to put it.
+    if (!cwd && !early.some((refusal) => refusal.check === 'session')) early.push({ check: 'session', text: `${child.name} has no recorded working directory, so Bellwether cannot tell where it resumes on ${where(target)}. Pass cwd.` });
+    if (early.some((refusal) => refusal.check === 'harness' || refusal.check === 'session')) throw policy.refused(child.name, target, refusalText(early));
     const harness = child.harness as MovableHarness;
     const entry = harnessFor(child.kind);
     // The copy resumes as the harness names its session: by the file, or by the id.
@@ -316,32 +330,50 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     const leftBehindRequest = { childId: child.id, harness, session: resumable.value, ...(child.cwd ? { cwd: child.cwd } : {}), ...(pane ? { pane } : {}), others };
     const [sourceProbe, targetProbe] = await Promise.all([probeOrRefuse(sourceEnd, { harnesses: [harness], leftBehind: leftBehindRequest }), probeOrRefuse(targetEnd, { harnesses: [harness], cwd: targetCwd, piModels: entry?.chosenBy === 'pair' })]);
     const unreachable = [sourceProbe, targetProbe].filter((probe): probe is string => typeof probe === 'string');
-    if (unreachable.length) throw policy.refused(child.name, target, unreachable);
-    const sourceInfo = sourceProbe as ProbeResult;
-    const targetInfo = targetProbe as ProbeResult;
+    const sourceInfo = typeof sourceProbe === 'string' ? undefined : sourceProbe;
+    const targetInfo = typeof targetProbe === 'string' ? undefined : targetProbe;
 
-    let bundle: SessionBundle;
-    try {
-      bundle = await sourceEnd.exportSession({ harness, session: resumable.value, cwd: child.cwd });
-    } catch (error) {
-      throw policy.refused(child.name, target, [`Bellwether could not read ${child.name}'s session on ${where(source)}: ${(error as Error).message}`]);
+    let bundle: SessionBundle | undefined;
+    let exportError: string | undefined;
+    if (sourceInfo) {
+      try {
+        bundle = await sourceEnd.exportSession({ harness, session: resumable.value, cwd: child.cwd });
+      } catch (error) {
+        exportError = `Bellwether could not read ${child.name}'s session on ${where(source)}: ${(error as Error).message}`;
+      }
     }
-    const refusals = policy.refuse({
+    const facts: TeleportRefusalInput = {
       ...base,
-      sourceHarness: sourceInfo.harnesses[harness],
-      targetHarness: targetInfo.harnesses[harness],
-      recordedVersions: bundle.recordedVersions,
+      ...(sourceInfo ? { sourceHarness: sourceInfo.harnesses[harness] } : {}),
+      ...(targetInfo ? { targetHarness: targetInfo.harnesses[harness] } : {}),
+      ...(bundle ? { recordedVersions: bundle.recordedVersions } : {}),
       targetCwd,
-      targetCwdExists: targetInfo.cwd?.exists,
-      piModel: bundle.piModel,
-      targetModels: targetInfo.piModels,
-      targetModelsError: targetInfo.piModelsError,
-      targetModelsFile: targetInfo.piModelsFile,
-    });
+      ...(targetInfo?.cwd ? { targetCwdExists: targetInfo.cwd.exists } : {}),
+      ...(bundle?.piModel ? { piModel: bundle.piModel } : {}),
+      ...(targetInfo?.piModels ? { targetModels: targetInfo.piModels } : {}),
+      ...(targetInfo?.piModelsError ? { targetModelsError: targetInfo.piModelsError } : {}),
+      ...(targetInfo ? { targetModelsFile: targetInfo.piModelsFile } : {}),
+      ...(request.modelMap ? { modelMap: request.modelMap } : {}),
+      ...(child.route ? { route: child.route.name } : {}),
+      ...(unreachable.length ? { probeFailures: unreachable } : {}),
+      ...(exportError ? { exportError } : {}),
+    };
+    const refusals = policy.refuse(facts);
     // A session crosses, and its processes and worktrees do not (issue #224).
-    const leftBehind = leftBehindLines(child.name, where(source), sourceInfo.leftBehind, sourceInfo.bellwether);
-    if (!request.acceptLoss) refusals.push(...leftBehind);
-    if (refusals.length) throw policy.refused(child.name, target, refusals);
+    const leftBehind = leftBehindLines(child.name, where(source), sourceInfo?.leftBehind, sourceInfo?.bellwether);
+    if (!request.acceptLoss) refusals.push(...leftBehind.map((text) => ({ check: 'left-behind' as const, text })));
+    // Every reason arrives at once, in one fixed order, so a person fixes the
+    // list once rather than meeting the next refusal on the next try.
+    if (refusals.length) throw policy.refused(child.name, target, refusalText(refusals));
+    if (!bundle || !sourceInfo || !targetInfo) throw new Error(`Bellwether read neither machine for ${child.name}, and nothing says why`);
+
+    // The one model decision this carry makes, from the same facts the refusal
+    // read, so the pair the child starts on is the pair the preflight agreed
+    // to. A refusal here cannot happen after the list above; it is the guard
+    // that says so rather than starting on a pair nobody named.
+    const chosen = modelPreflight(modelFacts({ ...facts, exited: state === 'stopped' }) ?? { childName: child.name, harness: child.harness, verb, where: where(target) });
+    if (chosen.kind === 'refuse') throw policy.refused(child.name, target, [chosen.reason]);
+    const modelChange: ModelChange | undefined = chosen.kind === 'map' ? { from: labelOf(chosen.from), to: labelOf(chosen.to) } : undefined;
 
     // A preflight stops here: every check the crossing makes has passed, and
     // nothing on either machine was touched yet (issue #398).
@@ -375,7 +407,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       bytes = prepared.reduce((sum, file) => sum + file.bytes, 0);
     };
     const settle = { childId: child.id, files: () => [...written.values()] };
-    const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state });
+    const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}) });
 
     // The mark keeps a resume, a restart and the watcher off the child while it
     // crosses, and tells a daemon that starts after this one stopped how far the
@@ -457,7 +489,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
         stage = 'launching';
         mark({ stage, target: { cwd: targetCwd, session: targetSession, paneId: tab.paneId, ...(tab.tabId ? { tabId: tab.tabId } : {}) } });
       };
-      const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
+      const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(chosen.kind === 'map' ? { provider: chosen.to.provider, model: chosen.to.model } : {}), ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
       started = resumed.child;
       notice = resumed.notice;
       stage = 'started';
@@ -527,12 +559,15 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     const doneAt = new Date().toISOString();
     updateChild(parentId, child.id, (record) => {
       crossingEnded(record, { ran: true });
+      // A session that runs on a pair other than the one it started on says so
+      // afterwards, on its own record, whichever model a later restart gives it.
+      if (modelChange) record.modelChanges = [...(record.modelChanges ?? []), { at: doneAt, from: modelChange.from, to: modelChange.to, by }];
       recordDeparture(record, { host: source, at: doneAt, ...(child.cwd ? { cwd: child.cwd } : {}), verb, ...(request.reason ? { reason: request.reason } : {}) });
     });
     const outcome = policy.outcome(notice);
     const untold = notice && !noticeTaken(notice) ? (notice.notTaken ?? notice.delivery.unanswered ?? 'Bellwether did not see its model read it and begin a turn on it') : undefined;
-    appendLog({ at: doneAt, parent: parentId, child: child.id, name: child.name, harness, state, outcome, from: source, to: target, by, reason: request.reason, sourceFile: bundle.sourceFile, targetFile: sessionFile, cwd: targetCwd, bytes, pane: started?.paneId, ...(leftBehind.length && request.acceptLoss ? { leftBehind } : {}), ...(untold ? { undelivered: untold } : {}) });
-    log(`${verb}: ${child.name} ${outcome} from ${where(source)} to ${where(target)}, pane ${started?.paneId}${request.reason ? `, because ${request.reason}` : ''}${untold ? `, not told: ${untold}` : ''}`);
+    appendLog({ at: doneAt, parent: parentId, child: child.id, name: child.name, harness, state, outcome, from: source, to: target, by, reason: request.reason, sourceFile: bundle.sourceFile, targetFile: sessionFile, cwd: targetCwd, bytes, pane: started?.paneId, ...(modelChange ? { model: modelChange } : {}), ...(leftBehind.length && request.acceptLoss ? { leftBehind } : {}), ...(untold ? { undelivered: untold } : {}) });
+    log(`${verb}: ${child.name} ${outcome} from ${where(source)} to ${where(target)}, pane ${started?.paneId}${modelChange ? `, on ${modelChange.to} in place of ${modelChange.from}` : ''}${request.reason ? `, because ${request.reason}` : ''}${untold ? `, not told: ${untold}` : ''}`);
     const saved = readParent(parentId)?.children.find((record) => record.id === child.id) ?? (started as ChildRecord);
     return {
       child: saved,
@@ -544,6 +579,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       sessionFile,
       bytes,
       leftBehind: request.acceptLoss ? leftBehind : [],
+      ...(modelChange ? { model: modelChange } : {}),
       ...(notice ? { notice } : {}),
       link: herdrLink('pane', saved.paneId),
     };

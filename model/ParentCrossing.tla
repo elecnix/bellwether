@@ -105,8 +105,8 @@ Refuse == /\ Up("src") /\ stage = "none" /\ pRec["src"] = "current" /\ ~refused
 \* changes nothing at this step.
 CStart == /\ Up("src") /\ stage = "none" /\ pRec["src"] = "current"
           /\ (PartialMove \/ CanReach)
-          /\ stage' = "asked"
-          /\ UNCHANGED <<pRec, reg, relay, list, told, refused, daemon>>
+          /\ stage' = "asked" /\ refused' = FALSE
+          /\ UNCHANGED <<pRec, reg, relay, list, told, daemon>>
 
 \* The destination writes the list it was sent and verifies it. From here the
 \* destination can take the tree without the old machine, and the old machine
@@ -121,7 +121,7 @@ CCopy == /\ Up("dst") /\ stage = "asked"
 \* whose home is its own machine, so that child's reports wait there for the
 \* destination to collect. A child on another machine already has its relay
 \* record there. One child per step, because a daemon can stop between two.
-HRelay(c) == /\ Up("src") /\ stage \in {"asked", "copied"} /\ c \in list
+HRelay(c) == /\ Up("src") /\ stage = "copied" /\ c \in list
              /\ homeOf(c) = "src" /\ reg["src"][c] /\ ~relay["src"][c]
              /\ relay' = [relay EXCEPT !["src"][c] = TRUE]
              /\ UNCHANGED <<pRec, reg, list, told, stage, refused, daemon>>

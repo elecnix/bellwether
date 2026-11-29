@@ -40,8 +40,12 @@ interface World {
   treeFeatures: Feature[];
   /** The release notes in the release tree, each with the pull request whose squash commit added it. */
   treeNotes: Array<{ file: string; text: string; addedBy?: number }>;
-  /** The pull requests merged on main since the previous release, oldest first. */
-  merged: MergedPr[];
+  /**
+   * The pull requests merged on main since the previous release, oldest first.
+   * `subjectNumber` is the number the squash subject ends with when a person
+   * wrote the issue's number there instead of the pull request's.
+   */
+  merged: Array<MergedPr & { subjectNumber?: number }>;
   /** What `vale sync` answers in the release worktree. */
   valeSync?: RunResult;
 }
@@ -107,10 +111,16 @@ async function harness(overrides: Partial<World> = {}) {
     if (line.startsWith('git log --first-parent --diff-filter=A')) {
       return ok(world.treeNotes.filter((note) => note.addedBy).reverse().map((note) => `\0Add a note (#${note.addedBy})\n\n${note.file}\n`).join(''));
     }
-    if (line.startsWith('git log --first-parent')) return ok(world.merged.map((pr) => `${pr.title} (#${pr.number})\n`).reverse().join(''));
+    if (line.startsWith('git log --first-parent')) return ok(world.merged.map((pr) => `sha-${pr.number}\t${pr.title} (#${pr.subjectNumber ?? pr.number})\n`).reverse().join(''));
     if (line.startsWith('gh pr view')) {
-      const pr = world.merged.find((each) => String(each.number) === args[2])!;
+      const pr = world.merged.find((each) => String(each.number) === args[2]);
+      if (!pr) return { code: 1, stdout: '', stderr: `GraphQL: Could not resolve to a PullRequest with the number of ${args[2]}.` };
       return ok(JSON.stringify({ number: pr.number, title: pr.title, labels: pr.labels.map((name) => ({ name })) }));
+    }
+    if (line.startsWith('gh api repos/elecnix/bellwether/commits/')) {
+      const sha = args.find((arg) => arg.startsWith('repos/elecnix/bellwether/commits/'))!.split('/')[4];
+      const pr = world.merged.find((each) => `sha-${each.number}` === sha);
+      return ok(JSON.stringify(pr ? [{ number: pr.number, title: pr.title, labels: pr.labels }] : []));
     }
     if (line === 'git rev-parse origin/main') return ok('abc1234def\n');
     if (line.startsWith('git status --porcelain')) return ok(world.dirty);
@@ -557,8 +567,23 @@ test('a release whose merged pull request added no note stops before the gates, 
   for (const step of ['npm test', 'npm run typecheck', 'npm version', 'git push', 'gh pr create', 'npx -y npm@12 stage publish']) {
     assert.ok(!h.calls.some((call) => call.startsWith(step)), `${step} ran before the check stopped the release:\n${h.calls.join('\n')}`);
   }
-  const range = h.calls.find((call) => call.startsWith('git log --first-parent --format=%s'))!;
+  const range = h.calls.find((call) => call.startsWith('git log --first-parent --format=%H%x09%s'))!;
   assert.match(range, /b0a5e00\.\.HEAD$/, 'the range starts at the commit that set the previous version');
+});
+
+test('a merged subject that ends with the issue number still finds the pull request the commit came from', async () => {
+  // Commit 0091af5 ends with "(#318)", the issue it fixed, and GitHub records
+  // pull request #364 for it. The check must not stop on a number that is no
+  // pull request when the commit itself names the right one.
+  const h = await harness({
+    merged: [{ number: 364, title: 'A request type a far daemon does not serve is refused, named, and survivable', labels: [], subjectNumber: 318 }],
+    treeNotes: [{ file: 'release-notes/0.1.4/unknown-request-type.md', text: 'A refusal no longer ends the link between two machines.\n', addedBy: 364 }],
+  });
+  await release({ version: '0.1.4' }, h.deps);
+  assert.ok(h.calls.includes('gh pr view 318 -R elecnix/bellwether --json number,title,labels'), h.calls.join('\n'));
+  assert.ok(h.calls.some((call) => call === 'gh api repos/elecnix/bellwether/commits/sha-364/pulls --jq map({number: .number, title: .title, labels: [.labels[].name]})'), h.calls.join('\n'));
+  assert.ok(h.logs.some((line) => line.includes('the commit\'s own record names #364')), h.logs.join('\n'));
+  assert.ok(h.bodies[0]!.includes('A refusal no longer ends the link between two machines. (#364)'), h.bodies[0]);
 });
 
 test('a merged pull request labelled as needing no entry passes the check', async () => {

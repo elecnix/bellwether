@@ -228,21 +228,31 @@ export async function knownHosts(list: MachineLister = listMachines): Promise<st
 }
 
 /** Hand out one herdr client per host, the local one for LOCAL_HOST. */
-export type ClientFor = (host: string) => Promise<HerdrClient>;
+export type ClientFor = ((host: string) => Promise<HerdrClient>) & {
+  /** The connections every client this function made holds open now, for doctor (issue #407). */
+  openConnections?(): number;
+};
 
 export function machineClients(local: HerdrClient, resolve: MachineResolver = resolveMachine): ClientFor {
   const clients = new Map<string, Promise<HerdrClient>>();
-  return (host) => {
+  const made = new Set<HerdrClient>();
+  const forHost = (host: string): Promise<HerdrClient> => {
     if (host === LOCAL_HOST) return Promise.resolve(local);
     let client = clients.get(host);
     if (!client) {
-      client = resolve(host).then((profile) => new HerdrClient({ dial: bridgeDialer(profile), label: `machine:${profile.label}` }));
+      client = resolve(host).then((profile) => {
+        const opened = new HerdrClient({ dial: bridgeDialer(profile), label: `machine:${profile.label}` });
+        made.add(opened);
+        return opened;
+      });
       // A failed lookup is not cached, so a machine saved later still works.
       client.catch(() => clients.delete(host));
       clients.set(host, client);
     }
     return client;
   };
+  forHost.openConnections = () => [...made].reduce((sum, client) => sum + client.openConnections(), 0);
+  return forHost;
 }
 
 /** The host a child record names, with an older record read as local. */

@@ -63,6 +63,18 @@ export type HerdrDialer = (onReady: () => void) => HerdrConnection;
 /** A socket path, or a dialer for a transport that is not a local socket. */
 export type HerdrEndpoint = string | HerdrDialer;
 
+/**
+ * Every herdr connection any client in this process holds open now. A watcher
+ * that leaked one subscription per reconcile held thousands of them on a
+ * daemon 17 hours old (issue #407), so doctor reads this as a leak signal.
+ */
+let processConnections = 0;
+
+/** The herdr connections this process holds open now, for doctor. */
+export function openHerdrConnections(): number {
+  return processConnections;
+}
+
 function dial(endpoint: HerdrEndpoint, onReady: () => void): HerdrConnection {
   if (typeof endpoint !== 'string') return endpoint(onReady);
   const socket = net.createConnection(endpoint);
@@ -355,6 +367,8 @@ export class HerdrClient {
   /** The local socket, or a `machine:` label for a client that dials a bridge. */
   readonly socketPath: string;
   private readonly endpoint: HerdrEndpoint;
+  /** The connections this client holds open now: a request in flight, or a subscription. */
+  private open = 0;
 
   constructor(options: { session?: string; socketPath?: string; dial?: HerdrDialer; label?: string } = {}) {
     if (options.dial) {
@@ -366,8 +380,36 @@ export class HerdrClient {
     }
   }
 
+  /** The herdr connections this client holds open now. */
+  openConnections(): number {
+    return this.open;
+  }
+
+  /** A connection this client opened: a request or a subscription, until it closes. */
+  private opened(): void {
+    this.open += 1;
+    processConnections += 1;
+  }
+
+  private shut(): void {
+    this.open -= 1;
+    processConnections -= 1;
+  }
+
   request(method: string, params: Record<string, unknown> = {}, options: { signal?: AbortSignal; timeoutMs?: number; id?: string } = {}): Promise<unknown> {
-    return requestHerdr(this.endpoint, { id: options.id ?? nextRequestId(), method, params }, options.signal, options.timeoutMs);
+    // A request an aborted signal refuses opens no socket, so it is not counted.
+    if (options.signal?.aborted) return Promise.reject(new Error('herdr request aborted'));
+    this.opened();
+    return requestHerdr(this.endpoint, { id: options.id ?? nextRequestId(), method, params }, options.signal, options.timeoutMs).then(
+      (value) => {
+        this.shut();
+        return value;
+      },
+      (error: unknown) => {
+        this.shut();
+        throw error;
+      },
+    );
   }
 
   async agentList(signal?: AbortSignal): Promise<HerdrPane[]> {
@@ -482,6 +524,22 @@ export class HerdrClient {
   }
 
   subscribe(subscriptions: Record<string, unknown>[], onEvent: (event: HerdrEvent) => void, signal: AbortSignal, timeoutMs?: number): Promise<Subscription> {
-    return openHerdrSubscription(this.endpoint, { id: nextRequestId('sub'), method: 'events.subscribe', params: { subscriptions } }, onEvent, signal, timeoutMs);
+    // A subscription an aborted signal refuses opens no socket, so it is not counted.
+    if (signal.aborted) return Promise.reject(new Error('herdr subscription aborted'));
+    this.opened();
+    return openHerdrSubscription(this.endpoint, { id: nextRequestId('sub'), method: 'events.subscribe', params: { subscriptions } }, onEvent, signal, timeoutMs).then(
+      (subscription) => {
+        // The socket lives until the subscription closes, whether herdr dropped it or the watcher closed it.
+        void subscription.closed.then(
+          () => this.shut(),
+          () => this.shut(),
+        );
+        return subscription;
+      },
+      (error: unknown) => {
+        this.shut();
+        throw error;
+      },
+    );
   }
 }

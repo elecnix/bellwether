@@ -49,6 +49,11 @@ export interface ParentService {
   forget?(childId: string): void;
   /** Report one pane's status changes, and stop when the returned function runs. */
   watchPane(paneId: string, handler: (status: string) => void): () => void;
+  /**
+   * The herdr connections this service's watcher and tools hold open now, for
+   * doctor's leak check (issue #407). Undefined when a fake service holds none.
+   */
+  herdrConnections?(): number;
   stop(): void;
 }
 
@@ -211,6 +216,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     forget: (childId) => {
       watcher.forget(childId);
     },
+    herdrConnections: () => client.openConnections() + (clientFor.openConnections?.() ?? 0),
     watchPane: (paneId, handler) => {
       const controller = new AbortController();
       const watch = { close: () => controller.abort() };

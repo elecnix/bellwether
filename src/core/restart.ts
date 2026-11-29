@@ -267,6 +267,8 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
   const started = Date.now();
   const controller = new AbortController();
   const relay = (): void => {
+    // A wait that already answered takes no second answer.
+    if (settled) return;
     controller.abort();
     fail(new RestartRefused(`The restart of ${label} was cancelled before its turn ended, so nothing was restarted.`));
   };
@@ -289,6 +291,13 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
       reject(error);
     };
   });
+  // A cancel that arrives during the opening read can reject this promise
+  // before anything awaits it: the read's answer takes the fast path out of
+  // the wait, and the rejection is left behind. The daemon's default handler
+  // ends the process on that, and that process hosts every session (issue #405).
+  // This handler marks the rejection observed; `await finished` below still
+  // throws it.
+  void finished.catch(() => undefined);
   let subscription: Subscription | undefined;
   try {
     subscription = await client.subscribe(

@@ -65,6 +65,7 @@ export interface UpgradeReport {
 
 const ok = (text: string): string => `ok    ${text}`;
 const info = (text: string): string => `info  ${text}`;
+const warn = (text: string): string => `warn  ${text}`;
 const fail = (text: string): string => `fail  ${text}`;
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -478,6 +479,35 @@ export function farPairing(state: RelayHostState): string {
   const missing = missingFrom(far, 'tool');
   const gains = missing.length ? `; updating that machine gains ${namedFeatures(missing)}, when convenient` : '; nothing to gain by updating it';
   return `, on protocol ${state.farProtocol}${gains}`;
+}
+
+/** A session holding more open herdr connections than this probably leaks one per reconcile. */
+export const SESSION_CONNECTION_WARN = 8;
+/** A daemon holding more open herdr connections than this probably leaks them from one of its watchers. */
+export const TOTAL_CONNECTION_WARN = 64;
+
+/**
+ * The doctor lines that count the daemon's open herdr connections, per session
+ * and in total. A watcher that opened one subscription per reconcile held
+ * thousands of them before herdr ran out of file handles (issue #407), so a
+ * small count is named and a large one warns before it becomes an outage.
+ * A daemon from before the counters leaves them out, and these lines stay away.
+ */
+export function herdrConnectionLines(sessions: UpgradeInput['sessions']): { line: string; failed: boolean }[] {
+  if (!sessions || !('sessions' in sessions)) return [];
+  const total = sessions.daemon.herdrConnections;
+  if (total === undefined) return [];
+  const lines: { line: string; failed: boolean }[] = [];
+  const holding = sessions.sessions.filter((session) => (session.herdrConnections ?? 0) > 0);
+  if (total === 0) lines.push({ line: ok('herdr connections: none open'), failed: false });
+  else if (total > TOTAL_CONNECTION_WARN) lines.push({ line: warn(`herdr connections: ${total} open across ${plural(holding.length, 'session')}, past ${TOTAL_CONNECTION_WARN}: a watcher may be leaking (issue #407)`), failed: false });
+  else lines.push({ line: ok(`herdr connections: ${total} open across ${plural(holding.length, 'session')}`), failed: false });
+  for (const session of holding) {
+    const count = session.herdrConnections as number;
+    const what = `session ${session.parentId} holds ${plural(count, 'open herdr connection')}`;
+    lines.push(count > SESSION_CONNECTION_WARN ? { line: warn(`${what}, past ${SESSION_CONNECTION_WARN}: its watcher may be leaking (issue #407)`), failed: false } : { line: info(what), failed: false });
+  }
+  return lines;
 }
 
 /**

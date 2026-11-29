@@ -64,15 +64,19 @@ test('synthetic prefixes, the public providers, version shapes and public model 
 test('a failing run prints the file, the line and a redacted form, never the value', () => {
   const name = privateLooking();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-fixture-ids-'));
+  // The run names the copy through a symbolic link, as macOS names every temporary directory.
+  const link = `${dir}-link`;
+  fs.symlinkSync(dir, link);
   try {
     fs.mkdirSync(path.join(dir, 'scripts'));
     fs.mkdirSync(path.join(dir, 'test'));
     fs.copyFileSync(SCRIPT, path.join(dir, 'scripts/fixture-identifiers.ts'));
+    fs.copyFileSync(path.join(ROOT, 'scripts/entry.ts'), path.join(dir, 'scripts/entry.ts'));
     fs.writeFileSync(path.join(dir, 'test/leak.test.ts'), `\nconst model = { provider: '${name}', id: 'example-large' };\n`);
     let output = '';
     let status = 0;
     try {
-      execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(dir, 'scripts/fixture-identifiers.ts')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(link, 'scripts/fixture-identifiers.ts')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (error) {
       const failed = error as { status: number; stdout: string; stderr: string };
       status = failed.status;
@@ -84,6 +88,7 @@ test('a failing run prints the file, the line and a redacted form, never the val
     assert.ok(!output.includes(name.slice(1, -1)), 'nor any long piece of it');
     assert.match(output, /Use a synthetic provider or model id/);
   } finally {
+    fs.rmSync(link, { force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

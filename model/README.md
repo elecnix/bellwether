@@ -25,6 +25,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy and the hello replay |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
+| `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
@@ -95,6 +96,27 @@ Fifty-five configurations hold. Each one shows what a breach depends on:
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
 ## Verdicts from the model
+
+### The parent crossing, before its code
+
+Issue [#235](https://github.com/elecnix/bellwether/issues/235) asked which daemon serves a parent's registry once the parent teleports. The operator chose the destination, and a destination that cannot contact a child machine refuses the whole move ([#383](https://github.com/elecnix/bellwether/issues/383)). `ParentCrossing.tla` came before any code, because the parent's record and each child's standing are a mutation. A daemon on each machine acts on that record, and each of them writes at a different moment.
+
+Getting the order wrong leaves a child with nobody to carry its reports, or two machines serving it at once. Both states outlast the crossing that caused them.
+
+Inside the spec are one parent, a child on its own machine and a child on another machine, and two machines that can serve the parent. Each constant turns one way of getting the order wrong on, alone:
+
+- `PartialMove`: the move goes on when the destination cannot contact a child machine.
+- `ReleaseFirst`: the old machine marks its record released before it writes its children's relay records.
+- `ReleaseOnAsk`: it releases as soon as the destination asks, with no verified copy there.
+- `TakeFirst`: the destination writes its live record before the old machine releases.
+
+| Invariant | Calibration | This design | Verdict |
+| --- | --- | --- | --- |
+| `NoChildOrphaned` | Breaks in 13 states, on `CStart, CCopy, HRelay, HRelease`, with `PartialMove = TRUE` and a child machine the destination cannot contact. Breaks in 9 states, on `CStart, CCopy, HRelease`, with `ReleaseFirst = TRUE` | **Holds**, 48 distinct states | **The check and the order keep it.** The old machine releases only with a verified copy at the destination, and only after it writes a relay record for each child its registry listed. A destination that cannot contact a child machine ends the move before it copies anything, and `ParentCrossingRefused-ParentUnmoved` walks that path in 8 states. |
+| `NoTwoOwners` | Breaks in 9 states, on `CStart, CCopy, DTake`, with `TakeFirst = TRUE` | **Holds**, 48 states | **The release must come before the take.** A second copy that serves leaves two machines watching the same child and answering for it. The mark on the destination's record does not keep them apart, and the old machine's release does. |
+| `ParentUnmoved` | Breaks in 6 states, on `CStart, HRelease`, with `ReleaseOnAsk = TRUE` | **Holds**, 48 states | **The release rests on a verified copy.** Without one, a destination that stops after the ask leaves a parent that nothing serves, and children whose records refer to a tree that died with that ask. |
+
+The model does not state the spool or the outbox. It judges the parent record's ownership and each child's standing, which is where the two hazards above live, and the code that moves the spool's entries and the outbox's read flags will keep the order this spec states for the record. A child spawned during a crossing is out of scope, and so is the parent's own session, which follows the record rather than deciding it.
 
 ### The observer connection, at e30b9c7 and this change
 

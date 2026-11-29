@@ -228,6 +228,23 @@ test('a child whose session is alive in a pane this session did not start is ref
   assert.ok(children(id)[0]?.exitedAt, 'the record is left as it was');
 });
 
+test('a session no child ran comes back with the worktree claim the caller gives it, and a known child keeps its own', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('claim-on-resume');
+  const cwd = path.join(root, 'repo');
+  fs.mkdirSync(cwd, { recursive: true });
+  await runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'brand-new-session', kind: 'claude', name: 'fresh', cwd, owns_worktree: true, prompt });
+  assert.equal(children(id)[0]?.ownsWorktree, true, 'the claim lands on the record the resume made');
+
+  upsertChild(id, worker({ exitedAt: new Date().toISOString() }));
+  await assert.rejects(
+    runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'worker', owns_worktree: true, prompt }),
+    /owns_worktree applies to a child that starts now: worker keeps the claim its spawn gave it/,
+  );
+  assert.equal(children(id).find((child) => child.name === 'worker')?.ownsWorktree, undefined, 'the refusal changes nothing');
+});
+
 test('a live agent that is not a child is refused, and points at agent_adopt', async (t) => {
   isolate(t, 'bellwether-resume-');
   const local = await herdr(t);

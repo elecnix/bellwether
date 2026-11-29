@@ -8,6 +8,7 @@
 // for the same reason.
 import { childExited } from './delivery.ts';
 import { closingNow, restartFailureText } from './restart.ts';
+import { teleportTold } from './requests.ts';
 import fs from 'node:fs';
 import type { HerdrClient, HerdrEvent, Subscription } from './herdr-client.ts';
 import { DEFAULT_LIMITS, advance, limitsFor, markReported, seedFor, seqHere, type ClassifierState, type SettleLimits } from './classifier.ts';
@@ -959,6 +960,16 @@ export class Watcher {
           if (entry.restartFailed) entry.restartFailed.told = true;
         });
         this.offer(child, 'exited', restartFailureText(child, failure));
+      }
+      // The parent hears how the teleport it asked for on a working child
+      // ended, once (issue #398). Cancelling leaves nothing to tell, and the
+      // event names the request's time so the parent knows which ask it answers.
+      if (child.teleportTell) {
+        const tell = child.teleportTell;
+        updateChild(this.parentId, child.id, (entry) => {
+          teleportTold(entry);
+        });
+        this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
       }
       if (child.exitedAt) continue;
       // The spawn is answering this child's startup dialogs. Its first state

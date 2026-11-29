@@ -27,7 +27,8 @@ import { moveChild } from '../core/move.ts';
 import { isMoving } from '../core/move-plan.ts';
 import { crossingState } from '../core/recover-crossing.ts';
 import { compareVersions } from '../core/move-plan.ts';
-import { requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
+import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
+import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
@@ -226,11 +227,12 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_teleport',
-    description: 'Teleport a claude or pi child to another machine, live or stopped, keeping its child id, its name and its conversation. Bellwether does three things: it starts the child at the destination, in a directory that already exists there, resuming its session (copied and checked byte for byte, as agent_move does); it proves the child is alive; and it tells the child it was teleported, as the first message its session reads, naming both machines, both directories, who asked and why. The notice goes into the session and is never typed into a pane. You prepare the destination first: the folder, the worktree and any program the child needs. Bellwether never copies a worktree or creates a directory. A stopped child starts at the destination at once, which agent_move refuses. When the session takes the notice late or not at all, the child keeps running at the destination and the reply says it was not told. It refuses, before touching anything: a destination directory that does not exist; a destination harness older than the version that wrote the session; a destination with no inbound path for the notice, such as a machine whose Bellwether predates relay-message; an adopted child; a working or blocked child; and, unless you pass accept_loss, a child that would leave a background job or unpushed worktree work behind. Every other refusal of agent_move applies too. A child Bellwether started can teleport itself: leave out child, and the daemon replies first, waits for this turn to end within 5 minutes, then teleports it as its parent, and the notice says it asked. A parent session teleports itself the same way: leave out child, and once this turn ends Bellwether copies its conversation and its registry to the named machine, hands each child machine its relay record, releases the record here, and starts the session there. A destination that cannot contact a machine that runs a child refuses the whole move by name. The folder named by cwd must exist there, and the worktree and shell jobs do not cross.',
+    description: 'Teleport a claude or pi child to another machine, live or stopped, keeping its child id, its name and its conversation. Bellwether does three things: it starts the child at the destination, in a directory that already exists there, resuming its session (copied and checked byte for byte, as agent_move does); it proves the child is alive; and it tells the child it was teleported, as the first message its session reads, naming both machines, both directories, who asked and why. The notice goes into the session and is never typed into a pane. You prepare the destination first: the folder, the worktree and any program the child needs. Bellwether never copies a worktree or creates a directory. A stopped child starts at the destination at once, which agent_move refuses. When the session takes the notice late or not at all, the child keeps running at the destination and the reply says it was not told. A working or blocked child moves too, once its turn ends: the tool answers first with the wait, then runs the whole preflight again when herdr reports the turn over, within 5 minutes, and tells you once how it ended. Cancel such a request with agent_teleport child=NAME cancel=true, which works until the crossing claims it. It refuses, before touching anything: a destination directory that does not exist; a destination harness older than the version that wrote the session; a destination with no inbound path for the notice, such as a machine whose Bellwether predates relay-message; an adopted child; a second teleport while one waits on the same child; and, unless you pass accept_loss, a child that would leave a background job or unpushed worktree work behind. Every other refusal of agent_move applies too. A child Bellwether started can teleport itself: leave out child, and the daemon replies first, waits for this turn to end within 5 minutes, then teleports it as its parent, and the notice says it asked. A parent session teleports itself the same way: leave out child, and once this turn ends Bellwether copies its conversation and its registry to the named machine, hands each child machine its relay record, releases the record here, and starts the session there. A destination that cannot contact a machine that runs a child refuses the whole move by name. The folder named by cwd must exist there, and the worktree and shell jobs do not cross.',
     schema: {
       type: 'object',
       properties: {
         child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned. Omit it to teleport this session itself, when Bellwether started it as a child: the teleport then runs once this turn ends.' },
+        cancel: { type: 'boolean', description: 'Withdraw the teleport you asked for on this child, while it still waits for the child\'s turn. The child stays where it runs and nothing is copied. A cancel the crossing can no longer honour is refused by name.' },
         machine: { type: 'string', description: 'The destination: a saved herdr machine by label or id, or local for this one. Omit it when exactly one other machine is known.' },
         cwd: { type: 'string', description: 'The directory the child resumes in at the destination, which must already exist there. Defaults to the directory it runs in now.' },
         kind: { type: 'string', enum: ['claude', 'pi'], description: 'The harness to run at the destination. Defaults to the child\'s own, and any other is refused.' },
@@ -779,6 +781,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}. Start a session with the Bellwether extension loaded.`);
 
+  if (name === 'agent_teleport' && args['cancel'] === true) {
+    // A parent withdraws the teleport it asked for on a child that still works (issue #398).
+    const target = optionalString(args['child']);
+    if (!target) throw new Error('agent_teleport needs a child to cancel its teleport');
+    const child = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
+    if (!child) throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
+    return cancelTeleport(ctx.parentId, child);
+  }
+
   // A session that names a child it freed is told the address to use, whichever tool it asks for (issue #262).
   const named = optionalString(args['child']) ?? optionalString(args['resume']) ?? optionalString(args['target']);
   const freedNamed = named ? freedEntry(record, named) : undefined;
@@ -996,24 +1007,27 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_teleport needs a child');
     const known = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
+    if (!known) throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
+    const request = { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true };
+    const remote = ctx.remote;
+    // What a teleport needs of this daemon, whichever path runs it: the same deps serve a direct crossing and a deferred one.
+    const crossing = {
+      clientFor: (host: string) => clientFor(ctx, host),
+      endpointFor: ctx.endpointFor ?? moveEndpoints(),
+      knownHosts: ctx.knownHosts ?? (() => knownHosts()),
+      ...(remote ? { registerFor: (parentId: string) => (child: ChildRecord, brief?: string) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), resolveRemoteRoute: (host: string, ask: Parameters<typeof remote.route>[1]) => remote.route(host, ask) } : {}),
+      log: ctx.log,
+      ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
+      inbound: async (host: string) => farInboundGap(host, ctx.relayState?.(host)),
+      from: senderName(record),
+    };
     try {
-      const result = await teleportChild(
-        {
-          clientFor: (host) => clientFor(ctx, host),
-          endpointFor: ctx.endpointFor ?? moveEndpoints(),
-          knownHosts: ctx.knownHosts ?? (() => knownHosts()),
-          registerRemote: registrar(ctx, record),
-          resolveRemoteRoute: routeThere(ctx),
-          cleanupRemote: remoteCleanup(ctx),
-          log: ctx.log,
-          ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
-          inbound: async (host) => farInboundGap(host, ctx.relayState?.(host)),
-          by: record.id,
-          from: senderName(record),
-        },
-        ctx.parentId,
-        { child: target, machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true },
-      );
+      // A working or blocked child is asked for, not refused: the request waits for herdr to report the turn over (issue #398).
+      const state = teleportState(known);
+      if (state === 'live' && (known.lastStatus === 'working' || known.lastStatus === 'blocked')) {
+        return await deferChildTeleport(crossing, ctx.parentId, known, request, { ...(ctx.restart ?? {}) });
+      }
+      const result = await teleportChild({ ...crossing, registerRemote: registrar(ctx, record), resolveRemoteRoute: routeThere(ctx), cleanupRemote: remoteCleanup(ctx), by: record.id, requester: 'parent' }, ctx.parentId, { child: target, ...request });
       return teleportReply(result).join('\n');
     } finally {
       // The child's old pane and its classifier state belong to the machine it left, or to the start that failed.

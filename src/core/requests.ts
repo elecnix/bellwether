@@ -292,6 +292,7 @@ export interface TeleportAsk {
   machine: string;
   cwd?: string;
   reason?: string;
+  acceptLoss?: boolean;
 }
 
 /** A child asked to be teleported once its turn ends. */
@@ -350,7 +351,7 @@ export function parentTeleportPhase(parent: ParentTeleportHolder): RequestPhase 
 export function parentTeleportRequested(parent: ParentTeleportHolder, ask: TeleportAsk, bound: Bound): boolean {
   return move(parentTeleportPhase(parent), 'request', () => {
     const entry = writableParent(parent);
-    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), wait: { until: bound.until, paneId: bound.paneId } };
+    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), wait: { until: bound.until, paneId: bound.paneId } };
     delete entry.teleportStalled;
   });
 }

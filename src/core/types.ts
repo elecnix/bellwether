@@ -221,6 +221,8 @@ export interface TeleportRequestRecord {
   readonly machine: string;
   readonly cwd?: string;
   readonly reason?: string;
+  /** Cross though the session would leave a job or an uncommitted worktree behind, which the reply names. */
+  readonly acceptLoss?: boolean;
   /** What the request waits for: the child's pane to end its turn, until a bound. Written only by `src/core/requests.ts`. */
   readonly wait?: RestartWait;
 }

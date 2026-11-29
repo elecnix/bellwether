@@ -746,7 +746,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         restart: ctx.restart ?? {},
       },
       ctx.parentId,
-      { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), reason: optionalString(args['reason']) },
+      { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true },
     );
   }
 

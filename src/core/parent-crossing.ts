@@ -31,9 +31,11 @@ import { agentKinds, harnessFor, harnessNamed } from './harnesses/index.ts';
 import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import type { EndpointFor } from './move-endpoint.ts';
 import { pickTarget } from './move-plan.ts';
+import { leftBehindLines } from './move-leftovers.ts';
+import { processInfoOf } from './start-check.ts';
 import { bellwetherHome, outboxPath, parentId as parentIdOf, registryPath, spoolPath } from './paths.ts';
 import { peerBookPath } from './peers.ts';
-import { childMachines, crossingReply, parentCrossRefusals, reachTargets, tellByHost, unreachableRefusal } from './parent-crossing-plan.ts';
+import { childMachines, crossingReply, parentCrossRefusals, piPairRefusal, reachTargets, tellByHost, unreachableRefusal } from './parent-crossing-plan.ts';
 import type { CrossingFar } from './parent-crossing-far.ts';
 import { listParents, mutateParent, readParent, releaseParent, saveParent } from './registry.ts';
 import { restartParent, waitForTurnEnd, type RestartHooks } from './restart.ts';
@@ -58,6 +60,8 @@ export interface ParentCrossRequest {
   machine?: string;
   cwd?: string;
   reason?: string;
+  /** Cross even though a background job or an uncommitted worktree here would stay behind, which the reply names again. */
+  acceptLoss?: boolean;
 }
 
 export interface ParentCrossResult {
@@ -187,14 +191,17 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
   // of this session and that the destination cannot contact ends the whole
   // move, and the refusal names it (the model's CStart guard).
   const remoteChildren = reachTargets(record, LOCAL_HOST).filter((host) => host !== LOCAL_HOST);
-  let unreachable: string[];
+  let reach: Awaited<ReturnType<CrossingFar['reach']>>;
   try {
-    unreachable = await deps.far.reach(targetHost, [...new Set(remoteChildren)]);
+    reach = await deps.far.reach(targetHost, [...new Set(remoteChildren)], bisected.value);
   } catch (error) {
     throw new ParentCrossRefused(`Bellwether could not ask machine ${targetHost} which machines it can contact, so nothing moved and this session keeps running here: ${(error as Error).message}`);
   }
-  const byName = unreachableRefusal(targetHost, unreachable);
+  const byName = unreachableRefusal(targetHost, reach.unreachable);
   if (byName) throw new ParentCrossRefused(byName);
+  if (reach.running) {
+    throw new ParentCrossRefused(`session ${record.id} already runs on machine ${targetHost} in pane ${reach.running}, so Bellwether moved nothing: a second copy would share its session. Close that pane there, or restart it there with bellwether restart ${record.id}. Nothing moved.`);
+  }
 
   // 2. The destination must be able to run the harness in that folder.
   const targetEnd = deps.endpointFor(targetHost);
@@ -215,6 +222,26 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
 
   const sourceEnd = deps.endpointFor(LOCAL_HOST);
   const sourceHost = here();
+  // What a crossing would leave behind here: a background job ends with the
+  // pane this crossing closes, and a worktree's work stays on this machine.
+  const client = await deps.clientFor(LOCAL_HOST);
+  let pane: ReturnType<typeof processInfoOf>;
+  try {
+    pane = record.paneId ? processInfoOf(await client.request('pane.process_info', { pane_id: record.paneId })) : undefined;
+  } catch {
+    pane = undefined;
+  }
+  let leftBehind: string[] = [];
+  try {
+    const sourceProbe = await sourceEnd.probe({
+      harnesses: [harness],
+      leftBehind: { childId: record.childId ?? parentId, harness, session: bisected.value, ...(record.cwd ? { cwd: record.cwd } : {}), ...(pane ? { pane } : {}), others: [] },
+    });
+    leftBehind = leftBehindLines(record.label ?? record.id, where(LOCAL_HOST), sourceProbe.leftBehind, sourceProbe.bellwether);
+  } catch (error) {
+    leftBehind = [`Bellwether could not read this session's machine for the work a crossing would leave behind: ${(error as Error).message}. Nothing moved.`];
+  }
+  if (leftBehind.length && !request.acceptLoss) throw new ParentCrossRefused(leftBehind.join(' '));
   const askedAt = new Date().toISOString();
   const log = deps.log ?? (() => {});
   let stage = 'checked';
@@ -230,6 +257,11 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
   } catch (error) {
     throw new ParentCrossRefused(`Bellwether could not read this session's conversation on ${where(LOCAL_HOST)}: ${(error as Error).message}. Nothing moved.`);
   }
+  // A pi session resumes on a provider and model the destination must offer.
+  const pairRefused = entry?.chosenBy === 'pair'
+    ? piPairRefusal(bundle.piModel, { models: probe.piModels, ...(probe.piModelsError ? { error: probe.piModelsError } : {}), file: probe.piModelsFile, where: `machine ${targetHost}` })
+    : undefined;
+  if (pairRefused) throw new ParentCrossRefused(pairRefused);
   mutateParent(parentId, (current) => {
     current.crossing = { stage: 'checked', from: sourceHost, at: askedAt, daemon: DAEMON_INSTANCE };
   });
@@ -299,7 +331,6 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
   // 6. Stop this session, so it never runs on two machines. The record still
   // serves it here, so a failure from this point to the release is undone by
   // resuming the session where it was (the model's Abandon).
-  const client = await deps.clientFor(LOCAL_HOST);
   let stopped = false;
   try {
     if (record.paneId) await client.paneClose(record.paneId).catch((error: unknown) => {
@@ -544,7 +575,7 @@ export async function requestParentTeleport(deps: ParentTeleportDeps, parentId: 
   const now = Date.now();
   let recorded = false;
   mutateParent(parentId, (current) => {
-    recorded = parentTeleportRequested(current, { at: new Date(now).toISOString(), machine: targetHost, ...(cwd ? { cwd } : {}), ...(request.reason ? { reason: request.reason } : {}) }, { until: new Date(now + timeoutMs).toISOString(), paneId: record.paneId as string });
+    recorded = parentTeleportRequested(current, { at: new Date(now).toISOString(), machine: targetHost, ...(cwd ? { cwd } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.acceptLoss ? { acceptLoss: true } : {}) }, { until: new Date(now + timeoutMs).toISOString(), paneId: record.paneId as string });
   });
   const pending = readParent(parentId)?.teleportRequest;
   if (!recorded) throw new ParentCrossRefused(`a teleport asked at ${pending?.at ?? 'an earlier time'} is already under way${pending?.wait ? `, and it waits until ${pending.wait.until}` : ''}, so this request was not recorded. Nothing moved.`);
@@ -597,6 +628,6 @@ export function armParentTeleport(deps: ParentTeleportDeps, record: ParentRecord
   mutateParent(record.id, (current) => {
     parentTeleportArmed(current, { until: new Date(Date.now() + timeoutMs).toISOString(), paneId: record.paneId ?? '' });
   });
-  deps.restart.defer?.(`parent-teleport:${record.id}`, () => deferredParentTeleport(deps, record.id, { ...(asked.machine ? { machine: asked.machine } : {}), ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.reason ? { reason: asked.reason } : {}) }));
+  deps.restart.defer?.(`parent-teleport:${record.id}`, () => deferredParentTeleport(deps, record.id, { ...(asked.machine ? { machine: asked.machine } : {}), ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.reason ? { reason: asked.reason } : {}), ...(asked.acceptLoss ? { acceptLoss: true } : {}) }));
   return true;
 }

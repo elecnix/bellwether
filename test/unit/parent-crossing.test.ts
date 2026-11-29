@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { crossingFar, type CrossingFar } from '../../src/core/parent-crossing-far.ts';
+import { piPairRefusal } from '../../src/core/parent-crossing-plan.ts';
 import { abandonParentCrossing, crossParent, crossingDir, finishParentCrossing, readCrossList, type ParentCrossDeps } from '../../src/core/parent-crossing.ts';
 import type { ImportRequest, ImportResult } from '../../src/core/session-state.ts';
 import { readParent, saveParent, emptyParent, upsertChild } from '../../src/core/registry.ts';
@@ -53,6 +54,8 @@ interface Calls {
 
 interface FarOptions {
   unreachable?: string[];
+  /** A pane at the destination that already holds the session, as its herdr reports it. */
+  running?: string;
   fail?: 'copy' | 'take' | 'tell';
 }
 
@@ -62,7 +65,7 @@ function fakeFar(options: FarOptions = {}): CrossingFar & { calls: Calls } {
     calls,
     reach: async (_target, hosts) => {
       calls.order.push('reach');
-      return options.unreachable ?? hosts.filter(() => false);
+      return { unreachable: options.unreachable ?? hosts.filter(() => false), ...(options.running ? { running: options.running } : {}) };
     },
     copy: async (_target, list: CrossList) => {
       calls.order.push('copy');
@@ -114,6 +117,13 @@ function fakeTarget(): { deps: ParentCrossDeps['endpointFor']; written: Map<stri
   return { deps: () => endpoint as never, written, get discarded() { return discarded; } };
 }
 
+/** What the source's own probe answers, so a case can say what a move would leave behind or which pi pair the session uses. */
+const sourceFacts: { leftBehind?: { jobs: { pid: number; command: string }[]; worktrees: never[] }; piModel?: { provider: string; model: string } } = {};
+function resetSourceFacts(): void {
+  delete sourceFacts.leftBehind;
+  delete sourceFacts.piModel;
+}
+
 function fakeClient(options: { closeFails?: boolean } = {}): ParentCrossDeps['clientFor'] {
   return async () => ({ paneClose: async () => { if (options.closeFails) throw new Error('herdr refused the close'); } }) as never;
 }
@@ -128,10 +138,10 @@ function parentRecord(extra: Partial<ParentRecord> = {}): ParentRecord {
 
 const deps = (far: CrossingFar, target: ReturnType<typeof fakeTarget>): ParentCrossDeps => ({
   clientFor: fakeClient(),
-  endpointFor: (host) => (host === LOCAL_HOST ? { host: LOCAL_HOST, probe: async () => ({ harnesses: { 'claude-code': '2.1.300' }, cwd: { exists: true } }) as never, exportSession: async () => {
+  endpointFor: (host) => (host === LOCAL_HOST ? { host: LOCAL_HOST, probe: async () => ({ harnesses: { 'claude-code': '2.1.300' }, cwd: { exists: true }, leftBehind: sourceFacts.leftBehind ?? { jobs: [], worktrees: [] } }) as never, exportSession: async () => {
     const project = path.join(claude, 'projects', claudeProjectDir(fs.realpathSync(CWD)));
     const file = fs.readFileSync(path.join(project, `${SESSION}.jsonl`));
-    return { harness: 'claude-code', fileName: `${SESSION}.jsonl`, sourceFile: path.join(project, `${SESSION}.jsonl`), files: [{ rel: `${SESSION}.jsonl`, data: file.toString('base64') }], recordedVersions: ['2.1.300'] } as never;
+    return { harness: 'claude-code', fileName: `${SESSION}.jsonl`, sourceFile: path.join(project, `${SESSION}.jsonl`), files: [{ rel: `${SESSION}.jsonl`, data: file.toString('base64') }], recordedVersions: ['2.1.300'], ...(sourceFacts.piModel ? { piModel: sourceFacts.piModel } : {}) } as never;
   }, importSession: async () => { throw new Error('the source never imports'); }, discard: async () => undefined, commit: async () => undefined } : target.deps('box')),
   knownHosts: async () => [LOCAL_HOST, 'box'],
   far,
@@ -266,4 +276,45 @@ test('the machine side answers whether it still serves a tree, and drops a stage
   await serveCrossingVerb('crossing-abandon', { parentId: record.id });
   assert.equal(fs.existsSync(staged), false, 'the staged list is gone');
   assert.deepEqual(await serveCrossingVerb('crossing-state', { parentId: 'no-such-parent' }), { state: 'none' });
+});
+
+// model: CStart's guards run before CCopy, so each refusal leaves the crossing at that point.
+test('a session that leaves work behind is refused unless the caller accepts the loss', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-left-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar();
+  const target = fakeTarget();
+  sourceFacts.leftBehind = { jobs: [{ pid: 4242, command: 'gh monitor 7' }], worktrees: [] };
+  try {
+    await assert.rejects(crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD }), /runs a background job/);
+    assert.deepEqual(far.calls.order, ['reach'], 'the refusal comes before the copy');
+    assert.equal((readParent(record.id) as ParentRecord).releasedAt, undefined);
+    const accepted = await crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD, acceptLoss: true });
+    assert.equal(accepted.to, 'box', 'accept_loss carries it anyway');
+  } finally {
+    resetSourceFacts();
+  }
+});
+
+test('a session that already runs at the destination is refused before anything is copied', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-running-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar({ running: 'w9:p7' });
+  const target = fakeTarget();
+  await assert.rejects(crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD }), (error: Error) => {
+    assert.ok(error.message.includes('w9:p7'), error.message);
+    return true;
+  });
+  assert.deepEqual(far.calls.order, ['reach'], 'nothing was copied');
+  assert.equal((readParent(record.id) as ParentRecord).crossing, undefined);
+});
+
+test('a pi pair the destination does not offer is refused, naming the pair and the file it belongs in', () => {
+  const refusal = piPairRefusal({ provider: 'example-provider', model: 'example-model' }, { models: [], file: '/home/someone/.pi/agent/models.json', where: 'machine box' });
+  assert.ok(refusal?.includes('example-provider/example-model'));
+  assert.ok(refusal?.includes('/home/someone/.pi/agent/models.json'));
+  assert.equal(piPairRefusal({ provider: 'example-provider', model: 'example-model' }, { models: [{ provider: 'example-provider', model: 'example-model' }], where: 'machine box' }), undefined);
+  assert.equal(piPairRefusal(undefined, { models: [], where: 'machine box' }), undefined, 'a session with no recorded pair is never refused on one');
 });

@@ -1080,7 +1080,7 @@ export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): P
     case 'crossing-tell':
       return JSON.parse(await daemonCrossing({ type: 'crossing-tell', parentId: body['parentId'], servedFrom: body['servedFrom'], ids: body['ids'] }) || '{}');
     case 'crossing-reach': {
-      // The machines this machine can contact over SSH with a bellwether on them, as the crossing's reach check asks.
+      // The machines this machine can contact over SSH with a bellwether on them, and whether the session already runs here (issue #383).
       const hosts = Array.isArray(body['hosts']) ? body['hosts'].filter((host): host is string => typeof host === 'string') : [];
       const unreachable: string[] = [];
       for (const host of hosts) {
@@ -1092,7 +1092,17 @@ export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): P
           unreachable.push(host);
         }
       }
-      return { unreachable };
+      const session = typeof body['session'] === 'string' ? body['session'] : undefined;
+      let running: string | undefined;
+      if (session) {
+        try {
+          const agents = await new HerdrClient().agentList();
+          running = agents.find((pane) => pane.agentSessionId === session || (session.includes('/') && pane.agentSessionId?.endsWith(path.basename(session))))?.paneId;
+        } catch {
+          running = undefined;
+        }
+      }
+      return { unreachable, ...(running ? { running } : {}) };
     }
     case 'crossing-state': {
       // Whether this machine still serves the tree, which decides whether the destination finishes the crossing or undoes it.

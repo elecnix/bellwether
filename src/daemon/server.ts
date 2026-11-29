@@ -50,7 +50,7 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
-import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, freeingRefusal, restorePeerAddress, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
@@ -338,6 +338,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   /** The live connections of one child's session, newest last. */
   const childSockets = (childId: string): [net.Socket, Attached][] => [...attached].filter(([socket, entry]) => socket.writable && childIdOf(entry) === childId);
 
+  /**
+   * The registry ids this machine's connections name for a child's own session.
+   * A child whose harness reported no session has nothing on disk to find its
+   * own registry by, so the connections are the only record of it (issue #394).
+   */
+  const ownRecordIds = (childId: string): string[] => [...new Set([...attached].filter(([, entry]) => childIdOf(entry) === childId).map(([, entry]) => parentIdOf(entry.parent)))];
+
   /** Whether a connected session of this child is offered parent_report now. */
   const offersReport = (childId: string): boolean => childSockets(childId).some(([, entry]) => sessionTools(entry.parent).some((tool) => tool.name === 'parent_report'));
 
@@ -478,6 +485,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     relayPeer: (host, pid, childId, message, peer) => links.message(host, pid, childId, message, { peer }),
     relayHosts: () => links.connectedHosts(),
     forget: (owner, childId) => services.get(owner)?.forget?.(childId),
+    ownRecords: (child) => ownRecordIds(child.id),
     log,
   });
 
@@ -913,6 +921,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       sessionReach,
       sessionMessages,
       secretTransport,
+      // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
+      ownRecords: (child) => ownRecordIds(child.id),
       // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
       freed: (owner: string, childId: string) => {
         services.get(owner)?.forget?.(childId);
@@ -1766,8 +1776,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (!record || record.parentId !== request.parentId || record.retiredAt) throw new Error(`this machine holds no running child ${request.childId} for parent ${request.parentId}`);
           // An adopted session said hello without a child id, so its own record takes the one it now has, and the claim it held here ends: it is nobody's child now. A spawned child's relay record holds no harness session, so the freeing's own word names the session it must find (issue #347).
           const session = request.session ?? record.session;
-          const own = session ? listParents().find((entry) => entry.session === session) : undefined;
-          if (own) mutateParent(own.id, (kept) => { kept.childId = request.childId; kept.peerAddress = request.childId; });
+          for (const self of ownRecordsOf(session, [request.childId], ownRecordIds(request.childId))) mutateParent(self.id, (kept) => { kept.childId = request.childId; kept.peerAddress = request.childId; });
+          // The freed session's own record may hold the session that freed it as a child of its own, and that mirror would keep delivering the party's turns as a child's, here and in the retirement path that takes a child's name (issue #394). One session can carry an adoption's child id and a registry id, so the party is matched on every address its peer book uses, plus its harness session.
+          const party: FreeingParty = { by: request.by, addresses: [...new Set([request.by, request.parentId, ...(request.byAddresses ?? [])])], ...(request.bySession ? { session: request.bySession } : {}) };
+          dropMirrors(session, [request.childId], party, (ownerId, mirrorId) => services.get(ownerId)?.forget?.(mirrorId), log, ownRecordIds(request.childId));
           const briefs = record.brief ? [{ n: 1, file: record.brief, at: record.registeredAt }] : undefined;
           const asked = request.askedBy === 'child' ? { askedBy: 'child' as const } : {};
           addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(briefs ? { briefs } : {}) });

@@ -25,7 +25,7 @@ import { unreadBrief } from './brief-history.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
-import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sessionAddress, tokensMatch, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
+import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord } from './relay-records.ts';
@@ -51,6 +51,16 @@ export interface RelayFreeAsk {
   askedBy?: 'child';
   /** The harness session the child ran in, so a transcript read, which names only a session, finds the freeing. */
   session?: string;
+  /**
+   * Every address the session that frees answers to: its registry id, an
+   * adoption's child id, and the address a freeing gave it (issue #394). The
+   * freed child's own registry holds it as a child under one of them, and a
+   * daemon that predates the field matches only the address the request
+   * already names.
+   */
+  byAddresses?: readonly string[];
+  /** The freeing session's harness session, for a mirror record that names no address the request carries (issue #394). */
+  bySession?: string;
 }
 
 export interface FreeHooks {
@@ -68,6 +78,12 @@ export interface FreeHooks {
    * watcher that must forget is its parent's.
    */
   forget?: (parentId: string, childId: string) => void;
+  /**
+   * The registry ids on this machine that a child's own session is connected
+   * under: a child record herdr reported no session for is found by its child
+   * id and its pane alone, and only the daemon holds those (issue #394).
+   */
+  ownRecords?: (child: ChildRecord) => readonly string[];
   log?: (message: string) => void;
 }
 
@@ -195,13 +211,104 @@ function armed(owner: string, peer: string, token: string): boolean {
 }
 
 /**
+ * The session on the other side of a freeing: the one whose registry held the
+ * child. It answers to more than one address, because a session can carry both
+ * an adoption's child id and its own registry id (issues #337, #347).
+ */
+export interface FreeingParty {
+  /** The address this freeing's records use for the party. */
+  by: string;
+  /** Every address the party's peer book can name it by (issue #394). */
+  addresses: readonly string[];
+  /** Its harness session, for a record that names no address this machine kept. */
+  session?: string;
+}
+
+/** The party a parent record frees from: its addresses, and its harness session. */
+function partyOf(record: ParentRecord, ...named: (string | undefined)[]): FreeingParty {
+  return { by: sessionAddress(record), addresses: sessionAddresses(record, ...named), ...(record.session ? { session: record.session } : {}) };
+}
+
+/** Whether a child record names the party that freed its owner: one of the party's addresses, or its harness session (issue #394). */
+export function namesParty(child: ChildRecord, party: FreeingParty): boolean {
+  if (party.addresses.includes(child.id)) return true;
+  return !!(party.session && child.session && sameSessionSpelling(party.session, child.session.value));
+}
+
+/**
+ * The registry records on this machine that stand for one session: the one its
+ * harness session names exactly, and the one its child id, peer address or a
+ * live connection names, since a session can answer to either and a record
+ * with no reported session has only its child id (issues #337, #347, #394).
+ */
+export function ownRecordsOf(session: string | undefined, addresses: readonly string[], connected: readonly string[] = []): ParentRecord[] {
+  return recordsWhere((record) => (session !== undefined && record.session === session) || namesOneOf(record, addresses, connected));
+}
+
+/**
+ * The registry records a freed session's own registry can be under, with its
+ * harness session compared by the identity both spellings carry: herdr can
+ * report a pi child's session as its transcript's path while the record keeps
+ * the id its adapter said hello with (issue #358). Matching a mirror needs
+ * this, since nothing else names that record (issue #394).
+ */
+function recordsOfSession(session: string | undefined, addresses: readonly string[], connected: readonly string[]): ParentRecord[] {
+  return recordsWhere((record) => (session !== undefined && sameSessionSpelling(record.session, session)) || namesOneOf(record, addresses, connected));
+}
+
+function recordsWhere(match: (record: ParentRecord) => boolean): ParentRecord[] {
+  return listParents().filter(match);
+}
+
+function namesOneOf(record: ParentRecord, addresses: readonly string[], connected: readonly string[]): boolean {
+  return addresses.includes(record.id) || connected.includes(record.id) || (record.childId !== undefined && addresses.includes(record.childId)) || (record.peerAddress !== undefined && addresses.includes(record.peerAddress));
+}
+
+/** A child record a freeing took out of a freed session's own registry (issue #394). */
+export interface MirrorDrop {
+  ownerId: string;
+  childId: string;
+  name: string;
+}
+
+/**
+ * Drop every child record of a freed session that names the party which freed
+ * it (issue #394). While such a record stands, the freed session still holds
+ * that party as a child: the party's turns arrive as a child's idle, blocked
+ * and stalled notices, `agent_list` offers it, and the retirement path takes
+ * its name and would close a tab on another machine for a session it does not
+ * own. The match is the address set the peer book uses and the harness
+ * session, never one id alone, because a session can carry two.
+ *
+ * The owners are found from the session the freeing names, its addresses and
+ * the daemon's connections, since a mirror is a record of the session that
+ * was freed and nothing else links the two.
+ */
+export function dropMirrors(session: string | undefined, addresses: readonly string[], party: FreeingParty, forget?: (ownerId: string, childId: string) => void, log?: (message: string) => void, connected: readonly string[] = []): MirrorDrop[] {
+  const dropped: MirrorDrop[] = [];
+  for (const owner of recordsOfSession(session, addresses, connected)) {
+    const mirrors = owner.children.filter((child) => namesParty(child, party));
+    if (!mirrors.length) continue;
+    mutateParent(owner.id, (kept) => {
+      kept.children = kept.children.filter((child) => !namesParty(child, party));
+    });
+    for (const mirror of mirrors) {
+      forget?.(owner.id, mirror.id);
+      dropped.push({ ownerId: owner.id, childId: mirror.id, name: mirror.name });
+      log?.(`free: ${owner.id} no longer holds ${mirror.name} (${mirror.id}), the session that freed it`);
+    }
+  }
+  return dropped;
+}
+
+/**
  * End one supervision, under the child's lock. Everything is checked before
  * anything is written, and a far child's machine records the freeing first,
  * so a far refusal leaves this side as it was. `asked` says who asked, and
  * every record this writes keeps it, so `agent_list` and doctor say who freed
  * whom without guessing.
  */
-async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string, asked: FreeInitiator, reason: string | undefined): Promise<string> {
+async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string, asked: FreeInitiator, reason: string | undefined, callerChildId?: string): Promise<string> {
   // Read again under the lock, so a resume, restart or move that ran first is seen.
   const record = readParent(parentId);
   const child = record ? childNamed(record, childId) : undefined;
@@ -212,6 +319,8 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   const token = newPeerToken();
   const by = sessionAddress(record);
   const byName = ownName(record);
+  // The party is the session whose registry holds the child, whichever side asked: the child's own registry may hold it as a child of its own (issue #394).
+  const party = partyOf(record, asked === 'parent' ? callerChildId : undefined);
   const host = hostOf(child);
   const whyItLeft = reason?.trim() || undefined;
   const marker = asked === 'child' ? { askedBy: 'child' as const } : {};
@@ -222,7 +331,7 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
     addPeer({ address: child.id, name: child.name }, { address: by, name: byName, token, since: at, relation: 'former-parent', host: LOCAL_HOST, registryId: record.id, ...marker }, { at, by, byName, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.session ? { session: child.session.value } : {}), ...(child.briefs?.length ? { briefs: child.briefs } : {}) });
   } else {
     if (!hooks.relayFree) throw new FreeRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the freeing there.`);
-    await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}) });
+    await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}), byAddresses: party.addresses, ...(party.session ? { bySession: party.session } : {}) });
   }
   // The parent's entry for its former child.
   addPeer({ address: by, name: byName }, { address: child.id, name: child.name, token, since: at, relation: 'freed-child', host, kind: child.kind, ...marker });
@@ -239,8 +348,10 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
     kept.freed = [...(kept.freed ?? []).filter((each) => each.id !== child.id), entry];
   });
   // An adopted session said hello without a child id, so its own record takes the one it now has: that is how its daemon finds its peer address after the registry lets it go.
-  const ownRecord = child.session ? listParents().find((entry) => entry.session === child.session?.value) : undefined;
-  if (ownRecord) mutateParent(ownRecord.id, (kept) => { kept.childId = child.id; kept.peerAddress = child.id; });
+  const connected = hooks.ownRecords?.(child) ?? [];
+  for (const record of ownRecordsOf(child.session?.value, [child.id], connected)) mutateParent(record.id, (kept) => { kept.childId = child.id; kept.peerAddress = child.id; });
+  // Its own record may hold the party as a child of its own, and that mirror would keep delivering the party's turns as a child's (issue #394). A far child's own record is on its machine, which the request above asks to drop it there.
+  if (host === LOCAL_HOST) dropMirrors(child.session?.value, [child.id], party, hooks.forget, hooks.log, connected);
   // A far child's brief is on its own machine: the copy here was the parent's.
   if (host !== LOCAL_HOST) removeBriefCopies(child.briefs);
   hooks.forget?.(record.id, child.id);
@@ -296,7 +407,7 @@ export async function freeChild(hooks: FreeHooks, parentId: string, caller: Call
     target.id,
     `${target.name} (child ${target.id})`,
     'free',
-    () => freeUnderLock(hooks, parentId, target.id, 'parent', input.reason),
+    () => freeUnderLock(hooks, parentId, target.id, 'parent', input.reason, caller.childId),
     undefined,
     undefined,
     { action: 'freed' },

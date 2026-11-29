@@ -69,7 +69,7 @@ const PR_FREEING_WIRE = 329;
 const PR_SECRET_PROCESS = 368;
 
 /** The pull request that lets a parent session teleport itself, with the destination taking its registry (issues #235, #383). */
-const PR_PARENT_TELEPORT = 0;
+const PR_PARENT_TELEPORT = 389;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.

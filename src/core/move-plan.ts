@@ -4,7 +4,7 @@
 // these functions what to do with them.
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { LOCAL_HOST } from './machine.ts';
+import { LOCAL_HOST, machineNames } from './machine.ts';
 import { noSessionCause } from './herdr-integration.ts';
 import { claudeProjectDir } from './transcript.ts';
 import type { AgentStatus, ChildRecord } from './types.ts';
@@ -497,10 +497,13 @@ export function rollbackPlan(stage: MoveStage): RollbackPlan {
 /**
  * The machine to move to: the one named, or the only other known machine.
  * Two candidates or more are ambiguous, and naming none of them is refused.
+ * The machine a child runs on is left out by identity, not by spelling: a
+ * record may name it by herdr id where the saved list names it by label
+ * (issue #396), and a move to the machine the child already runs on is no move.
  */
-export function pickTarget(known: string[], source: string, requested?: string): string {
+export function pickTarget(known: string[], source: string, requested?: string, same: (a: string, b: string) => boolean = machineNames.same.bind(machineNames)): string {
   if (requested) return requested;
-  const others = [...new Set(known)].filter((host) => host !== source);
+  const others = [...new Set(known)].filter((host) => !same(host, source));
   if (others.length === 1 && others[0]) return others[0];
   if (others.length === 0) throw new Error(`No machine besides ${machineName(source)} is known, so there is nowhere to move to. Save the other machine with herdr machine add.`);
   throw new Error(`agent_move needs a machine: ${others.map((host) => (host === LOCAL_HOST ? 'local' : host)).join(', ')} are all known, so the target is ambiguous.`);

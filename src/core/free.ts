@@ -71,6 +71,8 @@ export interface FreeHooks {
   relayPeer?: PeerHooks['relayPeer'];
   /** The machines whose relay link is open now, asked when no session here answers to a peer's address. */
   relayHosts?: PeerHooks['relayHosts'];
+  /** Whether two spellings name one machine, which the fan-out asks each machine once (issue #396). */
+  sameHost?: PeerHooks['sameHost'];
   /**
    * Drop what the watcher of the parent whose registry changes holds for the
    * child: its state and its unread events. The parent is named, because a
@@ -471,6 +473,12 @@ export interface PeerHooks {
   relayPeer?: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => Promise<RelayMessageAnswer>;
   /** The machines whose relay link is open now, asked when no session here answers to the address (issue #347). */
   relayHosts?: () => string[];
+  /**
+   * Whether two spellings name one machine. Without it, one spelling of a
+   * machine is asked even when the entry names it by the other, which reaches
+   * no session and spends the fan-out's deadline (issue #396).
+   */
+  sameHost?: (a: string, b: string) => boolean;
   /** How long the fan-out to those machines may take before a machine that has not answered is named as such. Default `PEER_FANOUT_MS`. */
   fanoutMs?: number;
 }
@@ -514,7 +522,8 @@ async function relayWherever(
 ): Promise<{ answer: RelayMessageAnswer; host: string } | { why: string[] }> {
   const send = hooks.relayPeer;
   if (!send || !hooks.relayHosts) return { why: [] };
-  const hosts = hooks.relayHosts().filter((host) => host !== (entry.host ?? LOCAL_HOST));
+  const same = hooks.sameHost ?? ((a: string, b: string) => a === b);
+  const hosts = hooks.relayHosts().filter((host) => !same(host, entry.host ?? LOCAL_HOST));
   if (!hosts.length) return { why: [] };
   const ms = hooks.fanoutMs ?? PEER_FANOUT_MS;
   type Attempt = { host: string; answer: RelayMessageAnswer } | { host: string; why: string };

@@ -15,7 +15,7 @@ import { PROMPT_NOTICE, localParentOf, notePromptForCaller, reportForCaller, rep
 import { childById, describeDecisions, mutateParent, readParent, updateChild } from '../core/registry.ts';
 import { checkReads } from '../core/reads.ts';
 import { adoptPane } from '../core/adopt.ts';
-import { LOCAL_HOST, hostOf, knownHosts, type ClientFor } from '../core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, machineNames, type ClientFor } from '../core/machine.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
@@ -597,7 +597,7 @@ async function ambiguousTarget(ctx: ToolContext, given: string, parsed: AdoptTar
   const other = parsed.otherReading;
   if (!other) return error;
   const hosts = await (ctx.knownHosts ?? (() => knownHosts()))().catch(() => [] as string[]);
-  if (!hosts.includes(other.host)) return error;
+  if (!hosts.some((host) => machineNames.same(host, other.host))) return error;
   return new Error(`${given} reads two ways: pane ${given} on this machine, which herdr does not show (${error.message.replace(/\.$/, '')}), or the agent ${other.target} on the saved machine ${other.host}. Name the machine to adopt there, with machine: "${other.host}" and target: "${other.target}", or ${other.host}:${other.target} with a pane id, as ${other.host}:w1:p1.`);
 }
 

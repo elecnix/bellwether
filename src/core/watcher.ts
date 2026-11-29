@@ -638,7 +638,10 @@ export class Watcher {
         if (this.remoteCleanups.get(child.id) === cleanup) this.remoteCleanups.delete(child.id);
       });
     }
-    const watching = awaitsResume ? ` Bellwether keeps watching pane ${child.paneId}, and a resume of the same session there is the same child again.` : '';
+    const startLine = awaitsResume ? child.noAdapter?.nextStart?.line : undefined;
+    const watching = awaitsResume
+      ? ` Bellwether keeps watching pane ${child.paneId}, and a resume of the same session there is the same child again.${startLine ? ` \`${startLine}\` starts it there with parent_report.` : ''}`
+      : '';
     this.offer(child, 'exited', `${this.describeExit(child, code, beforeStart)}${watching}${unreadNote(unread)}`);
     void this.releaseWorkspace(child);
     void this.retire(child.id);

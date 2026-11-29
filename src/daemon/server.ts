@@ -30,6 +30,7 @@ import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type Rep
 import { readRelayRecord, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
 import { adoptedInboxGap, adoptedParentOf, type SessionReach } from '../core/adopted-session.ts';
+import { nextStart } from '../core/next-start.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
@@ -1497,7 +1498,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The adopted session's adapter, when one is connected here, now answers to that parent.
           pushTools();
           const messages = sessionMessages(request.paneId);
-          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: sessionReach(request.paneId), ...(messages === undefined ? {} : { messages }) }) });
+          // A session with no adapter gains one at its next start, and the line that gives it one names this machine's files (issue #149).
+          const reach = sessionReach(request.paneId);
+          const next = reach === 'none' ? nextStart(request.kind, request.session ? { kind: request.session.includes('/') ? 'path' : 'id', value: request.session } : undefined, request.paneId) : undefined;
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}) }) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message, code: 'pane_watched' });
         }

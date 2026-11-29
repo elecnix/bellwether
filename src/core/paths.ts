@@ -42,6 +42,14 @@ export function mcpConfigPath(childId: string): string {
 }
 
 /**
+ * The one MCP configuration an adopted session starts with (issue #149). It
+ * sits outside `mcp/`, whose files each belong to a child Bellwether started.
+ */
+export function adoptedMcpConfigPath(): string {
+  return path.join(bellwetherHome(), 'adopted', 'claude-mcp.json');
+}
+
+/**
  * Each spawned Cline child's data directory, which Cline's sandbox mode uses
  * in place of ~/.cline/data: its session store and messages. It outlives the
  * child, so agent_read still answers once the child exits.

@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
-import { writeChildToolFiles } from '../mcp-config.ts';
+import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
 import { locateClaudeTranscript } from '../transcript.ts';
 import { BELLWETHER_VERSION } from '../version.ts';
@@ -82,7 +82,12 @@ export const claude: HarnessEntry = {
   },
   // herdr learns the session id from its Claude Code hook, which `herdr integration install claude` writes.
   session: { from: 'herdr', kind: 'id', integration: 'claude' },
-  adoption: { can: true },
+  adoption: {
+    can: true,
+    // A session Bellwether did not start answers for its pane and its harness
+    // session, so the shared configuration names no child id (issue #149).
+    adapterArgs: () => [`--mcp-config=${writeAdoptedMcpConfig()}`, CLAUDE_CHANNEL_ARG],
+  },
   reports: {
     via: 'mcp-config',
     // A server and the hook talk to the daemon on their own machine, so a

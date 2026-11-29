@@ -6,6 +6,7 @@
 // through `bellwether relay-bridge`, to record the adoption, and that daemon
 // decides who already watches the pane.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -33,6 +34,7 @@ import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
+const here = path.dirname(new URL(import.meta.url).pathname);
 const PARENT_ID = 'claude-code-the-parent';
 const PANE = 'w1:p5';
 const SESSION = 'sess-far-0001';
@@ -311,7 +313,7 @@ test('a pane on another machine is adopted, its record names that machine and it
   const w = await world(t);
   const text = await adopt(w);
   assert.match(text, /Adopted first-mate, a claude agent on machine child-box in pane w1:p5, as child \S+\. Bellwether watches it from now on\. Its harness session is sess-far-0001\./);
-  assert.match(text, /Its session holds no Bellwether server or extension connected to the daemon on machine child-box, so it cannot call parent_report\./);
+  assert.match(text, /Its session holds no Bellwether server or extension connected to the daemon on machine child-box, so it cannot call parent_report while this run of its harness lasts/);
 
   const record = child(w);
   assert.ok(record, 'the parent holds the child');
@@ -362,6 +364,26 @@ test('an adopted session on another machine whose Bellwether adapter is already 
   assert.equal(reports[0]?.report.childId, id, 'the report stands under the child id the adoption gave it');
   assert.equal(reports[0]?.report.parentId, PARENT_ID);
   assert.equal(reports[0]?.report.text, 'Rebased and pushed.');
+});
+
+test('a session with no adapter on another machine gets the start line that machine wrote, and a shell report from there reaches the adopter (issue #149)', async (t) => {
+  const reports: { host: string; report: RelayReport }[] = [];
+  const w = await world(t, { accept: (host, report) => (reports.push({ host, report }), {}) });
+  const text = await adopt(w);
+  const id = child(w)!.id;
+  const line = `claude --resume ${SESSION} --mcp-config=${path.join(w.childHome, 'adopted', 'claude-mcp.json')} --dangerously-load-development-channels=server:bellwether`;
+  assert.ok(text.includes(`Or the person starts it again in pane ${PANE} with \`${line}\``), text);
+  assert.equal(child(w)?.noAdapter?.nextStart?.line, line);
+  // The file the line names is the one that machine wrote, not the parent's.
+  assert.equal(fs.statSync(path.join(w.childHome, 'adopted', 'claude-mcp.json')).mode & 0o777, 0o600);
+  assert.ok(!fs.existsSync(path.join(w.parentHome, 'adopted', 'claude-mcp.json')));
+
+  await new Promise<{ code: number; stderr: string }>((resolve) => {
+    execFile(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(here, '..', '..', 'src', 'cli.ts'), 'report', '--child', id, '--status', 'done', '--text', 'The migration is done.'], { env: { ...process.env, BELLWETHER_HOME: w.childHome, BELLWETHER_DAEMON_SOCKET: path.join(w.childHome, 'daemon.sock') }, encoding: 'utf8' }, (error, _stdout, stderr) => resolve({ code: error ? 1 : 0, stderr }));
+  });
+  await until('the shell report to cross the relay', () => reports.length > 0, 10_000, () => w.logs.slice(-5));
+  assert.equal(reports[0]?.report.text, 'The migration is done.');
+  assert.equal(reports[0]?.report.childId, id);
 });
 
 test('a message to an adopted session on another machine enters that session over the relay, and the adoption promised it (issue #168)', async (t) => {
@@ -672,7 +694,7 @@ test('a session in an adopted pane on another machine whose harness session is n
   const w = await world(t);
   const far = await DaemonClient.connect({ harness: 'pi', session: 'sess-later-0002', cwd: '/far/work', host: 'child-box', paneId: PANE, depth: 0, herdrSocket: path.join(w.root, 'far-herdr.sock'), accepts: ['tools'] }, { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock') });
   t.after(() => far.close());
-  assert.match(await adopt(w), /Its session holds no Bellwether server or extension connected to the daemon on machine child-box, so it cannot call parent_report\./);
+  assert.match(await adopt(w), /Its session holds no Bellwether server or extension connected to the daemon on machine child-box, so it cannot call parent_report while this run of its harness lasts/);
   await delay(200);
   assert.ok(!far.tools().some((tool) => tool.name === 'parent_report'));
   await assert.rejects(far.tool('parent_report', { status: 'done', text: 'not mine to send' }), /parent_report has nobody to report to/);

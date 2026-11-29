@@ -255,13 +255,14 @@ const CLOSE_EVENTS = new Set(['pane.exited', 'pane_exited', 'pane.closed', 'pane
 
 /**
  * Wait for a pane's turn to end: herdr reporting idle or done, or the pane
- * going away. The subscription opens before the status is read, because herdr
- * does not replay events. With `freshOnly`, a status already on the record does
- * not count, which is how a caller's own restart waits for the turn that
+ * going away, and the result says which. The subscription opens before the
+ * status is read, because herdr does not replay events. With `freshOnly`, a
+ * status already on the record does not count, which is how a caller's own
+ * restart waits for the turn that
  * contains its request to finish. Undefined means there was nothing to wait
  * for: the pane was already idle, or already gone.
  */
-export async function waitForTurnEnd(client: HerdrClient, label: string, pane: { paneId: string; tabId?: string }, options: { timeoutMs: number; freshOnly?: boolean; readAtDeadline?: boolean; signal?: AbortSignal; onStatus?: (status: string) => void }): Promise<{ waitedMs: number } | undefined> {
+export async function waitForTurnEnd(client: HerdrClient, label: string, pane: { paneId: string; tabId?: string }, options: { timeoutMs: number; freshOnly?: boolean; readAtDeadline?: boolean; signal?: AbortSignal; onStatus?: (status: string) => void; timeoutText?: (status: string) => string }): Promise<{ waitedMs: number; ended: 'idle' | 'gone' } | undefined> {
   if (options.signal?.aborted) throw new RestartRefused(`The restart of ${label} was cancelled before it began.`);
   const started = Date.now();
   const controller = new AbortController();
@@ -272,12 +273,14 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
   options.signal?.addEventListener('abort', relay, { once: true });
   let status = 'unknown';
   let settled = false;
+  let ending: 'idle' | 'gone' | undefined;
   let settle: (how: 'idle' | 'gone') => void = () => {};
   let fail: (error: Error) => void = () => {};
   const finished = new Promise<'idle' | 'gone'>((resolve, reject) => {
     settle = (how) => {
       if (settled) return;
       settled = true;
+      ending = how;
       resolve(how);
     };
     fail = (error) => {
@@ -323,7 +326,7 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
     },
     (error: unknown) => fail(new RestartRefused(`the herdr subscription for pane ${pane.paneId} was lost before its turn ended, so nothing was restarted: ${String(error)}`)),
   );
-  const timedOut = (): void => fail(new RestartRefused(`${label} is still ${status} after the ${(options.timeoutMs / 1000).toFixed(1)} s wait; agent_restart never restarts a pane mid-turn. Ask it to finish, or call again once it is idle.`));
+  const timedOut = (): void => fail(new RestartRefused(options.timeoutText?.(status) ?? `${label} is still ${status} after the ${(options.timeoutMs / 1000).toFixed(1)} s wait; agent_restart never restarts a pane mid-turn. Ask it to finish, or call again once it is idle.`));
   const timer = setTimeout(() => {
     if (!options.readAtDeadline) return timedOut();
     // herdr sends no change for a pane whose status stays as it was, so a
@@ -370,7 +373,9 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
       }
     }
     await finished;
-    return { waitedMs: Date.now() - started };
+    // A pane that went away ends the wait too, and a caller that carries a child
+    // has to tell that from a turn that ended (issue #398).
+    return { waitedMs: Date.now() - started, ended: ending ?? 'idle' };
   } finally {
     clearTimeout(timer);
     subscription.close();

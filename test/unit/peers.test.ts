@@ -79,6 +79,29 @@ test('a session that never learnt its child id is found by the address its freei
   assert.equal(readParent(other.id)?.peerAddress, undefined);
 });
 
+test('a book that names the session by its transcript path answers the id the hello carries, and the id still wins first', (t) => {
+  isolate(t, 'bellwether-peers-');
+  const at = '2026-11-28T00:00:00.000Z';
+  const id = '01a21a27-7c4f-7700-b9d6-5ed4a695d25a';
+  const transcript = `/home/nicolas/.pi/agent/sessions/--home-nicolas-Source-dotfiles-main--/2026-11-26T23-18-45-072Z_${id}.jsonl`;
+  // herdr reported the session as its transcript path, so the freeing kept the path while the session's own record keeps the id.
+  addPeer(
+    { address: 'child-a', name: 'writer' },
+    { address: 'parent-p', name: 'boss', token: newPeerToken(), since: at, relation: 'former-parent', registryId: 'parent-p' },
+    { at, by: 'parent-p', byName: 'boss', name: 'writer', kind: 'pi', session: transcript },
+  );
+  assert.equal(freedBookOfSession(id)?.address, 'child-a', 'the identity the two spellings share is what the heal compares');
+  assert.equal(freedBookOfSession(transcript)?.address, 'child-a', 'the exact case still answers');
+  assert.equal(freedBookOfSession('/a/b/2026-11-26T23-18-45-072Z_01a21a27-7c4f-7700-b9d6-5ed4a695d25a.jsonl')?.address, 'child-a', 'a second path spelling of the same session heals too');
+  assert.equal(freedBookOfSession('00000000-0000-0000-0000-000000000000'), undefined, 'another id matches nothing');
+  assert.equal(freedBookOfSession('/a/b/2026-11-26T23-18-45-072Z_some-other-session.jsonl'), undefined, 'another session\'s path matches nothing');
+
+  // The heal itself, from the id its hello carries to the address the book holds.
+  const record = saveParent(emptyParent('pi', id, '/work'));
+  restorePeerAddress(record.id, id);
+  assert.equal(readParent(record.id)?.peerAddress, 'child-a');
+});
+
 test('the machines whose link is open are asked for a freed child this one holds no session for', async (t) => {
   isolate(t, 'bellwether-peers-');
   // The freeing wrote both books, and this machine holds the child's too, because the child was here when its parent freed it.

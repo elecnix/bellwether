@@ -64,14 +64,17 @@ function record(kid: Kid): ChildRecord {
 function factory(near: HerdrClient): ServiceFactory {
   // The watchers this daemon runs, one per session, so a freeing a child asks for reaches its parent's, as the daemon's own service factory arranges.
   const watchers = new Map<string, Watcher>();
+  // The hellos this daemon holds, by the registry id each session answers to: the daemon reads a child's own records from its connections, and so does this one (issue #394).
+  const hellos = new Map<string, ParentHello>();
   return (parent, id, deps): ParentService => {
+    hellos.set(id, parent);
     // Each session has a registry of its own, as the daemon's own service gives it.
     if (!readParent(id)) saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: LOCAL_HOST, depth: parent.depth, ...(parent.childId ? { childId: parent.childId } : {}) }));
     let handler: ((entries: OutboxEntry[]) => void) | undefined;
     const watcher = new Watcher({ client: near, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, limits: { idleMs: 150, blockedMs: 150, stuckMs: 600_000, inactiveMs: 600_000 } });
     watchers.set(id, watcher);
     watcher.start();
-    const ctx: ToolContext = { client: near, parentId: id, watcher, freed: (owner, childId) => watchers.get(owner)?.forget(childId), ...(deps.inbox ? { inbox: deps.inbox } : {}) };
+    const ctx: ToolContext = { client: near, parentId: id, watcher, freed: (owner, childId) => watchers.get(owner)?.forget(childId), ownRecords: (child) => [...hellos].filter(([, hello]) => hello.childId === child.id).map(([owner]) => owner), ...(deps.inbox ? { inbox: deps.inbox } : {}) };
     return {
       tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
       markRead: (receipts) => receipts.forEach((receipt) => watcher.markRead(receipt)),
@@ -100,7 +103,12 @@ interface Room {
   ack: { on: boolean };
 }
 
-async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
+/**
+ * `prepare` runs once the parent's registry exists and before any child says
+ * hello, so a case can give a child's own session a registry of its own, which
+ * its watcher reads when that session connects.
+ */
+async function room(t: test.TestContext, kids: Kid[], prepare?: (setup: { root: string; parentId: string; session: string; world: FakeWorld }) => void): Promise<Room> {
   const { root, home } = isolate(t, 'bellwether-free-');
   const world = fakeWorld('w1');
   for (const kid of kids) world.add({ pane_id: kid.pane, agent: 'claude', agent_status: 'idle', name: kid.name });
@@ -113,6 +121,7 @@ async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
   const session = `parent-${path.basename(root)}`;
   const parentId = saveParent(emptyParent('claude-code', session, root, { paneId: 'w1:p0', workspaceId: 'w1', host: LOCAL_HOST })).id;
   for (const kid of kids) upsertChild(parentId, record(kid));
+  prepare?.({ root, parentId, session, world });
   const parent = await DaemonClient.connect({ harness: 'claude-code', session, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fake.socketPath }, { socketPath, home, spawn: false });
   const events: OutboxEntry[] = [];
   const ack = { on: true };
@@ -158,6 +167,32 @@ function kid(space: Room, id: string): { client: DaemonClient; messages: InboxMe
 
 function typed(fake: FakeHerdr): string[] {
   return fake.requests.filter((request) => request.method === 'agent.prompt' || request.method === 'pane.send_keys' || request.method === 'pane.send_text').map((request) => JSON.stringify(request.params));
+}
+
+/** The pane the party ran in, which a mirror record names while it stands (issue #394). Not the pane the room's parent session says hello from, so the mirror claims nothing on the parent's own connection. */
+const PARTY_PANE = 'w1:p8';
+/** A child the freed session really supervises, whose turns prove its watcher still runs after the freeing. */
+const BYSTANDER = { id: 'b175a4d0b175a4d0', name: 'lookout', pane: 'w1:p7' };
+
+/**
+ * The freed session's own registry on this machine, in the shape issue #394
+ * found: it holds the session that frees it as a child of its own, beside one
+ * it really supervises.
+ */
+function ownRegistry(root: string, held: Kid, party: { id: string; name: string; pane: string; session?: string }): string {
+  const id = saveParent(emptyParent('claude-code', held.session ?? `session-${held.id}`, root, { paneId: held.pane, host: LOCAL_HOST })).id;
+  const at = new Date(Date.now() - 120_000).toISOString();
+  const base = { kind: 'claude' as const, harness: 'claude-code', host: LOCAL_HOST, startedAt: at, lastStatus: 'idle' as const, statusChangedAt: at, lastBusyAt: at };
+  upsertChild(id, { ...base, id: party.id, name: party.name, paneId: party.pane, origin: 'adopt', depth: 0, ...(party.session ? { session: { kind: 'id' as const, value: party.session } } : {}) });
+  upsertChild(id, { ...base, id: BYSTANDER.id, name: BYSTANDER.name, paneId: BYSTANDER.pane, origin: 'spawn', depth: 1 });
+  return id;
+}
+
+/** One turn of a pane: herdr reports it working, then idle when the turn ends. */
+async function finishes(space: Room, pane: string, seq: number): Promise<void> {
+  space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'working', state_change_seq: seq } });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'idle', state_change_seq: seq + 1, completion_seq: seq } });
 }
 
 test('freeing moves the child out of its parent\'s registry, and both sides keep one peer entry with the same token', async (t) => {
@@ -430,6 +465,65 @@ test('a child frees itself from its parent, and its former parent hears of it on
   const ownList = await writer.tool('agent_list', {});
   assert.match(ownList, /freed agent/);
   assert.doesNotMatch(ownList, new RegExp(`${SIBLING.id}|${SIBLING.name}`), 'it learns nothing of its former sibling');
+});
+
+test('a freeing drops the party\'s record from the freed session\'s own registry, matched by the adoption child id its peer book keeps (issue #394)', async (t) => {
+  const adoptionId = 'a0d0b7e0a0d0b7e0';
+  let own = '';
+  const space = await room(t, [WRITER, SIBLING], ({ root, parentId: pid, world }) => {
+    world.add({ pane_id: PARTY_PANE, agent: 'claude', agent_status: 'idle', name: 'the-parent' });
+    world.add({ pane_id: BYSTANDER.pane, agent: 'claude', agent_status: 'idle', name: BYSTANDER.name });
+    // The parent session answers to an adoption's child id here, so its registry id is not the only address that names it.
+    mutateParent(pid, (kept) => {
+      kept.childId = adoptionId;
+    });
+    own = ownRegistry(root, WRITER, { id: adoptionId, name: 'the-parent', pane: PARTY_PANE });
+  });
+  const writer = kid(space, WRITER.id);
+  const notices: OutboxEntry[] = [];
+  writer.client.onEvents((entries) => notices.push(...entries));
+  assert.deepEqual(readParent(own)?.children.map((child) => child.id).sort(), [BYSTANDER.id, adoptionId].sort(), 'the freed session holds the party as a child before the freeing');
+
+  // While the mirror stands, the party's turns arrive as a child's: the notice the operator reported.
+  await finishes(space, PARTY_PANE, 1);
+  await until('a turn of the party to arrive as a child\'s', () => notices.find((entry) => entry.childId === adoptionId));
+
+  assert.match(await space.parent.tool('agent_free', { child: 'writer', reason: 'it owns its work now' }), /writer is free/);
+  assert.deepEqual(readParent(own)?.children.map((child) => child.id), [BYSTANDER.id], 'the mirror went with the freeing, and the child it still holds stayed');
+
+  // Then nothing about the party arrives as a child's. The bystander's turn still does, which proves the watcher ran.
+  notices.length = 0;
+  await finishes(space, BYSTANDER.pane, 1);
+  await until('a turn of the child the freed session still holds', () => notices.find((entry) => entry.childId === BYSTANDER.id));
+  await finishes(space, PARTY_PANE, 2);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(notices.filter((entry) => entry.childId === adoptionId), [], 'not one turn of the party reached the freed session as a child\'s');
+  assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
+});
+
+test('a freeing drops the party\'s record from the freed session\'s own registry, matched by its registry id (issue #394)', async (t) => {
+  // Its harness reported a session, so its own registry is found by that spelling rather than by its connection.
+  const writerKid: Kid = { ...WRITER, session: 'ea5e0000-0000-4000-8000-0000000c1a00' };
+  let own = '';
+  const space = await room(t, [writerKid, SIBLING], ({ root, parentId: pid, world }) => {
+    world.add({ pane_id: PARTY_PANE, agent: 'claude', agent_status: 'idle', name: 'the-parent' });
+    world.add({ pane_id: BYSTANDER.pane, agent: 'claude', agent_status: 'idle', name: BYSTANDER.name });
+    own = ownRegistry(root, writerKid, { id: pid, name: 'the-parent', pane: PARTY_PANE });
+  });
+  const writer = kid(space, WRITER.id);
+  const notices: OutboxEntry[] = [];
+  writer.client.onEvents((entries) => notices.push(...entries));
+  await finishes(space, PARTY_PANE, 1);
+  await until('a turn of the party to arrive as a child\'s', () => notices.find((entry) => entry.childId === space.parentId));
+
+  assert.match(await space.parent.tool('agent_free', { child: 'writer' }), /writer is free/);
+  assert.deepEqual(readParent(own)?.children.map((child) => child.id), [BYSTANDER.id], 'the mirror went with the freeing');
+  notices.length = 0;
+  await finishes(space, BYSTANDER.pane, 1);
+  await until('a turn of the child the freed session still holds', () => notices.find((entry) => entry.childId === BYSTANDER.id));
+  await finishes(space, PARTY_PANE, 2);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(notices.filter((entry) => entry.childId === space.parentId), [], 'not one turn of the party reached the freed session as a child\'s');
 });
 
 test('a parent frees an adopted session, which hears once and keeps its peer address', async (t) => {

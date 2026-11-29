@@ -240,6 +240,11 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.16', {
     'agent_teleport.parent': 'A parent session moves itself to another machine, and the destination takes its record and everything beside it. Each machine that runs a child of the session then records which machine serves the tree.',
   }, [PR_PARENT_TELEPORT]),
+  // A freeing drops the freed session's own record of the session that freed it, matched on every address the request carries (issue #394).
+  // A daemon that predates the field matches only the address the request already named, and keeps the mirror.
+  ...brought('argument', 6, '0.1.16', {
+    'relay-free.byAddresses': "A freeing on a far machine lists the addresses that name the freeing session, so the freed session's own registry there drops it as a child of its own, whichever of them that record stores.",
+  }),
   ...brought('request', 6, '0.1.16', {
     'crossing-copy': 'The machine a parent session moves to writes the crossing list and verifies every byte of it.',
     'crossing-take': 'The machine a parent session moves to takes its record and starts the session there. It then tells every child machine and commits the crossing.',

@@ -34,6 +34,8 @@ A child that frees itself reads the answer to its own call. When the daemon that
 
 The parent's record says that the child asked.
 
+A freed session's own registry may still hold the session that freed it as a child of its own, as when it had adopted that session's pane. The freeing drops that record, so no `idle`, `blocked`, `stuck` or `inactive` notice about that session arrives as a child's, `agent_list` does not offer it, and `agent_stop` cannot take it and close a tab on another machine for a session the freed child does not own. It goes on the child's own machine as well. The daemon matches it on each address in the peer book, an adoption's child id and a registry id alike, then on the harness session, because one session can answer to two addresses and herdr can report a pi session as the path of its transcript.
+
 `parent_report`, `agent_request_depth` and `request_retirement` stop working, because no parent answers them. Every tool that any session has stays, `peer_send` included. Any call that would treat the child as a child answers `freed, not your child`, with the address to use.
 
 On the child's machine, the daemon writes the child's own record to `~/.bellwether/peers/<child id>.json`, with mode 0600, and it shows who freed the child and when, along with the briefs it received and whether the child asked. One entry records the former parent's address and the pair's token. The parent's daemon writes a matching entry, with the same token, to its own file.
@@ -73,7 +75,7 @@ A first authentication step, the token still leaves these gaps:
 
 Freeing ends the parent's ownership of the child. From then on, the relay connection serves the pair's messages. The parent's daemon is the only one that dials, so it keeps the SSH connection to the child's machine open while a freed child runs there.
 
-When the parent frees, its daemon sends `relay-free` over the link. That machine writes the child's record and marks its relay record freed. As before, it doesn't store an address for the parent's machine.
+When the parent frees, its daemon sends `relay-free` over the link. That machine writes the child's record and marks its relay record freed. As before, it doesn't store an address for the parent's machine. The request lists the addresses that name the freeing session, so the child's own registry there also drops that session as a child of its own, and the notices about it stop on that machine as well.
 
 On the child's side, the machine keeps only its relay record, so it writes the request to its relay outbox as it writes a retirement request. Over the link, the daemon with the child's record collects the request. It then frees the child, writes both records and replies. A child whose own daemon never reaches the parent's daemon still gets the freeing when the link comes back, because the request waits on disk.
 

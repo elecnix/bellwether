@@ -76,6 +76,13 @@ export interface ServiceDeps {
    * from its own service, and the watcher that must forget is its parent's.
    */
   freed?: (parentId: string, childId: string) => void;
+  /**
+   * The registry ids on this machine that a child's own session is connected
+   * under: a child record herdr reported no session for has only its child
+   * id and its pane to be found by, and only the daemon holds those
+   * (issue #394).
+   */
+  ownRecords?: (child: ChildRecord) => readonly string[];
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -124,7 +131,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
+  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by

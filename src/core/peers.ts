@@ -210,6 +210,19 @@ function sessionIdentity(spelling: string): string {
   return underscore >= 0 ? file.slice(underscore + 1) : file;
 }
 
+/**
+ * Whether two spellings name one harness session. A record's `session` keeps
+ * the id its adapter said hello with, while herdr can report a pi session as
+ * the path of its transcript file, so the identity both spellings carry is
+ * compared first and containment is the last resort (issue #358).
+ */
+export function sameSessionSpelling(kept: string, given: string): boolean {
+  if (!kept || !given) return false;
+  if (kept === given) return true;
+  if (sessionIdentity(kept) === sessionIdentity(given)) return true;
+  return containsSession(kept, given);
+}
+
 /** Whether one spelling of a session contains the other, which is the last resort when neither side parses as an id. */
 function containsSession(kept: string, given: string): boolean {
   if (kept === given) return true;

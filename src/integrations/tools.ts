@@ -61,6 +61,13 @@ export interface ToolContext {
    * parent's. The daemon supplies it.
    */
   freed?: (parentId: string, childId: string) => void;
+  /**
+   * The registry ids of this child's own session here, read from the daemon's
+   * connections: the child id its adapter says hello with, and its pane. A
+   * record with no harness session reported by herdr has nothing else to find
+   * it by (issue #394). The daemon supplies it.
+   */
+  ownRecords?: (child: ChildRecord) => readonly string[];
   /** git, gh and the process table, for the retirement request. Tests pass a fake. */
   retireOps?: RetireOps;
   /** A child's machine: registering it there over SSH, and reading its transcript over the daemon's connection. */
@@ -1178,6 +1185,7 @@ function freeHooks(ctx: ToolContext): FreeHooks {
     ...(remote?.peerMessage ? { relayPeer: (...given: Parameters<NonNullable<typeof remote.peerMessage>>) => (remote.peerMessage as NonNullable<typeof remote.peerMessage>)(...given) } : {}),
     ...(remote?.peerHosts ? { relayHosts: () => (remote.peerHosts as NonNullable<typeof remote.peerHosts>)() } : {}),
     forget: (parentId, childId) => (ctx.freed ? ctx.freed(parentId, childId) : ctx.watcher.forget(childId)),
+    ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
     ...(ctx.log ? { log: ctx.log } : {}),
   };
 }

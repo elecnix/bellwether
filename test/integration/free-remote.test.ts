@@ -13,10 +13,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
-import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
+import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { spoolPath } from '../../src/core/paths.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
-import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { claudeProjectDir, sessionFrom } from '../../src/core/transcript.ts';
 import { remoteOps } from '../../src/core/remote.ts';
@@ -51,14 +51,22 @@ function inHome<T>(home: string, fn: () => T): T {
   }
 }
 
-/** The far herdr, reporting the child's session under the spelling `session` names (issue #358). */
-function farHerdr(session: string = SESSION): (request: RecordedRequest) => { result: unknown } | undefined {
-  const info = { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent: 'claude', name: NAME, agent_status: 'idle', agent_session: { value: session }, completion_seq: 1, state_change_seq: 1 };
+/**
+ * The far herdr, reporting the child's session under the spelling `session`
+ * names (issue #358), and any other pane the case puts on that machine.
+ */
+function farHerdr(session: string = SESSION, extra: readonly { paneId: string; name: string; session?: string }[] = []): (request: RecordedRequest) => { result: unknown } | undefined {
+  const pane = { workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0 };
+  const info = { ...pane, pane_id: PANE, tab_id: 'w1:t5', terminal_id: `term-${PANE}`, name: NAME, agent_session: { value: session }, completion_seq: 1, state_change_seq: 1 };
+  const agents = [info, ...extra.map((each) => ({ ...pane, pane_id: each.paneId, tab_id: `w1:t-${each.paneId}`, terminal_id: `term-${each.paneId}`, name: each.name, ...(each.session ? { agent_session: { value: each.session } } : {}) }))];
   return (request) => {
-    if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: info } };
-    if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [info] } };
-    if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [info] } } };
-    if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent_status: 'idle' }] } };
+    if (request.method === 'agent.get') {
+      const wanted = typeof request.params['pane_id'] === 'string' ? request.params['pane_id'] : undefined;
+      return { result: { type: 'agent_info', agent: agents.find((each) => each.pane_id === wanted) ?? info } };
+    }
+    if (request.method === 'agent.list') return { result: { type: 'agent_list', agents } };
+    if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents } } };
+    if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: agents.map((each) => ({ pane_id: each.pane_id, workspace_id: each.workspace_id, tab_id: each.tab_id, terminal_id: each.terminal_id, agent_status: 'idle' })) } };
     return undefined;
   };
 }
@@ -120,7 +128,7 @@ function adoptParentPane(space: Room): void {
   inHome(space.parentHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: ADOPTED_AS, name: 'watcher', kind: 'claude', parentId: ADOPTER, cwd: '/work', registeredAt: new Date().toISOString(), adopted: true, paneId: 'w1:p1', session: 'the-parent' }));
 }
 
-async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path' = 'id'): Promise<Room> {
+async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path' = 'id', panes: readonly { paneId: string; name: string; session?: string }[] = []): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-free-');
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -137,7 +145,7 @@ async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
 
-  const far = await startFakeHerdr({ respond: farHerdr(session) });
+  const far = await startFakeHerdr({ respond: farHerdr(session, panes) });
   const near = await startFakeHerdr();
   const farClient = new HerdrClient({
     label: 'machine:child-box',
@@ -217,6 +225,59 @@ async function farSession(t: test.TestContext, space: Room, adopted = false, nam
   await until('the far session', async () => (await daemonSessions(socketPath)).sessions.some((entry) => (adopted || !namesItself ? entry.paneId === PANE : entry.childId === CHILD_ID)));
   return { client, messages };
 }
+
+/** A pane on the far machine that the freed session holds as a child of its own (issue #394). */
+const MIRROR_PANE = 'w1:p6';
+/** A child the freed session really supervises there, whose turns prove its watcher still runs after the freeing. */
+const FAR_BYSTANDER = { id: 'b175a4d0b175a4d0', name: 'lookout', pane: 'w1:p7' };
+/** The address the parent session goes by in its own freeing, which is not the registry id the request also carries. */
+const FAR_ADOPTED_AS = 'a0d0b7e0a0d0b7e0';
+
+/** One turn of a pane on the far machine: herdr reports it working, then idle when the turn ends. */
+async function farTurn(space: Room, pane: string, seq: number): Promise<void> {
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'working', state_change_seq: seq } });
+  await delay(120);
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: pane, agent_status: 'idle', state_change_seq: seq + 1, completion_seq: seq } });
+}
+
+test('a freeing takes the party\'s record out of the freed session\'s own registry on its machine, matched by the registry id that crosses with it (issue #394)', async (t) => {
+  const space = await room(t, false, 'id', [
+    { paneId: MIRROR_PANE, name: 'the-parent' },
+    { paneId: FAR_BYSTANDER.pane, name: FAR_BYSTANDER.name },
+  ]);
+  // The freed session's own registry there holds the session that frees it as a child of its own, under the registry id, beside one it really supervises.
+  const ownId = parentId('claude-code', SESSION);
+  const at = new Date(Date.now() - 120_000).toISOString();
+  inHome(space.childHome, () => {
+    saveParent(emptyParent('claude-code', SESSION, '/work', { paneId: PANE, host: 'child-box' }));
+    const base = { kind: 'claude' as const, harness: 'claude-code', host: LOCAL_HOST, startedAt: at, lastStatus: 'idle' as const, statusChangedAt: at, lastBusyAt: at };
+    upsertChild(ownId, { ...base, id: PARENT_ID, name: 'the-parent', paneId: MIRROR_PANE, origin: 'adopt', depth: 0 });
+    upsertChild(ownId, { ...base, id: FAR_BYSTANDER.id, name: FAR_BYSTANDER.name, paneId: FAR_BYSTANDER.pane, origin: 'spawn', depth: 1 });
+  });
+  // The parent session goes by an adoption's child id here, so `by` alone does not name the registry id the mirror keeps.
+  mutateParent(PARENT_ID, (kept) => {
+    kept.childId = FAR_ADOPTED_AS;
+  });
+  const child = await farSession(t, space);
+  const notices: OutboxEntry[] = [];
+  child.client.onEvents((entries) => notices.push(...entries));
+  assert.deepEqual(inHome(space.childHome, () => readParent(ownId)?.children.map((entry) => entry.id).sort()), [FAR_BYSTANDER.id, PARENT_ID].sort(), 'the freed session holds the party as a child before the freeing');
+
+  // While the mirror stands, the party's turns arrive on that machine as a child's.
+  await farTurn(space, MIRROR_PANE, 1);
+  await until('a turn of the party on the far machine', () => notices.find((entry) => entry.childId === PARENT_ID));
+
+  assert.match(await space.parent.tool('agent_free', { child: NAME, reason: 'it runs the far build now' }), /first-mate is free/);
+  assert.deepEqual(inHome(space.childHome, () => readParent(ownId)?.children.map((entry) => entry.id)), [FAR_BYSTANDER.id], 'the party\'s record went with the freeing, and the child it still holds stayed');
+
+  // Then no turn of the party reaches the freed session as a child's. The bystander's does, which proves the watcher there ran.
+  notices.length = 0;
+  await farTurn(space, FAR_BYSTANDER.pane, 1);
+  await until('a turn of the child the freed session still holds', () => notices.find((entry) => entry.childId === FAR_BYSTANDER.id));
+  await farTurn(space, MIRROR_PANE, 2);
+  await delay(400);
+  assert.deepEqual(notices.filter((entry) => entry.childId === PARENT_ID), [], 'not one turn of the party reached the freed session as a child\'s');
+});
 
 test('freeing a child on another machine writes its record there, and the relay link then carries only the pair\'s messages', async (t) => {
   const space = await room(t);

@@ -423,6 +423,16 @@ export interface RelayFreeRequest {
    * refuse before.
    */
   session?: string;
+  /**
+   * Every address the session that frees answers to, so the freed child's own
+   * registry drops it as a child under whichever one names it: an adoption's
+   * child id and a registry id can stand for one session (issue #394). Added
+   * without a protocol bump: a daemon that predates it matches only the
+   * address the request already carries.
+   */
+  byAddresses?: readonly string[];
+  /** The freeing session's harness session, for a mirror record that names no address the request carries (issue #394). */
+  bySession?: string;
 }
 
 /**
@@ -1266,7 +1276,9 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId || !childId || !token || !by || !at) throw new ProtocolError('invalid_free', 'a relay free needs an id, a parent id, a child id, a token, the former parent and a time');
       const reason = text(value['reason']);
       const session = text(value['session']);
-      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}) };
+      const byAddresses = Array.isArray(value['byAddresses']) ? value['byAddresses'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+      const bySession = text(value['bySession']);
+      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}) };
     }
     case 'relay-retire': {
       const id = text(value['id']);

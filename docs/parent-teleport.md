@@ -34,6 +34,16 @@ A machine serves a child when its daemon watches that child and routes its repor
 
 8. **Commit.** With every child machine told, the mark goes. The destination's record is the one in force, and nothing on the old machine can serve that parent again.
 
+## What it refuses
+
+- A destination that cannot contact a machine which runs a child, named in the refusal.
+- A folder that does not exist at the destination, or a harness it does not have.
+- A session that already runs at the destination, with the pane that holds it.
+- A pi session on a provider and model the destination does not offer, with the pair and the file that would add it there.
+- A live session that would leave work behind here. One cause is a background job, which the closed pane ends. Another is a worktree whose changes, stash or commits exist only on this machine. The refusal gives each one, and `accept_loss` carries the session across anyway.
+
+Each refusal comes before the copy, so a refused move leaves the session running where it is.
+
 ## An interrupted crossing
 
 A stopped daemon leaves its records and the mark on disk, and each step above begins again from one of them.

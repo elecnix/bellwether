@@ -20,6 +20,8 @@ import type { CrossFile, ParentRecord } from './types.ts';
 export interface CrossReachAnswer {
   /** The machines the destination could not contact over SSH, by name. */
   unreachable: string[];
+  /** The pane at the destination that already runs the session, when its herdr reports one. */
+  running?: string;
 }
 
 export interface CrossCopyAnswer {
@@ -44,7 +46,7 @@ export interface CrossStateAnswer {
 
 /** The far side, as the source's crossing needs it. A test substitutes its own. */
 export interface CrossingFar {
-  reach(target: string, hosts: string[]): Promise<string[]>;
+  reach(target: string, hosts: string[], session?: string): Promise<CrossReachAnswer>;
   copy(target: string, list: { parentId: string; record: ParentRecord; files: CrossFile[]; machines: { host: string; ids: string[] }[] }): Promise<CrossCopyAnswer>;
   take(target: string, parentId: string): Promise<CrossTakeAnswer>;
   tell(host: string, parentId: string, servedFrom: { host: string; machineId?: string }, ids: string[]): Promise<void>;
@@ -76,7 +78,7 @@ async function call<T>(host: string, verb: string, request: unknown, timeoutMs: 
 export function crossingFar(options: { timeoutMs?: number } = {}): CrossingFar {
   const bound = options.timeoutMs ?? 120_000;
   return {
-    reach: async (target, hosts) => (await call<CrossReachAnswer>(target, 'reach', { hosts }, bound)).unreachable,
+    reach: (target, hosts, session) => call<CrossReachAnswer>(target, 'reach', { hosts, ...(session ? { session } : {}) }, bound),
     copy: (target, list) => call<CrossCopyAnswer>(target, 'copy', list, bound),
     take: (target, parentId) => call<CrossTakeAnswer>(target, 'take', { parentId }, bound),
     tell: async (host, parentId, servedFrom, ids) => {

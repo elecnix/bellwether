@@ -99,6 +99,20 @@ export function crossingReply(record: ParentRecord, target: string, cwd: string,
   ].join('\n');
 }
 
+/** Why the destination cannot run the pi session on the provider and model it uses there, or undefined. */
+export function piPairRefusal(pair: { provider: string; model: string } | undefined, target: { models?: { provider: string; model: string }[]; error?: string; file?: string; where: string }): string | undefined {
+  if (!pair) return undefined;
+  const label = `${pair.provider}/${pair.model}`;
+  if (target.error) return `this session uses the pi provider and model ${label}, and Bellwether could not read the pairs ${target.where} offers: ${target.error}. Nothing moved.`;
+  if (!target.models || !target.models.length) {
+    return `this session uses the pi provider and model ${label}, and ${target.where} offers no pi pair at all. Log pi in to a provider there with /login, or add provider ${pair.provider} with model ${pair.model} to ${target.file ?? 'that machine\'s models file'} there, with its key, then ask again. Nothing moved.`;
+  }
+  if (!target.models.some((entry) => entry.provider === pair.provider && entry.model === pair.model)) {
+    return `this session uses the pi provider and model ${label}, and ${target.where} does not offer it. Add provider ${pair.provider} with model ${pair.model} to ${target.file ?? 'that machine\'s models file'} there, with its key, then ask again. Nothing moved.`;
+  }
+  return undefined;
+}
+
 /** The child ids a child machine's relay records need to carry the new owner, per host. */
 export function tellByHost(list: CrossList): { host: string; ids: string[] }[] {
   return list.machines;

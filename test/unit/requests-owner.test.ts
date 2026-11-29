@@ -61,7 +61,7 @@ test('the types declare every request field readonly, so the typecheck sees ever
     ParentRecord: ['restartRequestedAt', 'restartWait', 'restartStalled', 'restartedAt'],
     RelayRecord: ['retireRequest', 'teleportRequest'],
     RestartWait: ['until', 'paneId', 'status', 'statusSince', 'acting'],
-    TeleportRequestRecord: ['at', 'machine', 'cwd', 'reason', 'wait'],
+    TeleportRequestRecord: ['at', 'machine', 'cwd', 'reason', 'acceptLoss', 'wait'],
   };
   const loose: string[] = [];
   for (const [type, fields] of Object.entries(owned)) {

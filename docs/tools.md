@@ -5,8 +5,9 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | Tool | Who gets it | What it does |
 | -- | -- | -- |
 | `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. `owns_worktree` says the directory it starts in is the child's worktree, which retirement may remove. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it. |
-| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane another session watches or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine |
+| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane another session watches or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine . It takes `stuck_minutes` and `inactive_minutes`, which [`agent_watch`](#watching-a-child-closely) can change later |
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
+| `agent_watch` | any session | changes how closely Bellwether watches a live child: its stuck and inactivity thresholds take effect at the next watcher pass, with no restart. [Watching a child closely](#watching-a-child-closely) gives what each threshold means |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
 | `agent_send` | any session | sends a child a message, or keys for a dialog. [Messages to a child](#messages-to-a-child) gives the path a message takes |
 | `agent_move` | any session | moves a live claude or pi child to another machine, under the same id and with its session. [moving.md](moving.md) lists the refusals. |
@@ -194,7 +195,7 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the turn's last message. | 5 s |
 | blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
 | stuck | herdr reports `working` or `unknown`, and the child has been quiet past the threshold. | 10 min |
-| inactive | No status change, output, new turn or report for the child's inactivity threshold. | none |
+| inactive | No status change, output, new turn or report for the child's inactivity threshold, which `agent_watch` changes on a live child. | none |
 | exited | The pane exits or closes, or the harness ends and leaves its pane open. | none |
 
 A harness can end and leave its pane open on the shell that ran it, as pi does when it can't read its brief. herdr then releases the agent, and the parent gets `exited` at once. When the harness ends before herdr ever detects it, herdr keeps it as pending. Twenty seconds after the start, Bellwether checks such a child once. If the shell is the pane's foreground process again, the parent gets `exited`. A child that ended before it reported anything gets an `exited` event that says it never started, so a dead child and a child still thinking don't look the same. Bellwether leaves its tab open on what the harness printed: `agent_read` shows that screen, and `agent_stop` closes the tab.
@@ -320,6 +321,24 @@ Both harnesses share one rule for when an alert gets the line, and the daemon en
 A restarted daemon follows the same rule because the parent record keeps the last line and its time as `rosterSent`. Claude Code's channel sends one notification per event, and the line goes on the last notification of a flush.
 
 The inactivity notice handles a quiet child, naming it once per quiet period. The line never arrives alone. It only hints that a call to `agent_list` or `agent_read` may be worth making.
+
+## Watching a child closely
+
+A turn end is already an event. herdr numbers each finished turn, and `idle` follows within about five seconds, so a parent hears every turn boundary without setting anything. [One event per turn](#one-event-per-turn) gives the cases. A child that stops on a dialog gives `blocked` after three seconds.
+
+`stuck` and `inactive` cover the spells that produce none of those events. `stuck` fires when a child that is still working has produced nothing for its stuck threshold, 10 minutes unless something sets another. `inactive` fires when a child has neither changed status nor produced output, a new turn or a report, for its inactivity threshold, 5 minutes by default. The shortest inactivity threshold is one minute, and no call switches the notice off, so a child that doesn't produce output still reaches its parent.
+
+`agent_spawn` and `agent_adopt` set both at the start. `agent_watch` changes them on a live child and changes nothing else: the next watcher pass reads the new values, and nothing restarts.
+
+| Call | What it sets |
+| -- | -- |
+| `agent_spawn` | `stuck_minutes` and `inactive_minutes` for the child it starts |
+| `agent_adopt` | `stuck_minutes` and `inactive_minutes` for the child it takes on |
+| `agent_watch` | either threshold, on a child that already runs. Called with neither, it reports the current values |
+
+The child record keeps both. `agent_list` names each child whose thresholds differ from the defaults, and a daemon that starts again keeps them. On a child that has exited, `agent_watch` records the values for when it runs again.
+
+Lower a threshold on one child when you need that child's quiet turns to reach you sooner, and leave the others at the default. Set a low threshold and you promise to wake for it. With a dozen children at a tight value, each quiet spell produces a message, and the child that matters arrives among eleven others. Watch one child closely. Watch every child closely, and no child stands out.
 
 ## A child's environment
 

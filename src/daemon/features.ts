@@ -313,6 +313,15 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.15', {
     'relay-adopt.nextStart': "A far machine's answer to an adoption gives the line that starts the adopted session there with a Bellwether adapter, and the reason it has no such line.",
   }, [381]),
+  // A parent changes a live child's watch thresholds, and an adoption sets the
+  // inactivity one. A daemon that predates the tool does not list it, so the
+  // client refuses it by name, and one that predates the argument ignores it.
+  ...brought('tool', 6, '0.1.16', {
+    agent_watch: "A parent changes how closely Bellwether watches a live child: its stuck and inactivity thresholds take effect at the next watcher pass, and the record keeps them across a restart.",
+  }),
+  ...brought('argument', 6, '0.1.16', {
+    'agent_adopt.inactive_minutes': "An adoption sets the child's inactivity threshold, as a spawn already does.",
+  }),
 ];
 
 /**

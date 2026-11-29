@@ -14,6 +14,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { pickMachine } from '../../src/core/machine.ts';
 import { registryPath, relayChildPath, relayOutboxDir, spoolPath } from '../../src/core/paths.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
@@ -1063,4 +1064,32 @@ test('an idle event from a child that moved away never quotes the transcript it 
   const text = await idleText(w, t, relayLinks);
   assert.doesNotMatch(text, /STALE/, text);
   assert.match(text, /the answer from after the move/);
+});
+
+test('a child whose record names its machine by label, beside one that names it by id, shares one connection and both report (issue #396)', async (t) => {
+  const w = world(t);
+  const box = { id: '2061967c7752928d6701aebeaa537eb3', label: 'Macbook Pro', target: 'child-box', session: 'default', enabled: true };
+  const named = async (selector: string) => pickMachine([box], selector);
+  // Two spellings of one machine, as the records of a live run carried them: a spawn with machine="Macbook Pro" and another record with the id herdr gave it.
+  parentHolds(w, 'c-label', { host: box.label });
+  parentHolds(w, 'c-id', { host: box.id });
+  childHolds(w, 'c-label');
+  childHolds(w, 'c-id');
+  const { links: relayLinks } = await parentDaemon(w, links(w, { resolve: named }));
+  await until(() => connected(relayLinks, box.label), 'the link to the machine');
+  assert.equal(relayLinks.states().length, 1, 'one machine, one connection, however its records spell it');
+  assert.equal(relayLinks.state(box.id)?.status, 'connected', 'the link answers for the id too');
+  assert.equal(relayLinks.state(box.label)?.status, 'connected');
+
+  const fromLabel = await childReports(w, 'c-label', 'done', 'from the label');
+  assert.equal(fromLabel.code, 0, fromLabel.stderr);
+  assert.match(fromLabel.stdout, /Reported done/);
+  const fromId = await childReports(w, 'c-id', 'done', 'from the id');
+  assert.equal(fromId.code, 0, fromId.stderr);
+  assert.match(fromId.stdout, /Reported done/);
+  await until(() => spoolOf(w.parentHome, PARENT_ID).length === 2, 'both reports to land', 20_000, () => spoolOf(w.parentHome, PARENT_ID));
+  assert.deepEqual(spoolOf(w.parentHome, PARENT_ID).map((entry) => entry.text).sort(), ['from the id', 'from the label']);
+  assert.equal(w.ssh.calls().length, 1, 'both children reached the parent over the one connection');
+  assert.ok(!w.logs.some((line) => /runs on machine .*, not /.test(line)), w.logs.join('\n'));
+  assert.deepEqual(waitingOn(w.childHome), [], 'each report was acknowledged, so none was refused there');
 });

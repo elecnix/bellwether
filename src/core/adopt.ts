@@ -9,7 +9,7 @@
 // That daemon knows both its own parents and the claims of parents on other
 // machines, so it decides whether someone already watches the pane.
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
-import { LOCAL_HOST } from './machine.ts';
+import { LOCAL_HOST, machineNames } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, resumesAdoption } from './authority.ts';
 import { nextStart, type NextStart } from './next-start.ts';
@@ -94,7 +94,8 @@ export function adoptionClaim(parentId: string, child: Pick<ChildRecord, 'id' | 
  */
 export function resumableAdoption(parent: Pick<ParentRecord, 'children'>, host: string, paneId: string, session: string | undefined): ChildRecord | undefined {
   if (!session) return undefined;
-  const same = parent.children.filter((child) => resumesAdoption(child) && (child.host ?? LOCAL_HOST) === host && child.session?.value === session);
+  // A record may name the machine by herdr id and the caller by its label, and both are that one machine (issue #396).
+  const same = parent.children.filter((child) => resumesAdoption(child) && machineNames.same(child.host ?? LOCAL_HOST, host) && child.session?.value === session);
   return same.filter((child) => child.paneId === paneId && child.exitedAt).at(-1) ?? same.filter((child) => child.exitedAt).at(-1) ?? same.filter((child) => child.paneId !== paneId).at(-1);
 }
 

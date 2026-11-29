@@ -95,6 +95,12 @@ export interface WatcherOptions {
   /** How the daemon's connection to a remote child's machine stands, so a notice can say the parent is not hearing from it. */
   relayState?: (host: string) => RelayHostState | undefined;
   /**
+   * Whether two spellings name one machine, so that a machine a relay link
+   * names by herdr id reaches the children its records name by label
+   * (issue #396). Without it, a spelling pair names two machines.
+   */
+  sameMachine?: (a: string, b: string) => boolean;
+  /**
    * Read a child's last message on its own machine, over the relay connection
    * the daemon holds there, as agent_read does (issue #272). Without it, an
    * idle event from a child on another machine says it cannot read the message.
@@ -151,6 +157,7 @@ export class Watcher {
   private readonly cleaning = new Set<string>();
   private readonly retireBusy: { retries?: number; delayMs?: number };
   private readonly relayState: ((host: string) => RelayHostState | undefined) | undefined;
+  private readonly sameMachine: (a: string, b: string) => boolean;
   private readonly remoteLastMessage: ((child: ChildRecord) => Promise<string | undefined>) | undefined;
   private readonly startConfirmMs: number;
   /** Children whose start was checked once in this process, so the check never repeats. */
@@ -208,6 +215,7 @@ export class Watcher {
     this.childrenChanged = options.childrenChanged;
     this.retireBusy = { retries: options.retireBusyRetries, delayMs: options.retireBusyDelayMs };
     this.relayState = options.relayState;
+    this.sameMachine = options.sameMachine ?? ((a, b) => a === b);
     this.remoteLastMessage = options.remoteLastMessage;
     this.startConfirmMs = options.startConfirmMs ?? START_CONFIRM_MS;
     this.outbox = Outbox.load(this.parentId);
@@ -1581,7 +1589,7 @@ export class Watcher {
 
   confirmClaims(host: string): void {
     for (const child of readParent(this.parentId)?.children ?? []) {
-      if (hostOf(child) !== host || child.exitedAt || child.adoptInDoubt || !child.paneId) continue;
+      if (!this.sameMachine(hostOf(child), host) || child.exitedAt || child.adoptInDoubt || !child.paneId) continue;
       if (heldByAdoption(child)) {
         this.doubtRetry.delete(child.id);
         void this.confirmClaim(child);

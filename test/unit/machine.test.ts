@@ -108,3 +108,37 @@ test('the client pool looks a machine up once, and not again after a failure is 
   assert.equal(lookups, 2);
   assert.equal((await clientFor('local')).socketPath, '/nonexistent');
 });
+
+test('a machine named by its herdr id and by its label is one machine, and two machines stay two (issue #396)', async () => {
+  const { MachineNames } = await import('../../src/core/machine.ts');
+  const names = new MachineNames();
+  assert.equal(names.same('Macbook Pro', '2061967c7752928d6701aebeaa537eb3'), false, 'two spellings stay apart until herdr says they are one machine');
+  names.learn({ id: '2061967c7752928d6701aebeaa537eb3', label: 'Macbook Pro' });
+  names.learn({ id: 'aaa', label: 'hawthorne' });
+  assert.equal(names.same('Macbook Pro', '2061967c7752928d6701aebeaa537eb3'), true);
+  assert.equal(names.same('2061967c7752928d6701aebeaa537eb3', 'Macbook Pro'), true, 'in either direction');
+  assert.equal(names.same('Macbook Pro', 'hawthorne'), false);
+  assert.equal(names.same('aaa', 'Macbook Pro'), false);
+  assert.equal(names.same('local', 'local'), true);
+  assert.equal(names.same('local', 'Macbook Pro'), false, 'a saved machine is never this one');
+  assert.equal(names.identity('Macbook Pro'), names.identity('2061967c7752928d6701aebeaa537eb3'));
+  assert.equal(names.label('2061967c7752928d6701aebeaa537eb3'), 'Macbook Pro');
+  assert.equal(names.describe('Macbook Pro'), 'Macbook Pro (herdr id 2061967c7752928d6701aebeaa537eb3)');
+  assert.equal(names.describe('nowhere'), 'nowhere (not a saved herdr machine)');
+  // A renamed label keeps answering for the machine it named, for the records written under it.
+  names.learn({ id: 'aaa', label: 'hawthorne-2' });
+  assert.equal(names.same('hawthorne', 'hawthorne-2'), true);
+  assert.equal(names.label('aaa'), 'hawthorne-2');
+});
+
+test('a label two saved machines share names neither of them (issue #396)', async () => {
+  const { MachineNames } = await import('../../src/core/machine.ts');
+  const names = new MachineNames();
+  names.learnAll([
+    { id: 'one', label: 'twin', target: 'one', session: 'default', enabled: true },
+    { id: 'two', label: 'twin', target: 'two', session: 'default', enabled: true },
+  ]);
+  assert.equal(names.same('twin', 'one'), false);
+  assert.equal(names.same('twin', 'two'), false);
+  assert.equal(names.same('one', 'two'), false);
+});

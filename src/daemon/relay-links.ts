@@ -18,7 +18,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { departuresOf } from '../core/departures.ts';
-import { LOCAL_HOST, hostOf, resolveMachine, type MachineResolver } from '../core/machine.ts';
+import { LOCAL_HOST, MachineNames, hostOf, resolveMachine, type MachineResolver } from '../core/machine.ts';
 import { relayHostsPath } from '../core/paths.ts';
 import { listParents, updateChild } from '../core/registry.ts';
 import { adoptionClaim } from '../core/adopt.ts';
@@ -57,6 +57,13 @@ export interface RelayLinksOptions {
   heartbeatMs?: number;
   /** The environment each ssh inherits. Defaults to the daemon's own, whose SSH_AUTH_SOCK decides whether ssh has an agent. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * The machines herdr has named to this daemon. Defaults to a table of this
+   * relay's own, which learns every machine it resolves, so that a machine a
+   * record names by herdr id and another names by its label is one machine
+   * with one connection (issue #396).
+   */
+  names?: MachineNames;
 }
 
 /** What the daemon does with a report that arrived: take it, or refuse it for good. */
@@ -76,6 +83,8 @@ interface PendingRead {
 }
 
 interface Link {
+  /** The machine id every spelling of it answers to, which keys this link (issue #396). */
+  key: string;
   host: string;
   state: RelayHostState;
   process?: ChildProcess;
@@ -111,6 +120,10 @@ interface Link {
 }
 
 interface Wanted {
+  /** The machine id this entry is kept under, however its records spell it. */
+  key: string;
+  /** The name to show a person: the machine's newest label when herdr has named it. */
+  host: string;
   parentIds: Set<string>;
   /** Children whose reports this daemon is still waiting for. */
   children: string[];
@@ -135,6 +148,12 @@ export class RelayLinks {
   private readonly links = new Map<string, Link>();
   /** Hosts a read holds open, though no child there needs a connection. */
   private readonly pins = new Map<string, number>();
+  /** The names herdr has given this daemon's machines, so every spelling of one compares as one machine (issue #396). */
+  private readonly names: MachineNames;
+  /** The machine names being looked up now, so one spelling is asked for once. */
+  private readonly learning = new Map<string, Promise<string>>();
+  /** The spellings herdr could not name, which are then dialed under the spelling itself. */
+  private readonly unnamed = new Set<string>();
   /** What earlier daemons learnt about each host, kept across a restart. */
   private memory: Record<string, RelayMemory> = {};
   private accept: AcceptRelayed = () => ({ refused: 'this daemon takes no reports' });
@@ -153,6 +172,7 @@ export class RelayLinks {
     this.readTimeoutMs = options.readTimeoutMs ?? 15_000;
     this.heartbeatMs = options.heartbeatMs ?? 15_000;
     this.env = options.env ?? process.env;
+    this.names = options.names ?? new MachineNames();
   }
 
   /** Start connecting to every host a child of this machine's parents runs on. */
@@ -221,28 +241,44 @@ export class RelayLinks {
     return [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] })).sort((a, b) => a.host.localeCompare(b.host));
   }
 
+  /** Whether two spellings name one machine, as herdr's own names do (issue #396). */
+  sameMachine(a: string, b: string): boolean {
+    return this.names.same(a, b);
+  }
+
+  /** Two machines a record must not confuse, each named with the id that proves which one it is (issue #396). */
+  nameConflict(a: string, b: string): string {
+    return this.names.contrast(a, b);
+  }
+
   state(host: string): RelayHostState | undefined {
-    const link = this.links.get(host);
+    const link = this.links.get(this.names.identity(host));
     return link ? { ...link.state, children: [...link.state.children] } : undefined;
   }
 
   /**
-   * Open a connection to every host that needs one and close the rest. A
-   * host needs one while a child there runs, and after a child there exits
-   * until the parent has drained that host once since the exit, so a report
+   * Open a connection to every machine that needs one and close the rest, one
+   * connection per machine however its records spell it (issue #396). A
+   * machine needs one while a child there runs, and after a child there exits
+   * until the parent has drained that machine once since the exit, so a report
    * the child wrote last is collected.
    */
   sync(): void {
     if (this.stopped) return;
     const wanted = this.wanted();
-    for (const [host, want] of wanted) {
-      const needed = want.children.length > 0 || (want.peers?.length ?? 0) > 0 || (this.pins.get(host) ?? 0) > 0;
+    for (const [key, want] of wanted) {
+      // A machine is named before it is dialed, so that two spellings of it never open two connections.
+      if (!this.names.knows(key) && !this.unnamed.has(key)) {
+        void this.learn(want.host).then(() => this.sync());
+        continue;
+      }
+      const needed = want.children.length > 0 || (want.peers?.length ?? 0) > 0 || this.pinned(key);
       if (!needed) continue;
       const parentIds = [...want.parentIds].sort();
-      let link = this.links.get(host);
+      let link = this.links.get(key);
       if (!link) {
-        link = this.open(host, parentIds);
-        this.links.set(host, link);
+        link = this.open(want.host, parentIds);
+        this.links.set(key, link);
       }
       link.state.children = want.children;
       const changed = parentIds.join('\n') !== link.parentIds.join('\n');
@@ -251,15 +287,46 @@ export class RelayLinks {
       // A new parent, or a child that exited after the last drain: ask for everything that waits.
       if (changed || want.exitedSinceDrain > link.drainAskedAt) this.subscribe(link);
     }
-    for (const [host, link] of this.links) {
-      const want = wanted.get(host);
-      if ((want && (want.children.length > 0 || (want.peers?.length ?? 0) > 0)) || (this.pins.get(host) ?? 0) > 0) continue;
+    for (const [key, link] of this.links) {
+      const want = wanted.get(key);
+      if ((want && (want.children.length > 0 || (want.peers?.length ?? 0) > 0)) || this.pinned(key)) continue;
       // Ended rather than killed: an acknowledgement written just before, such as the last one a drain waited for, still reaches the far daemon.
       this.close(link, 'no child there needs it', true);
-      this.links.delete(host);
+      this.links.delete(key);
       this.statusChanged();
-      this.log(`relay: closed the connection to machine ${host}, which runs no child this daemon waits for`);
+      this.log(`relay: closed the connection to machine ${link.host}, which runs no child this daemon waits for`);
     }
+  }
+
+  /** Whether a read holds this machine open, under any spelling it was named by. */
+  private pinned(key: string): boolean {
+    if ((this.pins.get(key) ?? 0) > 0) return true;
+    for (const [spelling, count] of this.pins) if (count > 0 && this.names.identity(spelling) === key) return true;
+    return false;
+  }
+
+  /**
+   * Name a machine through herdr, so that every spelling of it compares as one
+   * machine (issue #396). It answers with the id the table now holds for it, or
+   * with the spelling itself when herdr cannot name it, which is then dialed as
+   * it stands and whose connection says why it failed.
+   */
+  private async learn(host: string): Promise<string> {
+    if (this.names.knows(host)) return this.names.identity(host);
+    const running = this.learning.get(host);
+    if (running) return running;
+    const job = this.resolve(host)
+      .then((profile) => {
+        this.names.learn(profile);
+        return this.names.identity(host);
+      })
+      .catch(() => {
+        this.unnamed.add(this.names.identity(host));
+        return this.names.identity(host);
+      })
+      .finally(() => this.learning.delete(host));
+    this.learning.set(host, job);
+    return job;
   }
 
   /**
@@ -413,18 +480,17 @@ export class RelayLinks {
    */
   async retire(host: string, ask: RelayRetireAsk): Promise<RelayRetireAnswer> {
     if (host === LOCAL_HOST) throw new Error('a worktree on this machine is retired here');
+    const key = await this.learn(host);
     // Held open past the answer, for the acknowledgement of the copy the far machine keeps.
-    this.pins.set(host, (this.pins.get(host) ?? 0) + 1);
+    this.pin(key);
     let text: string;
     try {
       text = await this.ask(host, 'relay-retire', (id) => ({ type: 'relay-retire', id, ...ask }));
       // The answer came directly, so the copy kept in that machine's relay outbox has nothing left to carry.
-      const link = this.links.get(host);
+      const link = this.links.get(this.names.identity(host));
       if (link?.state.status === 'connected') this.write(link, formatRequest({ type: 'relay-ack', receipt: retireAnswerReceipt(ask.requestId) }));
     } finally {
-      const left = (this.pins.get(host) ?? 1) - 1;
-      if (left > 0) this.pins.set(host, left);
-      else this.pins.delete(host);
+      this.unpin(key);
       this.sync();
     }
     const answer = JSON.parse(text) as Partial<RelayRetireAnswer> & { reason?: unknown; worktree?: unknown; branch?: unknown };
@@ -445,14 +511,16 @@ export class RelayLinks {
     if (text !== 'freed') throw new Error(`machine ${host} answered the freeing with ${JSON.stringify(text.slice(0, 120))}`);
   }
 
-  /** Send one request over a host's connection, opening it for the call when no child holds it open, and wait for its result. */
+  /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
   private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs): Promise<string> {
-    const known = this.links.get(host);
+    // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
+    const key = await this.learn(host);
+    const known = this.links.get(key);
     if (known && known.state.status === 'reconnecting') throw new Error(unreachable(known.state));
-    this.pins.set(host, (this.pins.get(host) ?? 0) + 1);
+    this.pin(key);
     try {
       this.sync();
-      const link = this.links.get(host) ?? this.ensure(host);
+      const link = this.links.get(key) ?? this.ensure(host);
       await this.connected(link);
       const id = `r${++this.sequence}`;
       return await new Promise<string>((resolve, reject) => {
@@ -465,17 +533,31 @@ export class RelayLinks {
         this.write(link, formatRequest(build(id)));
       });
     } finally {
-      const left = (this.pins.get(host) ?? 1) - 1;
-      if (left > 0) this.pins.set(host, left);
-      else this.pins.delete(host);
+      // The one hold this read took, under the name it took it by. A caller that holds the machine open for something
+      // after the answer, such as a retirement's acknowledgement, keeps its own.
+      this.unpin(key);
       this.sync();
     }
   }
 
-  /** A link for a host no child needs yet, for a read. */
+  /** Hold a machine's connection open for one read, counted by machine id. */
+  private pin(key: string): string {
+    const held = this.names.identity(key);
+    this.pins.set(held, (this.pins.get(held) ?? 0) + 1);
+    return held;
+  }
+
+  /** Lift one read's hold on a machine. */
+  private unpin(key: string): void {
+    const left = (this.pins.get(key) ?? 1) - 1;
+    if (left > 0) this.pins.set(key, left);
+    else this.pins.delete(key);
+  }
+
+  /** A link for a machine no child needs yet, for a read. */
   private ensure(host: string): Link {
     const link = this.open(host, []);
-    this.links.set(host, link);
+    this.links.set(link.key, link);
     return link;
   }
 
@@ -498,17 +580,30 @@ export class RelayLinks {
     });
   }
 
-  /** Which hosts the registries on this machine have children on, and which of them still matter. */
+  /**
+   * Which machines the registries on this machine have children on, and which
+   * of them still matter, one entry per machine however its records spell it
+   * (issue #396): a child named by herdr id and a peer named by that machine's
+   * label are on one machine, and that machine gets one connection.
+   */
   private wanted(): Map<string, Wanted> {
     const wanted = new Map<string, Wanted>();
+    const want = (spelling: string): Wanted => {
+      const key = this.names.identity(spelling);
+      let entry = wanted.get(key);
+      if (!entry) {
+        entry = { key, host: this.names.label(key) ?? spelling, parentIds: new Set<string>(), children: [], exitedSinceDrain: 0 };
+        wanted.set(key, entry);
+      }
+      return entry;
+    };
     for (const parent of listParents()) {
       // A freed child on another machine keeps the link, which now carries only the pair's messages (issue #262).
       for (const freed of parent.freed ?? []) {
         if (freed.host === LOCAL_HOST) continue;
-        const want = wanted.get(freed.host) ?? { parentIds: new Set<string>(), children: [], exitedSinceDrain: 0 };
-        wanted.set(freed.host, want);
-        want.parentIds.add(parent.id);
-        want.peers = [...(want.peers ?? []), freed.id];
+        const entry = want(freed.host);
+        entry.parentIds.add(parent.id);
+        entry.peers = [...(entry.peers ?? []), freed.id];
       }
       for (const child of parent.children) {
         // A child that moved away left its old machine as an exited child leaves
@@ -517,22 +612,21 @@ export class RelayLinks {
         // chain of moves must not strand a report on the first machine.
         const places: { host: string; left?: number }[] = [{ host: hostOf(child), left: child.exitedAt ? Date.parse(child.exitedAt) : undefined }];
         for (const departure of departuresOf(child)) {
-          if (departure.host === places[0]?.host) continue;
+          if (this.names.same(departure.host, places[0]?.host ?? LOCAL_HOST)) continue;
           const left = Date.parse(departure.at) || 0;
-          const known = places.find((place) => place.host === departure.host);
+          const known = places.find((place) => this.names.same(place.host, departure.host));
           if (!known) places.push({ host: departure.host, left });
           else if (known.left !== undefined) known.left = Math.max(known.left, left);
         }
         for (const { host, left } of places) {
           if (host === LOCAL_HOST) continue;
-          const want = wanted.get(host) ?? { parentIds: new Set<string>(), children: [], exitedSinceDrain: 0 };
-          wanted.set(host, want);
-          want.parentIds.add(parent.id);
-          const drained = Date.parse(this.links.get(host)?.state.lastDrainAt ?? this.memory[host]?.lastDrainAt ?? '') || 0;
-          if (left === undefined) want.children.push(child.id);
+          const entry = want(host);
+          entry.parentIds.add(parent.id);
+          const drained = Date.parse(this.links.get(entry.key)?.state.lastDrainAt ?? this.memoryFor(entry.key, entry.host).lastDrainAt ?? '') || 0;
+          if (left === undefined) entry.children.push(child.id);
           else if (left >= drained) {
-            want.children.push(child.id);
-            want.exitedSinceDrain = Math.max(want.exitedSinceDrain, left);
+            entry.children.push(child.id);
+            entry.exitedSinceDrain = Math.max(entry.exitedSinceDrain, left);
           }
         }
       }
@@ -540,11 +634,26 @@ export class RelayLinks {
     return wanted;
   }
 
+  /**
+   * What earlier daemons learnt about a machine, under any spelling it was
+   * kept under: the machine's name at that time, which is the label herdr
+   * shows for it.
+   */
+  private memoryFor(key: string, host: string): RelayMemory {
+    const direct = this.memory[host] ?? this.memory[key];
+    if (direct) return direct;
+    for (const [spelling, entry] of Object.entries(this.memory)) if (this.names.identity(spelling) === key) return entry;
+    return {};
+  }
+
   private open(host: string, parentIds: string[]): Link {
-    const remembered = this.memory[host] ?? {};
+    const key = this.names.identity(host);
+    const shown = this.names.label(key) ?? host;
+    const remembered = this.memoryFor(key, shown);
     const link: Link = {
-      host,
-      state: { host, status: 'connecting', since: this.iso(), attempts: 0, children: [], ...(remembered.lastDrainAt ? { lastDrainAt: remembered.lastDrainAt } : {}), ...(remembered.lastConnectedAt ? { lastConnectedAt: remembered.lastConnectedAt } : {}) },
+      key,
+      host: shown,
+      state: { host: shown, status: 'connecting', since: this.iso(), attempts: 0, children: [], ...(remembered.lastDrainAt ? { lastDrainAt: remembered.lastDrainAt } : {}), ...(remembered.lastConnectedAt ? { lastConnectedAt: remembered.lastConnectedAt } : {}) },
       buffer: '',
       stderr: '',
       parentIds,
@@ -574,6 +683,9 @@ export class RelayLinks {
     this.resolve(link.host)
       .then((profile) => {
         if (this.stopped || link.closing) return;
+        // Herdr names the machine, so a second spelling of it joins this connection rather than opening another (issue #396).
+        this.names.learn(profile);
+        if (this.names.identity(link.host) !== link.key && !this.rekey(link, this.names.identity(link.host))) return;
         link.state.target = profile.target;
         this.log(`relay: connecting to machine ${link.host} as ${profile.target}${link.state.attempts ? `, attempt ${link.state.attempts + 1}` : ''}`);
         link.state.sshAgent = hasAgent(this.env);
@@ -597,6 +709,28 @@ export class RelayLinks {
     const detail = link.farError ?? farErrorLine(link.stderr);
     const advice = link.farError || code === 255 || code === null ? undefined : releaseAdvice(link.host, { code, stdout: '', stderr: link.stderr, command: ['relay-bridge'] });
     return `ssh ${target} ${code === null ? `ended on ${signal ?? 'a signal'}` : `exited with ${code}`}${detail ? `: ${detail}` : ''}${advice ? ` ${advice}` : ''}`;
+  }
+
+  /**
+   * Put a link under the machine id herdr just named, so another spelling of
+   * that machine shares the connection rather than opening a second one to it
+   * (issue #396). A link that finds one already open to that machine is a
+   * duplicate: it closes, and its callers are told to ask again.
+   */
+  private rekey(link: Link, key: string): boolean {
+    const other = this.links.get(key);
+    this.links.delete(link.key);
+    link.key = key;
+    if (other) {
+      this.close(link, `another connection to machine ${other.host} already carries it`, true);
+      this.statusChanged();
+      return false;
+    }
+    this.links.set(key, link);
+    // The name it was opened under stays the one a person reads, and the id it answers to carries every other spelling.
+    this.log(`relay: machine ${link.host} answers to herdr id ${key} as well, and one connection carries both names`);
+    this.statusChanged();
+    return true;
   }
 
   /** A connection ended or never started: say so, and try again after the backoff. */

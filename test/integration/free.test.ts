@@ -467,7 +467,7 @@ test('a child frees itself from its parent, and its former parent hears of it on
   assert.doesNotMatch(ownList, new RegExp(`${SIBLING.id}|${SIBLING.name}`), 'it learns nothing of its former sibling');
 });
 
-test('a freeing drops the party\'s record from the freed session\'s own registry, matched by the adoption child id its peer book keeps (issue #394)', async (t) => {
+test('a session that frees itself drops its former parent\'s record from its own registry, matched by the adoption child id the peer book keeps (issue #394)', async (t) => {
   const adoptionId = 'a0d0b7e0a0d0b7e0';
   let own = '';
   const space = await room(t, [WRITER, SIBLING], ({ root, parentId: pid, world }) => {
@@ -488,7 +488,8 @@ test('a freeing drops the party\'s record from the freed session\'s own registry
   await finishes(space, PARTY_PANE, 1);
   await until('a turn of the party to arrive as a child\'s', () => notices.find((entry) => entry.childId === adoptionId));
 
-  assert.match(await space.parent.tool('agent_free', { child: 'writer', reason: 'it owns its work now' }), /writer is free/);
+  // The freed session asks for it, naming its former parent.
+  assert.match(await writer.client.tool('agent_free', { child: space.parentId, reason: 'it owns its work now' }), /You are free/);
   assert.deepEqual(readParent(own)?.children.map((child) => child.id), [BYSTANDER.id], 'the mirror went with the freeing, and the child it still holds stayed');
 
   // Then nothing about the party arrives as a child's. The bystander's turn still does, which proves the watcher ran.

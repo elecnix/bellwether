@@ -50,6 +50,18 @@ test("ps's elapsed time reads in seconds", () => {
   assert.equal(elapsedSeconds('soon'), undefined);
 });
 
+test('a job still counts when the machine shows no environment for the shell it runs under', () => {
+  // macOS: `ps -E` shows no environment for a system binary, so /bin/sh and what it runs under the
+  // harness never carry the child id there. The pane's own tree names them anyway.
+  const hidden = [...IDLE, proc(230, HARNESS, '/bin/sh -c npm test', false), proc(231, 230, 'node --test', false)].map((entry) => ({ ...entry, carriesChild: false }));
+  assert.deepEqual(backgroundJobs(hidden, { shellPid: SHELL, foregroundGroup: HARNESS }), [{ pid: 230, command: 'node --test' }]);
+});
+
+test('the harness and its servers stay out of the count when no environment shows the child id', () => {
+  const hidden = IDLE.map((entry) => ({ ...entry, carriesChild: false }));
+  assert.deepEqual(backgroundJobs(hidden, { shellPid: SHELL, foregroundGroup: HARNESS }), []);
+});
+
 test('a process that carries the child id outside the harness tree, such as an orphan of a finished shell, is a job', () => {
   const table = [...IDLE, proc(400, 1, 'gh monitor 42')];
   assert.deepEqual(backgroundJobs(table, { shellPid: SHELL, foregroundGroup: HARNESS }), [{ pid: 400, command: 'gh monitor 42' }]);

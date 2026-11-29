@@ -244,7 +244,7 @@ const BASE: readonly Feature[] = [
   // A daemon that predates the field matches only the address the request already named, and keeps the mirror.
   ...brought('argument', 6, '0.1.16', {
     'relay-free.byAddresses': "A freeing on a far machine lists the addresses that name the freeing session, so the freed session's own registry there drops it as a child of its own, whichever of them that record stores.",
-  }),
+  }, [395]),
   ...brought('request', 6, '0.1.16', {
     'crossing-copy': 'The machine a parent session moves to writes the crossing list and verifies every byte of it.',
     'crossing-take': 'The machine a parent session moves to takes its record and starts the session there. It then tells every child machine and commits the crossing.',

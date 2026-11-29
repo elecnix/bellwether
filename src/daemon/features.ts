@@ -257,6 +257,17 @@ const BASE: readonly Feature[] = [
     'relay-report.free': 'A child on another machine asks the daemon with its parent\'s registry to free it, and that daemon writes both peer records and tells both sides.',
     'relay-free.askedBy': "A freeing that a child asked for says so on the freed child's machine, so doctor there reads who asked. A daemon that predates it records the freeing without that fact.",
   }, [PR_TWO_WAY]),
+  // A spawn claims its cwd as the child's worktree, and a child names one it made.
+  // An older daemon ignores the claim and retires the directory as it always did,
+  // which is the loss these issues record, so a client refuses each by name (issues #341, #328).
+  ...brought('argument', 6, '0.1.15', {
+    'agent_spawn.owns_worktree': "A spawn claims the directory in its cwd as the child's worktree, which retirement removes with its branch once the child exits.",
+    'request_retirement.worktree': 'A child names the worktree it made itself, which retirement removes in place of the directory where it stands.',
+  }),
+  // A parent's daemon that predates the field retires the directory the record holds instead.
+  ...brought('argument', 6, '0.1.15', {
+    'relay-report.retire-worktree': "A child on another machine names the worktree its retirement removes, and a parent's daemon that serves protocol 5 would remove the directory its record names instead.",
+  }),
   // A freeing records the child's harness session, so a read that names only a session is refused once the child is freed (issue #322).
   ...brought('argument', 5, '0.1.11', {
     'relay-free.session': 'A freeing records which harness session the child ran in. The machine that runs the child refuses a transcript read for that session after the freeing.',

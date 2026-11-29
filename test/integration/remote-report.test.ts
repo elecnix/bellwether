@@ -774,7 +774,8 @@ test("agent_stop of a child on another machine removes its brief, MCP config and
   const herdr = await idleHerdr(t);
   const client = new HerdrClient({ socketPath: herdr.socketPath });
   const ops = remoteOps(machines);
-  const { child } = await spawnChild(client, parent, { kind: 'claude', name: 'to-stop', host: 'child-box', cwd, prompt: 'a task', startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) });
+  // The parent made this worktree for the child, so retirement takes it (issues #341, #328).
+  const { child } = await spawnChild(client, parent, { kind: 'claude', name: 'to-stop', host: 'child-box', cwd, ownsWorktree: true, prompt: 'a task', startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) });
   const there = {
     brief: path.join(cwd, '.bellwether', `brief-${child.id}.md`),
     mcp: inHome(w.childHome, () => mcpConfigPath(child.id)),

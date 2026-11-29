@@ -13,6 +13,8 @@ import { DIALOG_NOTIFICATIONS, cliEntry } from '../../src/core/claude-hooks.ts';
 import { claudeSettingsPath } from '../../src/core/paths.ts';
 import { mcpConfigPath, promptPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { Watcher } from '../../src/core/watcher.ts';
+import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import type { ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart, prompted } from '../fixtures/fake-herdr.ts';
@@ -233,6 +235,30 @@ test('a failed Claude Code spawn removes its MCP config with its brief', async (
       const dir = path.join(space.home, name);
       assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], [], `${name} kept a file`);
     }
+  } finally {
+    await space.close();
+  }
+});
+
+// The spawn says whose worktree the child runs in (issues #341 and #328). A
+// directory that existed before the child did is the child's to retire only
+// when the spawn says so, and the reply says what retirement will remove.
+test('owns_worktree records the claim, and the reply says what retirement will remove', async () => {
+  const space = await room();
+  try {
+    const context = { client: space.client, clientFor: async () => space.client, parentId: space.parent.id, watcher: new Watcher({ client: space.client, parentId: space.parent.id, onEntries: () => {} }) };
+    const builder = path.join(space.home, 'builder');
+    fs.mkdirSync(builder, { recursive: true });
+    const claimed = await runBellwetherTool(context, 'agent_spawn', { kind: FAKE_KIND, name: 'builder', cwd: builder, owns_worktree: true }, {});
+    const child = readParent(space.parent.id)?.children.find((entry) => entry.name === 'builder');
+    assert.equal(child?.ownsWorktree, true);
+    assert.match(claimed, new RegExp(`Retirement will remove its worktree ${builder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} and its branch once it exits, if its work is merged, on a remote branch or in a merged pull request\\.`));
+
+    const guest = path.join(space.home, 'guest');
+    fs.mkdirSync(guest, { recursive: true });
+    const plain = await runBellwetherTool(context, 'agent_spawn', { kind: FAKE_KIND, name: 'guest', cwd: guest }, {});
+    assert.equal(readParent(space.parent.id)?.children.find((entry) => entry.name === 'guest')?.ownsWorktree, undefined);
+    assert.doesNotMatch(plain, /Retirement will remove/);
   } finally {
     await space.close();
   }

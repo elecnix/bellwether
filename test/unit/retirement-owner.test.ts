@@ -59,7 +59,7 @@ test('no other family owns a retirement field', () => {
 
 test('#273: every intent names the worktrees the child has on other machines, whichever path wrote it', () => {
   // The stop path wrote an intent without `far`, so its outcome read removed while the worktree on Vandenberg stayed.
-  const child = { id: 'c', name: 'pr-tele-live', host: 'local', cwd: '/w/here', paneId: 'w1:p1', departures: [{ host: 'box', cwd: '/w/there', verb: 'teleport', at: '2026-11-28T00:00:00.000Z' }] } as unknown as ChildRecord;
+  const child = { id: 'c', name: 'pr-tele-live', host: 'local', cwd: '/w/here', paneId: 'w1:p1', departures: [{ host: 'box', cwd: '/w/there', verb: 'teleport', owned: true, at: '2026-11-28T00:00:00.000Z' }] } as unknown as ChildRecord;
   const written = intentFor(child, { worktree: '/w/here', repo: '/w/.git', branch: 'pr/x', reason: 'stopped by its parent' });
   assert.deepEqual(written.far, [{ host: 'box', worktree: '/w/there' }]);
   const named = intentFor(child, { worktree: '/w/here', far: [] });

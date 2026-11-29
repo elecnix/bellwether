@@ -658,6 +658,16 @@ export interface ChildRecord {
    */
   readonly replacedBy?: string;
   /**
+   * The spawn's claim that the worktree holding `cwd` is the child's: the
+   * parent made it for this child, and retirement removes it with the branch
+   * once the child is gone (issues #341, #328). A record without it, written
+   * by a spawn that said nothing, keeps that directory: it existed before the
+   * child did, so it may be another session's worktree or the shared main
+   * checkout. Written only by src/core/retire.ts, from the spawn's
+   * `owns_worktree`.
+   */
+  readonly ownsWorktree?: boolean;
+  /**
    * Set when the child asked to be retired, or its parent stopped it. The daemon cleans up once herdr
    * reports the pane gone. Every retirement field is optional, so an older
    * record loads unchanged.
@@ -791,6 +801,12 @@ export interface Departure {
   cwd?: string;
   /** Which act took it away. A record from before issue #241 lacks it. */
   verb?: 'move' | 'teleport';
+  /**
+   * Whether the record that made this place said it was the child's to retire,
+   * as `ownsWorktree` does (issues #341, #328). A move keeps the claim, and a
+   * departure from a record without one is not the child's to remove.
+   */
+  owned?: boolean;
   /** Why, in the caller's words. */
   reason?: string;
 }

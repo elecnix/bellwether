@@ -285,6 +285,10 @@ const BASE: readonly Feature[] = [
   ...brought('request', 4, '0.1.15', {
     'relay-restart-again': 'The daemon on a child\'s machine answers what a restart left, from the answer it kept or, when it stopped before keeping one, from the panes its herdr shows, so a restart in doubt settles once the relay returns.',
   }, [370]),
+  // An observer connection reads the fleet's topology and is refused every act. A daemon that predates it answers unknown_type, and `bellwether observe` names the release that brings it (issue #332).
+  ...brought('request', 6, '0.1.15', {
+    observe: 'An observer watches the fleet\'s topology change, and the daemon refuses it every request that acts.',
+  }),
 ];
 
 /**

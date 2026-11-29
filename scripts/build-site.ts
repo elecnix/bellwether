@@ -28,6 +28,7 @@ export const PAGES: readonly Page[] = [
   { source: 'docs/tools.md', output: 'tools.html' },
   { source: 'docs/recovery.md', output: 'recovery.html' },
   { source: 'docs/authority.md', output: 'authority.html' },
+  { source: 'docs/observing.md', output: 'observing.html' },
   { source: 'docs/remote-machines.md', output: 'remote-machines.html' },
   { source: 'docs/load.md', output: 'load.html' },
   { source: 'docs/burst.md', output: 'burst.html' },

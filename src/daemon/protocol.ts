@@ -9,6 +9,8 @@ import type { SessionReach } from '../core/adopted-session.ts';
 import type { RelayRestartAnswer, RelayRestartChild } from '../core/restart.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
+import type { Topology, TopologyEvent } from '../core/topology.ts';
+import type { ObserverConnection } from '../core/observers.ts';
 import { isSealed } from '../core/sealed.ts';
 
 export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
@@ -60,6 +62,11 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 //    #242), and that daemon keeps its answer in the relay outbox as a relay
 //    report that names `retireAnswer`. A far daemon that predates it answers
 //    unknown_type, and the parent leaves that worktree in place by name.
+//    Later still, without a bump: a person's observer connection says
+//    `observe` first and then hears the fleet's topology change (issue #332).
+//    It is a local connection with a request of its own, and the daemon
+//    refuses every other request on it. A daemon that predates it answers
+//    unknown_type, and `bellwether observe` names the release that brings it.
 //
 // Change the wire additively: a new request type, or a new optional field,
 // needs no bump, because a daemon answers a request it does not know with
@@ -637,7 +644,86 @@ export interface RelaySecretRevokeRequest {
   reason: string;
 }
 
-export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
+/**
+ * Watch the fleet's topology without the power to change it (issue #332). It
+ * is the first request on its connection, needs the name and token of an
+ * observer record this machine holds, and names the machines it asks to see.
+ * The answer is `observing`, with a snapshot, and each later change arrives as
+ * a `topology` push. Every other request on the connection is refused: the
+ * observer reads the fleet and never drives it. Added without a protocol
+ * bump: a daemon that predates it answers unknown_type, and the client names
+ * the release that brings it.
+ */
+export interface ObserveRequest {
+  type: 'observe';
+  /** The name of an observer record under this machine's Bellwether home. */
+  observer: string;
+  /** That record's token, which the daemon keeps only as a hash. */
+  token: string;
+  /** The machines to watch: a child's or a link's. Empty or absent keeps every machine. */
+  machines?: string[];
+}
+
+/** The answer to an observe request: the topology as it stands, before any change. */
+export interface ObservingReply {
+  type: 'observing';
+  protocol: number;
+  version: string;
+  build?: string;
+  minProtocol: number;
+  observer: string;
+  machines?: string[];
+  snapshot: Topology;
+}
+
+/** What changed since the snapshot, or since the last push. */
+export interface TopologyPush {
+  type: 'topology';
+  observer: string;
+  events: TopologyEvent[];
+}
+
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
+
+/**
+ * Every request type this protocol serves, for a reader that must cover them
+ * all, such as the observer's refusal of each act. The list is exhaustive by
+ * the compiler's word: a new request type that nobody adds here fails the
+ * typecheck.
+ */
+export const REQUEST_TYPES = [
+  'observe',
+  'hello',
+  'call',
+  'receipt',
+  'bye',
+  'drain',
+  'watch',
+  'report',
+  'relay-subscribe',
+  'relay-ack',
+  'relay-forward',
+  'relay-read',
+  'relay-adopt',
+  'relay-confirm',
+  'relay-status',
+  'sessions',
+  'ancestry',
+  'message-ack',
+  'relay-message',
+  'relay-message-again',
+  'relay-restart',
+  'relay-restart-again',
+  'relay-retire',
+  'resume',
+  'relay-free',
+  'relay-secret-open',
+  'relay-secret',
+  'relay-secret-revoke',
+] as const;
+
+type UnlistedRequest = Exclude<DaemonRequest['type'], (typeof REQUEST_TYPES)[number]>;
+const _everyRequestIsListed: UnlistedRequest extends never ? true : never = true;
 
 export interface HelloReply {
   type: 'hello';
@@ -803,6 +889,8 @@ export interface SessionsReply {
   sessions: SessionInfo[];
   /** Connections from parents' daemons on other machines, through relay-bridge. */
   relaySubscribers: number;
+  /** The observers connected now, for doctor. Added without a protocol bump: a daemon that predates it leaves it out. */
+  observers?: ObserverConnection[];
 }
 
 /** The answer to an ancestry request, computed by the daemon from what it holds. */
@@ -844,7 +932,7 @@ export interface SecretRevokePush {
   reason: string;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush;
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -1205,6 +1293,13 @@ export function parseRequest(line: string): DaemonRequest {
       const id = text(value['id']);
       if (!id) throw new ProtocolError('invalid_status', 'a relay status request needs an id');
       return { type: 'relay-status', id };
+    }
+    case 'observe': {
+      const observer = text(value['observer']);
+      const token = text(value['token']);
+      if (!observer || !token) throw new ProtocolError('invalid_observe', 'an observe request needs an observer name and its token');
+      const machines = Array.isArray(value['machines']) ? value['machines'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+      return { type: 'observe', observer, token, ...(machines.length ? { machines } : {}) };
     }
     case 'sessions': {
       const id = text(value['id']);

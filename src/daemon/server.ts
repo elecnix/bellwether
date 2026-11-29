@@ -27,7 +27,7 @@ import { learnRelayRestart, restartAgainForRelay, restartForRelay, settleRestart
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
-import { LOCAL_HOST, hostOf, knownHosts, machineClients } from '../core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from '../core/machine.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
 import { readRelayRecord, updateRelayRecord } from '../core/relay-records.ts';
@@ -194,7 +194,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log(`could not check the tool files${childId ? ` of child ${childId}` : ''}: ${(error as Error).message}`);
     }
   };
-  const links = options.links ?? new RelayLinks({ log });
+  // The relay and the other decisions that name a machine share one table of herdr's names (issue #396).
+  const links = options.links ?? new RelayLinks({ log, names: machineNames });
   // One SSH surface for the questions this daemon asks a machine a child will run on.
   const remote = remoteOps(undefined, {}, links);
   // Reports a parent's daemon never dials in for ride the link this machine holds for a child of its own (issue #310).
@@ -484,6 +485,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     relayFree: (host, ask) => links.free(host, ask),
     relayPeer: (host, pid, childId, message, peer) => links.message(host, pid, childId, message, { peer }),
     relayHosts: () => links.connectedHosts(),
+    sameHost: (a, b) => links.sameMachine(a, b),
     forget: (owner, childId) => services.get(owner)?.forget?.(childId),
     ownRecords: (child) => ownRecordIds(child.id),
     log,
@@ -599,11 +601,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const askAgain = (host: string): void => {
     for (const parent of listParents()) {
       for (const child of parent.children) {
-        if (hostOf(child) !== host) continue;
+        if (!links.sameMachine(hostOf(child), host)) continue;
+        // What the record calls this machine, so the doubt written here and the doubt this daemon asks about name it the same way (issue #396).
+        const place = hostOf(child);
         const doubt = child.restartInDoubt;
-        if (doubt && doubt.host === host && !askingAgainRestart.has(doubt.requestId)) {
+        if (doubt && links.sameMachine(doubt.host, host) && !askingAgainRestart.has(doubt.requestId)) {
           askingAgainRestart.add(doubt.requestId);
-          void settleRestartDoubt(parent.id, child.id, host, (where, ask) => links.restartAgain(where, ask), { log })
+          void settleRestartDoubt(parent.id, child.id, doubt.host, (where, ask) => links.restartAgain(where, ask), { log })
             .then(
               (line) => log(`relay-restart-again ${doubt.requestId} for child ${child.id}: ${line}`),
               (error: unknown) => log(`relay-restart-again ${doubt.requestId} for child ${child.id}: ${(error as Error).message}`),
@@ -615,7 +619,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           askingAgain.add(message.id);
           const ask: InboxMessage = { id: message.id, from: message.from ?? 'your parent', text: message.text ?? '', at: message.at };
           void links
-            .message(host, parent.id, child.id, ask, { again: true })
+            .message(place, parent.id, child.id, ask, { again: true })
             .then(
               (answer) => {
                 updateChild(parent.id, child.id, (entry) => {
@@ -1270,7 +1274,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     } catch (error) {
       return { refused: (error as Error).message };
     }
-    if (entry.relation !== 'freed-child' || entry.host !== host) return { refused: `${peer.to} holds ${report.childId} as a peer on ${entry.host ?? 'no machine'}, not on machine ${host}` };
+    if (entry.relation !== 'freed-child' || !links.sameMachine(entry.host ?? LOCAL_HOST, host)) return { refused: `${peer.to} holds ${report.childId} as a peer on ${links.nameConflict(entry.host ?? LOCAL_HOST, host)}` };
     if (spoolHasReceipt(report.parentId, report.receipt)) return {};
     writeReport({ parentId: report.parentId, childId: report.childId, childName: peer.name, status: 'progress', text: report.text, receipt: report.receipt, peer: { from: report.childId, name: peer.name, kind: peer.kind, id: peer.id } });
     log(`peer message ${peer.id} from freed child ${report.childId} on machine ${host} accepted for ${report.parentId}`);
@@ -1365,8 +1369,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   /**
    * A report a child's machine handed over a relay connection. It must name a
-   * parent this daemon holds and a child of that parent on that very host;
-   * anything else is refused, which the far end keeps and does not resend.
+   * parent this daemon holds and a child of that parent on that very machine;
+   * anything else is refused, which the far end keeps and does not resend. A
+   * machine is compared by identity, never by spelling: the link names it by
+   * one of herdr's names and the record by another (issue #396).
    */
   const acceptRelayed = (host: string, report: RelayReport): { refused?: string; answer?: string } | Promise<{ answer: string }> => {
     // Not a report: a freed child's message to its former parent.
@@ -1374,21 +1380,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const route = routeReport({ parentId: report.parentId, childId: report.childId });
     if (route.kind !== 'local') return { refused: `this machine holds no parent ${report.parentId} with child ${report.childId}` };
     // A report the child left on any machine it moved away from still counts (issue #241).
-    if (hostOf(route.child) !== host && !departuresOf(route.child).some((place) => place.host === host)) return { refused: `child ${report.childId} runs on machine ${hostOf(route.child)}, not ${host}` };
+    const current = hostOf(route.child);
+    const away = departuresOf(route.child).find((left) => links.sameMachine(left.host, host));
+    if (!links.sameMachine(current, host) && !away) return { refused: `child ${report.childId} runs on ${links.nameConflict(current, host)}` };
+    // The spelling the record keeps, so that what this daemon writes back names the machine as the rest of the record does.
+    const place = links.sameMachine(current, host) ? current : (away?.host ?? host);
     // Not a report: the child asks from that machine to be freed, at its own request.
-    if (report.free) return acceptFree(host, route.parent.id, route.child.id, report.free.reason);
+    if (report.free) return acceptFree(place, route.parent.id, route.child.id, report.free.reason);
     // Not a report: the child asks from that machine to be retired.
-    if (report.retire) return acceptRetire(host, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree);
+    if (report.retire) return acceptRetire(place, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree);
     // Not a report: the child asks from that machine to be teleported.
-    if (report.teleport) return acceptTeleport(host, route.parent.id, route.child.id, report.teleport);
+    if (report.teleport) return acceptTeleport(place, route.parent.id, route.child.id, report.teleport);
     if (report.retireAnswer) {
       // Not a report: the answer of a far retirement this daemon asked for there, kept after a lost connection (issue #242).
-      log(learnRelayRetire(route.parent.id, route.child.id, host, report.retireAnswer.requestId, report.retireAnswer.answer, log));
+      log(learnRelayRetire(route.parent.id, route.child.id, place, report.retireAnswer.requestId, report.retireAnswer.answer, log));
       return {};
     }
     if (report.restartAnswer) {
       // Not a report: the answer of a restart this daemon asked for there, kept after a lost connection.
-      log(learnRelayRestart(route.parent.id, route.child.id, host, report.restartAnswer.requestId, report.restartAnswer.answer, { log }));
+      log(learnRelayRestart(route.parent.id, route.child.id, place, report.restartAnswer.requestId, report.restartAnswer.answer, { log }));
       return {};
     }
     if (report.messageRead) {
@@ -1403,7 +1413,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     if (report.secretRequest) {
       // Not a report: a child on that machine asks for a value, and this daemon holds its record (issue #209).
-      const outcome = acceptSecretRequestFromAfar(route.parent.id, route.child.id, host, report.secretRequest);
+      const outcome = acceptSecretRequestFromAfar(route.parent.id, route.child.id, place, report.secretRequest);
       if (outcome.refused) return { refused: outcome.refused };
       log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return { answer: outcome.answer };

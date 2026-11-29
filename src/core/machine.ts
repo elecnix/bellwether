@@ -121,7 +121,10 @@ export const listMachines: MachineLister = async () => {
     execFile(herdr, ['machine', 'list', '--json'], { timeout: 10_000 }, (error, stdout) => {
       if (error) return reject(new Error(`herdr machine list failed: ${error.message}`));
       try {
-        resolve(parseMachineList(stdout));
+        const profiles = parseMachineList(stdout);
+        // Every listing names each machine by both of its spellings, so the table that compares them stays current (issue #396).
+        machineNames.learnAll(profiles);
+        resolve(profiles);
       } catch (fault) {
         reject(fault as Error);
       }
@@ -129,12 +132,99 @@ export const listMachines: MachineLister = async () => {
   });
 };
 
+/**
+ * One machine's spellings, and what each names (issue #396). herdr gives a
+ * saved machine an id and a label, and a record may carry either: a spawn
+ * names the machine the caller asked for, and a hand-over or a doctor line may
+ * name the other. A guard that compared those as strings read one machine as
+ * two, and dropped a report from a running agent.
+ *
+ * A table learns each profile herdr answers with, and then answers one id for
+ * every spelling: the id, the newest label, and every label the machine has
+ * carried since this process started, because a record written before a
+ * rename still names it by the old one. A label two saved machines share is
+ * left out, since herdr itself refuses to pick by it (see `pickMachine`).
+ */
+export class MachineNames {
+  /** Every spelling this process has learnt, and the machine id it names. */
+  private readonly spellings = new Map<string, string>();
+  /** The newest label of each machine, by id. */
+  private readonly labels = new Map<string, string>();
+  /** Labels that named more than one machine, which name none of them. */
+  private readonly shared = new Set<string>();
+
+  /** Learn one saved machine: its id, and the label it answers to now. */
+  learn(profile: Pick<MachineProfile, 'id' | 'label'>): void {
+    const { id, label } = profile;
+    this.labels.set(id, label);
+    this.spellings.set(id, id);
+    if (this.shared.has(label)) return;
+    const held = this.spellings.get(label);
+    if (held && held !== id) {
+      // Two saved machines answer to one label, so it names neither of them.
+      this.spellings.delete(label);
+      this.shared.add(label);
+      return;
+    }
+    this.spellings.set(label, id);
+  }
+
+  learnAll(profiles: readonly MachineProfile[]): void {
+    for (const profile of profiles) this.learn(profile);
+  }
+
+  /** The one id a spelling names, or the spelling itself when nothing has named it yet. */
+  identity(spelling: string): string {
+    return this.spellings.get(spelling) ?? spelling;
+  }
+
+  /** Whether anything has named this spelling a machine. */
+  knows(spelling: string): boolean {
+    return this.spellings.has(spelling);
+  }
+
+  /** The newest label of the machine a spelling names, when one is known. */
+  label(spelling: string): string | undefined {
+    return this.labels.get(this.identity(spelling));
+  }
+
+  /** Whether two spellings name one machine: equal strings, or two names of one saved machine. */
+  same(a: string, b: string): boolean {
+    return a === b || this.identity(a) === this.identity(b);
+  }
+
+  /** A machine by the name a person reads, with the id that proves which machine it is. */
+  describe(spelling: string): string {
+    const id = this.spellings.get(spelling);
+    if (!id) return `${spelling} (not a saved herdr machine)`;
+    return `${this.labels.get(id) ?? spelling} (herdr id ${id})`;
+  }
+
+  /** One spelling as a sentence names it, with the id that proves which machine it is. */
+  private named(spelling: string): string {
+    if (spelling === LOCAL_HOST) return 'this machine';
+    if (!this.spellings.has(spelling)) return `machine ${spelling}`;
+    return `machine ${this.describe(spelling)}`;
+  }
+
+  /** Two machines a record must not confuse, each named so a reader can tell them apart. */
+  contrast(a: string, b: string): string {
+    return `${this.named(a)}, not ${this.named(b)}`;
+  }
+}
+
+/** The machines herdr has named to this process, shared by every part that compares one to a record. */
+export const machineNames = new MachineNames();
+
 /** Ask the local herdr for its saved machines, and pick one. */
 export const resolveMachine: MachineResolver = async (selector) => pickMachine(await listMachines(), selector);
 
 /** The hosts a child can run on from here: this machine, and every enabled saved machine by label. */
 export async function knownHosts(list: MachineLister = listMachines): Promise<string[]> {
-  return [LOCAL_HOST, ...(await list()).filter((profile) => profile.enabled).map((profile) => profile.label)];
+  // A lister that is not herdr's own still names both spellings of each machine it lists.
+  const profiles = await list();
+  machineNames.learnAll(profiles);
+  return [LOCAL_HOST, ...profiles.filter((profile) => profile.enabled).map((profile) => profile.label)];
 }
 
 /** Hand out one herdr client per host, the local one for LOCAL_HOST. */

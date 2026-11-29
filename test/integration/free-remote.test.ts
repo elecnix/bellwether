@@ -110,6 +110,8 @@ interface Room {
   parentHome: string;
   /** The spelling herdr reports the child's session under, which the parent's child record keeps. */
   session: string;
+  /** The spelling the parent's records use for the machine the child runs on. */
+  host: string;
   /** Stop the daemon and start another on the same home and socket, as an upgrade's hand-over does. */
   restart: () => Promise<void>;
 }
@@ -128,7 +130,24 @@ function adoptParentPane(space: Room): void {
   inHome(space.parentHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: ADOPTED_AS, name: 'watcher', kind: 'claude', parentId: ADOPTER, cwd: '/work', registeredAt: new Date().toISOString(), adopted: true, paneId: 'w1:p1', session: 'the-parent' }));
 }
 
-async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path' = 'id', panes: readonly { paneId: string; name: string; session?: string }[] = []): Promise<Room> {
+/**
+ * The options a case adds to the room: what the parent's record calls the
+ * child's machine, the profiles herdr saves it under, and another child the
+ * parent holds on that same machine under the other spelling (issue #396).
+ */
+interface RoomOptions {
+  /** The spelling the parent's records use for the machine. Defaults to `child-box`. */
+  host?: string;
+  /** The machines herdr knows, by id and label. Defaults to one named `child-box` both ways. */
+  profiles?: MachineProfile[];
+  /** A second child on the same machine, whose record names it by the other spelling. */
+  beside?: { id: string; host: string; paneId: string; session: string };
+}
+
+async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path' = 'id', panes: readonly { paneId: string; name: string; session?: string }[] = [], options: RoomOptions = {}): Promise<Room> {
+  const profilesHere = options.profiles ?? [{ id: 'child-box', label: 'child-box', target: 'child-box', session: 'default', enabled: true }];
+  const resolveHere = async (selector: string): Promise<MachineProfile> => pickMachine(profilesHere, selector);
+  const host = options.host ?? 'child-box';
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-free-');
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -156,15 +175,19 @@ async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path
     },
   });
   const nearClient = new HerdrClient({ socketPath: near.socketPath });
-  const clientFor = async (host: string): Promise<HerdrClient> => (host === 'local' ? nearClient : (await resolve(host), farClient));
+  const clientFor = async (host: string): Promise<HerdrClient> => (host === LOCAL_HOST ? nearClient : (await resolveHere(host), farClient));
 
   const at = new Date(Date.now() - 60_000).toISOString();
-  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: adopted ? 'adopt' : 'spawn', cwd, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: sessionFrom({ value: session }), lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
+  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: 'w1:t5', host, origin: adopted ? 'adopt' : 'spawn', cwd, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: sessionFrom({ value: session }), lastReport: { status: 'progress', text: 'Read the brief.', at: new Date().toISOString(), seq: 1 } };
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   upsertChild(PARENT_ID, record);
-  inHome(childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, cwd, registeredAt: at, ...(adopted ? { adopted: true, paneId: PANE, session: SESSION } : { brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }) }));
+  if (options.beside) upsertChild(PARENT_ID, { id: options.beside.id, name: `child-${options.beside.id}`, kind: 'claude', harness: 'claude-code', paneId: options.beside.paneId, tabId: `w1:t-${options.beside.paneId}`, host: options.beside.host, origin: 'spawn', cwd, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: sessionFrom({ value: options.beside.session }) });
+  inHome(childHome, () => {
+    saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, cwd, registeredAt: at, ...(adopted ? { adopted: true, paneId: PANE, session: SESSION } : { brief: path.join(childHome, 'prompts', `${CHILD_ID}.md`) }) });
+    if (options.beside) saveRelayRecord({ schema: RELAY_SCHEMA, childId: options.beside.id, name: `child-${options.beside.id}`, kind: 'claude', parentId: PARENT_ID, cwd, registeredAt: at, brief: path.join(childHome, 'prompts', `${options.beside.id}.md`) });
+  });
 
-  const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
+  const links = new RelayLinks({ resolve: resolveHere, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
   const parentHello: ParentHello = { harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath };
   let daemon: Daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
@@ -192,7 +215,7 @@ async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, session, restart };
+  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, session, restart, host };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
@@ -213,7 +236,7 @@ async function until<T>(what: string, check: () => T | undefined | false | Promi
  */
 async function farSession(t: test.TestContext, space: Room, adopted = false, namesItself = true): Promise<{ client: DaemonClient; messages: InboxMessage[] }> {
   space.links.sync();
-  await until('the relay to child-box', () => space.links.state('child-box')?.status === 'connected');
+  await until('the relay to the child-machine', () => space.links.state(space.host)?.status === 'connected');
   const socketPath = path.join(space.childHome, 'daemon.sock');
   const client = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/work', host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, ...(adopted || !namesItself ? {} : { childId: CHILD_ID, reportsTo: PARENT_ID }), accepts: ['message', 'tools'] }, { socketPath, home: space.childHome, spawn: false });
   const messages: InboxMessage[] = [];
@@ -558,4 +581,32 @@ test('a session the freeing names by path, beside a record that keeps its id, le
   assert.equal(event.childId, CHILD_ID);
   assert.match(event.text, /Still here on the far box\./);
   assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('a freed child whose machine its record names by label reaches its former parent and hears it back, beside a record naming it by id (issue #396)', async (t) => {
+  const box = { id: '2061967c7752928d6701aebeaa537eb3', label: 'Macbook Pro', target: 'child-box', session: 'default', enabled: true };
+  const space = await room(t, false, 'id', [{ paneId: 'w1:p7', name: 'lookout', session: '4f1c2b3a-0000-4000-8000-00000000b396' }], {
+    host: box.label,
+    profiles: [box],
+    beside: { id: 'b175a4d0b175a4d0', host: box.id, paneId: 'w1:p7', session: '4f1c2b3a-0000-4000-8000-00000000b396' },
+  });
+  const child = await farSession(t, space);
+  // One machine, named two ways by the records here: one connection carries both, as on a live run where two spellings opened two.
+  assert.equal(space.links.states().length, 1, 'one machine, one connection, however its records spell it');
+  assert.equal(space.links.state(box.id)?.status, 'connected', 'the link answers for the id too');
+
+  const reply = await space.parent.tool('agent_free', { child: NAME, reason: 'it runs the far build now' });
+  assert.match(reply, new RegExp(`address ${CHILD_ID}`), 'the freeing reports the child as a peer');
+  assert.equal(readPeerBook(PARENT_ID)?.peers.find((entry) => entry.address === CHILD_ID)?.host, box.label, 'the parent book keeps the label its record used');
+
+  // Former parent to freed child.
+  assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Is the far build green?' }), /first-mate's session took it/);
+  await until('the peer message on the far machine', () => child.messages.find((message) => message.text === 'Is the far build green?'));
+
+  // Freed child to former parent, whose link names the machine by the id its other record keeps.
+  assert.match(await child.client.tool('peer_send', { to: PARENT_ID, text: 'Green, on the far box.' }), /Sent to/);
+  const event = await until('the peer event on the former parent', () => space.events.find((entry) => entry.event === 'peer-message'));
+  assert.equal(event.childId, CHILD_ID);
+  assert.match(event.text, /Green, on the far box\./);
+  assert.ok(!space.links.states().some((state) => state.lastError?.includes('not on machine')), 'no spelling of the machine was refused as another');
 });

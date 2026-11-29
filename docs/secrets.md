@@ -28,11 +28,21 @@ Each request gets its own RSA-OAEP-3072 key pair from the child's adapter. The p
 
 ## A request
 
-`secret_request` names the value and states what the value is for. Bellwether writes the request and wakes the parent with a request for input. Ten minutes is the default life, and a child may ask for anything from one minute to sixty.
+`secret_request` names the value and states what the value is for. Bellwether writes the request and wakes the parent with a request for input. Ten minutes is the default life, and a child may ask for anything from one minute to sixty. A request that reaches its life without an answer reads `expired`.
+
+A refusal persists when the child is away. A decline, or a request the record ended, stays on the record until the child's adapter tells its session. The next connection hands it over once. `agent_list` and `bellwether doctor` name a refusal that has not arrived yet.
 
 ## A grant
 
 `secret_grant` seals one value to the key of one request. A request takes one answer or one refusal. Only the child's own adapter receives the grant, over the connection where that child id said hello.
+
+## The process that stores the value
+
+A sealed value belongs to one adapter process. Its private key and the plaintext live in that process alone, and its timer deletes the file. Each hello specifies the process, and the record keeps that identifier with every request and grant.
+
+When a new process of the same session says hello, the record ends what the earlier process stored. Open requests read `ended`, because nothing can answer a key that went with that process. The child must ask again. Grants read ended, and the new process deletes each file the earlier one left behind.
+
+A process that stops deletes the files it wrote before it exits. A clean exit doesn't keep plaintext behind. When no one stops the process first, the files stay for the next start of that session.
 
 ## Revocation and expiry
 
@@ -73,10 +83,8 @@ A key request crosses the relay connection to that machine, and the ciphertext r
 
 ## Limits
 
-One process on the child's machine contains the private key and the plaintext. Another process of the same user could read that memory. The child could also print the file's contents into its own conversation, and the transcript would keep them.
+One process on the child's machine holds both the private key and the plaintext. Another process of the same user could read that memory. The child could also print the file's contents into its conversation, and the value then appears in the transcript. When a restart or a second process arrives, the value ends with its adapter and the grant ends, forcing another request. Files from an ungraceful exit stay for the next start. An abandoned session leaves the files on disk. Sealing keeps a value out of models, records, logs and long-lived files, though it relies on the agent not to exfiltrate what it receives.
 
-Sealing keeps a value out of models, records, logs and long-lived files. It relies on the agent not to exfiltrate what the agent receives.
+An adopted session gets neither secret tool. Its adapter never learned a child id, so Bellwether doesn't offer a tool to ask with. A parent cannot seal a value to it. Its turns report and `agent_send` reaches it as before. Bellwether doesn't answer dialogs in its pane, so startup questions stay yours.
 
-An adopted session gets neither secret tool. Its adapter never learned a child id, so Bellwether offers it nothing to ask with. A parent cannot seal a value to it either. Its turns still report, and `agent_send` reaches it as before. Bellwether never answers a dialog in an adopted child's pane, so any startup question there remains yours.
-
-Bellwether does not mask output. A command that prints the file's contents puts the value into that command's output. Grant to a child that keeps command output out of its conversation, and revoke the grant when the work ends.
+Bellwether does not mask output. A command that prints the file puts the value into that output. Grant only to a child keeping command output out of its conversation, then revoke when the work ends.

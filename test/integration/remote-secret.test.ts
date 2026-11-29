@@ -97,6 +97,89 @@ test('a parent elsewhere seals a value here, and this machine writes it for the 
   await until('the file to go', () => !fs.existsSync(file));
 });
 
+test('a refusal is kept here until the child\'s adapter takes it, and then once (issue #319)', async (t) => {
+  const { home } = isolate(t, 'bellwether-far-secret-');
+  const fake = await startFakeHerdr({ respond: () => ({ result: {} }) });
+  t.after(() => fake.stop());
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: 'bench', kind: 'pi', parentId: PARENT_ID, registeredAt: new Date().toISOString() });
+  const socketPath = path.join(home, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false });
+  t.after(() => daemon.close());
+
+  // No adapter is connected: the machine keeps the refusal for its next hello.
+  const handed = await ask(socketPath, { type: 'relay-secret', parentId: PARENT_ID, childId: CHILD_ID, delivery: { request: 'sr_decl0001', name: NAME, kid: 'kid-declined', decline: true, reason: 'not for this run' } });
+  const answer = JSON.parse(handed.text ?? '{}') as { delivered?: boolean; kept?: boolean };
+  assert.equal(answer.delivered, false);
+  assert.equal(answer.kept, true, handed.text);
+  assert.equal(listForwards().length, 0, 'nothing is told before an adapter hears it');
+
+  const said: string[] = [];
+  const room = await connect(t, { home, root: home, socketPath, fake, instance: 'instance-a', said });
+  const told = await until('the adapter to hear the refusal', () => said.find((text) => text.includes('declined request sr_decl0001')));
+  assert.match(told, /not for this run/);
+  await until('the refusal to leave the record', () => (readRelayRecord(CHILD_ID)?.secretGrants ?? []).length === 0);
+  await until('the machine that keeps the record to hear it was told', () => listForwards().find((entry) => entry.secretTaken?.request === 'sr_decl0001'));
+
+  // A second connection of the same process hears nothing again.
+  const heard = said.length;
+  await room.client.close();
+  const again = await connect(t, { home, root: home, socketPath, fake, instance: 'instance-a', said });
+  await settle();
+  assert.deepEqual(said.slice(heard), []);
+  await again.client.close();
+});
+
+test('a new adapter process here tells the parent\'s machine what ended, and keeps only what the child has not heard (issue #320)', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-far-secret-');
+  const fake = await startFakeHerdr({ respond: () => ({ result: {} }) });
+  t.after(() => fake.stop());
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: 'bench', kind: 'pi', parentId: PARENT_ID, registeredAt: new Date().toISOString() });
+  const socketPath = path.join(home, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false });
+  t.after(() => daemon.close());
+
+  const said: string[] = [];
+  const first = await connect(t, { home, root, socketPath, fake, instance: 'instance-a', said });
+  const opened = await ask(socketPath, { type: 'relay-secret-open', parentId: PARENT_ID, childId: CHILD_ID, request: 'sr_far00010', name: NAME });
+  const key = JSON.parse(opened.text ?? '{}') as { kid: string; publicKey: JsonWebKey; instance?: string };
+  assert.equal(key.instance, 'instance-a', 'the key answer names the process that made it');
+  const sealed = await sealValue(key.publicKey, VALUE);
+  const handed = await ask(socketPath, { type: 'relay-secret', parentId: PARENT_ID, childId: CHILD_ID, delivery: { request: 'sr_far00010', name: NAME, kid: key.kid, sealed, until: new Date(Date.now() + 900_000).toISOString() } });
+  assert.equal(handed.text, JSON.stringify({ delivered: true }));
+  const file = secretFilePath(CHILD_ID, NAME);
+  await until('the child to be told the path', () => said.find((text) => text.includes(file)));
+  assert.ok(fs.existsSync(file));
+
+  // The process dies without stopping, and another says hello in its place.
+  await first.client.close();
+  await until('the daemon to see the child leave', () => daemon.connections() === 0);
+  const next = await connect(t, { home, root, socketPath, fake, instance: 'instance-b', said });
+  await until('the earlier file to go', () => !fs.existsSync(file));
+  await until('the news to wait for the parent\'s machine', () => listForwards().find((entry) => entry.secretEnded));
+  const ended = listForwards().find((entry) => entry.secretEnded)?.secretEnded;
+  assert.deepEqual(ended, { earlier: 'instance-a', now: 'instance-b' });
+  assert.equal(readRelayRecord(CHILD_ID)?.secretInstance, 'instance-b');
+  assert.equal(readRelayRecord(CHILD_ID)?.secretGrants?.length ?? 0, 0, 'the earlier process\'s grant is not handed to the next one');
+  await next.client.close();
+});
+
+/** One adapter process of the far child, on its own connection. */
+async function connect(t: test.TestContext, where: { home: string; root: string; socketPath: string; fake: { socketPath: string }; instance: string; said: string[] }): Promise<{ client: DaemonClient }> {
+  const client = await DaemonClient.connect({ harness: 'pi', session: 'session-far', cwd: where.root, host: os.hostname(), paneId: 'w9:p1', depth: 1, herdrSocket: where.fake.socketPath, childId: CHILD_ID, reportsTo: PARENT_ID, accepts: ['message', 'tools'], instance: where.instance }, { socketPath: where.socketPath, home: where.home, spawn: false });
+  const secrets = new SecretAdapter({ client, childId: CHILD_ID, home: where.home, tell: (text) => void where.said.push(text), log: () => {} });
+  secrets.start();
+  t.after(async () => {
+    secrets.stop();
+    await client.close();
+  });
+  return { client };
+}
+
+/** Let pushes already written reach the adapter and its answers reach the daemon. */
+async function settle(ms = 400): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 test('a key request for a child no record here holds is refused, and nothing is made', async (t) => {
   const { home } = isolate(t, 'bellwether-far-secret-');
   const socketPath = path.join(home, 'daemon.sock');

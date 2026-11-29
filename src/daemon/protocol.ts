@@ -182,6 +182,14 @@ export interface ParentHello {
    * unreported (issue #308).
    */
   channel?: string | null;
+  /**
+   * The adapter process behind this connection, an id it makes once. The
+   * daemon keeps it with each secret request and grant, because the private
+   * key that opens a grant lives in one process alone: a new instance ends
+   * what the earlier one held (issue #320). Added without a protocol bump, so
+   * a daemon that predates it ends nothing and says nothing.
+   */
+  instance?: string;
 }
 
 /** One tool as a session offers it to its model: the daemon's definition, which the adapter passes on unchanged. */
@@ -847,11 +855,18 @@ export interface RelayReport {
    * Its status and text read as a request for input, so a parent's daemon that
    * predates the field still shows the parent what the child asked for.
    */
-  secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey };
+  secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey; instance?: string };
   /** Set on an entry that carries no report but what a child's adapter did with a grant, which the parent's record keeps (issue #209). */
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value (issue #321). */
   secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string };
+  /**
+   * Set on an entry that carries no report but the news that a child's
+   * adapter process ended, with the id of the one that said hello in its
+   * place, so the machine that keeps the child's record ends what the earlier
+   * process held (issue #320).
+   */
+  secretEnded?: { earlier?: string; now: string };
   /**
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
@@ -919,7 +934,9 @@ function parseSecretDelivery(value: unknown): SecretDelivery {
   if (!request || !name || !kid) throw new ProtocolError('invalid_secret', 'a secret delivery needs a request, a name and a kid');
   const until = text(value['until']);
   const reason = text(value['reason']);
-  if (value['decline'] === true) return { request, name, kid, decline: true, ...(reason ? { reason } : {}) };
+  // `ended` marks a refusal the record made rather than the parent: a new
+  // adapter process of the same session took over (issue #320).
+  if (value['decline'] === true) return { request, name, kid, decline: true, ...(value['ended'] === true ? { ended: true } : {}), ...(reason ? { reason } : {}) };
   if (!isSealed(value['sealed'])) throw new ProtocolError('invalid_secret', 'a secret delivery carries a sealed value in the RSA-OAEP-256+A256GCM format');
   return { request, name, kid, sealed: value['sealed'], ...(until ? { until } : {}) };
 }
@@ -1210,7 +1227,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(optional('instance') ? { instance: optional('instance') } : {}) },
   };
 }
 

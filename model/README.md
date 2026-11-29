@@ -26,6 +26,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
+| `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -63,8 +64,12 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `MeasuredOnly` | No band reaches the record or a line for a signal the machine cannot read | Breaks: `Read`; **holds** in `LoadSettled`, 13 states |
 | `PowerLast` | A machine on battery, or with no reading of its power, is never preferred over a machine on mains that the decision compared | Breaks: `Read`, `Read`, `Decide`; **holds** in `LoadSettled`, 7,681 states |
 | `OneLinePerWindow` | Two lines about one machine are at least a window apart | Breaks: `Read`, `Announce`, `Announce`; **holds** in `LoadSettled`, 1,569 states |
+| `NoLiveGrantWithoutHolder` | The record keeps a grant only under the process whose key opens it, or while no process said hello since | **Holds**, 45 states; breaks on `Hello` twice with `EndingOnHello` off |
+| `FileNeverOlderThanGrant` | A plaintext file never outlives the grant it belongs to | **Holds**, 45 states; breaks on `Hello` twice with `SweepOnStart` off |
+| `RefusalNotForgotten` | A refused request's refusal stays with the record until the child's session hears it | **Holds**, 45 states; breaks on `DropTheRefusal`, which is the code before 0.1.15 |
+| `ToldOnce` | A refusal reaches a session once | **Holds**, 45 states; breaks when the record hands a told refusal over again |
 
-Twenty configurations hold. Each one shows what a breach depends on:
+Thirty-nine configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
@@ -73,6 +78,7 @@ Twenty configurations hold. Each one shows what a breach depends on:
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Release-ShippedHasNote.cfg`, `Release-NoReleaseOverStaleNote.cfg` and `Crossing-LeftPlaceRecorded.cfg` hold on the spec as written.
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
+- `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
 
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 

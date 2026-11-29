@@ -1024,6 +1024,13 @@ export interface SpoolReport {
 export interface CallerIdentity {
   paneId?: string;
   childId?: string;
+  /**
+   * The adapter process behind the caller's connection, resolved by the daemon
+   * from its hello rather than trusted from the call. A secret request and its
+   * grant keep it, because the key that opens a grant lives in one process
+   * (issue #320).
+   */
+  instance?: string;
   /** The provider and model the calling session runs on, when its harness says. */
   model?: ModelPair;
 }

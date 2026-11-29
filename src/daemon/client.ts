@@ -147,6 +147,9 @@ export class DaemonClient {
   private readonly secretRevokeHandlers = new Set<(revoke: SecretRevoke) => void>();
   /** Key requests that arrived before the adapter set its handler. */
   private readonly heldSecretKeys: SecretKeyAsk[] = [];
+  /** A grant or a refusal that arrived before the adapter set its handler, which the hello replay sends with its answer. */
+  private readonly heldSecretGrants: { delivery: SecretDelivery }[] = [];
+  private readonly heldSecretRevokes: SecretRevoke[] = [];
   /** Messages that arrived before the adapter set its handler, which a session that accepts messages holds for it. */
   private readonly heldMessages: { message: InboxMessage; replay: boolean }[] = [];
   /** Acknowledgements written while no connection was open, sent on the next one. */
@@ -346,12 +349,14 @@ export class DaemonClient {
   /** Hear a sealed grant, or a refusal, for a request this session made. */
   onSecretGrant(handler: (delivery: SecretDelivery) => void): () => void {
     this.secretGrantHandlers.add(handler);
+    for (const held of this.heldSecretGrants.splice(0)) handler(held.delivery);
     return () => this.secretGrantHandlers.delete(handler);
   }
 
   /** Hear that a grant this session holds was revoked. */
   onSecretRevoke(handler: (revoke: SecretRevoke) => void): () => void {
     this.secretRevokeHandlers.add(handler);
+    for (const held of this.heldSecretRevokes.splice(0)) handler(held);
     return () => this.secretRevokeHandlers.delete(handler);
   }
 
@@ -758,6 +763,12 @@ export class DaemonClient {
         this.warnOnce('secret-grant-shape', 'the daemon sent a grant without a request and a name; it was ignored');
         return;
       }
+      // A replay arrives with the hello, before the adapter has set its
+      // handler: hold it rather than drop it, or the refusal never arrives (#319).
+      if (!this.secretGrantHandlers.size) {
+        this.heldSecretGrants.push({ delivery });
+        return;
+      }
       for (const handler of this.secretGrantHandlers) handler(delivery);
       return;
     }
@@ -766,7 +777,12 @@ export class DaemonClient {
         this.warnOnce('secret-revoke-shape', 'the daemon sent a revocation without a request and a name; it was ignored');
         return;
       }
-      for (const handler of this.secretRevokeHandlers) handler({ request: reply.request, name: reply.name, reason: typeof reply.reason === 'string' ? reply.reason : 'revoked by the parent' });
+      const revoke: SecretRevoke = { request: reply.request, name: reply.name, reason: typeof reply.reason === 'string' ? reply.reason : 'revoked by the parent' };
+      if (!this.secretRevokeHandlers.size) {
+        this.heldSecretRevokes.push(revoke);
+        return;
+      }
+      for (const handler of this.secretRevokeHandlers) handler(revoke);
       return;
     }
     if (reply.type === 'status') {

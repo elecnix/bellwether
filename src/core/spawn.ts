@@ -393,7 +393,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     if (refusal) throw new Error(refusal);
   }
   const launchVia = resolved.route ? { route: resolved.route, config: placedConfig(resolved, options.name) } : undefined;
-  const inheritNote = inherited ? `It started on route ${routeLabel(resolved.route ?? inherited)}, inherited from this session: a bare pi child takes this session's provider and model, and that pair's key comes from the route.` : undefined;
+  const inheritNote = inherited ? `The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route ${routeLabel(resolved.route ?? inherited)} supplies the key that pair reads.` : undefined;
   const harnessHooks = hooks.harness ?? {};
   const store = entry.session.from === 'store' ? entry.session : undefined;
   // On a route the tier picks the model, so the check sees the model the harness itself gets.

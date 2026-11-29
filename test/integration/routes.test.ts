@@ -427,7 +427,7 @@ test('a bare pi spawn takes the route of the session that spawned it, so the lau
   underAParent(r, { name: 'example-router', tier: 'example-fast' });
   const caller = { paneId: 'w1:p2', childId: 'child-session', model: { provider: 'example-host', id: 'example-model' } };
   const reply = await r.tool('agent_spawn', { kind: 'pi', name: 'heir', cwd: '/work/repo', prompt: 'Do it.' }, caller);
-  assert.match(reply, /It started on route example-router:example-fast, inherited from this session/);
+  assert.match(reply, /The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route example-router:example-fast supplies the key that pair reads\./);
   const record = child(r, 'heir');
   assert.deepEqual(record.route, { name: 'example-router', tier: 'example-fast' }, 'the route is on the record, not only the names');
   assert.equal(record.model, undefined, 'the tier picks the pair, so no guessed pair is recorded');

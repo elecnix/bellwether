@@ -592,9 +592,9 @@ export function sessionRoute(record: { route?: ChildRoute } | undefined, reporte
 }
 
 /**
- * The provider whose key a route's launcher supplies, when the route's tiers
- * name the model that provider serves. A tier namespace belongs to one route,
- * so a model that is a tier of a route is the pair that route launches on.
+ * The route whose launcher serves this model, when the route's tiers name it.
+ * A tier namespace belongs to one route, so a model that is a tier of a route
+ * is the pair that route launches on, and its launcher supplies the key.
  */
 export function routeServingModel(kind: string, model: string | undefined, routes: RoutesFile = routesFor(undefined)): string | undefined {
   if (!model) return undefined;

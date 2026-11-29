@@ -93,11 +93,15 @@ const mcp = new Server(
 // this install's own list, whose calls then say why the daemon is missing.
 // A reconnect to a newer daemon brings its tools without a restart: the
 // server tells Claude Code the list changed, and Claude Code asks again.
-/** The list this server answered before the daemon did, when Claude Code asked that early. */
-let answeredEarly: string | undefined;
+/**
+ * The list Claude Code holds: the one this server answered last, or this install's own before it
+ * answered any. The daemon's hello carries the list in force, which an adoption that landed before
+ * that hello changed without a push, so the server compares and says when they differ.
+ */
+let announced = JSON.stringify(fallbackTools({ reportsTo, childId }, undefined));
 mcp.setRequestHandler(ListToolsRequestSchema, async () => {
   const tools = daemon ? daemon.tools() : fallbackTools({ reportsTo, childId }, undefined);
-  if (!daemon) answeredEarly = JSON.stringify(tools);
+  announced = JSON.stringify(tools);
   return { tools: tools.map(({ name, description, schema }) => ({ name, description, inputSchema: schema })) };
 });
 
@@ -399,9 +403,10 @@ ready = (async () => {
   }
 })();
 await ready;
-// A list Claude Code asked for before the daemon answered was this install's
-// own; when the daemon's differs, Claude Code asks again.
-if (daemon && answeredEarly !== undefined && answeredEarly !== JSON.stringify(daemon.tools())) void mcp.sendToolListChanged().catch((error: Error) => log('tool list notice failed:', error.message));
+// When the daemon's list differs from the one Claude Code holds, it asks again. A session that
+// asked before the daemon answered, and one whose pane was adopted before its own hello, both end
+// up here: the push that carries the new list reaches only an adapter the daemon already holds.
+if (daemon && announced !== JSON.stringify(daemon.tools())) void mcp.sendToolListChanged().catch((error: Error) => log('tool list notice failed:', error.message));
 announcePending();
 // After announcePending anchors the scan, so a message's read is looked for from here on.
 daemon?.onMessage((message, replay) => void takeMessage(message, replay));

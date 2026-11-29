@@ -167,8 +167,12 @@ export class Watcher {
   private readonly transcriptLookAt = new Map<string, number>();
 
   private controller: AbortController | undefined;
-  /** One subscription per herdr host, since pane ids are scoped to one server. */
-  private readonly links = new Map<string, { subscription: Subscription; key: string }>();
+  /**
+   * One subscription per herdr host, since pane ids are scoped to one server,
+   * with the panes it watches. A handover replaces the entry only once herdr
+   * acknowledges the next subscription, so the panes stay watched throughout.
+   */
+  private readonly links = new Map<string, { subscription: Subscription; key: string; panes: string[] }>();
   /** When a host that failed may be tried again, so a dead machine is not dialled every tick. */
   private readonly retryAt = new Map<string, { at: number; delay: number }>();
   /**
@@ -302,6 +306,18 @@ export class Watcher {
     this.storeStamps.delete(childId);
     this.transcriptLookAt.delete(childId);
     this.lastScreen.delete(childId);
+  }
+
+  /**
+   * The panes the live subscription on a host watches, or undefined while the
+   * watcher holds none there. A handover still names the panes of the
+   * subscription that is open, because the next one replaces it only after
+   * herdr acknowledges it (issue #386). A test reads this fact instead of
+   * counting the subscriptions a fake herdr was handed (issue #392).
+   */
+  subscribedPanes(host: string): string[] | undefined {
+    const link = this.links.get(host);
+    return link ? [...link.panes] : undefined;
   }
 
   /** Since when, and why, the herdr on another machine has not answered, or undefined while it answers. */
@@ -655,6 +671,7 @@ export class Watcher {
     const key = paneKey(children);
     const current = this.links.get(host);
     if (current && current.key === key) return;
+    const panes = children.filter((child) => !child.exitedAt).map((child) => child.paneId);
     const subscriptions: Record<string, unknown>[] = [
       { type: 'pane.exited' },
       { type: 'pane.closed' },
@@ -662,14 +679,14 @@ export class Watcher {
       // signal that a child whose tab went away is gone.
       { type: 'tab.closed' },
       { type: 'pane.agent_detected' },
-      ...children.filter((child) => !child.exitedAt).map((child) => ({ type: 'pane.agent_status_changed', pane_id: child.paneId })),
+      ...panes.map((paneId) => ({ type: 'pane.agent_status_changed', pane_id: paneId })),
     ];
     // Open the next subscription before closing the last (issue #386). A pane
     // in both sets is then watched without a gap, and herdr never replays what
     // it sent into one. An event both subscriptions deliver reaches the
     // classifier twice and raises one turn.
     const subscription = await client.subscribe(subscriptions, (event) => void this.onHerdrEvent(host, event), signal);
-    this.links.set(host, { subscription, key });
+    this.links.set(host, { subscription, key, panes });
     current?.subscription.close();
     this.log(`subscribed to ${children.length} child pane(s) on ${host}`);
     void subscription.closed.catch((error: unknown) => {

@@ -228,7 +228,9 @@ test('a child an older daemon starts runs that daemon\'s adapter and keeps it, u
   // whatever newer copy pi's settings hold. The newer copy sees the variable and the -e, and stands down.
   const oldPi = (await import(pathToFileURL(path.join(old.root, 'src', 'core', 'pi-extension.ts')).href)) as typeof import('../../src/core/pi-extension.ts');
   const childExtension = oldPi.piExtensionEntry();
-  assert.ok(childExtension.startsWith(old.root), childExtension);
+  // The copy sits under a temporary directory, which macOS names two ways: /var for /private/var,
+  // and /tmp for /private/tmp. The entry resolves its own path, so compare the roots resolved too.
+  assert.ok(childExtension.startsWith(fs.realpathSync(old.root)), childExtension);
   assert.equal(standDown(piExtensionEntry(), { [PI_EXTENSION_ENV]: childExtension }, ['pi', '-e', childExtension]), true);
 
   // So the child's client is the older install's, and it keeps the daemon: no child of that daemon hands it over.

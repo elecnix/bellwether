@@ -10,7 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { runsAsScript } from './entry.ts';
 
 /** Prefixes that mark an identifier as made up for a test. Matched case-insensitively. */
 export const SYNTHETIC_PREFIXES = ['example', 'fake', 'test', 'stub', 'mock'] as const;
@@ -188,7 +188,7 @@ export function report(findings: Finding[]): string {
   ].join('\n');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (runsAsScript(import.meta.url)) {
   const base = path.resolve(import.meta.dirname, '..');
   const findings = scanTree(base);
   if (findings.length > 0) {

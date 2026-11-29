@@ -23,7 +23,7 @@
 import fs from 'node:fs';
 import { LOCAL_HOST } from '../machine.ts';
 import { integrationWorks, listIntegrations } from '../herdr-integration.ts';
-import { piExtensionEntry } from '../pi-extension.ts';
+import { piExtensionEntry, piExtensionForLine } from '../pi-extension.ts';
 import { lastAssistantMessage, locateSessionPath } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
@@ -102,7 +102,12 @@ export const omp: HarnessEntry = {
     await requireOmpIntegration(herdr, name, host);
   },
   session: { from: 'herdr', kind: 'path', integration: 'omp' },
-  adoption: { can: true },
+  adoption: {
+    can: true,
+    // omp loads the same pi extension, and from its own settings a session
+    // Bellwether did not start answers for its pane (issue #149).
+    adapterArgs: () => ['-e', piExtensionForLine()],
+  },
   reports: {
     via: 'extension',
     // omp does not read pi's settings, so the guard against an old copy in them does not apply.

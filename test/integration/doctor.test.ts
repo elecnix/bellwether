@@ -13,12 +13,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { MOVE_CHECK_BUDGET_MS } from '../../src/core/move-endpoint.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { DAEMON_ENTRY, originOf, readLock } from '../../src/daemon/lock.ts';
+import { describeSelf } from '../../src/daemon/starter.ts';
+import { drainDaemon, startDaemonProcess } from '../../src/daemon/client.ts';
 import { acquired } from '../../src/core/authority.ts';
 import { firstRun } from '../../src/core/incarnation.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, saveParent } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -209,8 +212,23 @@ test('bellwether daemon in the foreground writes its entry point, version and bu
   assert.equal(lock.entry, DAEMON_ENTRY);
   assert.equal(lock.origin, originOf(DAEMON_ENTRY));
   assert.equal(lock.foreground, true);
+  // A child whose parent session is not connected: nothing watches it, and no exit will ever be recorded for it.
+  const away = emptyParent('pi', 'S-away', '/work');
+  away.children.push({
+    id: 'c-away',
+    name: 'left-running',
+    kind: 'claude',
+    harness: 'claude-code',
+    ...firstRun({ paneId: 'w1:p40', host: LOCAL_HOST, cwd: '/work', status: 'idle' }),
+    startedAt: '2026-11-08T00:00:00.000Z',
+    statusChangedAt: '2026-11-08T00:00:00.000Z',
+    lastBusyAt: '2026-11-08T00:00:00.000Z',
+    depth: 1,
+  });
+  saveParent(away);
   const result = await run(['doctor'], env);
   const versions = result.stdout.split('\n').find((line) => line.includes('versions:')) ?? '';
+  assert.match(result.stdout, new RegExp(`^ {2}${escape(away.id)}: 1 live of 1 children, updated \\S+, and its session is not connected, so nothing here records when they exit$`, 'm'), result.stdout);
   assert.match(versions, new RegExp(`started by hand with bellwether daemon on ${escape(socket)}, from this install's entry point, ${escape(DAEMON_ENTRY)}`), result.stdout);
   assert.doesNotMatch(versions, /names no entry point|predates/);
 });
@@ -303,4 +321,43 @@ test('doctor reports a retirement no session can run as information, so the rele
   assert.match(requests[0] ?? '', ORPHAN_LINE);
   assert.doesNotMatch(result.stdout, /^ {2}fail {2}request:/m, 'and no request line fails the gate');
   assert.equal(result.status, 0, result.stdout);
+});
+
+// Issue #131: doctor called a daemon that refuses this install information and
+// exited 0, so an install nothing could reach read as a healthy one.
+test('doctor fails on a daemon that refuses this install, and says what changes that', async (t) => {
+  const space = isolate(t, 'bw-refused-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  fs.mkdirSync(space.home, { recursive: true });
+  // A daemon from before 0.1.5: its lock names protocol 1, and it knows no sessions request.
+  const socket = path.join(space.home, 'daemon.sock');
+  const server = net.createServer((client) => {
+    client.on('data', () => client.end(`${JSON.stringify({ type: 'error', id: '', code: 'unknown_type', message: 'unknown request type "sessions"' })}\n`));
+  });
+  await new Promise<void>((resolve) => server.listen(socket, resolve));
+  t.after(() => new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve())));
+  fs.writeFileSync(path.join(space.home, 'daemon.lock'), `${JSON.stringify({ pid: process.pid, startedAt: Date.now(), protocol: 1, socket })}\n`);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin(space.root, { machines: [] })}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const result = await run(['doctor'], env);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /^ {2}fail {2}pairing on this machine: this install speaks protocol \d+, the daemon 1; they speak no common protocol, so the daemon refuses this install\. The daemon predates the drain request a hand-over sends, so end or restart the session named on the starter line, or stop that daemon, and the next Bellwether command from this install starts its own\.$/m, result.stdout);
+  assert.match(result.stdout, /^ {2}info {2}upgrade: in progress, because the daemon refuses this install/m, result.stdout);
+  // The daemon's parent is this test process, which the lock does not name as a starter.
+  assert.match(result.stdout, /^ {2}info {2}starter: the daemon that wrote this lock came before that field; its parent process, pid \d+, started it and still runs/m, result.stdout);
+});
+
+test("doctor names the session a daemon's lock records as its starter, and says it still runs", async (t) => {
+  const space = isolate(t, 'bw-starter-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  await startDaemonProcess(space.home, path.join(space.home, 'daemon.sock'), undefined, describeSelf({ command: 'pi', harness: 'pi', session: 'sess-from-a-checkout' }));
+  t.after(async () => {
+    await drainDaemon(path.join(space.home, 'daemon.sock'));
+    await stopDaemonsUnder(space.home);
+  });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin(space.root, { machines: [] })}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const result = await run(['doctor'], env);
+  const starter = `  info  starter: pid ${process.pid}, the pi session sess-from-a-checkout, in ${process.cwd()}, started the daemon, and it still runs`;
+  assert.ok(result.stdout.split('\n').includes(starter), result.stdout);
 });

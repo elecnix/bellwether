@@ -79,9 +79,16 @@ The `agent_adopt` reply says which case applies:
 | has the pi extension from 0.1.8 on | its status changes, its `parent_report`, and each `agent_send` message in its session |
 | has the pi extension from 0.1.7, or a Claude Code server | its status changes and its `parent_report`, while `agent_send` types into its pane |
 | has an older adapter | its status changes, and its `parent_report` after its next connection to the daemon, such as the one after an upgrade that transfers the daemon to a new process |
-| doesn't have a Bellwether adapter | its status changes, and `agent_send` types into its pane. It can't report |
+| doesn't have a Bellwether adapter | its status changes, and `agent_send` types into its pane. It reports from its shell, and gains an adapter at its next start |
 
-A session with no adapter stays that way while it runs. Neither Claude Code nor pi loads a new MCP server or extension into a running session, and Bellwether never types into a pane to install one. [Issue #149](https://github.com/elecnix/bellwether/issues/149) records what each harness would need.
+A session with no adapter stays that way while it runs. Neither Claude Code nor pi loads a new MCP server or extension into a running session, and Bellwether never types into a pane to install one. [Issue #149](https://github.com/elecnix/bellwether/issues/149) records the upstream change each harness would need.
+
+The reply says what the parent can do meanwhile, and the record keeps it:
+
+- The child reports from its shell, because the tool is what it lacks: `bellwether report --child <child id> --status done --text "<what it did>"`. The event reads `sent from the shell`, so a reader knows that a shell sent it in place of the tool.
+- The child's next start gives it an adapter. Once the person quits its harness, `agent_spawn` with `resume` starts the same session in a tab Bellwether opens, under the same child id. Or the person starts it again in its own pane with the recorded line, as `claude --resume <session> --mcp-config=<file> --dangerously-load-development-channels=server:bellwether` or `pi --session <file> -e <extension>`. A session answers for the pane it runs in and the harness session it names, so Bellwether treats a session started with that line as this child, with `parent_report` and its messages. Bellwether writes the Claude Code configuration the line names: the channel entry alone, because a session Bellwether did not start answers for its pane.
+
+`agent_list` lists both under `Adopted without a Bellwether adapter`, so a later turn still reads them. When its record has no line, as when herdr never reported a harness session in the pane, the reply and the list say why.
 
 ## Messages to a child
 

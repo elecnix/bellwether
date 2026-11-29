@@ -16,11 +16,11 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
-import type { ChildMessage, OutboxEntry } from '../../src/core/types.ts';
+import type { ChildMessage, ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
-import { fakeWorld } from '../fixtures/fake-world.ts';
+import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,6 +32,8 @@ const CLAUDE_SESSION = '3f1c2a9e-0000-4000-8000-00000000c1a0';
 const PI_PANE = 'w1:p8';
 const PI_SESSION = '01a2b3c4-0000-7000-8000-0000000000p1';
 const BARE_PANE = 'w1:p9';
+const BARE_PI_PANE = 'w1:pB';
+const BARE_PI_SESSION = '/sessions/--work--/2026-11-27T00-00-00-000Z_01a2b3c4-0000-7000-8000-00000000bare.jsonl';
 const CODEX_PANE = 'w1:pA';
 
 interface Room {
@@ -39,6 +41,7 @@ interface Room {
   home: string;
   socketPath: string;
   fake: FakeHerdr;
+  world: FakeWorld;
   parentId: string;
   parent: DaemonClient;
   events: OutboxEntry[];
@@ -51,6 +54,7 @@ async function room(t: test.TestContext): Promise<Room> {
   world.add({ pane_id: CLAUDE_PANE, agent: 'claude', agent_status: 'idle', name: 'hand-claude', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: CLAUDE_SESSION } });
   world.add({ pane_id: PI_PANE, agent: 'pi', agent_status: 'idle', name: 'hand-pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: `/sessions/--work--/2026-11-27T00-00-00-000Z_${PI_SESSION}.jsonl` } });
   world.add({ pane_id: BARE_PANE, agent: 'claude', agent_status: 'idle', name: 'bare-claude', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'no-adapter-session' } });
+  world.add({ pane_id: BARE_PI_PANE, agent: 'pi', agent_status: 'idle', name: 'bare-pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: BARE_PI_SESSION } });
   world.add({ pane_id: CODEX_PANE, agent: 'codex', agent_status: 'idle', name: 'hand-codex' });
   const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
   world.emit = (frame) => fake.send(frame);
@@ -67,7 +71,7 @@ async function room(t: test.TestContext): Promise<Room> {
     await daemon.close();
     await fake.stop();
   });
-  return { root, home, socketPath, fake, parentId, parent, events };
+  return { root, home, socketPath, fake, world, parentId, parent, events };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 10_000): Promise<T> {
@@ -318,7 +322,7 @@ test('a session in an adopted pane whose harness session differs from the adopte
 test('adopting a session with no Bellwether adapter says what the parent gets, keeps no adapter on the record, and drops it when an adapter appears (issues #149, #168)', async (t) => {
   const space = await room(t);
   const reply = await space.parent.tool('agent_adopt', { target: BARE_PANE });
-  assert.match(reply, /Its session holds no Bellwether server or extension connected to this machine's daemon, so it cannot call parent_report\. Its status changes still start your turns, and agent_send types into its pane\. A session gets parent_report only from a Bellwether server or extension it loaded at its start: a plugin, a user-level server or pi's package\./, reply);
+  assert.match(reply, /Its session holds no Bellwether server or extension connected to this machine's daemon, so it cannot call parent_report while this run of its harness lasts: a harness loads a Bellwether server or extension only at its start\. Its status changes still start your turns, and agent_send types into its pane\./, reply);
   const adopted = readParent(space.parentId)?.children.find((entry) => entry.paneId === BARE_PANE);
   assert.ok(adopted?.noAdapter, 'the record says the child has no adapter');
   assert.match(adopted.noAdapter.reason, /its session holds no Bellwether server or extension connected to this machine's daemon/);
@@ -451,4 +455,113 @@ test('a message to an adopted session with no Bellwether adapter is typed, and t
   const reply = await space.parent.tool('agent_send', { child: 'bare-claude', text: 'Status?' });
   assert.match(reply, /^Prompted bare-claude: herdr typed message m-[0-9a-f]{8} into its pane, because bare-claude is an adopted session with no Bellwether server or extension connected to this machine's daemon, so nothing in it can take a message\./, reply);
   assert.deepEqual(typed(space.fake, BARE_PANE), ['Status?']);
+});
+
+// Issue #149: what the parent can do for a session that holds no adapter. It
+// cannot gain one while it runs, so the reply gives the shell report it can
+// send now, and the two starts that give it one once its harness quits.
+
+/** The adopted child in a pane, from the parent's registry. */
+function adoptedIn(space: Room, paneId: string): ChildRecord {
+  const child = readParent(space.parentId)?.children.find((entry) => entry.paneId === paneId);
+  assert.ok(child, `a child in pane ${paneId}`);
+  return child;
+}
+
+test('adopting a Claude Code session with no Bellwether adapter gives the parent its shell report and the starts that load one, and the start line in its pane gains parent_report (issue #149)', async (t) => {
+  const space = await room(t);
+  const reply = await space.parent.tool('agent_adopt', { target: BARE_PANE, name: 'bare' });
+  const child = adoptedIn(space, BARE_PANE);
+  const config = path.join(space.home, 'adopted', 'claude-mcp.json');
+  const line = `claude --resume no-adapter-session --mcp-config=${config} --dangerously-load-development-channels=server:bellwether`;
+  assert.ok(reply.includes(`Until then it can report from its shell, with Bellwether's command on its PATH: \`bellwether report --child ${child.id} --status done --text "<what it did>"\`. Ask it to report through agent_send.`), reply);
+  assert.ok(reply.includes(`Its next start gives it an adapter. Once the person quits its harness, agent_spawn with resume: "bare" starts the same session in a tab Bellwether opens, under child id ${child.id}. Or the person starts it again in pane ${BARE_PANE} with \`${line}\`, and it stays there as this child, with parent_report.`), reply);
+  assert.equal(child.noAdapter?.nextStart?.line, line, 'the record keeps the line, so agent_list can give it after the reply is gone');
+
+  // The line names a file Bellwether wrote for it: the channel server with no child id, which answers for the pane it runs in.
+  assert.equal(fs.statSync(config).mode & 0o777, 0o600);
+  const server = (JSON.parse(fs.readFileSync(config, 'utf8')) as { mcpServers: Record<string, { command: string; args: string[] }> }).mcpServers['bellwether'];
+  assert.ok(server, 'the server the channel flag names');
+  assert.ok(!server.args.includes('--child'), 'a session Bellwether did not start answers for its pane, not for a child id');
+
+  const listed = await space.parent.tool('agent_list', {});
+  assert.ok(listed.includes(`Adopted without a Bellwether adapter:\nbare: reports from its shell with \`bellwether report --child ${child.id}\`, and gains an adapter at its next start: agent_spawn with resume once its harness quits, or \`${line}\` in pane ${BARE_PANE}.`), listed);
+
+  // The person quits Claude Code and runs the line in the pane: Claude Code starts that server as a channel, under the adopted session.
+  const changed: string[] = [];
+  const client = new Client({ name: 'claude-code', version: '0.0.0' }, { capabilities: {} });
+  client.fallbackNotificationHandler = async (notification: { method: string }): Promise<void> => {
+    changed.push(notification.method);
+  };
+  const launcher = path.join(space.root, 'claude-from-line.cjs');
+  fs.writeFileSync(launcher, "const s=JSON.parse(process.env.BW_SERVER);const c=require('node:child_process').spawn(s.command,s.args,{stdio:'inherit'});c.on('exit',(code)=>process.exit(code??0));process.on('SIGTERM',()=>c.kill('SIGTERM'));");
+  const env: Record<string, string> = {
+    PATH: process.env['PATH'] ?? '',
+    HOME: space.root,
+    BELLWETHER_HOME: space.home,
+    BELLWETHER_DAEMON_SOCKET: space.socketPath,
+    CLAUDE_CONFIG_DIR: process.env['CLAUDE_CONFIG_DIR'] as string,
+    CLAUDE_CODE_SESSION_ID: 'no-adapter-session',
+    CLAUDE_PROJECT_DIR: space.root,
+    HERDR_SOCKET_PATH: space.fake.socketPath,
+    HERDR_PANE_ID: BARE_PANE,
+    BW_SERVER: JSON.stringify(server),
+  };
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [launcher, ...line.split(' ').slice(1)], env, stderr: 'pipe' }));
+  t.after(() => client.close());
+  await until('parent_report in the tool list', async () => (await toolNames(client)).includes('parent_report'));
+  await until('the record to drop noAdapter', () => (adoptedIn(space, BARE_PANE).noAdapter ? undefined : true));
+  const result = (await client.callTool({ name: 'parent_report', arguments: { status: 'done', text: 'Back with an adapter.' } })) as { content: { text: string }[]; isError?: boolean };
+  assert.ok(!result.isError, JSON.stringify(result));
+  const report = await until('the report event at the adopter', () => space.events.find((entry) => entry.event === 'report'));
+  assert.equal(report.via, 'tool');
+  assert.equal(report.childId, child.id);
+});
+
+test('adopting a pi session with no Bellwether adapter gives the start line that loads this install\'s extension for the same session (issue #149)', async (t) => {
+  const space = await room(t);
+  const reply = await space.parent.tool('agent_adopt', { target: BARE_PI_PANE, name: 'bare-pi' });
+  const child = adoptedIn(space, BARE_PI_PANE);
+  const extension = path.join(here, '..', '..', 'src', 'integrations', 'pi', 'extension.ts');
+  const line = `pi --session ${BARE_PI_SESSION} -e ${extension}`;
+  assert.equal(child.noAdapter?.nextStart?.line, line);
+  assert.ok(reply.includes(`Or the person starts it again in pane ${BARE_PI_PANE} with \`${line}\``), reply);
+  assert.ok(fs.existsSync(extension));
+});
+
+test('a session herdr reported without its harness session gets no start line, and the reply and the record say why (issue #149)', async (t) => {
+  const space = await room(t);
+  const world = fakeWorld('w1');
+  world.add({ pane_id: 'w1:pC', agent: 'claude', agent_status: 'idle', name: 'no-session' });
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
+  t.after(() => fake.stop());
+  const saved = process.env['HERDR_SOCKET_PATH'];
+  process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
+  t.after(() => {
+    process.env['HERDR_SOCKET_PATH'] = saved;
+  });
+  const parent = await DaemonClient.connect({ harness: 'claude-code', session: `other-${path.basename(space.root)}`, cwd: space.root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fake.socketPath }, { socketPath: space.socketPath, home: space.home, spawn: false });
+  t.after(() => parent.close());
+  const reply = await parent.tool('agent_adopt', { target: 'w1:pC' });
+  assert.match(reply, /Its next start gives it an adapter\. Once the person quits its harness, agent_spawn with resume: "no-session" starts the same session in a tab Bellwether opens, under child id \S+\. Bellwether has no line for the person to start it in its pane: herdr reported no harness session in pane w1:pC, so no line can name the session to resume\./, reply);
+});
+
+test('an adopted session with no adapter that quits its pane leaves an exit event naming the line that starts it there with parent_report (issue #149)', async (t) => {
+  const space = await room(t);
+  const reply = await space.parent.tool('agent_adopt', { target: BARE_PANE, name: 'bare' });
+  const line = /with `(claude [^`]+)`/.exec(reply)?.[1];
+  assert.ok(line, reply);
+
+  // The watcher subscribes to the pane before anything can be heard from it.
+  await until('the watcher to subscribe to the pane', () => space.fake.requests.some((request) => request.method === 'events.subscribe' && JSON.stringify(request.params).includes(BARE_PANE)));
+  // The person quits Claude Code, and herdr releases the agent: the shell holds the pane.
+  const pane = space.world.panes.get(BARE_PANE);
+  assert.ok(pane);
+  delete pane.agent;
+  delete pane.agent_session;
+  pane.agent_status = 'unknown';
+  space.fake.send({ event: 'pane_agent_detected', data: { pane_id: BARE_PANE, workspace_id: 'w1', agent: 'claude', final_status: 'idle', released: true } });
+
+  const event = await until('the exit event', () => space.events.find((entry) => entry.event === 'exited' && entry.childId === adoptedIn(space, BARE_PANE).id));
+  assert.ok(event.text.includes(`Bellwether keeps watching pane ${BARE_PANE}, and a resume of the same session there is the same child again. \`${line}\` starts it there with parent_report.`), event.text);
 });

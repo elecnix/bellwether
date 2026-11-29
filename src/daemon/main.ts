@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startDaemon } from './server.ts';
+import { STARTER_VARIABLE, takeStarter } from './starter.ts';
 
 const log = (message: string): void => console.error('[bellwether-daemon]', message);
 
@@ -23,12 +24,18 @@ async function main(): Promise<void> {
   fs.mkdirSync(home, { recursive: true });
   process.chdir(home);
   const idleMs = Number.parseInt(process.env['BELLWETHER_DAEMON_IDLE_MS'] ?? '', 10);
+  // The client that started this daemon left its own description here, so the
+  // lock can name the session behind it (issue #131). It leaves the environment
+  // now, so no child of this daemon inherits a stale one.
+  const starter = takeStarter(process.env);
+  delete process.env[STARTER_VARIABLE];
   const daemon = await startDaemon({
     socketPath,
     home,
     log,
     // The lock says which copy of Bellwether this is: an installed package or a checkout.
     entry: fileURLToPath(import.meta.url),
+    ...(starter.starter ? { starter: starter.starter } : {}),
     ...(Number.isFinite(idleMs) ? { idleMs } : {}),
   });
   log(`listening on ${socketPath} with pid ${daemon.pid}`);

@@ -534,6 +534,22 @@ export interface RelayAdoptAnswer {
    * nothing about messages.
    */
   messages?: boolean;
+  /**
+   * For a session with no adapter: how that machine says its next start gives
+   * the session one, as the line the person starts it with, or why there is
+   * none (issue #149). Added in 0.1.15 without a protocol bump: a daemon that
+   * predates it leaves it out, and the parent then names only the resume.
+   */
+  nextStart?: { line?: string; gap?: string };
+}
+
+/** The next-start answer a daemon gave, read from an answer whose daemon may predate it. */
+export function nextStartOf(value: unknown): { line?: string; gap?: string } | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const answer = value as { line?: unknown; gap?: unknown };
+  const line = typeof answer.line === 'string' && answer.line ? answer.line : undefined;
+  const gap = typeof answer.gap === 'string' && answer.gap ? answer.gap : undefined;
+  return line || gap ? { ...(line ? { line } : {}), ...(gap ? { gap } : {}) } : undefined;
 }
 
 export type { SessionReach };

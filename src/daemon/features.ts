@@ -289,6 +289,10 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.15', {
     observe: 'An observer watches the fleet\'s topology change, and the daemon refuses it every request that acts.',
   }),
+  // A far daemon that predates the field answers the adoption without it, and the parent then names the resume alone (issue #149).
+  ...brought('argument', 6, '0.1.15', {
+    'relay-adopt.nextStart': "A far machine's answer to an adoption gives the line that starts the adopted session there with a Bellwether adapter, and the reason it has no such line.",
+  }, [381]),
 ];
 
 /**
@@ -327,6 +331,8 @@ export interface DaemonOffer {
   version?: string;
   /** The names the daemon's hello listed, from 0.1.5 on. */
   features?: readonly string[];
+  /** The oldest client protocol the daemon serves, when it said. A pairing refused for an older one must not read as served. */
+  minClientProtocol?: number;
 }
 
 export function featureNamed(name: string): Feature | undefined {

@@ -448,7 +448,16 @@ export interface ChildRecord {
    * goes when an adapter says hello from the pane, or when the child reports
    * (issue #149).
    */
-  noAdapter?: { at: string; reason: string };
+  noAdapter?: {
+    at: string;
+    reason: string;
+    /**
+     * How the session gains an adapter at its next start (issue #149): the
+     * line the person starts it with in its pane, which keeps the child and
+     * its pane, or why Bellwether has no such line.
+     */
+    nextStart?: { line?: string; gap?: string };
+  };
   /**
    * Set when a final report arrives while its turn still runs, and cleared
    * when that turn ends, so a child that reported does not also produce an

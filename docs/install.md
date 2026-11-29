@@ -41,6 +41,8 @@ Claude Code channels are a research preview, and Claude Code loads a plugin's ch
 claude --dangerously-load-development-channels plugin:bellwether@elecnix-plugins
 ```
 
+The flag takes one value, which can name several channels, joined with commas: `--dangerously-load-development-channels server:your-attention,plugin:bellwether@elecnix-plugins`. Repeating the flag once per channel also works, and Claude Code shows the names either way. [Probe 2](probes.md#2-both-development-channels-in-one-claude-command) shows both spellings.
+
 A marketplace install still needs the flag. An organization can put the plugin on its approved channel list in managed settings, and then `--channels plugin:bellwether@elecnix-plugins` loads it without the flag. [Probe 7](probes.md#7-starting-the-channel-with---channels-instead-of-the-development-flag) gives the details.
 
 Without the flag, tools still work, but child events wait in the outbox and no turn starts.

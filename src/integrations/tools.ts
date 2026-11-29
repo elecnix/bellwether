@@ -5,6 +5,7 @@ import { childPaneEnd, herdrView, type HerdrView } from '../core/pane-fate.ts';
 import os from 'node:os';
 import type { HerdrClient } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
+import { shellReportLine } from '../core/next-start.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
 import { GRANT_DEPTH_TOOL, REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, describeDepth, grantDepth, raiseTree, requestDepth } from '../core/depth.ts';
@@ -142,7 +143,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_adopt',
-    description: "Make a running agent that this session did not start into its child, such as one herdr-spawn.sh or a person started, on this machine or on a saved herdr machine. Bellwether then watches it like a spawned child, and its status changes start your turns. Refuses an unknown machine, a pane with no agent herdr recognizes, a pane another session already watches (on another machine, that machine's daemon answers who), and a machine whose Bellwether predates remote adoption. While the connection to that machine is down, agent_list shows the child unreachable, not exited, and it comes back when the connection does, with no second adoption. Whether the adopted child can answer depends on what its session loaded when it started. A session that holds a Bellwether server or extension, such as pi with Bellwether's package or Claude Code with Bellwether's plugin or a user-level server, gains parent_report over the connection it already holds, and its reports reach you, on this machine or another; that machine needs Bellwether 0.1.7 or later. A session that loaded none cannot call parent_report, and nothing Bellwether can do while it runs changes that: you get its status changes, and agent_send types into its pane. The reply says which of the two you adopted, and the child's record keeps noAdapter until an adapter says hello from its pane or the child reports. Bellwether refuses a harness whose session can hold no adapter unless Bellwether starts it, such as one that reads its server from a configuration a spawn writes, because that child could never answer. Bellwether never answers a dialog in an adopted child's pane, because its session started under settings Bellwether did not choose and its pane is not this session's to type into: when it stops at a question, even one Bellwether answers for a child it spawned, you get a blocked event that names the question, and the answer is yours, through agent_send keys.",
+    description: "Make a running agent that this session did not start into its child, such as one herdr-spawn.sh or a person started, on this machine or on a saved herdr machine. Bellwether then watches it like a spawned child, and its status changes start your turns. Refuses an unknown machine, a pane with no agent herdr recognizes, a pane another session already watches (on another machine, that machine's daemon answers who), and a machine whose Bellwether predates remote adoption. While the connection to that machine is down, agent_list shows the child unreachable, not exited, and it comes back when the connection does, with no second adoption. Whether the adopted child can answer depends on what its session loaded when it started. A session that holds a Bellwether server or extension, such as pi with Bellwether's package or Claude Code with Bellwether's plugin or a user-level server, gains parent_report over the connection it already holds, and its reports reach you, on this machine or another; that machine needs Bellwether 0.1.7 or later. A session that loaded none cannot call parent_report, and nothing Bellwether can do while it runs changes that: you get its status changes, and agent_send types into its pane. It can report from its shell with `bellwether report --child <child id> --status done --text <what it did>`, and the reply gives that and the line that gives its next start an adapter: agent_spawn with resume once the person quits its harness, or the harness's own resume line in its pane, which stays this child. The record keeps both, agent_list prints them, and the record keeps noAdapter until an adapter says hello from its pane or the child reports. Bellwether refuses a harness whose session can hold no adapter unless Bellwether starts it, such as one that reads its server from a configuration a spawn writes, because that child could never answer. Bellwether never answers a dialog in an adopted child's pane, because its session started under settings Bellwether did not choose and its pane is not this session's to type into: when it stops at a question, even one Bellwether answers for a child it spawned, you get a blocked event that names the question, and the answer is yours, through agent_send keys.",
     schema: {
       type: 'object',
       properties: {
@@ -496,13 +497,34 @@ function adoptedMessages(messages: boolean | undefined, kind: string): string {
  * session can report, from the daemon where its pane runs, which knows which
  * Bellwether adapters are connected there.
  */
-export function adoptedReach(reach: SessionReach | undefined, host: string, messages?: boolean, kind = ''): string {
+export function adoptedReach(reach: SessionReach | undefined, host: string, messages?: boolean, kind = '', child?: ChildRecord): string {
   const daemon = host === LOCAL_HOST ? "this machine's daemon" : `the daemon on machine ${host}`;
   if (reach === 'tools') return `Its session holds a Bellwether server or extension, connected to ${daemon}, which now offers it parent_report: a report from it reaches this session${adoptedMessages(messages, kind)}`;
   if (reach === 'older') return `Its session holds a Bellwether server or extension, connected to ${daemon}, from a release before 0.1.7, which takes no new tool list while it runs. It gains parent_report the next time it connects to the daemon, as after an upgrade hands the daemon over. Until then, its status changes start your turns.`;
-  if (reach === 'none') return `Its session holds no Bellwether server or extension connected to ${daemon}, so it cannot call parent_report. Its status changes still start your turns, and agent_send types into its pane. A session gets parent_report only from a Bellwether server or extension it loaded at its start: a plugin, a user-level server or pi's package.`;
+  if (reach === 'none') return adoptedWithout(daemon, child);
   if (host !== LOCAL_HOST) return `Bellwether on machine ${host} predates 0.1.7, so it routes no report from an adopted session there: this child cannot call parent_report until that machine runs 0.1.7 or later. Its status changes still start your turns.`;
   return 'This daemon cannot see which Bellwether adapters are connected, so whether this child can call parent_report is unknown. Its status changes still start your turns.';
+}
+
+/**
+ * What an adoption gives a parent whose session holds no Bellwether adapter
+ * (issue #149). Nothing Bellwether does while that session runs adds one, so
+ * the answer is what the parent has meanwhile, and the two starts that give
+ * the session one: a resume Bellwether opens, and the person's own line in the
+ * pane, which the record kept.
+ */
+export function adoptedWithout(daemon: string, child?: Pick<ChildRecord, 'id' | 'name' | 'paneId' | 'noAdapter'>): string {
+  const plain = `Its session holds no Bellwether server or extension connected to ${daemon}, so it cannot call parent_report while this run of its harness lasts: a harness loads a Bellwether server or extension only at its start. Its status changes still start your turns, and agent_send types into its pane.`;
+  if (!child) return plain;
+  const shell = `Until then it can report from its shell, with Bellwether's command on its PATH: \`${shellReportLine(child.id)}\`. Ask it to report through agent_send.`;
+  const resume = `Once the person quits its harness, agent_spawn with resume: "${child.name}" starts the same session in a tab Bellwether opens, under child id ${child.id}.`;
+  const next = child.noAdapter?.nextStart;
+  const start = next?.line
+    ? `Its next start gives it an adapter. ${resume} Or the person starts it again in pane ${child.paneId} with \`${next.line}\`, and it stays there as this child, with parent_report.`
+    : next?.gap
+      ? `Its next start gives it an adapter. ${resume} Bellwether has no line for the person to start it in its pane: ${next.gap}.`
+      : `Its next start gives it an adapter. ${resume}`;
+  return [plain, shell, start].join(' ');
 }
 
 /** A herdr workspace id: `w` and letters or digits, as w1, w32 or w7R once herdr has made more than a hundred workspaces (issue #233). */
@@ -593,6 +615,25 @@ function describeFreed(entries: readonly FreedChild[]): string[] {
       return `${entry.name} (${entry.id}) ${how} at ${entry.freedAt}${entry.reason ? `: ${entry.reason}` : ''}. peer_send to ${entry.id}`;
     }),
   ];
+}
+
+/**
+ * The adopted children that hold no Bellwether adapter, with what the parent
+ * can do about it now and at their next start (issue #149), so the answer
+ * survives the adoption's reply.
+ */
+function describeNoAdapter(children: readonly ChildRecord[]): string[] {
+  return children
+    .filter((child) => child.noAdapter && !child.exitedAt)
+    .map((child) => {
+      const next = child.noAdapter?.nextStart;
+      const resumes = next?.line
+        ? `agent_spawn with resume once its harness quits, or \`${next.line}\` in pane ${child.paneId}`
+        : next?.gap
+          ? `agent_spawn with resume once its harness quits. Bellwether has no line for pane ${child.paneId}: ${next.gap}`
+          : 'agent_spawn with resume once its harness quits';
+      return `${child.name}: reports from its shell with \`bellwether report --child ${child.id}\`, and gains an adapter at its next start: ${resumes}.`;
+    });
 }
 
 /** What a freed session reads in its own list: the freeing it went through, and the address to reach its old parent. */
@@ -840,7 +881,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (already) {
       const held = `${child.name} in pane ${child.paneId} is already a child of this session.`;
       // Issue #219: the claim on the child's machine was asked for again.
-      if (restored) return [`${held} Machine ${host} had lost its record of it, and holds it again as child ${child.id}.`, adoptedReach(farReach, host, farMessages, child.kind), `herdr link: ${link}`].join('\n');
+      if (restored) return [`${held} Machine ${host} had lost its record of it, and holds it again as child ${child.id}.`, adoptedReach(farReach, host, farMessages, child.kind, child), `herdr link: ${link}`].join('\n');
       if (unconfirmed) return `${held} Machine ${host} could not confirm it: ${unconfirmed}.`;
       return held;
     }
@@ -855,7 +896,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const first = revived
       ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
       : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}. Bellwether watches it from now on.${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
-    return [first, adoptedReach(reach, host, messages, child.kind), `herdr link: ${link}`].join('\n');
+    return [first, adoptedReach(reach, host, messages, child.kind, child), `herdr link: ${link}`].join('\n');
   }
 
   if (name === 'agent_list') {
@@ -874,7 +915,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // One look at herdr says whether an exited child's workspace went with its pane.
     const view = record.children.some((child) => child.exitedAt && hostOf(child) === LOCAL_HOST) ? await herdrView(ctx.client) : undefined;
     const reports = describeLastReports(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    const adapters = describeNoAdapter(record.children);
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === FREE_TOOL) {

@@ -12,6 +12,7 @@ import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, resumesAdoption } from './authority.ts';
+import { nextStart, type NextStart } from './next-start.ts';
 import { ClaimRefused, claimantOf, decideClaim, registryHolderOf, type PaneClaim } from './pane-claims.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { removeRelayRecord } from './relay-records.ts';
@@ -44,7 +45,7 @@ export interface AdoptOptions {
    * For a pane on another machine: ask that machine's daemon to record the
    * adoption, which refuses a pane someone there already watches.
    */
-  claim?: (host: string, claim: PaneClaim) => Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean }>;
+  claim?: (host: string, claim: PaneClaim) => Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart }>;
 }
 
 export interface AdoptResult {
@@ -56,6 +57,8 @@ export interface AdoptResult {
   session?: SessionReach;
   /** For a pane on another machine: whether the adapter connected there takes a parent's message. Absent when none is connected, or that daemon predates the answer. */
   messages?: boolean;
+  /** For a pane on another machine in a session with no adapter: how that machine says the session's next start gives it one (issue #149). */
+  nextStart?: NextStart;
   /** True when the pane's harness resumed the session of a child this parent adopted before, which comes back under its own id (issue #191). */
   revived?: boolean;
   /** The pane that ran the revived child's session before, when it is another pane. */
@@ -151,6 +154,14 @@ function noAdapterReason(host: string): string {
   return `its session holds no Bellwether server or extension connected to ${daemon}`;
 }
 
+/**
+ * What the record keeps for a session with no adapter (issue #149): why it
+ * cannot report, and how its next start gives it one.
+ */
+function noAdapterEntry(host: string, at: string, next: NextStart): NonNullable<ChildRecord['noAdapter']> {
+  return { at, reason: noAdapterReason(host), ...(next.line || next.gap ? { nextStart: { ...(next.line ? { line: next.line } : {}), ...(next.gap ? { gap: next.gap } : {}) } } : {}) };
+}
+
 export async function adoptPane(client: HerdrClient, parent: ParentRecord, options: AdoptOptions, signal?: AbortSignal): Promise<AdoptResult> {
   const host = options.host ?? LOCAL_HOST;
   const agents = await client.agentList(signal);
@@ -181,6 +192,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   let id = earlier?.id ?? newChildId();
   let reach: SessionReach | undefined;
   let messages: boolean | undefined;
+  let farNext: NextStart | undefined;
   let inDoubt: string | undefined;
   if (host === LOCAL_HOST) {
     reach = options.sessionReach?.(pane.paneId);
@@ -193,7 +205,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     if (decision.kind === 'take' && holder?.where === 'away') removeRelayRecord(holder.record.childId);
   } else {
     if (!options.claim) throw new Error(`This session holds no relay connection to machine ${host}, so it cannot ask that machine who watches pane ${pane.paneId}.`);
-    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean } | undefined;
+    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart } | undefined;
     try {
       answer = await options.claim(host, { parentId: parent.id, childId: id, name, kind: pane.agent, paneId: pane.paneId, ...(pane.agentSessionId ? { session: pane.agentSessionId } : {}) });
     } catch (error) {
@@ -209,13 +221,24 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       id = answer.childId;
       reach = answer.session;
       messages = answer.messages;
+      farNext = answer.nextStart;
     }
   }
   const doubt = inDoubt ? { at: new Date().toISOString(), host, reason: inDoubt } : undefined;
   const doubtful = inDoubt ? { inDoubt } : {};
 
   const now = new Date().toISOString();
-  const extra = { ...(reach ? { session: reach } : {}), ...(messages === undefined ? {} : { messages }) };
+  const extra = { ...(reach ? { session: reach } : {}), ...(messages === undefined ? {} : { messages }), ...(farNext ? { nextStart: farNext } : {}) };
+  // A session with no adapter gains one at its next start, which a line in its
+  // own pane gives it; a machine that runs the pane is the one that names the
+  // files of its own Bellwether (issue #149).
+  const runSession = pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? ('path' as const) : ('id' as const), value: pane.agentSessionId } : undefined;
+  const next: NextStart | undefined =
+    reach === 'none'
+      ? host === LOCAL_HOST
+        ? nextStart(pane.agent, runSession, pane.paneId)
+        : (farNext ?? { gap: `Bellwether on machine ${host} predates the start line, so it names none` })
+      : undefined;
   if (earlier && id === earlier.id) {
     const from = earlier.paneId !== pane.paneId ? earlier.paneId : undefined;
     updateChild(parent.id, earlier.id, (entry) => {
@@ -223,7 +246,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       backInPane(entry, pane, now);
       entry.name = name;
       if (doubt) adoptionInDoubt(entry, doubt);
-      if (reach === 'none') entry.noAdapter = { at: now, reason: noAdapterReason(host) };
+      if (reach === 'none' && next) entry.noAdapter = noAdapterEntry(host, now, next);
       else if (reach !== undefined) delete entry.noAdapter;
     });
     const child = readParent(parent.id)?.children.find((entry) => entry.id === earlier.id) ?? earlier;
@@ -256,7 +279,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     depth: parent.depth + 1,
     stuckMs: options.stuckMinutes === undefined ? undefined : Math.max(1_000, Math.round(options.stuckMinutes * 60_000)),
     inactiveMs: resolveInactiveMs(undefined),
-    ...(reach === 'none' ? { noAdapter: { at: now, reason: noAdapterReason(host) } } : {}),
+    ...(reach === 'none' && next ? { noAdapter: noAdapterEntry(host, now, next) } : {}),
   };
   upsertChild(parent.id, child);
   return { child, link: herdrLink('pane', child.paneId), already: false, ...extra, ...(replaced ? { replaced } : {}), ...doubtful };

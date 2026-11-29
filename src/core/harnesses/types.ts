@@ -290,8 +290,23 @@ export interface HarnessEntry {
    * user-level entry. Without one, `agent_adopt` refuses the pane before it
    * writes a record: nothing Bellwether does while that session runs gives it
    * an adapter, so the child could never call `parent_report` (issue #149).
+   * A session of a harness that can hold one keeps the record's `noAdapter`,
+   * which says when a start gives it one and how.
    */
-  adoption: { can: true } | { can: false; reason: string };
+  adoption:
+    | {
+        can: true;
+        /**
+         * The arguments that give a session of this harness Bellwether's
+         * adapter at its next start, after the arguments that resume it. The
+         * adoption of a session that holds no adapter gives the person the
+         * line it starts with, so the session gains one without Bellwether
+         * typing at its prompt (issue #149). A harness that cannot say throws
+         * an error whose message is the reason, which the line's absence gives.
+         */
+        adapterArgs?(session: HarnessSession): string[];
+      }
+    | { can: false; reason: string };
   /** How a parent's message enters the child's session, or why it is typed instead. */
   inbox: InboxPath;
   conversation: Conversation;

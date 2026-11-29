@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stablePath } from './stable-path.ts';
 
 /**
  * The tab variable that names the extension a pi child was started with. A
@@ -31,6 +32,19 @@ export function resolvePiExtension(entry: string = piExtensionEntry()): string {
   assertNoGuardlessPiCopy();
   if (!fs.existsSync(entry)) throw new Error(`Bellwether cannot start a pi child: its pi extension ${entry} does not exist, so the child would have no Bellwether tools. Reinstall @elecnix/bellwether on this machine.`);
   return entry;
+}
+
+/**
+ * The extension a person's own line names for a session Bellwether did not
+ * start (issue #149). Unlike a spawn's `-e`, this one is for a session the
+ * person runs by hand: it throws with the reason rather than with a spawn's
+ * refusal, and it makes no guard against pi's settings, because the person's
+ * line stands beside whatever those settings load.
+ */
+export function piExtensionForLine(entry: string = piExtensionEntry()): string {
+  const file = stablePath(entry);
+  if (!fs.existsSync(file)) throw new Error(`its pi extension ${file} does not exist on this machine, so a line cannot name it`);
+  return file;
 }
 
 /** The same file, compared through symbolic links. A path that does not exist matches nothing. */

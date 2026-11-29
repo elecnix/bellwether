@@ -655,8 +655,6 @@ export class Watcher {
     const key = paneKey(children);
     const current = this.links.get(host);
     if (current && current.key === key) return;
-    current?.subscription.close();
-    this.links.delete(host);
     const subscriptions: Record<string, unknown>[] = [
       { type: 'pane.exited' },
       { type: 'pane.closed' },
@@ -666,8 +664,13 @@ export class Watcher {
       { type: 'pane.agent_detected' },
       ...children.filter((child) => !child.exitedAt).map((child) => ({ type: 'pane.agent_status_changed', pane_id: child.paneId })),
     ];
+    // Open the next subscription before closing the last (issue #386). A pane
+    // in both sets is then watched without a gap, and herdr never replays what
+    // it sent into one. An event both subscriptions deliver reaches the
+    // classifier twice and raises one turn.
     const subscription = await client.subscribe(subscriptions, (event) => void this.onHerdrEvent(host, event), signal);
     this.links.set(host, { subscription, key });
+    current?.subscription.close();
     this.log(`subscribed to ${children.length} child pane(s) on ${host}`);
     void subscription.closed.catch((error: unknown) => {
       this.log(`subscription lost on ${host}: ${String(error)}`);

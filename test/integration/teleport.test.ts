@@ -15,7 +15,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { promptPath } from '../../src/core/paths.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import { readParent, updateChild } from '../../src/core/registry.ts';
+import { readParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import type { Inbox } from '../../src/core/send.ts';
 import { TeleportFailedError, TeleportRefusedError, teleportChild, teleportLogPath, type TeleportDeps } from '../../src/core/teleport.ts';
 import { remoteOps } from '../../src/core/remote.ts';
@@ -24,7 +24,8 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { harnessStart, harnessStarts } from '../fixtures/fake-herdr.ts';
-import { claudeHere, dir, harness, twoMachines, type TwoMachines } from '../fixtures/two-machines.ts';
+import { brokenPi, childRecord, claudeHere, dir, harness, twoMachines, type Machine, type TwoMachines } from '../fixtures/two-machines.ts';
+import { piSessionDirName } from '../../src/core/move-plan.ts';
 
 interface Push {
   id: string;
@@ -399,4 +400,142 @@ test('a first notice copy that never enters the session is sent again, and the c
   assert.ok(result.notice.takenAt);
   assert.equal(record(w)?.teleports?.at(-1)?.alive.proof, 'took-notice');
   assert.equal(typed(w), 0, 'neither copy was typed');
+});
+
+// The model a teleport runs a pi child on at the destination. A pair the
+// destination does not offer used to be a wall: the refusal named the pair the
+// session used and told the person to add it there, and a machine whose pi has
+// no CLI to add one cannot. The requester knows the nearest equivalent, so the
+// requester names it, and Bellwether never picks one on its own.
+const FRONTIER = 'example-hosted/deepseek-v4.1-frontier';
+const FLASH = 'example-hosted/deepseek-v4.1-flash';
+const SMALL = 'example-other/small';
+
+/** A pi child on this machine, idle in pane w1:p4, whose session last used `pair`. */
+function piHere(w: TwoMachines, cwd: string, pair: string, options: { stopped?: boolean; extra?: Partial<ChildRecord> } = {}): string {
+  const name = '2026-11-16T01-38-19-939Z_01a1e201.jsonl';
+  const file = path.join(dir(w.here.pi, 'sessions', piSessionDirName(cwd)), name);
+  const slash = pair.indexOf('/');
+  const provider = pair.slice(0, slash);
+  const model = pair.slice(slash + 1);
+  fs.writeFileSync(file, [JSON.stringify({ type: 'session', version: 3, id: '01a1e201', cwd }), JSON.stringify({ type: 'model_change', provider, modelId: model }), '{"type":"message","message":{"role":"assistant","content":"done so far"}}', ''].join('\n'));
+  if (!options.stopped) w.here.world.add({ pane_id: 'w1:p4', tab_id: 'w1:t4', agent: 'pi', name: 'worker', agent_status: 'idle', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file } });
+  const stopped = options.stopped ? { exitedAt: new Date(Date.now() - 60_000).toISOString(), lastStatus: 'done' as const } : {};
+  upsertChild(w.parentId, childRecord({ kind: 'pi', harness: 'pi', paneId: 'w1:p4', tabId: 'w1:t4', cwd, session: { kind: 'path', value: file }, model: { provider, id: model, source: 'session' }, ...stopped, ...options.extra }));
+  return file;
+}
+
+/** The provider and model a harness was started with on a machine. */
+function startPair(m: Machine): [string | undefined, string | undefined] {
+  const [start] = harnessStarts(m.herdr);
+  const args = start?.args ?? [];
+  return [args[args.indexOf('--provider') + 1], args[args.indexOf('--model') + 1]];
+}
+
+test('a pi pair the destination does not offer is refused with the pairs it does offer, and a model_map runs the child on the pair the caller names', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { pi: '1.6.1', models: [FRONTIER] });
+  // The destination offers this provider's cheaper tier and another provider, but not the pair the session used.
+  harness(w.box, { pi: '1.6.1', models: [FLASH, SMALL] });
+  const hereCwd = dir(w.here.user, 'Source', 'repo', 'main');
+  const boxCwd = dir(w.box.user, 'Source', 'repo', 'main');
+  piHere(w, hereCwd, FRONTIER);
+  const session = fakeSession(w, true);
+
+  const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.match(refused.message, /worker uses the pi provider and model example-hosted\/deepseek-v4\.1-frontier, which machine box does not offer/);
+  assert.match(refused.message, /Bellwether does not pick another/);
+  assert.match(refused.message, /Machine box offers example-hosted\/deepseek-v4\.1-flash, example-other\/small/);
+  assert.match(refused.message, /Pass model_map/);
+  // Refused is untouched: nothing copied, nothing started, nothing stopped.
+  assert.ok(w.here.world.panes.has('w1:p4'), 'the child still runs where it was');
+  assert.equal(harnessStarts(w.box.herdr).length, 0);
+  assert.equal(fs.existsSync(path.join(w.box.pi, 'sessions')), false, 'nothing was copied');
+  assert.equal(record(w)?.host, LOCAL_HOST);
+
+  // With the map, the child starts on the pair the caller named, and the
+  // substitution is on its record, in its notice, in the reply and in the log.
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd, modelMap: { [FRONTIER]: FLASH } });
+  assert.deepEqual(result.model, { from: FRONTIER, to: FLASH });
+  const moved = record(w);
+  assert.equal(moved?.host, 'box');
+  assert.equal(moved?.model?.provider, 'example-hosted');
+  assert.equal(moved?.model?.id, 'deepseek-v4.1-flash');
+  assert.deepEqual(moved?.modelChanges?.map((change) => [change.from, change.to, change.by]), [[FRONTIER, FLASH, w.parentId]]);
+  assert.deepEqual(moved?.teleports?.at(-1)?.model, { from: FRONTIER, to: FLASH });
+  assert.deepEqual(startPair(w.box), ['example-hosted', 'deepseek-v4.1-flash'], 'the resumed session started on the mapped pair');
+  const [line] = teleportLog();
+  assert.deepEqual(line?.['model'], { from: FRONTIER, to: FLASH });
+  const notice = session.pushes[0]?.text ?? '';
+  assert.match(notice, /Your session ran on example-hosted\/deepseek-v4\.1-frontier before, and it runs here on example-hosted\/deepseek-v4\.1-flash/);
+  assert.match(notice, /chose example-hosted\/deepseek-v4\.1-flash in its place/);
+});
+
+test('a child that now runs on another model says so in agent_list and in the teleport reply, so a person reads the substitution afterwards', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { pi: '1.6.1', models: [FRONTIER] });
+  harness(w.box, { pi: '1.6.1', models: [FLASH, SMALL] });
+  piHere(w, dir(w.here.user, 'Source', 'repo', 'main'), FRONTIER);
+  const boxCwd = dir(w.box.user, 'Source', 'repo', 'main');
+  const session = fakeSession(w, true);
+  const watcher = new Watcher({ client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, onEntries: () => {} });
+  const resolve = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
+  const ctx = { client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, watcher, remote: remoteOps(resolve), endpointFor: w.deps.endpointFor, knownHosts: w.deps.knownHosts, inbox: session.inbox };
+
+  const reply = await runBellwetherTool(ctx, 'agent_teleport', { child: 'worker', cwd: boxCwd, model_map: { [FRONTIER]: FLASH } });
+  assert.match(reply, new RegExp(`worker left its session running on ${FRONTIER.replace(/[./]/g, '\\$&')}, and it runs there on ${FLASH.replace(/[./]/g, '\\$&')}`));
+  assert.match(reply, /The change is on the child's record and in teleport\.log/);
+
+  const list = await runBellwetherTool(ctx, 'agent_list', {});
+  assert.match(list, new RegExp(`pi \\(example-hosted/deepseek-v4\\.1-flash\\), mapped from ${FRONTIER.replace(/[./]/g, '\\$&')}`), list);
+  assert.match(list, /Model changes a teleport made:/);
+  assert.match(list, new RegExp(`worker ran on ${FRONTIER.replace(/[./]/g, '\\$&')} and a teleport put it on ${FLASH.replace(/[./]/g, '\\$&')} at `));
+});
+
+test('every preflight refusal arrives in one answer, in a fixed order, so a person fixes the list once instead of meeting the next refusal on the next try', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { pi: '1.6.1', models: [FRONTIER] });
+  harness(w.box, { pi: '1.6.1', models: [FLASH] });
+  // An adopted child this parent may not teleport (authority), a directory that
+  // does not exist at the destination (cwd), and a pair it does not offer
+  // (model): three different repairs, once.
+  piHere(w, dir(w.here.user, 'Source', 'repo', 'main'), FRONTIER, { extra: { origin: 'adopt' } });
+  const session = fakeSession(w, true);
+  const missing = path.join(w.box.user, 'nowhere');
+
+  const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: missing }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.deepEqual(refused.reasons.length, 3, refused.message);
+  assert.match(refused.reasons[0] ?? '', /is an adopted child/);
+  assert.match(refused.reasons[1] ?? '', /nowhere does not exist on machine box/);
+  assert.match(refused.reasons[2] ?? '', /does not offer/);
+  // The message keeps that order, so a reader fixes them top to bottom.
+  const lines = refused.message.split('\n').filter((line) => line.startsWith('- '));
+  assert.deepEqual(lines.map((line) => (/adopted/.test(line) ? 'authority' : /nowhere/.test(line) ? 'cwd' : 'model')), ['authority', 'cwd', 'model']);
+  assert.equal(fs.existsSync(missing), false);
+  assert.equal(harnessStarts(w.box.herdr).length, 0);
+});
+
+test('a harness probe that could not run its own program is refused as a probe failure, and says nothing about the session', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { pi: '1.6.1', models: [FRONTIER] });
+  harness(w.box, { pi: '1.6.1', models: [FRONTIER] });
+  // The destination's `pi` starts a program that is not there, as an install
+  // whose first line is `env node` does where node is not on PATH.
+  brokenPi(w.box);
+  piHere(w, dir(w.here.user, 'Source', 'repo', 'main'), FRONTIER, { stopped: true });
+  const session = fakeSession(w, true);
+
+  const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'Source', 'repo', 'main') }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.match(refused.message, /The probe of pi on machine box failed/);
+  assert.match(refused.message, /is there, but the program it starts, example-missing-runner, did not run/);
+  assert.match(refused.message, /Put example-missing-runner on PATH in the environment that runs Bellwether on machine box/);
+  assert.match(refused.message, /This says nothing about the session/);
+  // It is a probe failure, not an old harness and not a model the destination lacks.
+  assert.doesNotMatch(refused.message, /did not report a version/);
+  assert.doesNotMatch(refused.message, /older than/);
+  assert.doesNotMatch(refused.message, /could not list pi's models/);
+  assert.equal(harnessStarts(w.box.herdr).length, 0);
 });

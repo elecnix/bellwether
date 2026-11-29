@@ -18,7 +18,7 @@ import { bellwetherHome, claudeSettingsPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
-import type { ChildRecord } from '../../src/core/types.ts';
+import type { CallerIdentity, ChildRecord } from '../../src/core/types.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts } from '../fixtures/fake-herdr.ts';
@@ -51,7 +51,7 @@ interface Rig {
   client: HerdrClient;
   root: string;
   keyFile: string;
-  tool: (name: string, args: Record<string, unknown>, caller?: { paneId?: string; childId?: string }) => Promise<string>;
+  tool: (name: string, args: Record<string, unknown>, caller?: CallerIdentity) => Promise<string>;
   parentId: string;
 }
 
@@ -393,4 +393,82 @@ test('a pi child on a route runs behind the launcher with its extension, and inh
   assert.equal(started.args?.[0], '-e');
   assert.ok(!started.args?.includes('--provider') && !started.args?.includes('--model'));
   await assert.rejects(ctxTool({ kind: 'pi', name: 'pihalf', via: 'example-router', provider: 'openrouter' }), /provider applies to a bare pi start, and on route example-router the tier picks the model\. Drop provider, or pass via none\./);
+});
+
+/** pi's own provider file for a case, on the agent directory the test preload points at. */
+function piModels(apiKey: string, provider = 'example-host'): void {
+  const agentDir = process.env['PI_CODING_AGENT_DIR'] ?? '';
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { [provider]: { baseUrl: 'https://example.invalid/v1', api: 'openai-completions', apiKey, models: [{ id: 'example-deep' }, { id: 'example-model' }] } } }));
+}
+
+/** The environment the spawn opened the child's tab with. */
+function tabEnv(rig: Rig): Record<string, string> {
+  const opened = calls(rig.fake, 'tab.create').at(-1);
+  assert.ok(opened, 'a tab was created');
+  return (opened.params['env'] ?? {}) as Record<string, string>;
+}
+
+/** Make this session a child of another parent here, so its route sits on its own child record. */
+function underAParent(rig: Rig, route: { name: string; tier?: string }): void {
+  const boss = saveParent(emptyParent('claude-code', 'boss', '/work', { workspaceId: 'w1', host: hostName() }));
+  const at = new Date(Date.now() - 60_000).toISOString();
+  upsertChild(boss.id, { id: 'child-session', name: 'session', kind: 'pi', harness: 'pi', paneId: 'w1:p2', host: LOCAL_HOST, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, route });
+  const record = readParent(rig.parentId);
+  assert.ok(record);
+  record.depth = 1;
+  record.childId = 'child-session';
+  saveParent(record);
+}
+
+test('a bare pi spawn takes the route of the session that spawned it, so the launcher supplies its key (#401)', async (t) => {
+  const r = await rig(t, 'routes-inherit');
+  piModels('$EXAMPLE_ROUTER_KEY');
+  underAParent(r, { name: 'example-router', tier: 'example-fast' });
+  const caller = { paneId: 'w1:p2', childId: 'child-session', model: { provider: 'example-host', id: 'example-model' } };
+  const reply = await r.tool('agent_spawn', { kind: 'pi', name: 'heir', cwd: '/work/repo', prompt: 'Do it.' }, caller);
+  assert.match(reply, /The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route example-router:example-fast supplies the key that pair reads\./);
+  const record = child(r, 'heir');
+  assert.deepEqual(record.route, { name: 'example-router', tier: 'example-fast' }, 'the route is on the record, not only the names');
+  assert.equal(record.model, undefined, 'the tier picks the pair, so no guessed pair is recorded');
+  const started = pane(r, record.paneId);
+  assert.deepEqual(started.launcher, ['example-router', '--yes', '--model', 'example-fast']);
+  assert.equal(started.agent, 'pi');
+  assert.ok(!started.args?.includes('--provider'), 'the launcher picks the pair, so no provider flag reaches pi');
+  assert.equal(tabEnv(r).BELLWETHER_ROUTE, 'example-router', 'the tab reports the route, so a child of this child can inherit it');
+  assert.equal(tabEnv(r).BELLWETHER_ROUTE_TIER, 'example-fast');
+});
+
+test('a session whose record lives on another machine reports its own route, and its bare pi child inherits that (#401)', async (t) => {
+  const r = await rig(t, 'routes-reported');
+  piModels('$EXAMPLE_ROUTER_KEY');
+  const caller = { model: { provider: 'example-host', id: 'example-model' }, route: { name: 'example-router', tier: 'example-deep' } };
+  await r.tool('agent_spawn', { kind: 'pi', name: 'reported', cwd: '/work/repo' }, caller);
+  const record = child(r, 'reported');
+  assert.deepEqual(record.route, { name: 'example-router', tier: 'example-deep' });
+  assert.deepEqual(pane(r, record.paneId).launcher, ['example-router', '--yes', '--model', 'example-deep']);
+});
+
+test('a bare pi spawn whose key only a route supplies is refused, and the route is named (#401)', async (t) => {
+  const r = await rig(t, 'routes-needs-key');
+  piModels('$EXAMPLE_ROUTER_KEY');
+  const caller = { model: { provider: 'example-host', id: 'example-deep' } };
+  await assert.rejects(r.tool('agent_spawn', { kind: 'pi', name: 'keyless', cwd: '/work/repo' }, caller), (error: Error) => {
+    assert.match(error.message, /^keyless was not started: provider example-host takes its key from \$EXAMPLE_ROUTER_KEY in pi's models\.json, and a bare child starts with nothing that exports it, so every turn would fail to resolve the key\./);
+    assert.match(error.message, /Model example-deep is a tier of route example-router, and passing via example-router with model example-deep starts the child behind the launcher that supplies it\./);
+    assert.match(error.message, /A caller that names both provider and model starts the child bare/);
+    return true;
+  });
+  assert.equal(calls(r.fake, 'tab.create').length, 0, 'no tab opened');
+  assert.deepEqual(readParent(r.parentId)?.children, [], 'no record left behind');
+
+  // The same provider with a literal key starts bare: nothing is refused that could work.
+  piModels('example-literal-key');
+  await r.tool('agent_spawn', { kind: 'pi', name: 'literal', cwd: '/work/repo' }, caller);
+  assert.equal(child(r, 'literal').route, undefined);
+
+  // A caller that names the pair itself has decided, so its bare child starts.
+  piModels('$EXAMPLE_ROUTER_KEY');
+  await r.tool('agent_spawn', { kind: 'pi', name: 'stated', cwd: '/work/repo', provider: 'example-host', model: 'example-model' }, caller);
+  assert.equal(child(r, 'stated').route, undefined, 'a named pair starts bare, and a failed turn is reported');
 });

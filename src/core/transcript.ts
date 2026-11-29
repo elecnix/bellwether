@@ -1,5 +1,6 @@
 // Finding a child's transcript. The watcher reads the last assistant message
-// from it, which is where a finished child's answer already sits.
+// from it, which is where a finished child's answer already sits, and the
+// error a turn ended on, which a harness writes in the same place.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -173,6 +174,69 @@ export function messageText(value: unknown): string | undefined {
   if (Array.isArray(value)) {
     const parts = value.map((entry) => (typeof entry === 'string' ? entry : typeof entry === 'object' && entry !== null && typeof (entry as Record<string, unknown>)['text'] === 'string' ? String((entry as Record<string, unknown>)['text']) : '')).filter(Boolean);
     return parts.length ? parts.join('\n') : undefined;
+  }
+  return undefined;
+}
+
+/** A turn that ended on a provider error, as the harness wrote it into its transcript. */
+export interface TurnError {
+  /** When the harness wrote the failed turn. */
+  at: string;
+  /** What the provider answered, in the harness's own words. */
+  message: string;
+  /** The provider the turn asked, when the entry names one. */
+  provider?: string;
+  /** The model the turn asked, when the entry names one. */
+  model?: string;
+  /** Whether the provider refused the credential, rather than failing another way. */
+  auth: boolean;
+}
+
+/**
+ * What a refused credential reads like across providers: a missing or rejected
+ * key, an unauthorized answer, or a forbidden one. The message is the
+ * harness's, so this only decides how the parent is told, never whether the
+ * turn failed.
+ */
+const AUTH_FAILURE = /api[ _-]?key|unauthori[sz]ed|forbidden|credential|authentication|permission denied|\b401\b|\b403\b/i;
+
+/**
+ * The error the last turn of a transcript ended on, or undefined when that
+ * turn finished. A harness writes a failed turn as an assistant message with
+ * `stopReason: "error"` and an `errorMessage`, so the newest assistant message
+ * decides: an error there is the turn the child just took, and any message
+ * after it means the child has moved on.
+ */
+export function lastTurnError(file: string): TurnError | undefined {
+  let content: string;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const lines = content.split('\n');
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (!line?.trim()) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    const message = record['message'];
+    const role = record['type'] === 'assistant' ? 'assistant' : typeof message === 'object' && message !== null ? (message as Record<string, unknown>)['role'] : undefined;
+    if (role !== 'assistant') continue;
+    const body = (typeof message === 'object' && message !== null ? message : record) as Record<string, unknown>;
+    if (body['stopReason'] !== 'error') return undefined;
+    const text = typeof body['errorMessage'] === 'string' ? body['errorMessage'].trim() : '';
+    if (!text) return undefined;
+    const provider = typeof body['provider'] === 'string' ? body['provider'] : undefined;
+    const model = typeof body['model'] === 'string' ? body['model'] : undefined;
+    const at = typeof body['timestamp'] === 'string' ? body['timestamp'] : typeof record['timestamp'] === 'string' ? (record['timestamp'] as string) : new Date().toISOString();
+    return { at, message: text, ...(provider ? { provider } : {}), ...(model ? { model } : {}), auth: AUTH_FAILURE.test(text) };
   }
   return undefined;
 }

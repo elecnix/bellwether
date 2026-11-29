@@ -14,7 +14,7 @@ import { writeBrief, writeBriefIn } from './brief.ts';
 import { briefHoldMs, deliverBrief, deliveryNote } from './brief-delivery.ts';
 import type { Inbox } from './send.ts';
 import { promptPath } from './paths.ts';
-import { DEFAULT_MAX_DEPTH, tooDeep } from './depth.ts';
+import { DEFAULT_MAX_DEPTH, ownChildRecord, tooDeep } from './depth.ts';
 import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.ts';
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
@@ -25,7 +25,7 @@ import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, 
 import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
-import { BARE, bareLaunch, launchLine, placedConfig, resolveRouteHere, resolveRouteOn, routeLaunch, routeSettings, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
+import { BARE, bareLaunch, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routeSettings, routesFor, sessionRoute, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree } from './retire.ts';
 import type { ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
@@ -56,6 +56,13 @@ export interface SpawnOptions {
   provider?: string;
   /** The provider and model the parent runs on, which a pi child inherits when the caller names neither. */
   parentModel?: ModelPair;
+  /**
+   * The route the calling session reports about itself, for a session whose
+   * child record this daemon does not hold, such as one on another machine.
+   * A bare pi child inherits it with the pair, so the launcher supplies the
+   * key that pair's provider reads (#401).
+   */
+  callerRoute?: ChildRoute;
   args?: string[];
   focus?: boolean;
   /** Minutes of quiet before the child counts as stuck. */
@@ -120,6 +127,8 @@ export interface SpawnResult {
   integrationNote?: string;
   /** Which machine's routes file defined the route the child runs on, for the spawn reply. */
   routeNote?: string;
+  /** That the child inherited its parent's route, and why, for the spawn reply. */
+  inheritNote?: string;
 }
 
 /** How long the watcher holds the events of a new child that shows startup dialogs. Longer than the dialog wait. */
@@ -166,6 +175,41 @@ export function chooseChildModel(options: Pick<SpawnOptions, 'kind' | 'name' | '
   if ((options.host ?? LOCAL_HOST) !== LOCAL_HOST) return undefined;
   const saved = requireHarness(options.kind).savedPair?.(options.cwd);
   return saved ? { provider: saved.provider, id: saved.id, source: 'saved', setting: saved.setting, ...(saved.over ? { over: saved.over } : {}) } : undefined;
+}
+
+/**
+ * The route a bare child of this session starts on, and the tier and key file
+ * it carries, or undefined when it starts bare as before. Only a harness the
+ * caller's pair decides, pi, is inherited: a claude or codex child takes no
+ * pair from its parent, so it takes no route either. The route runs the child's
+ * kind, or this file would refuse it anyway.
+ */
+export function inheritable(
+  parent: ParentRecord,
+  options: Pick<SpawnOptions, 'kind' | 'callerRoute' | 'parentModel'>,
+  host: string,
+): ChildRoute | undefined {
+  if (requireHarness(options.kind).chosenBy !== 'pair') return undefined;
+  const own = parent.depth === 0 ? undefined : ownChildRecord(parent, {});
+  const route = sessionRoute(own?.child, options.callerRoute);
+  if (!route) return undefined;
+  // The child's own machine answers for a route there when it starts, and only
+  // this machine's file can say whether the route runs pi here.
+  const config = host === LOCAL_HOST ? routeHere(route.name) : undefined;
+  if (config && !(config.harnesses ?? ['claude', 'pi', 'codex']).includes(options.kind)) return undefined;
+  // A session that switched model within its route runs on a tier the record
+  // does not name, and that tier is the one its child should keep.
+  const moved = options.parentModel?.id && config?.tiers?.includes(options.parentModel.id) ? options.parentModel.id : undefined;
+  const tier = moved ?? route.tier;
+  // A key file's path belongs to the machine the session runs on, so it
+  // crosses only to a child on that same machine.
+  const keyFile = host === LOCAL_HOST ? route.keyFile : undefined;
+  return { name: route.name, ...(tier ? { tier } : {}), ...(keyFile ? { keyFile } : {}) };
+}
+
+/** Whether the caller named any of what decides how its child starts, which keeps the child bare. */
+export function namedStart(options: Pick<SpawnOptions, 'via' | 'model' | 'provider'>): boolean {
+  return Boolean(options.via?.trim() || options.model || options.provider);
 }
 
 /** The line of a spawn reply that says which model the child runs on, when its harness has one to say. */
@@ -307,15 +351,49 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   // Refused before the record, so a wrong route or half a pair leaves nothing behind.
   const entry = requireHarness(options.kind);
   const host = options.host ?? LOCAL_HOST;
+  // A bare pi child takes its parent's provider and model, so it takes the
+  // route that pair runs on too, unless the caller names one of the three
+  // (#401). The route is the session's own child record here, or what its tab
+  // reports about itself when that record lives on another machine.
+  const inherited = namedStart(options) ? undefined : inheritable(parent, options, host);
+  const ask = inherited
+    ? { via: inherited.name, ...(inherited.tier ? { model: inherited.tier } : {}), ...(inherited.keyFile ? { keyFile: inherited.keyFile } : {}) }
+    : { via: options.via, model: options.model, keyFile: options.keyFile };
   // The route resolves on the machine the child will run on: this machine's
   // file for a child here, and that machine's own file for one there, asked
   // over SSH. A route name crosses, never a launcher's definition.
-  const resolved = await resolveRouteOn(host, { name: options.name, kind: options.kind, via: options.via, model: options.model, keyFile: options.keyFile }, hooks.resolveRemoteRoute);
+  let resolved: PlacedRoute;
+  try {
+    resolved = await resolveRouteOn(host, { name: options.name, kind: options.kind, ...ask }, hooks.resolveRemoteRoute);
+  } catch (error) {
+    // An inherited route the machine that runs the child does not define is a
+    // refusal about this session's own route, and says so.
+    if (!inherited) throw error;
+    throw new Error(`${options.name} was not started: it would have inherited route ${routeLabel(inherited)} from this session, and ${(error as Error).message.replace(`${options.name} was not started: `, '')} Pass via, or pass via ${BARE} with a provider and model of its own, to start it another way.`);
+  }
   if (resolved.route && options.provider) throw new Error(`${options.name} was not started: provider applies to a bare pi start, and on route ${resolved.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
   // On a route the tier goes to the launcher, so the harness gets no model of its own.
   const harnessOptions: SpawnOptions = { ...options, model: resolved.harnessModel };
   const chosen = resolved.route ? undefined : chooseChildModel(harnessOptions);
+  // A bare pi child whose provider reads a variable that only a route's
+  // launcher exports would fail every turn. Refuse it here, before the
+  // record, and name the route (#401).
+  // Only a pair Bellwether chose is refused: a caller that names both has made
+  // a decision, and a turn that fails on it is reported like any other.
+  if (!resolved.route && chosen && entry.chosenBy === 'pair' && chosen.source !== 'caller') {
+    const refusal = pairNeedsRoute({
+      name: options.name,
+      host,
+      provider: chosen.provider,
+      ...(chosen.id ? { model: chosen.id } : {}),
+      ...(inherited && chosen.source === 'parent' ? { inherited } : {}),
+      source: chosen.source,
+      routes: routesFor(undefined),
+    });
+    if (refusal) throw new Error(refusal);
+  }
   const launchVia = resolved.route ? { route: resolved.route, config: placedConfig(resolved, options.name) } : undefined;
+  const inheritNote = inherited ? `The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route ${routeLabel(resolved.route ?? inherited)} supplies the key that pair reads.` : undefined;
   const harnessHooks = hooks.harness ?? {};
   const store = entry.session.from === 'store' ? entry.session : undefined;
   // On a route the tier picks the model, so the check sees the model the harness itself gets.
@@ -533,7 +611,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const startNote = started.confirmed ? undefined : unconfirmedNote(child, entry.label, started.waitedMs);
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
   const routeNote = routeSource(child.route, resolved);
-  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}) };
+  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}) };
 }
 
 /**
@@ -592,6 +670,9 @@ export function childEnv(parent: ParentRecord, child: ChildRecord, piExtension?:
     ...(child.maxDepth === undefined ? {} : { BELLWETHER_MAX_DEPTH: String(child.maxDepth) }),
     BELLWETHER_HARNESS: child.harness,
     ...(piExtension ? { [PI_EXTENSION_ENV]: piExtension } : {}),
+    // The route travels with the tab, so a session on any machine reports the
+    // route it runs on and a child of its own can inherit it (#401).
+    ...routeEnvironment(child.route),
   };
 }
 

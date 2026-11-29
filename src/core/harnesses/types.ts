@@ -6,6 +6,7 @@ import type { StartupDialogSet } from '../startup-dialogs.ts';
 import type { ToolSource } from '../tool-source.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { ChildRecord, ChildSession, ModelPair } from '../types.ts';
+import type { TurnError } from '../transcript.ts';
 
 /** A harness session, as herdr names it: an id, or the path of its file. */
 export interface HarnessSession {
@@ -233,6 +234,12 @@ export interface Conversation {
   activity?(child: ChildRecord): number | undefined;
   /** The provider and model a session file says the child runs on. */
   modelOf?(file: string): ModelPair | undefined;
+  /**
+   * The error the last turn of a transcript ended on, or undefined when that
+   * turn finished. The watcher reads it before an idle event, so a child whose
+   * turns fail on its provider is never reported as healthy (#401).
+   */
+  turnError?(file: string): TurnError | undefined;
 }
 
 /**

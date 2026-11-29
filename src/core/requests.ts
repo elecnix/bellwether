@@ -318,13 +318,15 @@ export interface TeleportAsk {
   /** Who asked, and the harness it asked to resume as (issue #398). Absent reads as the child's own ask. */
   by?: 'self' | 'parent';
   kind?: string;
+  /** The pi pair the child runs on at the destination, when the pair its session uses is not offered there. */
+  modelMap?: Record<string, string>;
 }
 
 /** A teleport waits for the child's turn to end: its own ask, or its parent's. */
 export function teleportRequested(child: TeleportHolder, ask: TeleportAsk, bound: Bound): boolean {
   return move(teleportPhase(child), 'request', () => {
     const entry = writable(child);
-    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), wait: { until: bound.until, paneId: bound.paneId } };
+    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.modelMap ? { modelMap: ask.modelMap } : {}), wait: { until: bound.until, paneId: bound.paneId } };
     delete entry.teleportStalled;
   });
 }

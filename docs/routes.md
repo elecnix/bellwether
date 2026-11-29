@@ -56,6 +56,36 @@ On a route, `model` names a tier and goes to the launcher, so Bellwether passes 
 
 Bellwether types the launch line at the shell prompt of the tab it has just created, then waits for herdr to detect the harness in that pane and gives the agent its name.
 
+## A bare pi child inherits its parent's route
+
+A spawn that leaves `provider`, `model` and `via` unset starts the pi child on the provider and model of the session that spawned it. It also runs on that session's route, so the launcher supplies the key. The line looks like this:
+
+```text
+example-router --yes --model example-fast pi -e /path/to/bellwether/pi/extension.js
+```
+
+The route comes from one of two places. A session this daemon spawned keeps it on its own child record. A session registered on another machine reports the route of its own tab in `BELLWETHER_ROUTE`, `BELLWETHER_ROUTE_TIER` and `BELLWETHER_ROUTE_KEY_FILE`, and the daemon reads it there. A session that switched tier inside its route passes the tier it runs on now. A key file crosses only to a child on the same machine, since that path points at a file on the disk of that machine.
+
+A session that runs bare has no route to pass on. Its bare pi child starts bare too, on pi's saved default or on the pair passed by the caller. A `claude`, `codex` or `opencode` child inherits nothing this way, because its harness takes no pair from its parent.
+
+When the child's machine does not define the inherited route, Bellwether refuses the spawn. The refusal gives the route and says what to pass instead.
+
+## A bare pi spawn that would have no key
+
+Some providers in pi's `models.json` read their key from a variable. `"apiKey": "$EXAMPLE_ROUTER_KEY"` is one. The launcher exports that variable for the session it starts, and a bare child gets the shell's own environment instead, which usually lacks it. Every turn then fails on the key. It still looks like it runs, and that is the hard part to notice.
+
+Bellwether refuses that spawn before it writes a record, and names the route:
+
+```text
+keyless was not started: provider example-host takes its key from $EXAMPLE_ROUTER_KEY in pi's models.json, and a bare child starts with nothing that exports it, so every turn would fail to resolve the key. Model example-deep is a tier of route example-router, and passing via example-router with model example-deep starts the child behind the launcher that supplies it. A caller that names both provider and model starts the child bare, and Bellwether reports a turn that fails on the key.
+```
+
+When the pair came from that session, the refusal gives the session's own route. Otherwise it gives the route whose tiers serve the model. A provider whose `apiKey` is a literal, or a command that runs at request time, never meets this refusal. Nor does a child on another machine, because this machine cannot read that shell or its `models.json`.
+
+Only the pair Bellwether chose meets this refusal: the one inherited from the session, or pi's saved default. When the caller names both `provider` and `model`, it has made a decision, and the child starts bare. If a turn then fails on the key, the parent hears it as a failed turn.
+
+Instead of an idle child that looks well, the parent hears of the failure. The `idle` event names the error, and `agent_list` shows `last turn failed` ([tools.md](tools.md#a-turn-that-failed)).
+
 ## Launching a bare child
 
 A bare child starts the same way, with no launcher. Its line puts the shell's `command` builtin in front of the harness:
@@ -112,6 +142,8 @@ Each refusal happens before Bellwether writes a record or opens a tab, and names
 | `key_file` that does not exist or is empty | names the file |
 | `key_file` without `via`, or on a route with no `key` | says to add `via`, or to add `key` to the route |
 | `provider` on a route | says to drop `provider`, because the tier picks the model |
+| a bare pi spawn whose provider reads a key from a variable that a route's launcher exports | names the route to pass, and offers a pair whose key the child's shell holds ([a bare pi spawn that would have no key](#a-bare-pi-spawn-that-would-have-no-key)) |
+| a bare pi spawn whose route the child's machine does not define | gives that route, and says to pass `via`, or `via none` with a pair |
 | `via` a name that the child's machine does not define | names the routes that machine does define, or the file to create there |
 | `via` a route whose `harnessArgs` supply `--settings` for a harness whose launch takes no settings document | gives the route, the harness and the file |
 

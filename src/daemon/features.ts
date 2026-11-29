@@ -235,6 +235,11 @@ const BASE: readonly Feature[] = [
   ...brought('request', 4, '0.1.10', {
     resume: '`bellwether resume <session>` brings back a session that has lost its pane, from its own record, and reports the pane and tab it opened.',
   }, [208]),
+  // A client from 0.1.17 on names the pi model a teleported child runs on where the pair it used is not offered.
+  // A daemon that predates it ignores the table, so the client checks the argument before it sends the call.
+  ...brought('argument', 6, '0.1.17', {
+    'agent_teleport.model_map': 'A teleport takes the provider and model a pi child runs on at the destination, for a destination that does not offer the pair its session used, and the child record keeps the change.',
+  }, [400]),
   // A parent session teleports itself, and the destination takes its record (issues #235, #383).
   // A daemon that predates these answers unknown_type, and the source refuses the crossing by name.
   ...brought('argument', 6, '0.1.16', {
@@ -313,6 +318,10 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.15', {
     'relay-adopt.nextStart': "A far machine's answer to an adoption gives the line that starts the adopted session there with a Bellwether adapter, and the reason it has no such line.",
   }, [381]),
+  // A daemon that predates the field reads the session's own child record instead, and a session on another machine then starts its bare pi child without a route (#401).
+  ...brought('argument', 6, '0.1.17', {
+    'call.route': 'A session reports the route it runs on with each call, so a child of its own inherits the route of that session.',
+  }, [403]),
   // A parent changes a live child's watch thresholds, and an adoption sets the
   // inactivity one. A daemon that predates the tool does not list it, so the
   // client refuses it by name, and one that predates the argument ignores it.

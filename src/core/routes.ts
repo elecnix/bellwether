@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { harnessFor } from './harnesses/index.ts';
+import { piAgentDir } from './pi-extension.ts';
 import type { RouteSettings } from './harnesses/types.ts';
 import { LOCAL_HOST } from './machine.ts';
 import type { ChildRoute } from './types.ts';
@@ -551,4 +552,124 @@ export function describeRoutes(read: () => RoutesFile, children: { name: string;
     lines.push(`info  route ${name}${on ? ` (${on.join(', ')})` : ''}: ${routeExplanation(name, config)}${also}`);
   }
   return lines;
+}
+
+// What a session says about its own route. A tab Bellwether opens carries
+// these in its environment, so the adapter of a session on any machine can
+// report the route it runs on, even when the daemon it talks to holds no child
+// record of it (#401). The names only ever hold a route name, its tier and a
+// key file's path: never a key.
+export const ROUTE_ENV = 'BELLWETHER_ROUTE';
+export const ROUTE_TIER_ENV = 'BELLWETHER_ROUTE_TIER';
+export const ROUTE_KEY_FILE_ENV = 'BELLWETHER_ROUTE_KEY_FILE';
+
+/** The route a session reports about itself, from the environment its tab was opened with. */
+export function reportedRoute(env: NodeJS.ProcessEnv = process.env): ChildRoute | undefined {
+  const name = env[ROUTE_ENV]?.trim();
+  if (!name) return undefined;
+  const tier = env[ROUTE_TIER_ENV]?.trim();
+  const keyFile = env[ROUTE_KEY_FILE_ENV]?.trim();
+  return { name, ...(tier ? { tier } : {}), ...(keyFile ? { keyFile } : {}) };
+}
+
+/** The variables a child's tab carries for the route it starts on, empty for a bare child. */
+export function routeEnvironment(route: ChildRoute | undefined): Record<string, string> {
+  if (!route) return {};
+  return {
+    [ROUTE_ENV]: route.name,
+    ...(route.tier ? { [ROUTE_TIER_ENV]: route.tier } : {}),
+    ...(route.keyFile ? { [ROUTE_KEY_FILE_ENV]: route.keyFile } : {}),
+  };
+}
+
+/**
+ * The route a pi child inherits from the session that spawns it: its own child
+ * record here when it has one, and otherwise what its tab reports. A bare end
+ * of a tree stays bare, because nothing named a route for it.
+ */
+export function sessionRoute(record: { route?: ChildRoute } | undefined, reported: ChildRoute | undefined): ChildRoute | undefined {
+  return record?.route ?? reported;
+}
+
+/**
+ * The route whose launcher serves this model, when the route's tiers name it.
+ * A tier namespace belongs to one route, so a model that is a tier of a route
+ * is the pair that route launches on, and its launcher supplies the key.
+ */
+export function routeServingModel(kind: string, model: string | undefined, routes: RoutesFile = routesFor(undefined)): string | undefined {
+  if (!model) return undefined;
+  return Object.entries(routes.routes).find(([, config]) => (config.harnesses ?? DEFAULT_HARNESSES).includes(kind) && config.tiers?.includes(model))?.[0];
+}
+
+/** A provider's apiKey in pi's models.json, when it names an environment variable rather than a literal or a command. */
+export function providerKeyVariable(provider: string, file?: string): string | undefined {
+  const models = file ?? path.join(piAgentDir(), 'models.json');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(models, 'utf8'));
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const providers = (parsed as Record<string, unknown>)['providers'];
+  if (typeof providers !== 'object' || providers === null) return undefined;
+  const entry = (providers as Record<string, unknown>)[provider];
+  if (typeof entry !== 'object' || entry === null) return undefined;
+  const key = (entry as Record<string, unknown>)['apiKey'];
+  if (typeof key !== 'string') return undefined;
+  const reference = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(key.trim());
+  return reference?.[1];
+}
+
+/** What a bare pi spawn names, and what a refusal needs to judge it. */
+export interface BarePair {
+  /** The child's name, for the refusal. */
+  name: string;
+  /** The machine that runs the child: a refusal reads the files of that machine only, and is made on this one. */
+  host: string;
+  /** The provider the child would ask. */
+  provider: string;
+  /** The model it would ask for, which decides whether a route's tiers serve it. */
+  model?: string;
+  /** The route the spawning session runs on, already known to run pi. */
+  inherited?: ChildRoute;
+  /** Where the pair came from, which says whether the route's launcher is what supplies the key. */
+  source?: 'caller' | 'parent' | 'saved' | 'session';
+  /** This machine's routes, read by the spawn. */
+  routes: RoutesFile;
+  /** pi's models.json on this machine, when a test or another machine names one. */
+  modelsFile?: string;
+}
+
+/**
+ * Why a bare pi spawn cannot reach its provider's key, or undefined when it
+ * can. A provider whose models.json entry reads `$NAME` needs something to
+ * export NAME in the child's tab, and a launcher on a route is what exports
+ * it: a bare child gets whatever the shell holds, which a spawn cannot see.
+ * The refusal names the route, so the caller passes it instead of guessing
+ * (#401). Nothing is refused for a child on another machine, whose shell and
+ * models.json this one cannot read.
+ */
+export function pairNeedsRoute(pair: BarePair): string | undefined {
+  if (pair.host !== LOCAL_HOST) return undefined;
+  const variable = providerKeyVariable(pair.provider, pair.modelsFile);
+  if (!variable) return undefined;
+  // The session's own route supplies the pair its child would inherit; any
+  // other pair is the route whose tiers serve the model.
+  const inherited = pair.source === 'parent' ? pair.inherited : undefined;
+  const supplier = inherited ? inherited.name : routeServingModel('pi', pair.model, pair.routes);
+  if (!supplier) return undefined;
+  const tier = inherited?.tier ?? pair.model;
+  const why = inherited ? `This session runs on route ${supplier}${tier ? `:${tier}` : ''}` : `Model ${pair.model} is a tier of route ${supplier}`;
+  const pass = tier ? `with model ${tier}` : 'with no model, so its default tier applies';
+  return `${pair.name} was not started: provider ${pair.provider} takes its key from $${variable} in pi's models.json, and a bare child starts with nothing that exports it, so every turn would fail to resolve the key. ${why}, and passing via ${supplier} ${pass} starts the child behind the launcher that supplies it. A caller that names both provider and model starts the child bare, and Bellwether reports a turn that fails on the key.`;
+}
+
+/** This machine's definition of a route, or undefined when the file does not define it. */
+export function routeHere(name: string): RouteConfig | undefined {
+  try {
+    return routesFor(undefined).routes[name];
+  } catch {
+    return undefined;
+  }
 }

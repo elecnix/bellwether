@@ -624,7 +624,9 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   // A child that is crossing to another machine is unreachable, not exited (issue #219 was the same confusion for a far claim).
   const crossing = isMoving(child) ? crossingState(child) : undefined;
   const noAdapter = child.noAdapter && !child.exitedAt && heldByAdoption(child) ? ', no adapter' : '';
-  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${restart}${retire}`;
+  // A child whose last turn failed on its provider is not healthy, whatever herdr says it is doing (#401).
+  const failing = child.turnFailed && !child.exitedAt ? `, last turn failed${child.turnFailed.auth ? ' (auth)' : ''}` : '';
+  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${restart}${retire}`;
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
   const name = child.agentName ? `${child.name} (${child.agentName})` : child.name;
@@ -882,6 +884,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       keyFile: optionalString(args['key_file']),
       provider: optionalString(args['provider']),
       parentModel: caller.model,
+      callerRoute: caller.route,
       args: Array.isArray(args['args']) ? (args['args'] as string[]) : undefined,
       focus: args['focus'] === true,
       stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined,
@@ -898,7 +901,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (!options.name) throw new Error('agent_spawn needs a name for a new child, or resume to message an earlier one.');
     // Resolve the machine before anything is written, so a typo leaves no record.
     const client = await clientFor(ctx, options.host ?? LOCAL_HOST);
-    const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, integrationNote, decisions } = await spawnChild(client, record, options, undefined, {
+    const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, integrationNote, inheritNote, decisions } = await spawnChild(client, record, options, undefined, {
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
@@ -919,6 +922,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (child.ownsWorktree && child.cwd) lines.push(`Retirement will remove its worktree ${child.cwd} and its branch once it exits, if its work is merged, on a remote branch or in a merged pull request.`);
     if (briefNote) lines.push(briefNote);
     if (depth.note) lines.push(depth.note);
+    if (inheritNote) lines.push(inheritNote);
     if (modelNote) lines.push(modelNote);
     if (harnessNote) lines.push(harnessNote);
     if (startNote) lines.push(startNote);

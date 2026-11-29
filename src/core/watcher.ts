@@ -18,8 +18,9 @@ import { describeDecisions, mutateParent, readParent, recordDecisions, takeUntol
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
+import { routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
-import { agentNameOf, lastAssistantMessage, sessionFrom } from './transcript.ts';
+import { agentNameOf, lastAssistantMessage, sessionFrom, type TurnError } from './transcript.ts';
 import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
@@ -37,7 +38,7 @@ import { ClaimHeldElsewhere } from './remote.ts';
 import { releaseWorkspace } from './workspace.ts';
 import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
 import { agentNamed } from './placement.ts';
-import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, toldAs, transcriptFound, turnNumbered, turnTold } from './turn.ts';
+import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
 import { cleanupDone, cleanupExpired, cleanupLeft, cleanupSuperseded } from './cleanup-pending.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 
@@ -1076,10 +1077,19 @@ export class Watcher {
           continue;
         }
       }
+      // A pi turn that ended on a provider or authentication error leaves the
+      // record as a failure before the parent hears of the turn, so neither
+      // agent_list nor the idle event calls such a child healthy (#401).
+      const failure = event === 'idle' ? this.turnError(child) : undefined;
+      const fresh = failure && failure.at !== child.turnFailed?.at ? failure : undefined;
+      if (fresh) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, fresh));
+      // A turn that finished clears the failure, so the record always speaks
+      // of the newest turn rather than of the last one that went wrong.
+      if (event === 'idle' && !failure && child.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, undefined));
       const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
       // Written before the offer, so a watcher that starts again cannot send the same turn twice.
       this.remember(child);
-      this.offer(child, event, await this.describe(child, event, quietSince, now));
+      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now));
     }
     for (const child of record.children) this.remember(child);
     this.publish();
@@ -1352,6 +1362,40 @@ export class Watcher {
     const tab = child.harnessEnded ? ' Its tab stays open on the shell the harness ran in, with what the harness printed before it ended: agent_read shows that screen, and agent_stop closes the tab.' : '';
     if (beforeStart) return `${childLabel(child)} never started: its ${child.kind} process ended${coded} before it reported anything, so it did not run its task.${tab}`;
     return `${childLabel(child)} exited${coded}.${tab}`;
+  }
+
+  /**
+   * The error the child's latest turn ended on, read from its transcript on
+   * this machine. A child on another machine is not read here: its transcript
+   * is on that machine's disk, and the relay read gives its last message only.
+   */
+  private turnError(child: ChildRecord): TurnError | undefined {
+    if (hostOf(child) !== LOCAL_HOST) return undefined;
+    const read = harnessFor(child.kind)?.conversation.turnError;
+    if (!read) return undefined;
+    const transcript = child.transcript;
+    if (!transcript) return undefined;
+    return read(transcript);
+  }
+
+  /**
+   * The idle event of a child whose turn failed. It names the provider's own
+   * words and what the parent can do, so a child that takes its brief and then
+   * fails every turn is never reported as a finished turn (#401).
+   */
+  private describeFailure(child: ChildRecord, failure: TurnError): string {
+    const provider = failure.provider ? `provider ${failure.provider}` : 'its provider';
+    const model = failure.model ? ` and model ${failure.model}` : '';
+    // A route that serves the model is the one whose launcher can supply the
+    // key, and naming it here saves the parent from working that out.
+    const route = routeServingModel(child.kind, failure.model);
+    const fix = route
+      ? `Start it on route ${route}, whose launcher supplies the key, with agent_restart via ${route}. Or give it a provider and model whose key its own shell holds.`
+      : 'Start it with the credential its provider reads, or give it a provider and model whose key its own shell holds.';
+    const why = failure.auth
+      ? `${provider}${model} did not accept its credential, so every turn it takes fails until the credential changes. ${fix}`
+      : `${provider}${model} answered with an error, so the turn did not finish. It can try again on its next turn, and agent_restart starts it on the same session if the provider keeps failing.`;
+    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat pi reported: ${failure.message}`;
   }
 
   private async screenTail(child: ChildRecord, lines = 40): Promise<string> {

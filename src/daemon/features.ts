@@ -318,6 +318,10 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.15', {
     'relay-adopt.nextStart': "A far machine's answer to an adoption gives the line that starts the adopted session there with a Bellwether adapter, and the reason it has no such line.",
   }, [381]),
+  // A daemon that predates the field reads the session's own child record instead, and a session on another machine then starts its bare pi child without a route (#401).
+  ...brought('argument', 6, '0.1.17', {
+    'call.route': 'A session reports the route it runs on with each call, so a child of its own inherits the route of that session.',
+  }, [403]),
   // A parent changes a live child's watch thresholds, and an adoption sets the
   // inactivity one. A daemon that predates the tool does not list it, so the
   // client refuses it by name, and one that predates the argument ignores it.

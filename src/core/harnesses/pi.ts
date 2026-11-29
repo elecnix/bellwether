@@ -5,7 +5,7 @@
 import { argValue } from '../args.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, resolvePiExtension } from '../pi-extension.ts';
-import { locatePiTranscript, piSessionModel } from '../transcript.ts';
+import { lastTurnError, locatePiTranscript, piSessionModel } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
 import type { HarnessEntry } from './types.ts';
@@ -52,7 +52,9 @@ export const pi: HarnessEntry = {
       reply: 'Its Bellwether extension predates 0.1.8 and takes no message in a session Bellwether did not start, so agent_send types into its pane until pi starts again with 0.1.8 or later.',
     },
   },
-  conversation: { locate: (session) => locatePiTranscript(session), modelOf: piSessionModel },
+  // A turn pi could not take ends its assistant message on `stopReason: error`
+  // with an `errorMessage`, which is where a missing key shows up (#401).
+  conversation: { locate: (session) => locatePiTranscript(session), modelOf: piSessionModel, turnError: lastTurnError },
   resume: { args: (session) => ['--session', session.value], fromTranscript: (file) => ({ value: file, kind: 'path' }) },
   classify: { status: 'herdr', dialogs: { from: 'extension' }, activity: 'transcript' },
   // pi 1.6 prints `Error: No API key found for <provider>.` for a provider it

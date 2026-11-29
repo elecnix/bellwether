@@ -34,7 +34,8 @@
 //   failed     The act closed the pane and could not start the session again    none
 //              (`restartFailed`, `crossingFailed`, owned by incarnation.ts).
 //   in-doubt   The far machine's answer was lost with the connection             at + IN_DOUBT_BOUND_MS
-//              (`restartInDoubt`, owned by incarnation.ts).
+//              (`restartInDoubt`, owned by incarnation.ts). The relay link
+//              asks again as it reconnects (`settleRestartDoubt`).
 //
 // Every phase that is in flight (requested, waiting, acted, in-doubt) has a
 // time by which it ends: a transition into it takes the bound as an argument
@@ -480,7 +481,7 @@ export function restartInFlight(holder: RestartHolder, who: string, session: str
   }
   if (phase === 'in-doubt' && deadline) {
     const doubt = holder.restartInDoubt as NonNullable<RestartHolder['restartInDoubt']>;
-    return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: `the relay link to ${doubt.host}, which asks the daemon there for the answer it kept; the connection ended with: ${doubt.error ?? 'no cause given'}, and the pane before the restart was ${doubt.oldPane || '(none)'}` };
+    return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: false, owner: `the relay link to ${doubt.host}, which asks the daemon there for the answer it kept, or, when that daemon stopped before it kept one, for the pane that holds the session (issue #366); the connection ended with: ${doubt.error ?? 'no cause given'}, and the pane before the restart was ${doubt.oldPane || '(none)'}` };
   }
   return undefined;
 }
@@ -562,6 +563,7 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
     const head = `request: ${item.kind} of ${item.who}, ${item.phase} since ${item.since}`;
     if (!over) return `info  ${head}, ends by ${item.until}. Owner: ${item.owner}.`;
     if (item.live === false) return `info  ${head}, outlived its bound ${item.until}. No session of that parent is connected, so nothing will ever end it: its owner was ${item.owner}. The next prune gives it up.`;
+    if (item.phase === 'in-doubt') return `fail  ${head}, outlived its bound ${item.until}. Its owner, ${item.owner}, never ended it: the relay has stayed down since. Bring that machine back and update its Bellwether, or end the child with agent_stop.`;
     return `fail  ${head}, outlived its bound ${item.until}. Its owner, ${item.owner}, never ended it. Run agent_list for the child, then ask again or restart the daemon, which arms or gives up each request it finds.`;
   });
 }

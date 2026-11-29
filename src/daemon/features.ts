@@ -281,6 +281,10 @@ const BASE: readonly Feature[] = [
     'relay-report.secretEnded': "The news that a child's adapter process ended, and which one said hello in its place, crosses to the machine that keeps its record.",
     'relay-secret.kept': "A machine that runs a child keeps a refusal for the child's next connection while no adapter holds one, and reports it in its answer.",
   }, [PR_SECRET_PROCESS]),
+  // A far daemon that predates it answers unknown_type, and the doubt stays on the parent's record, because asking that machine to act again could start the session twice (issue #366).
+  ...brought('request', 4, '0.1.15', {
+    'relay-restart-again': 'The daemon on a child\'s machine answers what a restart left, from the answer it kept or, when it stopped before keeping one, from the panes its herdr shows, so a restart in doubt settles once the relay returns.',
+  }, [370]),
 ];
 
 /**

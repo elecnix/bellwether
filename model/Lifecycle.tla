@@ -11,7 +11,8 @@ CONSTANTS HerdrKeepsEmpty,   \* herdr leaves a workspace in place when its last 
                              \* restartForRelay, a second daemon on the same home, or a person
           LockAgeTakeover,   \* a resume takes the child lock from a live reap past
                              \* CHILD_LOCK_MAX_AGE_MS (child-lock.ts:15), 5 min
-          FarRestarts        \* the restarted child may run on another machine (relay-restart)
+          FarRestarts,       \* the restarted child may run on another machine (relay-restart)
+          AsksAgain          \* the daemon there serves relay-restart-again, so a doubt settles once the relay returns
 
 VARIABLES
   \* -- restart of one child, restartInPlace (restart.ts:454-589) and the far path (:620-767) --
@@ -106,6 +107,16 @@ Learn == /\ doubt /\ farKept
            /\ failed' = ~started
            /\ UNCHANGED <<far, oldAlive, newAlive, started, closing, logged, farKept, exitSeen, rstage>>
   /\ UNCHANGED <<wVars, sVars>>
+\* The far daemon kept no answer, because it stopped between closing the old pane and keeping
+\* one. The connection returns, and the parent asks about that very request again
+\* (settleRestartDoubt, restart.ts; relay-restart-again). The daemon there answers from the panes
+\* its herdr shows (#366): the session in a new pane, in no pane, or still in the old one.
+AskAgain == /\ doubt /\ ~farKept /\ AsksAgain
+              /\ doubt' = FALSE
+              /\ recPane' = (IF started /\ newAlive THEN "new" ELSE "old")
+              /\ failed' = ~(started /\ newAlive)
+              /\ UNCHANGED <<far, oldAlive, newAlive, started, closing, logged, farKept, exitSeen, rstage>>
+  /\ UNCHANGED <<wVars, sVars>>
 \* Once closing runs out, the watcher reconciles: a record whose pane runs no session exits
 \* (watcher.ts:366-370, 416). A record in doubt is skipped (:362).
 ClosingExpires == /\ rstage = "done" /\ ~far /\ ~doubt /\ ~exitSeen
@@ -114,7 +125,7 @@ ClosingExpires == /\ rstage = "done" /\ ~far /\ ~doubt /\ ~exitSeen
                     /\ UNCHANGED <<far, oldAlive, newAlive, started, recPane, failed, logged, doubt, farKept, rstage>>
   /\ UNCHANGED <<wVars, sVars>>
 
-Restart == OpenNew \/ LetGo \/ CloseOk \/ StartOk \/ StartFail \/ Crash \/ Learn \/ ClosingExpires
+Restart == OpenNew \/ LetGo \/ CloseOk \/ StartOk \/ StartFail \/ Crash \/ Learn \/ AskAgain \/ ClosingExpires
            \/ \E a, b \in BOOLEAN : CloseErr(a, b) \/ RelayLost(a, b)
 
 \* ---------------- Reap against resume (invariant 7) ----------------
@@ -206,6 +217,8 @@ Spec == Init /\ [][Next]_vars
 \* 4. A finished or abandoned restart leaves the session in a pane, or a record of the failure.
 SessionRunning == (oldAlive /\ ~started) \/ (newAlive /\ started)
 RestartLeavesTrace == rstage = "done" => (SessionRunning \/ failed \/ logged)
+\* 8. A restart in doubt ends once the relay returns, when the far daemon serves the question.
+DoubtSettles == doubt => (farKept \/ AsksAgain)
 \* 4, stronger: the record names the pane the session runs in.
 RecordNamesPane == rstage = "done" /\ SessionRunning =>
                      ((recPane = "old" /\ oldAlive /\ ~started) \/ (recPane = "new" /\ newAlive /\ started))

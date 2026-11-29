@@ -2,7 +2,10 @@
 \* A crossing: agent_move or agent_teleport of a live child from one machine to another
 \* (carryChild, src/core/carry.ts:195-476), a daemon that stops part way, and the next daemon's
 \* recovery of the interrupted crossing (recoverOne, src/core/recover-crossing.ts:86-180).
-\* Written at f3fe3a7 for #240, #247, #251, #252 and #261. A self-teleport (#251, #252) records
+\* Written at f3fe3a7 for #240, #247, #251, #252 and #261, and brought up to the code at 10c1e32
+\* for #291 (the destination's tab in the mark, closed before an undo), #292 (the record stays
+\* exited until its new tab names a pane) and #293 (an import lists its files first). A
+\* self-teleport (#251, #252) records
 \* teleportRequest and runs the same carry once its turn ends, so it adds no step here.
 \* One child, one session, two machines. Every step below is separated from the next by an
 \* await in the code, so a daemon can stop between any two.
@@ -15,8 +18,8 @@ CONSTANTS HandResumes,      \* a person starts the session by hand on a machine 
 
 M == {"src", "dst"}
 Active == {"checked", "imported", "copied", "verified", "closed", "stopped", "pointed", "checkedDst",
-           "launched", "started", "rb", "rb2", "rb3", "rb4"}
-RActive == {"readDst", "readSrc", "resume", "res2", "res3", "res4"}
+           "tabbed", "launched", "started", "rb", "rb1", "rb2", "rb3", "rb4", "rb5"}
+RActive == {"readDst", "closeDst", "readSrc", "resume", "res2", "res3", "res4", "res5"}
 
 VARIABLES
   run,        \* herdr on each machine: "none", "starting" (the launch line typed, herdr hasn't
@@ -28,8 +31,8 @@ VARIABLES
   departed,   \* the source is in the record's departures (#261)
   mark,       \* the record's moving mark: "none" or its stage
   markOld,    \* the daemon named in the mark has stopped (interrupted, recover-crossing.ts:54)
-  tgt,        \* the copy on the destination: "none", "unlisted" (imported, not yet in the mark),
-              \* "listed" (in the mark's files) or "kept" (committed)
+  tgt,        \* the copy on the destination: "none", "listed" (importSession wrote its list
+              \* before the first file, #293) or "kept" (committed)
   lock,       \* the child lock: "free", "carry" or "recover". A dead holder's lock is free.
   cpc,        \* carryChild's step, "idle", "dead" (its daemon stopped) or "done"
   rpc,        \* recoverOne's step
@@ -51,12 +54,16 @@ CStart == /\ Up /\ cpc = "idle" /\ lock = "free" /\ mark = "none" /\ ~exited /\ 
           /\ host = "src" /\ run["src"] = "running"
           /\ lock' = "carry" /\ mark' = "checked" /\ markOld' = FALSE /\ cpc' = "checked"
           /\ UNCHANGED <<run, Rec, tgt, rpc, daemon>>
-\* importSession writes the copy on the destination (:304) ...
-CImport == /\ Up /\ cpc = "checked" /\ tgt' = "unlisted" /\ cpc' = "imported"
-           /\ UNCHANGED <<run, Rec, mark, markOld, lock, rpc, daemon>>
-\* ... and the mark lists its files once the import answers (:310).
-CListFiles == /\ Up /\ cpc = "imported" /\ tgt' = "listed" /\ cpc' = "copied"
-              /\ UNCHANGED <<run, Rec, mark, markOld, lock, rpc, daemon>>
+\* importSession lists every file it plans on the destination, and syncs that list to disk,
+\* before it writes the first one (session-state.ts:337-343, #293). So the files are accounted
+\* for in the import's own list at the step that writes them, and the mark that names them is
+\* only the record catching up.
+CImport == /\ Up /\ cpc = "checked" /\ tgt' = "listed" /\ mark' = "listed" /\ cpc' = "imported"
+           /\ UNCHANGED <<run, Rec, markOld, lock, rpc, daemon>>
+\* ... and the carry reads that list back with the copy's answer (:304-310), so the mark it
+\* writes with the verified stage names the files the list already holds.
+CListFiles == /\ Up /\ cpc = "imported" /\ cpc' = "copied"
+              /\ UNCHANGED <<run, Rec, mark, markOld, tgt, lock, rpc, daemon>>
 \* verifyCopy, then the mark's stage and target session (:349).
 CVerify == /\ Up /\ cpc = "copied" /\ mark' = "verified" /\ cpc' = "verified"
            /\ UNCHANGED <<run, Rec, tgt, markOld, lock, rpc, daemon>>
@@ -74,48 +81,67 @@ CStopCheck == /\ Up /\ cpc = "closed"
 \* upsertChild(moved): host is the destination, exitedAt set (:377-384). The mark stays.
 CPoint == /\ Up /\ cpc = "stopped" /\ host' = "dst" /\ exited' = TRUE /\ cpc' = "pointed"
           /\ UNCHANGED <<run, paneSet, failed, departed, mark, markOld, tgt, lock, rpc, daemon>>
-\* resumeChild on the destination: holdsSession there only (resume.ts:162), then the record
-\* with paneId "" and no exitedAt (:230).
+\* resumeChild on the destination: holdsSession there only (resume.ts:162), then
+\* runAwaitsPane writes paneId "" while the record keeps its exitedAt, with any crossingFailed
+\* it carries (incarnation.ts:327-336, #292).
 CResCheck == /\ Up /\ cpc = "pointed"
              /\ IF run["dst"] /= "none"
                 THEN cpc' = "rb" /\ UNCHANGED <<exited, paneSet>>
-                ELSE exited' = FALSE /\ paneSet' = FALSE /\ cpc' = "checkedDst"
-             /\ UNCHANGED <<run, host, failed, departed, mark, markOld, tgt, lock, rpc, daemon>>
-\* The tab opens and startHarness types the launch line.
-CLaunch == /\ Up /\ cpc = "checkedDst" /\ run' = [run EXCEPT !["dst"] = "starting"] /\ cpc' = "launched"
+                ELSE paneSet' = FALSE /\ cpc' = "checkedDst"
+             /\ UNCHANGED <<run, host, exited, failed, departed, mark, markOld, tgt, lock, rpc, daemon>>
+\* The tab opens, and runOpens drops the exit and the failure the record carried, in the one
+\* write that names the new pane (incarnation.ts:339-342, #290, #292). resumeChild then calls
+\* the carry's onTab hook, which records the destination's tab in the mark as "launching"
+\* before the launch line goes in (carry.ts:398-402, #291).
+COpen == /\ Up /\ cpc = "checkedDst" /\ paneSet' = TRUE /\ exited' = FALSE /\ failed' = FALSE
+          /\ mark' = "launching" /\ cpc' = "tabbed"
+          /\ UNCHANGED <<run, host, departed, markOld, tgt, lock, rpc, daemon>>
+\* startHarness types the launch line.
+CLaunch == /\ Up /\ cpc = "tabbed" /\ run' = [run EXCEPT !["dst"] = "starting"] /\ cpc' = "launched"
            /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, rpc, daemon>>
-\* The start fails before herdr reports the session: resumeChild undoes its own tab.
-CLaunchFail == /\ Up /\ cpc \in {"checkedDst", "launched"} /\ run["dst"] /= "running"
+\* The start fails before herdr reports the session: resumeChild undoes its own tab, and
+\* restoreRun puts the run before it back (resume.ts:249-251). A failure past "launching" rolls
+\* back as one past "stopped" does, because a failed start closes its own tab (move-plan.ts:331).
+CLaunchFail == /\ Up /\ cpc \in {"checkedDst", "tabbed", "launched"} /\ run["dst"] /= "running"
                /\ run' = [run EXCEPT !["dst"] = "none"] /\ cpc' = "rb"
                /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, rpc, daemon>>
-\* herdr reports the session, the record names the pane, the stage is "started" (:390).
-CStarted == /\ Up /\ cpc = "launched" /\ run["dst"] = "running"
-            /\ paneSet' = TRUE /\ mark' = "started" /\ cpc' = "started"
-            /\ UNCHANGED <<run, host, exited, failed, departed, markOld, tgt, lock, rpc, daemon>>
+\* herdr reports the session in the pane the record names. The mark keeps its
+\* "launching" stage, because the carry writes no stage after that one (:391).
+CStarted == /\ Up /\ cpc = "launched" /\ run["dst"] = "running" /\ cpc' = "started"
+            /\ UNCHANGED <<run, Rec, mark, markOld, tgt, lock, rpc, daemon>>
 \* commit, relay-cleanup on the source, then one write: no mark, a departure (:449-456).
 CCommit == /\ Up /\ cpc = "started" /\ tgt' = "kept" /\ mark' = "none" /\ departed' = TRUE
            /\ lock' = "free" /\ cpc' = "done"
            /\ UNCHANGED <<run, host, exited, paneSet, failed, markOld, rpc, daemon>>
-\* Rollback after "stopped" (:391-445): discard the copy, upsertChild(original), which carries no
-\* mark, and exitedAt; then resumeChild on the source.
-RB1 == /\ Up /\ cpc = "rb" /\ tgt' = "none" /\ mark' = "none" /\ host' = "src" /\ exited' = TRUE
-       /\ paneSet' = TRUE /\ cpc' = "rb2"
-       /\ UNCHANGED <<run, failed, departed, markOld, lock, rpc, daemon>>
-RB2 == /\ Up /\ cpc = "rb2"
+\* Rollback after "stopped" (:391-445): discard the copy, then upsertChild(original), which
+\* carries no mark, then one write that ends the run and sets crossingFailed (:432-441, #292).
+\* Until resumeChild names a pane on the source, the record stays exited.
+RB1 == /\ Up /\ cpc = "rb" /\ tgt' = "none" /\ mark' = "none" /\ host' = "src" /\ cpc' = "rb1"
+       /\ UNCHANGED <<run, Rec, markOld, lock, rpc, daemon>>
+RB2 == /\ Up /\ cpc = "rb1" /\ exited' = TRUE /\ failed' = TRUE /\ cpc' = "rb2"
+       /\ UNCHANGED <<run, host, paneSet, departed, mark, markOld, tgt, lock, rpc, daemon>>
+RB3 == /\ Up /\ cpc = "rb2"
        /\ IF run["src"] /= "none"
-          THEN failed' = TRUE /\ lock' = "free" /\ cpc' = "done" /\ UNCHANGED <<exited, paneSet>>
-          ELSE exited' = FALSE /\ paneSet' = FALSE /\ cpc' = "rb3" /\ UNCHANGED <<failed, lock>>
+          THEN lock' = "free" /\ cpc' = "done" /\ UNCHANGED <<exited, paneSet, failed>>
+          ELSE paneSet' = FALSE /\ cpc' = "rb3" /\ UNCHANGED <<exited, failed, lock>>
        /\ UNCHANGED <<run, host, departed, mark, markOld, tgt, rpc, daemon>>
-RB3 == /\ Up /\ cpc = "rb3" /\ run' = [run EXCEPT !["src"] = "starting"] /\ cpc' = "rb4"
+\* The tab opens, and runOpens drops the exit and the failure together (#290, #292).
+RB4 == /\ Up /\ cpc = "rb3" /\ paneSet' = TRUE /\ exited' = FALSE /\ failed' = FALSE /\ cpc' = "rb4"
+       /\ UNCHANGED <<run, host, departed, mark, markOld, tgt, lock, rpc, daemon>>
+RB5 == /\ Up /\ cpc = "rb4" /\ run' = [run EXCEPT !["src"] = "starting"] /\ cpc' = "rb5"
        /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, rpc, daemon>>
-RB4 == /\ Up /\ cpc = "rb4" /\ run["src"] = "running" /\ paneSet' = TRUE /\ lock' = "free" /\ cpc' = "done"
-       /\ UNCHANGED <<run, host, exited, failed, departed, mark, markOld, tgt, rpc, daemon>>
-RBFail == /\ Up /\ cpc \in {"rb3", "rb4"} /\ run["src"] /= "running"
-          /\ run' = [run EXCEPT !["src"] = "none"] /\ failed' = TRUE /\ lock' = "free" /\ cpc' = "done"
-          /\ UNCHANGED <<host, exited, paneSet, departed, mark, markOld, tgt, rpc, daemon>>
+RB6 == /\ Up /\ cpc = "rb5" /\ run["src"] = "running" /\ lock' = "free" /\ cpc' = "done"
+       /\ UNCHANGED <<run, Rec, mark, markOld, tgt, rpc, daemon>>
+\* A start that fails past its tab closes that tab and puts the exited run back, with the
+\* failure (:226-251).
+RBFail == /\ Up /\ cpc \in {"rb5"} /\ run["src"] /= "running"
+          /\ run' = [run EXCEPT !["src"] = "none"] /\ failed' = TRUE /\ exited' = TRUE
+          /\ lock' = "free" /\ cpc' = "done"
+          /\ UNCHANGED <<host, paneSet, departed, mark, markOld, tgt, rpc, daemon>>
 
 Carry == CStart \/ CImport \/ CListFiles \/ CVerify \/ CClose \/ CStopCheck \/ CPoint \/ CResCheck
-         \/ CLaunch \/ CLaunchFail \/ CStarted \/ CCommit \/ RB1 \/ RB2 \/ RB3 \/ RB4 \/ RBFail
+         \/ COpen \/ CLaunch \/ CLaunchFail \/ CStarted \/ CCommit
+         \/ RB1 \/ RB2 \/ RB3 \/ RB4 \/ RB5 \/ RB6 \/ RBFail
 
 \* ---------------- the daemon stops, and the next one recovers ----------------
 \* Whatever the daemon held in memory goes: the act, the lock (its pid is dead), the files
@@ -133,38 +159,59 @@ RBegin == /\ Up /\ rpc = "idle" /\ lock = "free" /\ mark /= "none" /\ markOld
           /\ lock' = "recover" /\ rpc' = "readDst"
           /\ UNCHANGED <<run, Rec, mark, markOld, tgt, cpc, daemon>>
 \* 1. The destination holds the target session: finish (:96-119). The mark names the target
-\* session only from "verified" on.
+\* session from "verified" on, and names the destination's tab from "launching" on.
 RReadDst == /\ Up /\ rpc = "readDst"
-            /\ IF run["dst"] = "running" /\ mark \in {"verified", "stopped", "started"}
+            /\ IF run["dst"] = "running" /\ mark \in {"verified", "stopped", "launching"}
                THEN /\ tgt' = "kept" /\ host' = "dst" /\ paneSet' = TRUE /\ exited' = FALSE /\ departed' = TRUE
                     /\ mark' = "none" /\ lock' = "free" /\ rpc' = "idle"
-               ELSE rpc' = "readSrc" /\ UNCHANGED <<tgt, host, paneSet, exited, departed, mark, lock>>
+               ELSE rpc' = "closeDst" /\ UNCHANGED <<tgt, host, paneSet, exited, departed, mark, lock>>
             /\ UNCHANGED <<run, failed, markOld, cpc, daemon>>
-\* 2. Undo: discard the files the mark lists, point the record at the source (:122-151).
-RReadSrc == /\ Up /\ rpc = "readSrc"
+\* 2a. It does not run there, and the mark names a tab the carry opened: that tab closes before
+\* anything is undone, because herdr reports a harness only once it loads, so that tab's session
+\* may still come up (closeOpened, recover-crossing.ts:92-116, #291). A pane that is gone is not
+\* the crossing's to close, and the undo goes on.
+RCloseDst == /\ Up /\ rpc = "closeDst" /\ run["dst"] /= "running" /\ mark = "launching"
+             /\ run' = [run EXCEPT !["dst"] = "none"] /\ rpc' = "readSrc"
+             /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, cpc, daemon>>
+\* 2b. The tab will not close, or the destination cannot be read: nothing changes, and the mark
+\* stays for the next start (recover-crossing.ts:146). Taking this step late stands for a
+\* daemon that starts again.
+RCloseFail == /\ Up /\ rpc = "closeDst" /\ run["dst"] /= "running" /\ mark = "launching"
+              /\ rpc' = "idle"
+              /\ UNCHANGED <<run, Rec, mark, markOld, tgt, lock, cpc, daemon>>
+\* 2c. Undo: discard the files the mark lists, point the record at the source (:122-151).
+RReadSrc == /\ Up /\ rpc = "readSrc" /\ run["dst"] = "none"
             /\ tgt' = (IF tgt = "listed" THEN "none" ELSE tgt)
             /\ host' = "src" /\ paneSet' = TRUE
             /\ IF run["src"] = "running"
                THEN exited' = FALSE /\ mark' = "none" /\ lock' = "free" /\ rpc' = "idle"
                ELSE exited' = TRUE /\ rpc' = "resume" /\ UNCHANGED <<mark, lock>>
             /\ UNCHANGED <<run, failed, departed, markOld, cpc, daemon>>
-\* 3. It ran nowhere: the mark goes first (:161), then resumeChild on the source.
-RDropMark == /\ Up /\ rpc = "resume" /\ mark' = "none" /\ rpc' = "res2"
+\* 3. It ran nowhere: the mark goes, with crossingFailed in its place, then resumeChild on the
+\* source (:167-179, #292). Until that start names a pane, the record stays exited.
+RDropMark == /\ Up /\ rpc = "resume" /\ mark' = "none" /\ failed' = TRUE /\ rpc' = "res2"
              /\ UNCHANGED <<run, Rec, markOld, tgt, lock, cpc, daemon>>
 RResCheck == /\ Up /\ rpc = "res2"
              /\ IF run["src"] /= "none"
-                THEN failed' = TRUE /\ lock' = "free" /\ rpc' = "idle" /\ UNCHANGED <<exited, paneSet>>
-                ELSE exited' = FALSE /\ paneSet' = FALSE /\ rpc' = "res3" /\ UNCHANGED <<failed, lock>>
+                THEN lock' = "free" /\ rpc' = "idle" /\ UNCHANGED <<exited, paneSet, failed>>
+                ELSE paneSet' = FALSE /\ rpc' = "res3" /\ UNCHANGED <<exited, failed, lock>>
              /\ UNCHANGED <<run, host, departed, mark, markOld, tgt, cpc, daemon>>
-RLaunch == /\ Up /\ rpc = "res3" /\ run' = [run EXCEPT !["src"] = "starting"] /\ rpc' = "res4"
+\* The tab opens, and runOpens drops the exit and the failure together (#292).
+RResOpens == /\ Up /\ rpc = "res3" /\ paneSet' = TRUE /\ exited' = FALSE /\ failed' = FALSE /\ rpc' = "res4"
+             /\ UNCHANGED <<run, host, departed, mark, markOld, tgt, lock, cpc, daemon>>
+RLaunch == /\ Up /\ rpc = "res4" /\ run' = [run EXCEPT !["src"] = "starting"] /\ rpc' = "res5"
            /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, cpc, daemon>>
-RStarted == /\ Up /\ rpc = "res4" /\ run["src"] = "running" /\ paneSet' = TRUE /\ lock' = "free" /\ rpc' = "idle"
-            /\ UNCHANGED <<run, host, exited, failed, departed, mark, markOld, tgt, cpc, daemon>>
-RFail == /\ Up /\ rpc \in {"res3", "res4"} /\ run["src"] /= "running"
-         /\ run' = [run EXCEPT !["src"] = "none"] /\ failed' = TRUE /\ lock' = "free" /\ rpc' = "idle"
-         /\ UNCHANGED <<host, exited, paneSet, departed, mark, markOld, tgt, cpc, daemon>>
+RStarted == /\ Up /\ rpc = "res5" /\ run["src"] = "running" /\ lock' = "free" /\ rpc' = "idle"
+            /\ UNCHANGED <<run, Rec, mark, markOld, tgt, cpc, daemon>>
+\* A start that fails after its tab exists closes that tab and puts the run before it back, with
+\* the exit and the crossingFailed (:226-251).
+RFail == /\ Up /\ rpc \in {"res4", "res5"} /\ run["src"] /= "running"
+         /\ run' = [run EXCEPT !["src"] = "none"] /\ failed' = TRUE /\ exited' = TRUE
+         /\ lock' = "free" /\ rpc' = "idle"
+         /\ UNCHANGED <<host, paneSet, departed, mark, markOld, tgt, cpc, daemon>>
 
-Recover == RBegin \/ RReadDst \/ RReadSrc \/ RDropMark \/ RResCheck \/ RLaunch \/ RStarted \/ RFail
+Recover == RBegin \/ RReadDst \/ RCloseDst \/ RCloseFail \/ RReadSrc \/ RDropMark \/ RResCheck
+           \/ RResOpens \/ RLaunch \/ RStarted \/ RFail
 
 \* ---------------- herdr, the watcher and other starters ----------------
 \* herdr reports a harness whose launch line was typed, whatever the daemon is doing.
@@ -196,9 +243,13 @@ SessionOnePlace == Cardinality({m \in M : run[m] /= "none"}) <= 1
 \* 4 for a crossing. No act holds the child, and its record names no pane, no exit, no mark and
 \* no crossingFailed: nothing would repair it, and nothing tells a person where the session is.
 RecordNeverStranded == ~(lock = "free" /\ mark = "none" /\ ~exited /\ ~failed /\ ~paneSet)
-\* Every file a crossing wrote on the destination is either kept or named in a mark, so a
-\* rollback or a recovery can remove it.
-CopyAccounted == tgt = "unlisted" => cpc = "imported"
+\* Every file a crossing wrote on the destination is either kept or listed before it is
+\* written, so a rollback or a recovery can remove it (#293). The copy is "listed" once the
+\* import has written its own list, which is the one step in which the files exist: the carry
+\* then reads it back, verifies the copy and writes the mark.
+\* A copy the carry lists is accounted for once the mark names it, which the verified stage
+\* does, or once the crossing ended: then the next daemon's discard or commit settles it.
+CopyAccounted == tgt = "listed" => mark /= "checked" \/ cpc \in {"dead", "done"}
 \* A finished crossing records the place it left, which retirement walks (#261).
 LeftPlaceRecorded == (host = "dst" /\ mark = "none" /\ ~failed) => departed
 ====

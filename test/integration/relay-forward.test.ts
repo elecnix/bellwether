@@ -122,7 +122,15 @@ test('a report waits for a parent whose daemon never dials in, and the link this
 
   const spool = await until('the report to reach the parent on the other machine', () => (spoolOf(w.parentHome, PARENT_ID).length ? spoolOf(w.parentHome, PARENT_ID) : undefined), 30_000, () => w.logs.slice(-8));
   assert.deepEqual(spool.map((entry) => [entry.receipt, entry.childId, entry.text]), [[RECEIPT, CHILD_ID, 'Three quarters through the migration.']]);
-  assert.deepEqual(inHome(w.childHome, () => listForwards()), [], 'the outbox no longer holds the report');
+  // The parent writes its spool entry before it answers, and this machine drops
+  // the entry once that answer comes back over the link. A slow runner can read
+  // the outbox inside that round trip, so the drain is what to wait for: on
+  // 2026-11-29 the ci run for bc170d3 failed here on a runner that did.
+  const released = await until('the outbox to release the report the parent took', () => {
+    const waiting = inHome(w.childHome, () => listForwards());
+    return waiting.length ? undefined : waiting;
+  }, 10_000, () => inHome(w.childHome, () => listForwards()));
+  assert.deepEqual(released, [], 'the outbox no longer holds the report');
   assert.ok(w.logs.some((line) => line.includes(`machine parent-box took report ${RECEIPT} from child ${CHILD_ID}`)), w.logs.slice(-10).join('\n'));
 
   // Nothing offers it again: the report has left the outbox, so the next

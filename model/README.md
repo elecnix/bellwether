@@ -64,10 +64,10 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `MeasuredOnly` | No band reaches the record or a line for a signal the machine cannot read | Breaks: `Read`; **holds** in `LoadSettled`, 13 states |
 | `PowerLast` | A machine on battery, or with no reading of its power, is never preferred over a machine on mains that the decision compared | Breaks: `Read`, `Read`, `Decide`; **holds** in `LoadSettled`, 7,681 states |
 | `OneLinePerWindow` | Two lines about one machine are at least a window apart | Breaks: `Read`, `Announce`, `Announce`; **holds** in `LoadSettled`, 1,569 states |
-| `NoLiveGrantWithoutHolder` | The record keeps a grant only under the process whose key opens it, or while no process said hello since | **Holds**, 45 states; breaks on `Hello` twice with `EndingOnHello` off |
-| `FileNeverOlderThanGrant` | A plaintext file never outlives the grant it belongs to | **Holds**, 45 states; breaks on `Hello` twice with `SweepOnStart` off |
-| `RefusalNotForgotten` | A refused request's refusal stays with the record until the child's session hears it | **Holds**, 45 states; breaks on `DropTheRefusal`, which is the code before 0.1.15 |
-| `ToldOnce` | A refusal reaches a session once | **Holds**, 45 states; breaks when the record hands a told refusal over again |
+| `NoLiveGrantWithoutHolder` | The record keeps a grant only under the process whose key opens it, or while no process said hello since | **Holds** at 112cd16, 45 states; breaks on `Hello` twice with `EndingOnHello` off |
+| `FileNeverOlderThanGrant` | A plaintext file never outlives the grant it belongs to | **Holds** at 112cd16, 45 states; breaks on `Hello` twice with `SweepOnStart` off |
+| `RefusalNotForgotten` | A refused request's refusal stays with the record until the child's session hears it | **Holds** at 112cd16, 45 states; breaks on `DropTheRefusal`, which is the code before 0.1.15 |
+| `ToldOnce` | A refusal reaches a session once | **Holds** at 112cd16, 45 states; breaks when the record hands a told refusal over again |
 
 Thirty-nine configurations hold. Each one shows what a breach depends on:
 

@@ -28,6 +28,8 @@ import { isMoving } from '../core/move-plan.ts';
 import { crossingState } from '../core/recover-crossing.ts';
 import { compareVersions } from '../core/move-plan.ts';
 import { requestSelfTeleport, teleportChild, teleportReply } from '../core/teleport.ts';
+import { requestParentTeleport } from '../core/parent-crossing.ts';
+import { crossingFar } from '../core/parent-crossing-far.ts';
 import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
@@ -217,7 +219,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_teleport',
-    description: 'Teleport a claude or pi child to another machine, live or stopped, keeping its child id, its name and its conversation. Bellwether does three things: it starts the child at the destination, in a directory that already exists there, resuming its session (copied and checked byte for byte, as agent_move does); it proves the child is alive; and it tells the child it was teleported, as the first message its session reads, naming both machines, both directories, who asked and why. The notice goes into the session and is never typed into a pane. You prepare the destination first: the folder, the worktree and any program the child needs. Bellwether never copies a worktree or creates a directory. A stopped child starts at the destination at once, which agent_move refuses. When the session takes the notice late or not at all, the child keeps running at the destination and the reply says it was not told. It refuses, before touching anything: a destination directory that does not exist; a destination harness older than the version that wrote the session; a destination with no inbound path for the notice, such as a machine whose Bellwether predates relay-message; an adopted child; a working or blocked child; and, unless you pass accept_loss, a child that would leave a background job or unpushed worktree work behind. Every other refusal of agent_move applies too. A child Bellwether started can teleport itself: leave out child, and the daemon replies first, waits for this turn to end within 5 minutes, then teleports it as its parent, and the notice says it asked. Parent sessions cannot teleport.',
+    description: 'Teleport a claude or pi child to another machine, live or stopped, keeping its child id, its name and its conversation. Bellwether does three things: it starts the child at the destination, in a directory that already exists there, resuming its session (copied and checked byte for byte, as agent_move does); it proves the child is alive; and it tells the child it was teleported, as the first message its session reads, naming both machines, both directories, who asked and why. The notice goes into the session and is never typed into a pane. You prepare the destination first: the folder, the worktree and any program the child needs. Bellwether never copies a worktree or creates a directory. A stopped child starts at the destination at once, which agent_move refuses. When the session takes the notice late or not at all, the child keeps running at the destination and the reply says it was not told. It refuses, before touching anything: a destination directory that does not exist; a destination harness older than the version that wrote the session; a destination with no inbound path for the notice, such as a machine whose Bellwether predates relay-message; an adopted child; a working or blocked child; and, unless you pass accept_loss, a child that would leave a background job or unpushed worktree work behind. Every other refusal of agent_move applies too. A child Bellwether started can teleport itself: leave out child, and the daemon replies first, waits for this turn to end within 5 minutes, then teleports it as its parent, and the notice says it asked. A parent session teleports itself the same way: leave out child, and once this turn ends Bellwether copies its conversation and its registry to the named machine, hands each child machine its relay record, releases the record here, and starts the session there. A destination that cannot contact a machine that runs a child refuses the whole move by name. The folder named by cwd must exist there, and the worktree and shell jobs do not cross.',
     schema: {
       type: 'object',
       properties: {
@@ -730,6 +732,22 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const remote = ctx.remote;
     const relay = remote?.restart ? (host: string, ask: Parameters<NonNullable<typeof remote.restart>>[1]) => (remote.restart as NonNullable<typeof remote.restart>)(host, ask) : undefined;
     return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, optionalString(args['target']), typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change);
+  }
+
+  if (name === 'agent_teleport' && !optionalString(args['child']) && !caller.childId) {
+    // A parent session teleports itself, and its registry follows it (issues #235, #383).
+    return requestParentTeleport(
+      {
+        clientFor: (host) => clientFor(ctx, host),
+        endpointFor: ctx.endpointFor ?? moveEndpoints(),
+        knownHosts: ctx.knownHosts ?? (() => knownHosts()),
+        far: crossingFar(),
+        log: ctx.log,
+        restart: ctx.restart ?? {},
+      },
+      ctx.parentId,
+      { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), reason: optionalString(args['reason']) },
+    );
   }
 
   if (name === 'agent_teleport' && !optionalString(args['child'])) {

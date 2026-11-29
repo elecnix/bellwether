@@ -36,7 +36,7 @@ import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade } from './d
 import { describeState } from './core/hygiene.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
+import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -53,6 +53,9 @@ import { LOCAL_HOST, hostOf, knownHosts, machineClients } from './core/machine.t
 import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
+import { dropStagedCross } from './core/parent-crossing.ts';
+import { runRemoteBellwether } from './core/ssh.ts';
+import { resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
 
@@ -596,6 +599,7 @@ async function main(argv: string[]): Promise<number> {
   console.log('  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH');
     console.log('  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH');
     console.log('  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH');
+    console.log('  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon   the machine side of a parent session\'s crossing (issue #383): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH');
     return 0;
   }
 
@@ -644,6 +648,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'relay-route') return relayRoute(rest);
   if (command === 'relay-bridge') return relayBridge(rest);
   if ((MOVE_VERBS as readonly string[]).includes(command)) return moveVerb(command as MoveVerb);
+  if ((CROSSING_VERBS as readonly string[]).includes(command)) return crossingVerb(command);
 
   const { id: parentId } = parentFor(flags);
   const parent = readParent(parentId);
@@ -1052,6 +1057,59 @@ async function moveVerb(verb: MoveVerb): Promise<number> {
   try {
     const input = fs.readFileSync(0, 'utf8');
     const result = await serveMoveVerb(verb, input.trim() ? JSON.parse(input) : {});
+    process.stdout.write(`${JSON.stringify({ ok: true, result })}\n`);
+    return 0;
+  } catch (error) {
+    process.stdout.write(`${JSON.stringify({ ok: false, error: (error as Error).message })}\n`);
+    return 1;
+  }
+}
+
+/** The machine side of a parent session's crossing, which the source's daemon runs here over SSH (issue #383). */
+const CROSSING_VERBS = ['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon'] as const;
+type CrossingVerb = (typeof CROSSING_VERBS)[number];
+
+export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): Promise<unknown> {
+  const body = (request ?? {}) as Record<string, unknown>;
+  switch (verb) {
+    case 'crossing-copy':
+      // The daemon writes and verifies the list, because the registry it will serve is the daemon's.
+      return JSON.parse(await daemonCrossing({ type: 'crossing-copy', list: body['list'] }) || '{}');
+    case 'crossing-take':
+      return JSON.parse(await daemonCrossing({ type: 'crossing-take', parentId: body['parentId'] }) || '{}');
+    case 'crossing-tell':
+      return JSON.parse(await daemonCrossing({ type: 'crossing-tell', parentId: body['parentId'], servedFrom: body['servedFrom'], ids: body['ids'] }) || '{}');
+    case 'crossing-reach': {
+      // The machines this machine can contact over SSH with a bellwether on them, as the crossing's reach check asks.
+      const hosts = Array.isArray(body['hosts']) ? body['hosts'].filter((host): host is string => typeof host === 'string') : [];
+      const unreachable: string[] = [];
+      for (const host of hosts) {
+        try {
+          const profile = await resolveMachine(host);
+          const result = await runRemoteBellwether(profile.target, ['help'], { timeoutMs: 15_000 });
+          if (result.code !== 0 || !result.stdout.includes('Usage: bellwether')) unreachable.push(host);
+        } catch {
+          unreachable.push(host);
+        }
+      }
+      return { unreachable };
+    }
+    case 'crossing-state': {
+      // Whether this machine still serves the tree, which decides whether the destination finishes the crossing or undoes it.
+      const record = readParent(String(body['parentId'] ?? ''));
+      return { state: record ? (record.releasedAt ? 'released' : 'live') : 'none' };
+    }
+    case 'crossing-abandon':
+      dropStagedCross(String(body['parentId'] ?? ''));
+      return { dropped: true };
+  }
+}
+
+/** Run one crossing verb: the request on standard input, one JSON line back. */
+async function crossingVerb(verb: string): Promise<number> {
+  try {
+    const input = fs.readFileSync(0, 'utf8');
+    const result = await serveCrossingVerb(verb as CrossingVerb, input.trim() ? JSON.parse(input) : {});
     process.stdout.write(`${JSON.stringify({ ok: true, result })}\n`);
     return 0;
   } catch (error) {

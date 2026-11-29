@@ -1,0 +1,262 @@
+// Tier 1: the order a parent session's crossing runs in, and the state each
+// interruption leaves, as model/ParentCrossing.tla states them (issues #235,
+// #383). The destination is a stand-in here: it records the calls the source
+// makes and writes what the real one would, so the case reads the source's
+// half without a second daemon, herdr or SSH.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { crossingFar, type CrossingFar } from '../../src/core/parent-crossing-far.ts';
+import { abandonParentCrossing, crossParent, crossingDir, finishParentCrossing, readCrossList, type ParentCrossDeps } from '../../src/core/parent-crossing.ts';
+import type { ImportRequest, ImportResult } from '../../src/core/session-state.ts';
+import { readParent, saveParent, emptyParent, upsertChild } from '../../src/core/registry.ts';
+import { readRelayRecord } from '../../src/core/relay-records.ts';
+import { claudeProjectDir } from '../../src/core/transcript.ts';
+import { LOCAL_HOST } from '../../src/core/machine.ts';
+import type { ChildRecord, CrossList, ParentRecord } from '../../src/core/types.ts';
+
+process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-');
+const home = process.env['BELLWETHER_HOME'] as string;
+const claude = fs.mkdtempSync('/tmp/bw-cross-claude-');
+process.env['CLAUDE_CONFIG_DIR'] = claude;
+process.env['BELLWETHER_HARNESS_DIRS'] = '';
+process.env['PATH'] = ['/usr/bin', '/bin'].join(path.delimiter);
+
+const CWD = fs.mkdtempSync('/tmp/bw-cross-work-');
+const SESSION = 'sess-cross';
+
+function sha(data: Buffer): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function writeSession(): void {
+  const project = path.join(claude, 'projects', claudeProjectDir(fs.realpathSync(CWD)));
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, `${SESSION}.jsonl`), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'start' } })}\n`);
+}
+
+function child(extra: Partial<ChildRecord>): ChildRecord {
+  const at = new Date(Date.now() - 60_000).toISOString();
+  return { id: 'child-here', name: 'worker', kind: 'claude', harness: 'claude-code', paneId: 'w1:p3', host: LOCAL_HOST, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, ...extra };
+}
+
+interface Calls {
+  order: string[];
+  taken: string[];
+  abandoned: string[];
+  told: { host: string; ids: string[] }[];
+  lists: CrossList[];
+}
+
+interface FarOptions {
+  unreachable?: string[];
+  fail?: 'copy' | 'take' | 'tell';
+}
+
+function fakeFar(options: FarOptions = {}): CrossingFar & { calls: Calls } {
+  const calls: Calls = { order: [], taken: [], abandoned: [], told: [], lists: [] };
+  return {
+    calls,
+    reach: async (_target, hosts) => {
+      calls.order.push('reach');
+      return options.unreachable ?? hosts.filter(() => false);
+    },
+    copy: async (_target, list: CrossList) => {
+      calls.order.push('copy');
+      if (options.fail === 'copy') throw new Error('the list did not arrive');
+      calls.lists.push(list);
+      const sent = list.files.reduce((sum, file) => sum + file.sha256, '');
+      return { digest: sha(Buffer.from(`${list.parentId}\n${list.record.session}\n${sent}`)), bytes: 0 };
+    },
+    take: async (_target, parentId) => {
+      calls.order.push('take');
+      if (options.fail === 'take') throw new Error('the destination could not start the session');
+      calls.taken.push(parentId);
+      return { paneId: 'w9:p2', told: ['box'], untold: [] };
+    },
+    tell: async (host, _parentId, _servedFrom, ids) => {
+      calls.order.push(`tell:${host}`);
+      if (options.fail === 'tell') throw new Error('ssh to the machine timed out');
+      calls.told.push({ host, ids });
+    },
+    state: async () => ({ state: 'live' }),
+    abandon: async (_target, parentId) => {
+      calls.order.push('abandon');
+      calls.abandoned.push(parentId);
+    },
+  };
+}
+
+/** A destination endpoint that keeps its files in a directory of the test's own. */
+function fakeTarget(): { deps: ParentCrossDeps['endpointFor']; written: Map<string, Buffer>; discarded: number } {
+  const written = new Map<string, Buffer>();
+  let discarded = 0;
+  const endpoint = {
+    host: 'box',
+    probe: async () => ({ harnesses: { 'claude-code': '2.1.300' }, cwd: { exists: true } }) as never,
+    exportSession: async () => {
+      throw new Error('the destination never exports');
+    },
+    importSession: async (request: ImportRequest): Promise<ImportResult> => {
+      for (const file of request.files) written.set(file.rel, Buffer.from(file.data, 'base64'));
+      const bytes = [...written.entries()].map(([rel, data]) => ({ path: path.join('/tmp/fake-dst', rel), rel, bytes: data.length, sha256: sha(data), created: true }));
+      return { sessionFile: path.join('/tmp/fake-dst', request.fileName), files: bytes } as never;
+    },
+    discard: async () => {
+      discarded += 1;
+      written.clear();
+    },
+    commit: async () => undefined,
+  };
+  return { deps: () => endpoint as never, written, get discarded() { return discarded; } };
+}
+
+function fakeClient(options: { closeFails?: boolean } = {}): ParentCrossDeps['clientFor'] {
+  return async () => ({ paneClose: async () => { if (options.closeFails) throw new Error('herdr refused the close'); } }) as never;
+}
+
+function parentRecord(extra: Partial<ParentRecord> = {}): ParentRecord {
+  const record = emptyParent('claude-code', SESSION, CWD, { host: 'here', paneId: 'w1:p1', depth: 0, ...extra });
+  saveParent(record);
+  upsertChild(record.id, child({ id: 'child-here', host: LOCAL_HOST }));
+  upsertChild(record.id, child({ id: 'child-far', host: 'box' }));
+  return record;
+}
+
+const deps = (far: CrossingFar, target: ReturnType<typeof fakeTarget>): ParentCrossDeps => ({
+  clientFor: fakeClient(),
+  endpointFor: (host) => (host === LOCAL_HOST ? { host: LOCAL_HOST, probe: async () => ({ harnesses: { 'claude-code': '2.1.300' }, cwd: { exists: true } }) as never, exportSession: async () => {
+    const project = path.join(claude, 'projects', claudeProjectDir(fs.realpathSync(CWD)));
+    const file = fs.readFileSync(path.join(project, `${SESSION}.jsonl`));
+    return { harness: 'claude-code', fileName: `${SESSION}.jsonl`, sourceFile: path.join(project, `${SESSION}.jsonl`), files: [{ rel: `${SESSION}.jsonl`, data: file.toString('base64') }], recordedVersions: ['2.1.300'] } as never;
+  }, importSession: async () => { throw new Error('the source never imports'); }, discard: async () => undefined, commit: async () => undefined } : target.deps('box')),
+  knownHosts: async () => [LOCAL_HOST, 'box'],
+  far,
+});
+
+test('the crossing runs the model order: reach, copy, relay, stop, release, take', async () => {
+  delete process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-run-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar();
+  const target = fakeTarget();
+  const result = await crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD });
+  assert.deepEqual(far.calls.order, ['reach', 'copy', 'take'], 'the reach check runs before the copy, and the take after both');
+  assert.equal(result.to, 'box');
+  const left = readParent(record.id) as ParentRecord;
+  assert.ok(left.releasedAt, 'the source record is released');
+  assert.equal(left.releasedTo, 'box');
+  assert.equal(left.crossing, undefined, 'no mark is left on a finished crossing');
+  assert.ok(readRelayRecord('child-here'), 'the child on this machine keeps a relay record');
+  assert.equal(readRelayRecord('child-far'), undefined, 'a child on another machine needs no relay record here: its own machine holds it');
+  const list = far.calls.lists[0] as CrossList;
+  assert.deepEqual(list.machines.map((machine) => machine.host).sort(), [os.hostname(), 'box'].sort(), 'the list names both machines that run a child, with this machine by name');
+  const here = list.record.children.find((entry) => entry.id === 'child-here');
+  assert.equal(here?.host, os.hostname(), 'a child that runs here crosses named as this machine, not as local');
+});
+
+test('a machine the destination cannot contact refuses the whole move, naming it, before anything is copied', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-reach-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar({ unreachable: ['faraway'] });
+  const target = fakeTarget();
+  await assert.rejects(crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD }), (error: Error) => {
+    assert.ok(error.message.includes('machine faraway'), error.message);
+    return true;
+  });
+  assert.deepEqual(far.calls.order, ['reach'], 'nothing was copied');
+  const after = readParent(record.id) as ParentRecord;
+  assert.equal(after.releasedAt, undefined);
+  assert.equal(after.crossing, undefined, 'no mark was left');
+});
+
+test('a destination that cannot take the list leaves this session serving, with no mark', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-copyfail-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar({ fail: 'copy' });
+  const target = fakeTarget();
+  await assert.rejects(crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD }), /could not give machine box the list/);
+  const after = readParent(record.id) as ParentRecord;
+  assert.equal(after.releasedAt, undefined);
+  assert.equal(after.crossing, undefined);
+  assert.deepEqual(far.calls.abandoned, [record.id], 'the staged list is dropped');
+});
+
+test('a pane that will not close stops before the release, and this machine keeps serving', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-close-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar();
+  const target = fakeTarget();
+  const broken = { ...deps(far, target), clientFor: fakeClient({ closeFails: true }) };
+  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), /could not be closed/);
+  const after = readParent(record.id) as ParentRecord;
+  assert.equal(after.releasedAt, undefined, 'nothing was released');
+  assert.equal(after.crossing, undefined, 'the mark went with the undo');
+  assert.deepEqual(far.calls.taken, [], 'the destination never took the tree');
+});
+
+test('a destination that fails after the release leaves a readable tombstone that names it', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-takefail-');
+  writeSession();
+  const record = parentRecord();
+  const far = fakeFar({ fail: 'take' });
+  const target = fakeTarget();
+  await assert.rejects(crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD }), /bellwether resume/);
+  const after = readParent(record.id) as ParentRecord;
+  assert.ok(after.releasedAt, 'the record stays released: the destination owns the tree');
+  assert.equal(after.parentCrossingFailed?.to, 'box', 'doctor on this machine names the machine the session went to');
+  assert.ok(after.parentCrossingFailed?.reopen.includes('bellwether resume'), 'and says how to bring it back');
+});
+
+test('a crossing a stopped daemon left before the release is undone by the next one', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-abandon-');
+  writeSession();
+  const record = parentRecord({ crossing: { stage: 'copied', from: 'here', to: 'box', at: new Date().toISOString() } });
+  const far = fakeFar();
+  const target = fakeTarget();
+  await abandonParentCrossing(deps(far, target), readParent(record.id) as ParentRecord);
+  assert.deepEqual(far.calls.abandoned, [record.id], 'the destination drops its staged list');
+  assert.equal((readParent(record.id) as ParentRecord).crossing, undefined, 'the mark goes, so this machine serves again');
+});
+
+test('a crossing interrupted after the take is finished by telling each machine, and only then is the mark cleared', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-finish-');
+  writeSession();
+  const machines = [{ host: 'box', ids: ['child-far'] }];
+  const record = parentRecord({ machineId: 'machine-here', crossing: { stage: 'taken', from: 'elsewhere', to: 'here', at: new Date().toISOString(), machines } });
+  const far = fakeFar();
+  const target = fakeTarget();
+  await finishParentCrossing(deps(far, target), readParent(record.id) as ParentRecord);
+  assert.deepEqual(far.calls.told, [{ host: 'box', ids: ['child-far'] }], 'the machine that runs a child was told');
+  assert.equal((readParent(record.id) as ParentRecord).crossing, undefined, 'with every machine told, the mark goes');
+
+  const record2 = parentRecord({ crossing: { stage: 'taken', from: 'elsewhere', to: 'here', at: new Date().toISOString(), machines } });
+  const failing = fakeFar({ fail: 'tell' });
+  await finishParentCrossing(deps(failing, target), readParent(record2.id) as ParentRecord);
+  const after = readParent(record2.id) as ParentRecord;
+  assert.ok(after.crossing, 'a machine that could not be told keeps the mark');
+  assert.ok(after.parentCrossingFailed?.error.includes('box'), 'and doctor names it');
+});
+
+test('the machine side answers whether it still serves a tree, and drops a staged list on request', async () => {
+  const { serveCrossingVerb } = await import('../../src/cli.ts');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-verbs-');
+  writeSession();
+  const record = parentRecord();
+  const list = readCrossList(readParent(record.id) as ParentRecord, os.hostname());
+  const copy = (await serveCrossingVerb('crossing-copy', { list })) as { digest: string };
+  assert.match(copy.digest, /^[0-9a-f]{64}$/, 'the destination answers with the digest it read back');
+  const staged = crossingDir(record.id);
+  assert.ok(fs.existsSync(path.join(staged, 'list.json')), 'the staged list is on disk');
+  assert.deepEqual(await serveCrossingVerb('crossing-state', { parentId: record.id }), { state: 'live' });
+  await serveCrossingVerb('crossing-abandon', { parentId: record.id });
+  assert.equal(fs.existsSync(staged), false, 'the staged list is gone');
+  assert.deepEqual(await serveCrossingVerb('crossing-state', { parentId: 'no-such-parent' }), { state: 'none' });
+});

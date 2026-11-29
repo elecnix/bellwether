@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parentId, parentsDir, registryPath, slug } from './paths.ts';
 import { readsSuggestion } from './reads.ts';
-import { REGISTRY_SCHEMA, type ChildRecord, type DialogDecision, type Harness, type ParentRecord } from './types.ts';
+import { REGISTRY_SCHEMA, type ChildRecord, type DialogDecision, type Harness, type ParentCrossingFailure, type ParentRecord } from './types.ts';
 import { defaultHost } from './incarnation.ts';
 
 /** The host of a child started before the registry recorded one. */
@@ -72,6 +72,11 @@ export function migrateParent(record: ParentRecord): ParentRecord {
   return record;
 }
 
+/**
+ * Every parent record this machine serves. A record another machine took is a
+ * tombstone: it stays on disk, for doctor and for the crossing's recovery, and
+ * no reader of this list acts on it (issue #383).
+ */
 export function listParents(): ParentRecord[] {
   let files: string[];
   try {
@@ -82,7 +87,7 @@ export function listParents(): ParentRecord[] {
   return files
     .filter((file) => file.endsWith('.json'))
     .map((file) => readParent(file.slice(0, -'.json'.length)))
-    .filter((record): record is ParentRecord => record !== undefined);
+    .filter((record): record is ParentRecord => record !== undefined && !record.releasedAt);
 }
 
 /** Write atomically: a reader never sees a half-written registry. */
@@ -95,6 +100,21 @@ export function saveParent(record: ParentRecord): ParentRecord {
   fs.renameSync(temp, target);
   for (const listener of writeListeners) listener();
   return record;
+}
+
+/**
+ * Mark a record as served by another machine now. It stays on disk as a
+ * tombstone, so doctor on this machine can still name the crossing, its
+ * failure and where the tree went (issue #383).
+ */
+export function releaseParent(id: string, release: { to: string; toMachineId?: string; at?: string; failure?: ParentCrossingFailure }, change?: (record: ParentRecord) => void): ParentRecord | undefined {
+  return mutateParent(id, (record) => {
+    record.releasedAt = release.at ?? new Date().toISOString();
+    record.releasedTo = release.to;
+    delete record.crossing;
+    if (release.failure) record.parentCrossingFailed = release.failure;
+    change?.(record);
+  });
 }
 
 /** Read, change and write one registry in a single step. */

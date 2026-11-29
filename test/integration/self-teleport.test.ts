@@ -168,9 +168,11 @@ test('a self-teleport refused when it would run moves nothing, and the refusal g
   assert.equal(fs.existsSync(missing), false);
 });
 
-test('a session with no child id, or an adopted child, cannot teleport itself, and nothing is recorded', async (t) => {
+test('a parent with no pane of its own, or an adopted child, cannot teleport itself, and nothing is recorded', async (t) => {
   const { w, ctx, jobs, boxCwd } = await room(t);
-  await assert.rejects(runBellwetherTool(ctx, 'agent_teleport', { machine: 'box', cwd: boxCwd }, {}), /needs a child, or a session Bellwether started as a child/);
+  // A session that is not a child of anyone is a parent, and a parent's crossing needs the pane whose turn it waits for (issue #383).
+  const paneless = saveParent(emptyParent('claude-code', 'sess-paneless', boxCwd)).id;
+  await assert.rejects(runBellwetherTool({ ...ctx, parentId: paneless }, 'agent_teleport', { machine: 'box', cwd: boxCwd }, {}), /is in no herdr pane/);
   const adopted = readParent(w.parentId)!;
   saveParent({ ...adopted, children: adopted.children.map((child) => ({ ...child, origin: 'adopt' as const })) });
   await assert.rejects(runBellwetherTool(ctx, 'agent_teleport', { machine: 'box', cwd: boxCwd }, CALLER), /worker is an adopted child/);

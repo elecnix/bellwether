@@ -1116,6 +1116,37 @@ export async function postReport(report: ReportRequest['report'], options: Conne
   throw new Error(`the daemon on ${socketPath} did not take the report`);
 }
 
+/**
+ * One of the crossing's requests, which a parent's daemon on another machine
+ * runs here over SSH (issue #383). The answer is the result's text, which the
+ * caller reads as the JSON the daemon wrote. Its bound is the crossing's own:
+ * a take copies nothing, but it can start a session and tell several machines.
+ */
+export async function daemonCrossing(request: Record<string, unknown>, options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  if (options.spawn !== false) await ensureDaemon(home, socketPath, options.entry, options.log);
+  const line = formatRequest({ ...request, id: (request['id'] as string | undefined) ?? 'crossing1' } as never);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reply = await askOnce(socketPath, line, options.timeoutMs ?? 10 * 60_000);
+    if (reply.type === 'result' && reply.retry) {
+      await waitWhileMarkerHeld(startingMarker(home), Date.now() + HANDOVER_TIMEOUT_MS);
+      continue;
+    }
+    if (reply.type === 'result') {
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.text ?? '';
+    }
+    if (reply.type === 'error' && reply.code === 'unknown_type') {
+      const lock = readLock(home);
+      throw new Error(missingFeatureMessage('agent_teleport', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    }
+    if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+    throw new Error(`the daemon answered ${reply.type} to a crossing request`);
+  }
+  throw new Error(`the daemon on ${socketPath} did not take the crossing request`);
+}
+
 /** Send one line on a fresh connection and resolve with the first reply. */
 function askOnce(socketPath: string, line: string, timeoutMs: number): Promise<DaemonReply> {
   return new Promise((resolve, reject) => {

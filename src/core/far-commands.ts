@@ -28,6 +28,8 @@ export const FAR_COMMANDS: readonly FarCommand[] = [
   // A parent asks the machine that will run a child what its routes file says (issue #344).
   { command: 'relay-route', version: '0.1.13' },
   ...['move-probe', 'move-export', 'move-import', 'move-discard', 'move-commit'].map((command) => ({ command, version: '0.1.5' })),
+  // A parent session crosses to another machine: the destination writes and verifies the list, takes the tree, tells each child machine, and undoes a crossing it will not finish (issues #235, #383).
+  ...['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon'].map((command) => ({ command, version: '0.1.16' })),
 ];
 
 /** The entry for a command, or for one of its arguments. */

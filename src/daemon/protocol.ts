@@ -2,7 +2,7 @@
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
 import type { HerdrLocation } from '../core/herdr-bin.ts';
-import type { CallerIdentity, ChildRoute, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
+import type { CallerIdentity, ChildRoute, CrossList, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
@@ -622,6 +622,45 @@ export interface ResumeRequest {
 }
 
 /**
+ * From a parent's daemon on another machine: write the list a parent crossing
+ * sends and verify every byte of it, so the destination can take the tree
+ * without the source (issue #383, model/ParentCrossing.tla, CStart and CCopy).
+ * Added without a protocol bump: a daemon that predates it answers
+ * unknown_type, and the source refuses the crossing by name, changing nothing.
+ */
+export interface CrossingCopyRequest {
+  type: 'crossing-copy';
+  id: string;
+  list: CrossList;
+}
+
+/**
+ * From a parent's daemon on another machine: take the staged list, become the
+ * tree's owner, start the session it resumes, tell every child machine and
+ * commit (issue #383, the model's DTake, DTell and DCommit). Added without a
+ * protocol bump.
+ */
+export interface CrossingTakeRequest {
+  type: 'crossing-take';
+  id: string;
+  parentId: string;
+}
+
+/**
+ * From the machine that now serves a parent's tree: record on this machine's
+ * relay records for its children which machine serves it, so an answer about a
+ * pane names the right one (issue #383, the model's DTell). Added without a
+ * protocol bump.
+ */
+export interface CrossingTellRequest {
+  type: 'crossing-tell';
+  id: string;
+  parentId: string;
+  servedFrom: { host: string; machineId?: string };
+  ids: string[];
+}
+
+/**
  * From a parent's daemon on another machine: make (or find) a secret request
  * for a child here, and answer with the recipient key its adapter made. Added
  * without a protocol bump: a daemon that predates it answers unknown_type, and
@@ -699,7 +738,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -736,6 +775,9 @@ export const REQUEST_TYPES = [
   'relay-secret-open',
   'relay-secret',
   'relay-secret-revoke',
+  'crossing-copy',
+  'crossing-take',
+  'crossing-tell',
 ] as const;
 
 type UnlistedRequest = Exclude<DaemonRequest['type'], (typeof REQUEST_TYPES)[number]>;
@@ -1335,6 +1377,28 @@ export function parseRequest(line: string): DaemonRequest {
       const herdrSocket = text(value['herdrSocket']);
       const label = text(value['label']);
       return { type: 'resume', id, target, ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}) };
+    }
+    case 'crossing-copy': {
+      const id = text(value['id']);
+      const list = value['list'] as CrossList | undefined;
+      if (!id || !list || typeof list !== 'object' || list.schema !== 1 || !Array.isArray(list.files)) throw new ProtocolError('invalid_crossing', 'a crossing-copy request needs an id and the list it sends');
+      return { type: 'crossing-copy', id, list };
+    }
+    case 'crossing-take': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      if (!id || !parentId) throw new ProtocolError('invalid_crossing', 'a crossing-take request needs an id and a parentId');
+      return { type: 'crossing-take', id, parentId };
+    }
+    case 'crossing-tell': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const servedFrom = value['servedFrom'] as { host?: unknown; machineId?: unknown } | undefined;
+      const ids = Array.isArray(value['ids']) ? value['ids'].filter((entry): entry is string => typeof entry === 'string') : [];
+      const host = typeof servedFrom?.host === 'string' ? servedFrom.host : '';
+      if (!id || !parentId || !host) throw new ProtocolError('invalid_crossing', 'a crossing-tell request needs an id, a parentId and the machine that serves it');
+      const machineId = typeof servedFrom?.machineId === 'string' ? servedFrom.machineId : undefined;
+      return { type: 'crossing-tell', id, parentId, servedFrom: { host, ...(machineId ? { machineId } : {}) }, ids };
     }
     case 'message-ack': {
       const id = text(value['id']);

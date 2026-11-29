@@ -69,4 +69,4 @@ Each child record keeps a `teleports` list, newest last. An entry gives the time
 
 ## Limits
 
-A parent session can't teleport yet. Its registry, spool, outbox and relay connections belong to the daemon on its own machine, and a crossing moves them to another daemon. The operator chose the destination as that daemon, and [#383](https://github.com/elecnix/bellwether/issues/383) builds it. [Parent teleport](parent-teleport.md) gives the order and the model ([#235](https://github.com/elecnix/bellwether/issues/235)).
+A parent session teleports itself with `agent_teleport` and no child. Its registry, spool, outbox and relay connections belong to the daemon on its own machine, and the crossing moves them to the destination. The move runs once the session's turn ends, and the session resumes at the destination with its history. [Parent teleport](parent-teleport.md) gives the order, what a stop leaves behind, and the model ([#235](https://github.com/elecnix/bellwether/issues/235)).

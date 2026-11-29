@@ -1,0 +1,90 @@
+// The far side of a parent crossing: the commands a source daemon runs on
+// another machine over SSH, each with the JSON request on standard input and
+// one JSON line back (issues #235, #383). The model, model/ParentCrossing.tla,
+// fixes the order, and each verb below is one of its steps:
+//
+//   reach   the destination contacts each machine that runs a child
+//   copy    the destination writes the list and verifies it      (CStart, CCopy)
+//   take    the destination takes the record, starts the session,
+//           tells each child machine and commits                  (DTake, DTell, DCommit)
+//   tell    a child machine records which machine serves the tree (DTell)
+//   state   the source answers whether it still serves the tree   (RReadSrc, the undo)
+//   abandon the destination drops a staged list it will not take  (Abandon)
+//
+// A daemon that predates one answers nothing it knows, and the source refuses
+// the crossing by name with the release that brings it, as every far command
+// does.
+import { runRemoteBellwether } from './ssh.ts';
+import type { CrossFile, ParentRecord } from './types.ts';
+
+export interface CrossReachAnswer {
+  /** The machines the destination could not contact over SSH, by name. */
+  unreachable: string[];
+}
+
+export interface CrossCopyAnswer {
+  /** The digest the destination read back from what it wrote. */
+  digest: string;
+  bytes: number;
+}
+
+export interface CrossTakeAnswer {
+  paneId: string;
+  tabId?: string;
+  workspaceId?: string;
+  /** The machines it told, and those it could not. */
+  told: string[];
+  untold: string[];
+}
+
+export interface CrossStateAnswer {
+  /** `live` while this machine's record still serves the tree, `released` once it was taken away. */
+  state: 'live' | 'released' | 'none';
+}
+
+/** The far side, as the source's crossing needs it. A test substitutes its own. */
+export interface CrossingFar {
+  reach(target: string, hosts: string[]): Promise<string[]>;
+  copy(target: string, list: { parentId: string; record: ParentRecord; files: CrossFile[]; machines: { host: string; ids: string[] }[] }): Promise<CrossCopyAnswer>;
+  take(target: string, parentId: string): Promise<CrossTakeAnswer>;
+  tell(host: string, parentId: string, servedFrom: { host: string; machineId?: string }, ids: string[]): Promise<void>;
+  state(host: string, parentId: string): Promise<CrossStateAnswer>;
+  abandon(target: string, parentId: string): Promise<void>;
+}
+
+/** One JSON line back from a far command, as the move verbs answer. */
+function reply<T>(line: string, verb: string, host: string): T {
+  let parsed: { ok?: boolean; result?: T; error?: string } | undefined;
+  try {
+    parsed = JSON.parse(line.trim().split('\n').filter(Boolean).pop() ?? '') as { ok?: boolean; result?: T; error?: string };
+  } catch {
+    parsed = undefined;
+  }
+  if (parsed?.ok) return parsed.result as T;
+  if (parsed?.error) throw new Error(parsed.error);
+  throw new Error(`bellwether crossing-${verb} on machine ${host} printed no reply: ${line.trim() || '(nothing)'}`);
+}
+
+async function call<T>(host: string, verb: string, request: unknown, timeoutMs: number): Promise<T> {
+  const { resolveMachine } = await import('./machine.ts');
+  const profile = await resolveMachine(host);
+  const result = await runRemoteBellwether(profile.target, [`crossing-${verb}`], { input: JSON.stringify(request), timeoutMs });
+  return reply<T>(result.stdout, verb, host);
+}
+
+/** The crossing's far side over SSH, with each call's bound. */
+export function crossingFar(options: { timeoutMs?: number } = {}): CrossingFar {
+  const bound = options.timeoutMs ?? 120_000;
+  return {
+    reach: async (target, hosts) => (await call<CrossReachAnswer>(target, 'reach', { hosts }, bound)).unreachable,
+    copy: (target, list) => call<CrossCopyAnswer>(target, 'copy', list, bound),
+    take: (target, parentId) => call<CrossTakeAnswer>(target, 'take', { parentId }, bound),
+    tell: async (host, parentId, servedFrom, ids) => {
+      await call(host, 'tell', { parentId, servedFrom, ids }, bound);
+    },
+    state: (host, parentId) => call<CrossStateAnswer>(host, 'state', { parentId }, bound),
+    abandon: async (target, parentId) => {
+      await call(target, 'abandon', { parentId }, bound);
+    },
+  };
+}

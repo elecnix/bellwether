@@ -11,6 +11,8 @@ import { armPendingRestarts, type RestartHooks } from '../core/restart.ts';
 import { recoverCrossings } from '../core/recover-crossing.ts';
 import { armPendingTeleports, armTeleportFor } from '../core/teleport.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
+import { armParentTeleport, abandonParentCrossing, finishParentCrossing } from '../core/parent-crossing.ts';
+import { crossingFar } from '../core/parent-crossing-far.ts';
 import { emptyParent, mutateParent, parentId, readParent, saveParent } from '../core/registry.ts';
 import { Watcher } from '../core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../integrations/tools.ts';
@@ -133,6 +135,19 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // And one a child of this parent on another machine asked for over the relay: its own session is on that machine's daemon.
   for (const child of readParent(record.id)?.children ?? []) if (child.teleportRequest && hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
   armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief) => remote.register({ id: parentId }, child, brief), cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
+  // A parent teleport this session asked for itself, which a stopped daemon never ran (issue #383).
+  const crossingDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log: deps.log };
+  armParentTeleport({ ...crossingDeps, restart }, readParent(record.id) ?? record);
+  // A crossing this record still marks: the destination finishes the tells and
+  // the commit, and a source that still serves the tree undoes its own.
+  const marked = readParent(record.id) ?? record;
+  if (marked.crossing && !marked.releasedAt) {
+    if (marked.crossing.stage === 'taken' || marked.crossing.stage === 'started') {
+      void finishParentCrossing(crossingDeps, marked).catch((error: unknown) => deps.log?.(`parent crossing: finishing ${record.id} failed: ${(error as Error).message}`));
+    } else {
+      void abandonParentCrossing(crossingDeps, marked).catch((error: unknown) => deps.log?.(`parent crossing: undoing ${record.id} failed: ${(error as Error).message}`));
+    }
+  }
   // Finish or undo a move or a teleport a stopped daemon left half done (issue #226).
   void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings) => remote.register({ id: record.id }, child, brief, settings), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), log: deps.log }, record.id).then((done) => {
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);

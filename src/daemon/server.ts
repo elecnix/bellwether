@@ -27,7 +27,8 @@ import { learnRelayRestart, restartAgainForRelay, restartForRelay, settleRestart
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
-import { LOCAL_HOST, hostOf, knownHosts } from '../core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, machineClients } from '../core/machine.ts';
+import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
 import { readRelayRecord, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
@@ -37,6 +38,8 @@ import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
+import { crossingFar } from '../core/parent-crossing-far.ts';
+import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
@@ -1540,6 +1543,51 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         } finally {
           inFlight -= 1;
         }
+        return;
+      }
+      if (request.type === 'crossing-copy') {
+        // A parent on another machine sends the list its crossing hands over, and this machine writes and verifies it (issue #383).
+        try {
+          const answer = writeCrossList(request.list);
+          log(`crossing-copy: ${request.list.parentId} from machine ${request.list.record.host} staged and verified, ${answer.bytes} bytes`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        } catch (error) {
+          log(`crossing-copy of ${request.list.parentId} refused: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'crossing-take') {
+        // A parent's crossing asks this machine to take the tree, start the session, tell every child machine and commit.
+        if (drainingSince !== undefined) {
+          reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; ask again in a moment', retry: true });
+          return;
+        }
+        inFlight += 1;
+        try {
+          const answer = await takeParentCross({ clientFor: machineClients(new HerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
+          log(`crossing-take: ${request.parentId} taken, pane ${answer.paneId}, told ${answer.told.length}, untold ${answer.untold.length}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        } catch (error) {
+          log(`crossing-take of ${request.parentId} failed: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
+      if (request.type === 'crossing-tell') {
+        // The machine that serves a parent's tree tells this one, which records it on the relay records of the children that run here.
+        let told = 0;
+        for (const childId of request.ids) {
+          const changed = updateRelayRecord(childId, (record) => {
+            if (record.parentId !== request.parentId) return;
+            record.servedFrom = { host: request.servedFrom.host, ...(request.servedFrom.machineId ? { machineId: request.servedFrom.machineId } : {}), at: new Date().toISOString() };
+          });
+          if (changed) told += 1;
+        }
+        log(`crossing-tell: parent ${request.parentId} is served from machine ${request.servedFrom.host}, recorded on ${told} child record(s)`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify({ told }) });
         return;
       }
       if (request.type === 'report') {

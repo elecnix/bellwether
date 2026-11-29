@@ -172,8 +172,8 @@ function writeParent(change: (record: ParentRecord) => void): void {
   saveParent(record);
 }
 
-function freed(id: string, name: string): FreedChild {
-  return { id, name, kind: 'claude', harness: 'claude-code', host: 'local', paneId: 'w1:p5', startedAt: AT, freedAt: '2026-11-29T03:00:00.000Z', freedBy: PARENT_ID };
+function freed(id: string, name: string, host = 'local'): FreedChild {
+  return { id, name, kind: 'claude', harness: 'claude-code', host, paneId: 'w1:p5', startedAt: AT, freedAt: '2026-11-29T03:00:00.000Z', freedBy: PARENT_ID };
 }
 
 async function observerOf(w: World, name = 'dash', machines?: string[]): Promise<{ observer: Observer; token: string }> {
@@ -338,6 +338,8 @@ test('a child on another machine, its machine dropping and returning, and a sess
   writeParent((record) => {
     record.children = [childRecord('c1', 'far', { host: 'child-box' })];
   });
+  const spawned = await observer.event('child-spawned');
+  assert.equal(spawned['host'], 'child-box', 'a spawn on another machine names that machine');
   w.links.sync();
   const reachable = await observer.event('machine-reachable');
   assert.equal(reachable['host'], 'child-box');
@@ -356,6 +358,15 @@ test('a child on another machine, its machine dropping and returning, and a sess
   assert.equal(lost['host'], 'child-box');
   assert.match(lost.text, /stopped answering/);
   await observer.event('machine-reachable', 'the machine to answer again');
+
+  // A far child that its parent frees is a peer on that machine now.
+  writeParent((record) => {
+    record.children = record.children.filter((child) => child.id !== 'c1');
+    record.freed = [freed('c1', 'far', 'child-box')];
+  });
+  const peer = await observer.event('child-freed');
+  assert.equal(peer['host'], 'child-box', 'a freeing on another machine names that machine');
+  assert.match(peer.text, /is a peer now/);
 
   // A session that says hello is a session in the topology, and one that goes is no longer connected.
   saveParent(emptyParent('pi', 'another', '/work', { host: 'here' }));

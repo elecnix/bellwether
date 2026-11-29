@@ -750,18 +750,43 @@ class Release {
    * could name it.
    */
   private async mergedBetween(tree: string, base: string, head: string): Promise<MergedPr[]> {
-    const subjects = (await this.must('git', ['log', '--first-parent', '--format=%s', `${base}..${head}`], { cwd: tree })).split('\n').filter(Boolean).reverse();
+    // A squash subject ends with the pull request's number, unless the person
+    // who wrote it put the issue's number there instead. Commit 0091af5 ends
+    // with (#318), the issue it fixed, and its pull request is #364, so the
+    // script keeps the commit's own record as the fallback.
+    const lines = (await this.must('git', ['log', '--first-parent', '--format=%H%x09%s', `${base}..${head}`], { cwd: tree })).split('\n').filter(Boolean).reverse();
     const merged: MergedPr[] = [];
-    for (const subject of subjects) {
+    for (const line of lines) {
+      const split = line.indexOf('\t');
+      const commit = line.slice(0, split);
+      const subject = line.slice(split + 1);
       const number = /\(#(\d+)\)$/.exec(subject)?.[1];
       if (!number) {
         this.deps.log(`no pull request number ends "${subject}", so the check skips it`);
         continue;
       }
-      const pr = JSON.parse(await this.must('gh', ['pr', 'view', number, '-R', REPO, '--json', 'number,title,labels'])) as { number: number; title: string; labels: Array<{ name: string }> };
-      merged.push({ number: pr.number, title: pr.title, labels: pr.labels.map((label) => label.name) });
+      merged.push(await this.pullRequestOf(commit, Number(number), subject));
     }
     return merged;
+  }
+
+  /**
+   * The pull request a merged commit came from: the number its subject ends
+   * with, or, when that names no pull request here, the one GitHub records for
+   * the commit. A subject that ends with an issue's number is a mistake a
+   * person made before the merge, and it must not stop a release.
+   */
+  private async pullRequestOf(commit: string, number: number, subject: string): Promise<MergedPr> {
+    const view = await this.deps.run('gh', ['pr', 'view', String(number), '-R', REPO, '--json', 'number,title,labels']);
+    if (view.code === 0) {
+      const pr = JSON.parse(view.stdout) as { number: number; title: string; labels: Array<{ name: string }> };
+      return { number: pr.number, title: pr.title, labels: pr.labels.map((label) => label.name) };
+    }
+    const found = JSON.parse(await this.must('gh', ['api', `repos/${REPO}/commits/${commit}/pulls`, '--jq', 'map({number: .number, title: .title, labels: [.labels[].name]})'])) as Array<{ number: number; title: string; labels: string[] }>;
+    const pr = found.find((entry) => entry.number === number) ?? found[0];
+    if (!pr) throw new ReleaseError(`the subject of commit ${commit.slice(0, 7)} ends with #${number}, which is no pull request here ("${subject}"), and GitHub records no pull request for that commit`);
+    this.deps.log(`commit ${commit.slice(0, 7)} ends with #${number}, which is no pull request here; the commit's own record names #${pr.number}`);
+    return { number: pr.number, title: pr.title, labels: pr.labels };
   }
 
   private async findPr(repo: string, head: string): Promise<PullRequest | undefined> {

@@ -2,6 +2,7 @@
 // Claude Code 2.1.332 sends, by the schema in its build, and the watcher's
 // rule says when herdr's status ends a dialog the hook named.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -69,4 +70,48 @@ test('a hook dialog holds while herdr calls the child idle or blocked, and ends 
   assert.equal(hookDialogClosed(prompt, 'blocked', 'idle'), true, 'a refusal');
   assert.equal(hookDialogClosed({ ...prompt, source: 'pi' }, 'idle', 'working'), false, 'a pi prompt ends on pi\'s own notice');
   assert.equal(hookDialogClosed(undefined, 'idle', 'working'), false);
+});
+
+test("a route's settings document folds into the child's, so one --settings carries both (issue #330)", () => {
+  const reads = ['/example/bellwether-home'];
+  const credential = { apiKeyHelper: '/usr/local/bin/example-token', modelOverrides: { 'claude-opus-5': 'example-fast[1m]' } };
+  const merged = claudeChildSettings('example-child', { hook: true, reads, settings: { route: 'example-router', values: [JSON.stringify(credential)] } });
+  // Both sides are there: the route's credential and model overrides, and the
+  // hook and read set Bellwether adds.
+  assert.equal(merged['apiKeyHelper'], '/usr/local/bin/example-token');
+  assert.deepEqual(merged['modelOverrides'], { 'claude-opus-5': 'example-fast[1m]' });
+  assert.equal(merged.hooks?.Notification[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'));
+  assert.deepEqual(merged.permissions.additionalDirectories, reads);
+  // A list both documents state keeps every entry, and a later document wins a
+  // key an earlier one states.
+  const both = claudeChildSettings('example-child', {
+    hook: false,
+    reads,
+    settings: {
+      route: 'example-router',
+      values: [JSON.stringify({ permissions: { additionalDirectories: ['/example/route-dir'] }, apiKeyHelper: '/one' }), JSON.stringify({ apiKeyHelper: '/two', statusLine: { type: 'command', command: 'example-status' } })],
+    },
+  });
+  assert.deepEqual(both.permissions.additionalDirectories, [...reads, '/example/route-dir']);
+  assert.equal(both['apiKeyHelper'], '/two', 'the later document wins');
+  assert.deepEqual(both['statusLine'], { type: 'command', command: 'example-status' });
+  // A value the route states wins over Bellwether's own, and every key
+  // Bellwether writes is an object, so none of them can be lost that way.
+  assert.equal(claudeChildSettings('example-child', { hook: false, reads, settings: { route: 'example-router', values: [JSON.stringify({ sandbox: { filesystem: { allowRead: ['/example/route-dir'] } } })] } }).sandbox.filesystem.allowRead.length, 2);
+});
+
+test("a route's settings file is read on the machine that writes the child's file, and a broken one is refused by the route's name", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-route-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'launcher-settings.json');
+  fs.writeFileSync(file, JSON.stringify({ apiKeyHelper: '/usr/local/bin/example-token' }));
+  const merged = claudeChildSettings('example-child', { hook: false, settings: { route: 'example-router', values: [file] } });
+  assert.equal(merged['apiKeyHelper'], '/usr/local/bin/example-token', 'a path is read as a file, an inline brace as JSON');
+  assert.throws(() => claudeChildSettings('example-child', { hook: false, settings: { route: 'example-router', values: [path.join(dir, 'absent.json')] } }), new RegExp(`route example-router's --settings file ${path.join(dir, 'absent.json')} cannot be read`));
+  fs.writeFileSync(file, 'not json');
+  assert.throws(() => claudeChildSettings('example-child', { hook: false, settings: { route: 'example-router', values: [file] } }), /route example-router's --settings file .* is not JSON/);
+  fs.writeFileSync(file, '[1,2]');
+  assert.throws(() => claudeChildSettings('example-child', { hook: false, settings: { route: 'example-router', values: [file] } }), /is not a JSON object of settings/);
+  // The leading brace decides between JSON and a path, as it does for Claude Code itself.
+  assert.throws(() => claudeChildSettings('example-child', { hook: false, settings: { route: 'example-router', values: ['{"apiKeyHelper":'] } }), /route example-router's --settings is inline JSON that is not JSON/);
 });

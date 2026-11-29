@@ -101,6 +101,21 @@ export interface LocalContext {
    * parent's daemon.
    */
   farEnd?: boolean;
+  /** The settings documents the child's route hands its harness, which fold into the child's own file. */
+  settings?: RouteSettings;
+}
+
+/**
+ * The settings documents a child's route hands its harness, folded into the
+ * child's own settings file. Claude Code keeps the last `--settings` on its
+ * line and no other, so a route's document never arrives as a second flag
+ * beside Bellwether's own (issue #330).
+ */
+export interface RouteSettings {
+  /** The route's name, for a message about a document it names. */
+  route: string;
+  /** The documents in the order the route names them: inline JSON, or a path on the child's own machine. */
+  values: readonly string[];
 }
 
 /**
@@ -295,6 +310,14 @@ export interface HarnessEntry {
    */
   launchReads?: true;
   /**
+   * Set when the harness's launch takes a settings document of its own, as
+   * Claude Code's `--settings` file does. A route that names `--settings` in
+   * its `harnessArgs` for this harness has that document folded into the
+   * child's own, so one flag reaches the harness. A route that names one for
+   * a harness without this is refused, because nothing would take it.
+   */
+  launchSettings?: true;
+  /**
    * The line the harness prints when it stops at startup on an error it
    * cannot recover from, and then waits at its prompt. With it, a spawn waits
    * for the child's first status and fails on this line (issue #130).
@@ -317,5 +340,5 @@ export interface HarnessEntry {
    */
   savedPair?(cwd: string | undefined): { provider: string; id: string; setting: string; over?: string } | undefined;
   /** A line for the spawn reply about which model the child runs on. */
-  modelNote?(child: Pick<ChildRecord, 'name' | 'kind' | 'model' | 'host' | 'cwd'>): string | undefined;
+  modelNote?(child: Pick<ChildRecord, 'name' | 'kind' | 'model' | 'host' | 'cwd' | 'route'>): string | undefined;
 }

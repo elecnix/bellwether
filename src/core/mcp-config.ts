@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeBrief, removeBriefAt, workdirBriefPath } from './brief.ts';
 import { childReadSet, removeClaudeSettings, writeClaudeSettings } from './claude-hooks.ts';
+import type { RouteSettings } from './harnesses/types.ts';
 import { mcpConfigPath, mcpDir } from './paths.ts';
 import { CHILD_SERVER_NAME, findAmbientServers, planToolSource, type ToolSource } from './tool-source.ts';
 import { nodeCommand, stablePath } from './stable-path.ts';
@@ -72,15 +73,16 @@ export interface ChildToolFiles {
 
 /**
  * Write a Claude Code child's start files on this machine: its own server,
- * and the settings file, which holds the dialog hook for a local child and
- * turns off a Bellwether plugin that would add a second set of tools. `cwd`
- * is where the child runs, whose project settings Claude Code also reads.
+ * and the settings file, which holds the dialog hook for a local child, turns
+ * off a Bellwether plugin that would add a second set of tools, and folds in
+ * the documents its route hands the harness. `cwd` is where the child runs,
+ * whose project settings Claude Code also reads.
  */
-export function writeChildToolFiles(childId: string, cwd: string | undefined, options: { hook: boolean; reads?: readonly string[] }): ChildToolFiles {
+export function writeChildToolFiles(childId: string, cwd: string | undefined, options: { hook: boolean; reads?: readonly string[]; settings?: RouteSettings }): ChildToolFiles {
   const plan = planToolSource(findAmbientServers(cwd));
   const mcp = writeMcpConfig(childId, plan.standDown);
   // The launch's read set: the Bellwether home, then any path the parent named for this child.
-  const settings = writeClaudeSettings(childId, { hook: options.hook, disablePlugins: plan.disablePlugins, reads: [...childReadSet(), ...(options.reads ?? [])] });
+  const settings = writeClaudeSettings(childId, { hook: options.hook, disablePlugins: plan.disablePlugins, reads: [...childReadSet(), ...(options.reads ?? [])], ...(options.settings ? { settings: options.settings } : {}) });
   return { mcpConfig: mcp, claudeSettings: settings, toolSource: plan.source };
 }
 

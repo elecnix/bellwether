@@ -1113,7 +1113,7 @@ function freeHooks(ctx: ToolContext): FreeHooks {
 
 function registrar(ctx: ToolContext, record: { id: string }): RegisterRemote | undefined {
   const remote = ctx.remote;
-  return remote ? (child, brief) => remote.register(record, child, brief) : undefined;
+  return remote ? (child, brief, settings) => remote.register(record, child, brief, settings) : undefined;
 }
 
 function remoteCleanup(ctx: ToolContext): ((child: ChildRecord) => Promise<void>) | undefined {

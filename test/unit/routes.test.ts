@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { describeRoutes, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routesPath, type RoutesFile } from '../../src/core/routes.ts';
+import { describeRoutes, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routeSettings, routeSettingsArgs, routesPath, type RoutesFile } from '../../src/core/routes.ts';
 
 const ROUTER = {
   launcher: ['example-router', '--yes'],
@@ -196,6 +196,45 @@ test('a route adds its own arguments for a harness right after the harness name'
   const resolved = resolveRoute({ name: 'worker', kind: 'claude', via: 'example-wrap' }, routes({ 'example-wrap': config }));
   assert.deepEqual(routeLaunch(config, resolved.route!, 'claude', ['@/b.md']).argv, ['example-wrap', 'claude', '--example-flag=one', '@/b.md']);
   assert.deepEqual(routeLaunch(config, resolved.route!, 'pi', ['@/b.md']).argv, ['example-wrap', 'pi', '@/b.md']);
+});
+
+test('a route hands a harness its --settings as arguments that stay, and the documents fold into the child\'s own file', () => {
+  const route = { name: 'example-router', tier: 'example-deep' };
+  const inline = '{"apiKeyHelper":"/usr/local/bin/example-token"}';
+  const withFlags = { ...ROUTER, harnessArgs: { claude: ['--settings', inline, '--dangerously-load-development-channels=server:example-one', '--settings=/etc/example/filed.json'] } };
+  // Both spellings are documents, and neither stays on the launch line: one
+  // --settings reaches the harness, the child's own (issue #330).
+  assert.deepEqual(routeSettingsArgs(withFlags, 'claude'), { documents: [inline, '/etc/example/filed.json'], args: ['--dangerously-load-development-channels=server:example-one'] });
+  assert.deepEqual(routeLaunch(withFlags, route, 'claude', ['--settings=/home/op/.bellwether/claude-settings/c.json']).argv, [
+    'example-router', '--yes', '--model', 'example-deep', 'claude',
+    '--dangerously-load-development-channels=server:example-one',
+    '--settings=/home/op/.bellwether/claude-settings/c.json',
+  ]);
+  assert.deepEqual(routeSettings(withFlags, route, 'claude'), { route: 'example-router', values: [inline, '/etc/example/filed.json'] });
+  // A route that hands none asks for nothing, and a bare child has no route at all.
+  assert.deepEqual(routeSettingsArgs(ROUTER, 'claude'), { documents: [], args: [] });
+  assert.equal(routeSettings(ROUTER, route, 'claude'), undefined);
+  assert.equal(routeSettings(undefined, undefined, 'claude'), undefined);
+  // Another kind's flags are its own: one harness's document never moves to another.
+  assert.deepEqual(routeSettingsArgs(withFlags, 'pi'), { documents: [], args: [] });
+  // Arguments after -- are positional, so a --settings there is part of a prompt and stays.
+  const positional = { ...ROUTER, harnessArgs: { codex: ['--', '--settings=not-a-document'] } };
+  assert.deepEqual(routeSettingsArgs(positional, 'codex'), { documents: [], args: ['--', '--settings=not-a-document'] });
+});
+
+test('a route that names --settings for a harness with no settings document is refused before anything is written', () => {
+  const router = { ...ROUTER, harnessArgs: { pi: ['--settings', '{"apiKeyHelper":"/x"}'] } };
+  assert.throws(() => resolveRoute({ name: 'worker', kind: 'pi', via: 'example-router' }, routes({ 'example-router': router })), {
+    message: 'worker was not started: route example-router hands pi a --settings, and a pi child\'s launch takes no settings document to fold it into. Drop it from harnessArgs for pi in /config/bellwether/routes.json.',
+  });
+});
+
+test('a harnessArgs --settings with no value is refused by name when the file is read', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-routes-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'routes.json');
+  fs.writeFileSync(file, JSON.stringify({ routes: { 'example-router': { ...ROUTER, harnessArgs: { claude: ['--settings'] } } } }));
+  assert.throws(() => readRoutes(file), /route example-router names --settings at the end of harnessArgs for claude, so the flag has no value/);
 });
 
 test('the launch line quotes each word for the shell', () => {

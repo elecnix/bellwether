@@ -88,8 +88,8 @@ export const claude: HarnessEntry = {
     // A server and the hook talk to the daemon on their own machine, so a
     // child on another machine gets the files its own machine writes when the
     // spawn registers it there, without the hook.
-    local(child, { farEnd }) {
-      const tools = writeChildToolFiles(child.id, child.cwd, { hook: !farEnd && (child.host ?? LOCAL_HOST) === LOCAL_HOST, reads: child.reads });
+    local(child, { farEnd, settings }) {
+      const tools = writeChildToolFiles(child.id, child.cwd, { hook: !farEnd && (child.host ?? LOCAL_HOST) === LOCAL_HOST, reads: child.reads, ...(settings ? { settings } : {}) });
       return { mcpConfigFile: tools.mcpConfig, ...(tools.claudeSettings ? { claudeSettingsFile: tools.claudeSettings } : {}), toolSource: tools.toolSource };
     },
     remote: 'mcpConfig',
@@ -113,6 +113,10 @@ export const claude: HarnessEntry = {
   },
   startup: CLAUDE_STARTUP,
   launchReads: true,
+  // The child's settings file carries the hook, the read set and whatever a
+  // route hands the harness, so a route's --settings folds into it rather than
+  // arriving as a second flag Claude Code would drop.
+  launchSettings: true,
   classify: { status: 'herdr', dialogs: { from: 'hook' }, activity: 'transcript' },
   movable: true,
 };

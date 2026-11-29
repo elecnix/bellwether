@@ -61,11 +61,18 @@ export const pi: HarnessEntry = {
    * Which provider account and model a pi child runs on, since the account is
    * what pays. With no pair passed and no session file yet, it names the
    * default pi's settings point to, where they set it, and that the pair is
-   * unverified.
+   * unverified. On a route the launcher decides the pair, so the note says so
+   * rather than naming a default the route never uses (issue #330).
    */
   modelNote(child) {
     const model = child.model;
     const on = (pair: ModelPair): string => `provider account ${pair.provider}, model ${pair.id}`;
+    if (child.route) {
+      const tier = child.route.tier ? ` on tier ${child.route.tier}` : '';
+      // A pair read from the session file is the route's own answer, so it is named; nothing guessed is.
+      if (model) return `${child.name} runs on ${on(model)}, the provider and model route ${child.route.name}${tier} gave it, read from its session file.`;
+      return `${child.name} runs on route ${child.route.name}${tier}, and the launcher picks the provider and model there, so Bellwether names no pair it guessed. The child's session file records the pair once it starts, and agent_list shows it from then on.`;
+    }
     if (model?.source === 'caller') return `${child.name} runs on ${on(model)}, as the spawn named.`;
     if (model?.source === 'parent') return `${child.name} runs on ${on(model)}, the same account and model as this session.`;
     if (model?.source === 'saved') {

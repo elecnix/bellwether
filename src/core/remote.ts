@@ -21,6 +21,7 @@ import { hostOf } from './machine.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
 import type { RelayFreeAsk } from './free.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
+import type { RouteSettings } from './harnesses/types.ts';
 import type { PlacedRoute, RouteConfig, RouteRequest } from './routes.ts';
 import type { ChildRoute } from './types.ts';
 
@@ -52,7 +53,7 @@ export interface RemoteRegistration {
 
 export interface RemoteOps {
   /** Register a child on its machine, and copy its brief there when there is one. */
-  register(parent: Pick<ParentRecord, 'id'>, child: ChildRecord, brief?: string): Promise<RemoteRegistration>;
+  register(parent: Pick<ParentRecord, 'id'>, child: ChildRecord, brief?: string, settings?: RouteSettings): Promise<RemoteRegistration>;
   /**
    * Ask a machine what its own routes file says, for a child that will run
    * there. Only the name, the kind, the tier and the key file's path cross;
@@ -79,9 +80,9 @@ export interface RemoteOps {
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
-export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<ChildRecord, 'id' | 'name' | 'kind' | 'cwd' | 'reads'>, withBrief = false): string[] {
-  // A far daemon that predates --reads refuses the flag, so it goes only with a child that names reads.
-  return ['relay-register', '--child', child.id, '--name', child.name, '--kind', child.kind, '--parent', parent.id, ...(child.cwd ? ['--cwd', child.cwd] : []), ...(child.reads?.length ? ['--reads', JSON.stringify(child.reads)] : []), ...(withBrief ? ['--brief-stdin', 'yes'] : [])];
+export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<ChildRecord, 'id' | 'name' | 'kind' | 'cwd' | 'reads'>, withBrief = false, settings?: RouteSettings): string[] {
+  // A far daemon that predates --reads or --settings refuses the flag, so each goes only with a child that needs it.
+  return ['relay-register', '--child', child.id, '--name', child.name, '--kind', child.kind, '--parent', parent.id, ...(child.cwd ? ['--cwd', child.cwd] : []), ...(child.reads?.length ? ['--reads', JSON.stringify(child.reads)] : []), ...(settings?.values.length ? ['--settings', JSON.stringify(settings)] : []), ...(withBrief ? ['--brief-stdin', 'yes'] : [])];
 }
 
 /**
@@ -198,10 +199,10 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
       const result = await runRemoteBellwether(profile.target, routeFlags(host, request), options);
       return routeFromAnswer(profile.target, host, readRouteAnswer(result.stdout), result.code, describeFailure(profile.target, result));
     },
-    async register(parent, child, brief) {
+    async register(parent, child, brief, settings) {
       const profile = await resolve(child.host);
       const withBrief = brief !== undefined;
-      const result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief), { ...options, ...(withBrief ? { input: brief } : {}) });
+      const result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief, settings), { ...options, ...(withBrief ? { input: brief } : {}) });
       // The far end's own error leads, with the release that brings what it lacked when that is the cause.
       if (result.code !== 0) throw new Error(describeFailure(profile.target, result));
       const registration = parseRegistration(profile.target, result.stdout, child.kind);

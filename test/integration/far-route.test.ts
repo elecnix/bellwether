@@ -213,3 +213,36 @@ test('a key file named for a route resolves and is checked on the machine that r
   assert.ok(typedLine(w.herdr).startsWith(`EXAMPLE_TENANT_KEY="$(cat ${key})" example-far-router --yes --tier example-deep pi `), typedLine(w.herdr));
   assert.ok(!typedLine(w.herdr).includes('example-key-value'));
 });
+
+test('a route on another machine hands claude one settings document, which that machine writes with the route\'s own (issue #330)', async (t) => {
+  // The launcher there supplies a credential through --settings of its own, and
+  // the child's file there holds it beside Bellwether's hook: one flag reaches
+  // Claude Code, so neither side is dropped.
+  const credential = { apiKeyHelper: '/usr/local/bin/example-far-token', modelOverrides: { 'claude-opus-5': 'example-fast[1m]' } };
+  const w = await homes(t, { farRoutes: { 'example-router': { ...FAR_ROUTER, harnessArgs: { claude: ['--settings', JSON.stringify(credential)] } } } });
+  const holder = parent();
+  const ops = remoteOps(machines);
+  const { child } = await spawnChild(w.client, holder, { kind: 'claude', name: 'credentialed', host: 'child-box', via: 'example-router', model: 'example-fast' }, undefined, {
+    registerRemote: (entry, brief, settings) => ops.register(holder, entry, brief, settings),
+    resolveRemoteRoute: (host, request) => ops.route(host, request),
+  });
+
+  // 1. The registration there was told what the route hands the harness, and the
+  //    document it wrote is the one both sides share.
+  const register = w.ssh.remoteCalls().find((call) => call.argv[0] === 'relay-register')?.argv ?? [];
+  const sent = register[register.indexOf('--settings') + 1];
+  assert.deepEqual(JSON.parse(sent ?? '{}'), { route: 'example-router', values: [JSON.stringify(credential)] }, `the route's documents crossed to that machine: ${sent}`);
+  const written = JSON.parse(fs.readFileSync(path.join(w.childHome, 'claude-settings', `${child.id}.json`), 'utf8')) as Record<string, any>;
+  assert.equal(written['apiKeyHelper'], '/usr/local/bin/example-far-token', "the route's credential is in the child's file there");
+  // That machine writes Bellwether's own part of the document too: the read
+  // set, from its own home. The dialog hook is the one part a child there does
+  // not get, because the hook reports to the daemon that holds its record.
+  assert.equal(written['hooks'], undefined, 'a child on another machine gets no dialog hook');
+  assert.deepEqual(written['permissions']?.additionalDirectories, [path.resolve(w.childHome)], 'and so is the read set, from that machine\'s home');
+
+  // 2. Exactly one --settings reaches the harness, and it names that file.
+  const line = typedLine(w.herdr);
+  assert.equal(line.split('--settings').length - 1, 1, `one --settings reaches Claude Code: ${line}`);
+  assert.ok(line.includes(`--settings=${path.join(w.childHome, 'claude-settings', `${child.id}.json`)}`), line);
+  assert.ok(!line.includes('example-far-token'), 'the credential is in the file, not on the command line');
+});

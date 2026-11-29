@@ -41,6 +41,8 @@ export interface AdoptOptions {
   /** The handle to use for the child. Defaults to the agent's herdr name. */
   name?: string;
   stuckMinutes?: number;
+  /** The child's inactivity threshold, in minutes. Clamped by resolveInactiveMs, as a spawn's is. */
+  inactiveMinutes?: number;
   /**
    * For a pane on another machine: ask that machine's daemon to record the
    * adoption, which refuses a pane someone there already watches.
@@ -278,7 +280,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     ...firstTurn({ at: now, transcript: found, done: { paneId: pane.paneId, seq: pane.completionSeq } }),
     depth: parent.depth + 1,
     stuckMs: options.stuckMinutes === undefined ? undefined : Math.max(1_000, Math.round(options.stuckMinutes * 60_000)),
-    inactiveMs: resolveInactiveMs(undefined),
+    inactiveMs: resolveInactiveMs(options.inactiveMinutes),
     ...(reach === 'none' && next ? { noAdapter: noAdapterEntry(host, now, next) } : {}),
   };
   upsertChild(parent.id, child);

@@ -36,7 +36,9 @@ import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade } from './d
 import { describeState } from './core/hygiene.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonResume, drainDaemon, ensureDaemon, postReport, relayStatus } from './daemon/client.ts';
+import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
+import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
+import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
 import { readMemory, runsOn } from './daemon/relay-links.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
@@ -213,6 +215,107 @@ function checkPackaging(): number {
   return failures;
 }
 
+/** `bellwether observer add|list|remove`: the credentials that watch the fleet (issue #332). */
+function observerCommand(sub: string | undefined, rest: string[], flags: Flags): number {
+  if (sub === 'add') {
+    const name = rest[0];
+    if (!name) throw new Error('observer add needs a name, such as `bellwether observer add dash`');
+    const { record, token } = addObserver(name);
+    const out = str(flags, 'out');
+    if (out) {
+      fs.writeFileSync(out, `${token}\n`, { mode: 0o600 });
+      fs.chmodSync(out, 0o600);
+      console.log(`observer ${record.name} added; its token is in ${out}, which only you can read. Start ` + `\`bellwether observe --observer ${record.name} --token-file ${out}\`.`);
+      return 0;
+    }
+    console.log(`observer ${record.name} added. This token is shown once and never stored:`);
+    console.log(token);
+    console.log(`Start \`bellwether observe --observer ${record.name} --token-env BELLWETHER_OBSERVER_TOKEN\` with it in that variable.`);
+    return 0;
+  }
+  if (sub === 'list' || sub === undefined) {
+    const records = listObservers();
+    if (!records.length) {
+      console.log('no observers; `bellwether observer add <name>` makes one');
+      return 0;
+    }
+    for (const record of records) console.log(`${record.name}\tadded ${record.createdAt}`);
+    return 0;
+  }
+  if (sub === 'remove') {
+    const name = rest[0];
+    if (!name) throw new Error('observer remove needs a name');
+    if (!removeObserver(name)) throw new Error(`no observer named ${name}`);
+    console.log(`observer ${name} removed; its stream ends before the next change reaches it`);
+    return 0;
+  }
+  throw new Error(`observer ${sub} is not a subcommand; use add, list or remove`);
+}
+
+function describeTopology(topology: Topology): string[] {
+  const lines = [`TOPOLOGY ${topology.sessions.length} session(s), ${topology.children.length} child(ren), ${topology.peers.length} peer(s), ${topology.links.length} machine(s)`];
+  for (const session of topology.sessions) lines.push(`  session ${session.id} on ${session.host}, ${session.connected ? 'connected' : 'known'}${session.childId ? `, child ${session.childId}` : ''}${session.peerAddress ? `, peer address ${session.peerAddress}` : ''}`);
+  for (const child of topology.children) lines.push(`  child   ${child.name} (${child.id}) of ${child.parentId} on ${child.host}${child.paneId ? ` in pane ${child.paneId}` : ''}, ${child.state}, ${child.origin === 'adopt' ? 'adopted' : child.origin}`);
+  for (const peer of topology.peers) lines.push(`  peer    ${peer.name} (${peer.id}) was a child of ${peer.formerParentId}, freed ${peer.freedAt}, on ${peer.host}`);
+  for (const link of topology.links) lines.push(`  machine ${link.host} ${link.status} since ${link.since}${link.lastError ? `: ${link.lastError}` : ''}`);
+  return lines;
+}
+
+function printEvents(events: readonly TopologyEvent[], json: boolean): void {
+  if (json) {
+    console.log(JSON.stringify({ type: 'topology', events }));
+    return;
+  }
+  for (const event of events) console.log(`${event.at}  ${event.kind}  ${event.text}`);
+}
+
+/**
+ * `bellwether observe`: a person's window on the fleet. It follows the daemon's
+ * topology stream, reconnects after a hand-over, and prints what changed. The
+ * connection observes and is refused every act, which the daemon enforces.
+ */
+async function observeCommand(flags: Flags): Promise<number> {
+  const name = str(flags, 'observer') ?? process.env['BELLWETHER_OBSERVER'];
+  if (!name) throw new Error('observe needs --observer NAME, or BELLWETHER_OBSERVER; `bellwether observer list` names the ones this machine knows');
+  const tokenFile = str(flags, 'token-file') ?? process.env['BELLWETHER_OBSERVER_TOKEN_FILE'];
+  const tokenEnv = str(flags, 'token-env') ?? 'BELLWETHER_OBSERVER_TOKEN';
+  const token = tokenFile ? fs.readFileSync(tokenFile, 'utf8').trim() : (process.env[tokenEnv] ?? '').trim();
+  if (!token) throw new Error(`no token for observer ${name}: pass --token-file FILE, or put it in ${tokenEnv}`);
+  const machines = (str(flags, 'machines') ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+  const json = flags['json'] === true;
+  const home = bellwetherHome();
+  const socketPath = process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(home, 'daemon.sock');
+  let interrupted = false;
+  let current: { close: () => void } | undefined;
+  process.on('SIGINT', () => {
+    interrupted = true;
+    current?.close();
+  });
+  let snapshot: Topology | undefined;
+  for (;;) {
+    const stream = await observeDaemon({
+      home,
+      socketPath,
+      observer: name,
+      token,
+      ...(machines.length ? { machines } : {}),
+      onSnapshot: (next) => {
+        if (json) console.log(JSON.stringify({ type: 'snapshot', topology: next }));
+        else for (const line of describeTopology(next)) console.log(line);
+      },
+      onEvent: (events) => printEvents(events, json),
+    });
+    current = stream;
+    // A hand-over closed the stream: the same snapshot names what changed while the observer was away.
+    const previous = snapshot;
+    snapshot = stream.snapshot;
+    await stream.done;
+    if (interrupted) return 0;
+    if (previous && !json) console.log('RECONNECTED the daemon handed over, or stopped; watching again');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 async function doctor(): Promise<number> {
   let failures = 0;
   // The versions line in the upgrade report names this install's build, so the header does not repeat it.
@@ -290,6 +393,11 @@ async function doctor(): Promise<number> {
   for (const line of claimUnconfirmedLines(listParents())) console.log(`  ${line}`);
   // Each child a session here freed, and each freed agent whose record is here (issue #262).
   for (const line of peerDoctorLines()) console.log(`  ${line}`);
+  // Each observer credential, and whether it watches the fleet now (issue #332).
+  const observerRecords = listObservers();
+  const observerConnections = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.observers : undefined;
+  if (!observerRecords.length) console.log('  info  observers: none; `bellwether observer add <name>` lets a person watch the topology without acting on it');
+  for (const line of observerDoctorLines(observerRecords, observerConnections)) console.log(`  ${line}`);
   // Each exited child whose relay-cleanup failed on its machine, so its claim or files stay there (issue #258).
   for (const line of cleanupPendingLines(listParents())) console.log(`  ${line}`);
   // A recent teleport, and a teleported child that has not read its notice (issue #226).
@@ -458,7 +566,7 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (command === 'help' || command === '--help') {
-    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|resume|report|parents|ancestry|doctor|version> [--debug]');
+    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|resume|report|parents|ancestry|observer|observe|doctor|version> [--debug]');
     console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does');
     console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
     console.log('  drain  [--socket PATH]                   stop the running daemon once its calls finish, so the next session starts the installed one');
@@ -473,6 +581,9 @@ async function main(argv: string[]): Promise<number> {
     console.log('  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation');
     console.log('  resume SESSION [--label L]               bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane');
     console.log('  ancestry AGENT [--json] [--socket PATH]  the agent\'s ancestors, nearest first, and which still run; AGENT is <harness>:<session>, such as claude:<id> or pi:<id>');
+    console.log('  observer add NAME [--out FILE]           make an observer credential, printed once, or written to FILE with mode 0600');
+    console.log('  observer list | remove NAME              the observers this machine knows, and how to end one');
+    console.log('  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it');
     console.log('  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]');
     console.log('  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout');
     console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]');
@@ -510,6 +621,9 @@ async function main(argv: string[]): Promise<number> {
     console.log(`drained the daemon ${described}; the next session call starts the daemon from that session's install`);
     return 0;
   }
+
+  if (command === 'observer') return observerCommand(rest[0], rest.slice(1), flags);
+  if (command === 'observe') return observeCommand(flags);
 
   if (command === 'parents') {
     for (const parent of listParents()) console.log(`${parent.id}\t${parent.children.length} children\t${parent.updatedAt}\t${parent.cwd}`);

@@ -342,6 +342,17 @@ test('adopting a harness whose session can hold no Bellwether adapter is refused
   assert.match(await space.parent.tool('agent_list', {}), /No children yet/);
 });
 
+test('a Claude Code server that connects after its pane was adopted tells its client the tool list changed', async (t) => {
+  const space = await room(t);
+  // The adoption lands before the server's hello, so the daemon's reply already carries parent_report
+  // and there is nothing to push. The server answered no list yet, and only it can tell the client.
+  const reply = await space.parent.tool('agent_adopt', { target: CLAUDE_PANE, name: 'first-mate' });
+  assert.match(reply, /holds no Bellwether server or extension connected/, reply);
+  const { client, changed } = await handStartedClaude(t, space, CLAUDE_SESSION);
+  await until('the server to hear the tool list changed', () => changed.includes('notifications/tools/list_changed'), 20_000);
+  assert.ok((await toolNames(client)).includes('parent_report'), 'the list the client asks for has parent_report');
+});
+
 test('an adopted session whose adapter predates the tool push is told apart, and gains parent_report at its next hello', async (t) => {
   const space = await room(t);
   // A 0.1.6 adapter: it says hello with its pane and accepts no tool list.

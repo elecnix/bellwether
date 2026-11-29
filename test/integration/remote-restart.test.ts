@@ -160,11 +160,12 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
   t.after(async () => {
     await parent.close();
     await daemon.close();
-    await ssh.drop();
     await stopFar?.();
     await stopDaemonsUnder(root, childHome);
     await far.stop();
     await near.stop();
+    // Last, so nothing left running can start another helper while the tree is removed.
+    await ssh.drop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });

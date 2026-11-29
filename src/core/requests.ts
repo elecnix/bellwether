@@ -330,6 +330,64 @@ export function teleportStalled(child: TeleportHolder, reason: string, paneId: s
   });
 }
 
+// A teleport a parent session asked for itself (issue #383).
+
+type ParentTeleportHolder = Pick<ParentRecord, 'teleportRequest' | 'teleportStalled' | 'crossing' | 'parentCrossingFailed'>;
+
+/** The phase of a teleport a parent asked for, from the stored fields. */
+export function parentTeleportPhase(parent: ParentTeleportHolder): RequestPhase | 'none' {
+  const asked = parent.teleportRequest;
+  if (asked) {
+    if (parent.crossing && parent.crossing.stage !== 'checked' && parent.crossing.stage !== 'copied') return 'acted';
+    return asked.wait ? 'waiting' : 'requested';
+  }
+  if (parent.parentCrossingFailed) return 'failed';
+  if (parent.teleportStalled) return 'stalled';
+  return 'none';
+}
+
+/** A parent session asked to be teleported once its turn ends. */
+export function parentTeleportRequested(parent: ParentTeleportHolder, ask: TeleportAsk, bound: Bound): boolean {
+  return move(parentTeleportPhase(parent), 'request', () => {
+    const entry = writableParent(parent);
+    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), wait: { until: bound.until, paneId: bound.paneId } };
+    delete entry.teleportStalled;
+  });
+}
+
+/** A daemon waits on a parent's teleport request again, with a fresh bound. */
+export function parentTeleportArmed(parent: ParentTeleportHolder, bound: Bound): boolean {
+  const asked = parent.teleportRequest;
+  if (!asked) return false;
+  return move(parentTeleportPhase(parent), 'arm', () => {
+    writableParent(parent).teleportRequest = { ...asked, wait: { until: bound.until, paneId: bound.paneId } };
+  });
+}
+
+/** The teleport ran, so the request is over. */
+export function parentTeleportAnswered(parent: ParentTeleportHolder): boolean {
+  return move(parentTeleportPhase(parent), 'answer', () => {
+    delete writableParent(parent).teleportRequest;
+  });
+}
+
+/** The teleport gave up: its bound passed, or the crossing refused. */
+export function parentTeleportStalled(parent: ParentTeleportHolder, reason: string, paneId: string | undefined, at = new Date().toISOString()): boolean {
+  const asked = parent.teleportRequest;
+  if (!asked) return false;
+  return move(parentTeleportPhase(parent), 'stall', () => {
+    const entry = writableParent(parent);
+    entry.teleportStalled = { at, requestedAt: asked.at, ...(paneId ? { paneId } : {}), machine: asked.machine, reason };
+    delete entry.teleportRequest;
+  });
+}
+
+/** The fields of a parent record this module alone may write. */
+type WritableParent = { -readonly [K in keyof ParentTeleportHolder]: ParentTeleportHolder[K] };
+function writableParent(record: ParentTeleportHolder): WritableParent {
+  return record as WritableParent;
+}
+
 // A crossing under way: a move or a teleport that runs (issue #226).
 
 /** The phase of a crossing mark. A mark is always an act under way, with its own bound. */

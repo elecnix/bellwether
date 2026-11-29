@@ -37,6 +37,12 @@ export interface RelayRecord {
   unforwarded?: number;
   /** When the parent's daemon last acknowledged one of its reports. */
   lastForwardedAt?: string;
+  /**
+   * The machine that serves this child's parent now, as that parent's crossing
+   * told this machine (issue #383). A child spawned here is told at its spawn;
+   * a child whose parent moved is told by the destination.
+   */
+  servedFrom?: { host: string; machineId?: string; at: string };
   /** The pane the child runs in here, for a child a parent on another machine adopted, so this machine can say who watches it. */
   paneId?: string;
   /** Set for a child a parent on another machine adopted rather than spawned: it has no brief, MCP config or child id of its own here. */

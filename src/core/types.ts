@@ -142,6 +142,79 @@ export interface Crossing {
   by?: string;
 }
 
+/** The stages a parent crossing passes, in order (issue #383). */
+export type CrossStage = 'checked' | 'copied' | 'relayed' | 'stopped' | 'released' | 'taken' | 'started' | 'told' | 'committed';
+
+/**
+ * One file the list carries beside the parent record: the spool of reports the
+ * children appended, the outbox of events with its read flags, or the peer
+ * book of a child this parent freed. The bytes and the checksum travel with
+ * it, so the destination can prove the copy it wrote.
+ */
+export interface CrossFile {
+  /** Where it lives under the source's Bellwether home, relative to that home. */
+  rel: string;
+  role: 'spool' | 'outbox' | 'peer';
+  /** Its mode, so a peer book stays 0600 on the destination. */
+  mode: number;
+  data: string;
+  bytes: number;
+  sha256: string;
+}
+
+/**
+ * The list a parent crossing sends: everything the destination needs to serve
+ * the tree, as the source holds it (issues #235, #383). The destination writes
+ * the record with its own host and machine id, and verifies each file against
+ * the bytes and the checksum here before it answers.
+ */
+export interface CrossList {
+  schema: 1;
+  parentId: string;
+  record: ParentRecord;
+  files: CrossFile[];
+  /** The machines that run this tree's children, with the child ids on each. */
+  machines: { host: string; ids: string[] }[];
+}
+
+/**
+ * A crossing of a parent session: the stage its daemon wrote on the record, on
+ * the machine that will serve the tree. `copied` means the destination holds a
+ * verified list; `taken` means its record is the live one and it has started to
+ * tell every child machine. A record whose mark is still there was interrupted,
+ * and the next daemon finishes it (issue #383).
+ */
+export interface ParentCrossingMark {
+  /** How far the crossing got, by the names in CrossStage. */
+  stage: CrossStage;
+  /** The machine the parent came from, and the one it goes to. */
+  from: string;
+  to?: string;
+  /** That machine's id, which a hostname cannot stand in for (issue #309). */
+  fromMachineId?: string;
+  at: string;
+  /** The daemon process that wrote this mark, so a later one knows it stopped part of the way. */
+  daemon?: string;
+  /** The machines that run this tree's children, and the child ids on each, so it can be told. */
+  machines?: { host: string; ids: string[] }[];
+}
+
+/** A parent crossing that left the session running nowhere. `bellwether doctor` prints it until it runs again. */
+export interface ParentCrossingFailure {
+  at: string;
+  from: string;
+  to: string;
+  /** The last stage the crossing finished. */
+  stage: string;
+  error: string;
+  /** The session file on the source, intact. */
+  sourceFile?: string;
+  /** How to bring the session back. */
+  reopen: string;
+  /** True when a daemon stopped in the middle, rather than the crossing failing on its own. */
+  interrupted?: boolean;
+}
+
 /** A teleport a child asked for itself, as the record keeps it while the child's turn ends. */
 export interface TeleportRequestRecord {
   readonly at: string;
@@ -959,6 +1032,32 @@ export interface ParentRecord {
    * or reports. The pair's token sits in each side's peer book, not here.
    */
   freed?: FreedChild[];
+  /**
+   * A teleport this session asked for itself, which waits for its turn to end
+   * (issue #383). Written only by `src/core/requests.ts`.
+   */
+  readonly teleportRequest?: TeleportRequestRecord;
+  /** Why the last teleport this session asked for did not run, until its next request. Written only by `src/core/requests.ts`. */
+  readonly teleportStalled?: RestartStall & { machine?: string };
+  /**
+   * Set while a crossing to another machine is under way. Its stage says
+   * whether the destination held a verified list only, or had already taken
+   * the record (issue #383).
+   */
+  crossing?: ParentCrossingMark;
+  /**
+   * Set when another machine took this tree. The record stays on disk as a
+   * tombstone: `listParents` leaves it out, so no reader serves it, and the
+   * destination's record is the live one.
+   */
+  releasedAt?: string;
+  releasedTo?: string;
+  /**
+   * Set when a crossing of this session could not be finished. A released
+   * record keeps it, so `bellwether doctor` on the machine the session left
+   * names the machine it went to and the command that brings it back.
+   */
+  parentCrossingFailed?: ParentCrossingFailure;
   updatedAt: string;
 }
 

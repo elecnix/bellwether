@@ -1,0 +1,4 @@
+---
+prs: [389]
+---
+`agent_teleport` with no child now moves a parent session to another machine, and its registry follows it. The destination takes over everything the source daemon held, down to the peer books of freed children and the read flag on each outbox entry. It copies the conversation and verifies every byte. Then it proves it can contact each machine that runs a child; one it cannot contact refuses the whole move by name, and the session stays where it runs. On the old machine each child gets a relay record, and the daemon there marks its parent record released. The session resumes at the destination, each child machine records which machine serves the tree now, and the crossing commits. Doctor reads the old record as a tombstone and gives the destination by name, and `bellwether resume` on the destination starts a session whose start failed.

@@ -38,6 +38,9 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'relay-secret-open': { type: 'relay-secret-open', id: 'o1', parentId: 'p1', childId: 'c1', request: 'r1', name: 'API_KEY' },
   'relay-secret': { type: 'relay-secret', id: 's1', parentId: 'p1', childId: 'c1', delivery: { request: 'r1', name: 'API_KEY', kid: 'k1', decline: true, reason: 'no' } },
   'relay-secret-revoke': { type: 'relay-secret-revoke', id: 's1', parentId: 'p1', childId: 'c1', request: 'r1', name: 'API_KEY' },
+  'crossing-copy': { type: 'crossing-copy', id: 'c1', list: { schema: 1, parentId: 'p1', record: { id: 'p1', harness: 'claude-code', session: 's1', host: 'here', cwd: '/work', depth: 0, children: [], updatedAt: AT }, files: [], machines: [] } },
+  'crossing-take': { type: 'crossing-take', id: 'c1', parentId: 'p1' },
+  'crossing-tell': { type: 'crossing-tell', id: 'c1', parentId: 'p1', servedFrom: { host: 'here' }, ids: ['c1'] },
 };
 
 export function requestSamples(): { type: string; request: Record<string, unknown> }[] {

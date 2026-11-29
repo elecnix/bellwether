@@ -1,6 +1,6 @@
 # Teleporting a parent session
 
-`agent_teleport` refuses a parent session today, and [#383](https://github.com/elecnix/bellwether/issues/383) builds the crossing that lifts the refusal. The destination machine takes the parent's list, and a destination that cannot contact a child machine refuses the whole move by name: no partial move, and no forwarding through the old machine. The operator chose that answer on [#235](https://github.com/elecnix/bellwether/issues/235).
+`agent_teleport` with no child moves a parent session to another machine, and its registry follows it. The destination machine takes the parent's list, and a destination that cannot contact a child machine refuses the whole move, naming that machine. A refused move leaves the session where it runs, and the old machine forwards nothing. The operator chose that answer on [#235](https://github.com/elecnix/bellwether/issues/235), and [#383](https://github.com/elecnix/bellwether/issues/383) tracks the build.
 
 ## The state a parent's daemon keeps
 
@@ -14,7 +14,7 @@ Beside that record, the daemon keeps three things:
 
 The parent's adapter connects to that daemon. A parent is not a child of anyone, so its hello omits the child id.
 
-## The crossing's order
+## What runs, step by step
 
 A machine serves a child when its daemon watches that child and routes its reports to the parent. One machine serves the whole tree before the move, and another serves it after. The order below keeps the two apart.
 

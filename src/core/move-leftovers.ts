@@ -99,11 +99,22 @@ function shortCommand(command: string): string {
  */
 export function backgroundJobs(table: ProcessEntry[], pane: ProcessInfo | undefined): BackgroundJob[] | { unknown: string } {
   const carriers = table.filter((entry) => entry.carriesChild);
-  if (!carriers.length) return [];
-  if (!pane) return { unknown: "herdr did not report the pane's shell and foreground process, so Bellwether cannot tell the harness from a job" };
-  const byPid = new Map(carriers.map((entry) => [entry.pid, entry]));
+  if (!pane) return carriers.length ? { unknown: "herdr did not report the pane's shell and foreground process, so Bellwether cannot tell the harness from a job" } : [];
+  // A process belongs to the child when its environment carries the id, or when it descends from
+  // the pane's shell. macOS scrubs a system binary's environment out of `ps -E`, so the /bin/sh a
+  // job runs under never shows the id there; the pane's own tree names it and what it starts.
   const children = new Map<number, ProcessEntry[]>();
-  for (const entry of carriers) children.set(entry.ppid, [...(children.get(entry.ppid) ?? []), entry]);
+  for (const entry of table) children.set(entry.ppid, [...(children.get(entry.ppid) ?? []), entry]);
+  const inPane = new Set<number>();
+  const visit = (pid: number): void => {
+    if (inPane.has(pid)) return;
+    inPane.add(pid);
+    for (const entry of children.get(pid) ?? []) visit(entry.pid);
+  };
+  visit(pane.shellPid);
+  const members = table.filter((entry) => entry.carriesChild || inPane.has(entry.pid));
+  if (!members.length) return [];
+  const byPid = new Map(members.map((entry) => [entry.pid, entry]));
   const owned = new Set<number>([pane.shellPid]);
   const harness = pane.foregroundGroup !== pane.shellPid ? byPid.get(pane.foregroundGroup) : undefined;
   if (harness) {
@@ -115,7 +126,7 @@ export function backgroundJobs(table: ProcessEntry[], pane: ProcessInfo | undefi
     const server = (entry: ProcessEntry): boolean => !isShell(entry.command) && (entry.startedAt === undefined || harness.startedAt === undefined || entry.startedAt - harness.startedAt <= HARNESS_STARTUP_S);
     for (const entry of children.get(harness.pid) ?? []) if (server(entry)) walk(entry.pid);
   }
-  const loose = carriers.filter((entry) => !owned.has(entry.pid));
+  const loose = members.filter((entry) => !owned.has(entry.pid));
   const looseIds = new Set(loose.map((entry) => entry.pid));
   const shown = (entry: ProcessEntry): string => {
     let at = entry;

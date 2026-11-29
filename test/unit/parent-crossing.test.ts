@@ -11,9 +11,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { crossingFar, type CrossingFar } from '../../src/core/parent-crossing-far.ts';
 import { piPairRefusal } from '../../src/core/parent-crossing-plan.ts';
-import { abandonParentCrossing, crossParent, crossingDir, finishParentCrossing, readCrossList, type ParentCrossDeps } from '../../src/core/parent-crossing.ts';
+import { abandonParentCrossing, crossParent, crossingDir, finishParentCrossing, movedNotice, movedSessionLines, readCrossList, type ParentCrossDeps } from '../../src/core/parent-crossing.ts';
 import type { ImportRequest, ImportResult } from '../../src/core/session-state.ts';
-import { readParent, saveParent, emptyParent, upsertChild } from '../../src/core/registry.ts';
+import { mutateParent, readParent, saveParent, emptyParent, upsertChild } from '../../src/core/registry.ts';
 import { readRelayRecord } from '../../src/core/relay-records.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
@@ -317,4 +317,31 @@ test('a pi pair the destination does not offer is refused, naming the pair and t
   assert.ok(refusal?.includes('/home/someone/.pi/agent/models.json'));
   assert.equal(piPairRefusal({ provider: 'example-provider', model: 'example-model' }, { models: [{ provider: 'example-provider', model: 'example-model' }], where: 'machine box' }), undefined);
   assert.equal(piPairRefusal(undefined, { models: [], where: 'machine box' }), undefined, 'a session with no recorded pair is never refused on one');
+});
+
+// The edges: what doctor says about a tombstone, and the notice a session reads where it lands (issue #383).
+test('doctor tells a moved session as info, and an unfinished crossing as a fail', () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-doctor-');
+  writeSession();
+  const done = parentRecord({ releasedAt: '2026-11-29T01:00:00.000Z', releasedTo: 'box' });
+  const finished = movedSessionLines([readParent(done.id) as ParentRecord]);
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0]?.failed, false);
+  assert.match(finished[0]?.line ?? '', /info {2}moved: session .* runs on machine box/);
+  const stoppedId = saveParent(emptyParent('claude-code', 'sess-stopped', CWD, { releasedAt: '2026-11-29T01:00:00.000Z', releasedTo: 'box', parentCrossingFailed: { at: '2026-11-29T01:01:00.000Z', from: 'here', to: 'box', stage: 'released', error: 'the destination could not start the session', reopen: 'bellwether resume x' } })).id;
+  const stopped = movedSessionLines([readParent(stoppedId) as ParentRecord]);
+  assert.equal(stopped[0]?.failed, true);
+  assert.match(stopped[0]?.line ?? '', /fail {2}moved: .*could not finish: the destination could not start the session.*bellwether resume/);
+  assert.deepEqual(movedSessionLines([parentRecord({ releasedAt: undefined })]).filter((line) => !line.failed), [], 'a live record is not a tombstone and doctor already lists it');
+});
+
+test('the notice a moved session reads comes once, and names both machines', () => {
+  const record = parentRecord({ movedFrom: { host: 'elsewhere', at: '2026-11-29T01:00:00.000Z' } });
+  const notice = movedNotice(readParent(record.id) as ParentRecord);
+  assert.ok(notice?.includes('machine elsewhere'));
+  assert.ok(notice?.includes(record.host), 'and the machine it now runs on');
+  mutateParent(record.id, (current) => {
+    current.movedNoticeAt = '2026-11-29T01:05:00.000Z';
+  });
+  assert.equal(movedNotice(readParent(record.id) as ParentRecord), undefined, 'a second start says nothing');
 });

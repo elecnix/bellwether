@@ -898,6 +898,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       links,
       log,
       inbox,
+      notifySelf: (parentId: string, text: string): boolean => {
+        const set = subscribers.get(parentId);
+        if (!set || !set.size) return false;
+        const message = { id: `mv_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text, at: new Date().toISOString() };
+        let wrote = false;
+        for (const socket of set) {
+          if (!socket.writable) continue;
+          socket.write(formatReply({ type: 'message', message }));
+          wrote = true;
+        }
+        return wrote;
+      },
       sessionReach,
       sessionMessages,
       secretTransport,

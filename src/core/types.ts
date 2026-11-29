@@ -1055,6 +1055,13 @@ export interface ParentRecord {
   releasedAt?: string;
   releasedTo?: string;
   /**
+   * Where this session ran before its crossing, on the record the destination
+   * now serves (issue #383). Doctor and the notice read it.
+   */
+  movedFrom?: { host: string; machineId?: string; at: string };
+  /** When the notice about the crossing entered this session, so it goes once. */
+  movedNoticeAt?: string;
+  /**
    * Set when a crossing of this session could not be finished. A released
    * record keeps it, so `bellwether doctor` on the machine the session left
    * names the machine it went to and the command that brings it back.

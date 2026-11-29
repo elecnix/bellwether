@@ -37,7 +37,7 @@ import { bellwetherHome, outboxPath, parentId as parentIdOf, registryPath, spool
 import { peerBookPath } from './peers.ts';
 import { childMachines, crossingReply, parentCrossRefusals, piPairRefusal, reachTargets, tellByHost, unreachableRefusal } from './parent-crossing-plan.ts';
 import type { CrossingFar } from './parent-crossing-far.ts';
-import { listParents, mutateParent, readParent, releaseParent, saveParent } from './registry.ts';
+import { listAllParents, mutateParent, readParent, releaseParent, saveParent } from './registry.ts';
 import { restartParent, waitForTurnEnd, type RestartHooks } from './restart.ts';
 import { RESTART_DEFER_MS, parentTeleportAnswered, parentTeleportArmed, parentTeleportRequested, parentTeleportStalled, waitStatusSeen } from './requests.ts';
 import { resolveTranscript } from './harnesses/index.ts';
@@ -457,6 +457,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
     paneId: undefined,
     workspaceId: undefined,
     crossing: { stage: 'taken', from: list.record.host, at: new Date().toISOString(), daemon: DAEMON_INSTANCE, machines: list.machines },
+    movedFrom: { host: list.record.host, ...(list.record.machineId ? { machineId: list.record.machineId } : {}), at: new Date().toISOString() },
     updatedAt: new Date().toISOString(),
   };
   delete record.releasedAt;
@@ -630,4 +631,37 @@ export function armParentTeleport(deps: ParentTeleportDeps, record: ParentRecord
   });
   deps.restart.defer?.(`parent-teleport:${record.id}`, () => deferredParentTeleport(deps, record.id, { ...(asked.machine ? { machine: asked.machine } : {}), ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.reason ? { reason: asked.reason } : {}), ...(asked.acceptLoss ? { acceptLoss: true } : {}) }));
   return true;
+}
+
+// ---- the edges: what a person reads about a crossing that finished or stopped ----
+
+/** The doctor lines a tombstone earns: an info line for a finished crossing, and a fail line for one that stopped. */
+export function movedSessionLines(records: readonly ParentRecord[] = listAllParents()): { line: string; failed: boolean }[] {
+  const lines: { line: string; failed: boolean }[] = [];
+  for (const record of records) {
+    if (!record.releasedAt) continue;
+    const when = record.releasedAt;
+    const failed = record.parentCrossingFailed;
+    if (failed) {
+      lines.push({ line: `fail  moved: session ${record.id} left this machine for machine ${failed.to} at ${when}, and that machine could not finish: ${failed.error}. Run \`bellwether resume ${record.id}\` there; this line goes once it runs.`, failed: true });
+      continue;
+    }
+    lines.push({ line: `info  moved: session ${record.id} runs on machine ${record.releasedTo ?? 'another machine'} since ${when}. Its children still report here, and this machine relays them.`, failed: false });
+  }
+  return lines;
+}
+
+/**
+ * The notice a session reads when it comes back on another machine: where it
+ * came from, what did not cross, and where its children report. Sent once, as
+ * its first input after the crossing, and the record keeps the time so a
+ * restarted daemon sends nothing twice.
+ */
+export function movedNotice(record: ParentRecord): string | undefined {
+  const from = record.movedFrom;
+  if (!from || record.movedNoticeAt) return undefined;
+  return [
+    `Bellwether moved this session from machine ${from.host} to machine ${record.host}, at the operator's request, and its registry came with it. Its children still run where they were, and each of those machines now reports to this one.`,
+    `What did not cross: the worktree and anything its shell was running. Its conversation is here, and its children are listed by agent_list.`,
+  ].join('\n');
 }

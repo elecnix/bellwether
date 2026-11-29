@@ -10,7 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { DaemonClient, drainDaemon, startDaemonProcess } from '../../src/daemon/client.ts';
 import { readLock } from '../../src/daemon/lock.ts';
-import { describeVersions } from '../../src/daemon/upgrade-status.ts';
+import { describeUpgrade, describeVersions, gatherUpgrade } from '../../src/daemon/upgrade-status.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
@@ -349,6 +349,29 @@ test('a daemon started from a checkout records the checkout entry point in its l
     assert.equal(lock?.origin, 'checkout');
     assert.equal(lock?.version, BELLWETHER_VERSION);
     assert.equal(lock?.protocol, DAEMON_PROTOCOL);
+  } finally {
+    await drainDaemon(space.socket);
+    await stopDaemonsUnder(space.home);
+    space.cleanup();
+  }
+});
+
+// Issue #131: nothing named the session that kept starting an old daemon.
+test("a daemon's lock names the process that started it, and the daemon does not pass that on", async () => {
+  const space = workspace();
+  try {
+    const client = await DaemonClient.connect(parent('starter-session'), { home: space.home, socketPath: space.socket });
+    const lock = readLock(space.home);
+    assert.equal(lock?.starter?.pid, process.pid);
+    assert.equal(lock?.starter?.ppid, process.ppid);
+    assert.equal(lock?.starter?.cwd, process.cwd());
+    assert.equal(lock?.starter?.harness, 'pi');
+    assert.equal(lock?.starter?.session, 'starter-session');
+    // Doctor reads the daemon's parent from the process table, and finds this process.
+    const upgrade = await gatherUpgrade(space.home, space.socket);
+    assert.equal(upgrade.daemonParent?.pid, process.pid);
+    assert.match(describeUpgrade(upgrade).lines.join('\n'), new RegExp(`starter: pid ${process.pid}, the pi session starter-session, in .*, started the daemon, and it still runs`));
+    await client.close();
   } finally {
     await drainDaemon(space.socket);
     await stopDaemonsUnder(space.home);

@@ -32,6 +32,12 @@ export interface LockRecord {
    */
   foreground?: true;
   /**
+   * The process that started this daemon, when a client did: a session's
+   * adapter or a Bellwether command. A daemon that predates this field leaves
+   * it out, and a foreground daemon has no starter to name.
+   */
+  starter?: DaemonStarter;
+  /**
    * Whether the daemon started with an SSH agent: SSH_AUTH_SOCK set to a path
    * that exists. Its relays' ssh inherits that environment, so a daemon without
    * one reaches a host only through IdentityAgent or IdentityFile in
@@ -40,12 +46,35 @@ export interface LockRecord {
   sshAgent?: boolean;
 }
 
+/**
+ * The process that started the daemon, as it described itself at the start
+ * (issue #131). A detached daemon has no parent once that process exits, and
+ * the parent of a daemon a session started is that session's own process, so
+ * this is what lets doctor name the session that keeps starting an old daemon,
+ * and say whether it would do so again after a drain.
+ */
+export interface DaemonStarter {
+  pid: number;
+  /** Its own parent, which a session's adapter can name even when the harness is a further step up the tree. */
+  ppid?: number;
+  /** The working directory it started the daemon from. */
+  cwd: string;
+  /** The program it runs, or the phase of it, such as `bellwether relay-bridge`. */
+  command: string;
+  /** The harness of the session, when the starter is one. */
+  harness?: string;
+  /** The harness session id, which names the session a person would end or restart. */
+  session?: string;
+}
+
 /** How the daemon that takes a lock was started, for the lock to record. */
 export interface LockOrigin {
   /** The daemon entry point of the install the daemon runs from. */
   entry?: string;
   /** Whether `bellwether daemon` runs it in the foreground. */
   foreground?: boolean;
+  /** The process that started this daemon, when a client rather than a person started it in the foreground. */
+  starter?: DaemonStarter;
   /** Whether the daemon's environment names an SSH agent. Defaults to this process's. */
   sshAgent?: boolean;
 }
@@ -97,6 +126,10 @@ export function readLock(home: string): LockRecord | undefined {
     if (typeof record.build === 'string' && record.build) read.build = record.build;
     if (record.foreground === true) read.foreground = true;
     if (typeof record.sshAgent === 'boolean') read.sshAgent = record.sshAgent;
+    const starter = record.starter as Partial<DaemonStarter> | undefined;
+    if (starter && typeof starter.pid === 'number' && Number.isInteger(starter.pid) && starter.pid > 0 && typeof starter.cwd === 'string' && typeof starter.command === 'string') {
+      read.starter = { pid: starter.pid, cwd: starter.cwd, command: starter.command, ...(typeof starter.ppid === 'number' && Number.isInteger(starter.ppid) ? { ppid: starter.ppid } : {}), ...(typeof starter.harness === 'string' && starter.harness ? { harness: starter.harness } : {}), ...(typeof starter.session === 'string' && starter.session ? { session: starter.session } : {}) };
+    }
     return read;
   } catch {
     return undefined;
@@ -131,6 +164,7 @@ export function acquire(home: string, socketPath: string, pid = process.pid, ali
     record.origin = originOf(record.entry);
   }
   if (started.foreground) record.foreground = true;
+  if (started.starter) record.starter = started.starter;
   record.sshAgent = started.sshAgent ?? hasAgent(process.env);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {

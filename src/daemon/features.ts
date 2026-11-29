@@ -331,6 +331,8 @@ export interface DaemonOffer {
   version?: string;
   /** The names the daemon's hello listed, from 0.1.5 on. */
   features?: readonly string[];
+  /** The oldest client protocol the daemon serves, when it said. A pairing refused for an older one must not read as served. */
+  minClientProtocol?: number;
 }
 
 export function featureNamed(name: string): Feature | undefined {

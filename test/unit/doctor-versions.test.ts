@@ -129,3 +129,70 @@ test('a running daemon whose entry point still exists keeps an ok versions line'
   assert.doesNotMatch(line, /which is gone|relay-bridge/);
   assert.equal(report.entryGone, false);
 });
+
+// Issue #131: a daemon from before 0.1.5 refused a 0.1.5 install, doctor
+// called the pairing info and exited 0, and nothing named the session that
+// kept starting that daemon again after a drain.
+test('a daemon that refuses this install fails the pairing line, and the report says so', () => {
+  const input = threeInstalls({ error: 'unknown_type: unknown request type "sessions"' }, { version: undefined, protocol: 1, build: undefined, entry: undefined, origin: undefined });
+  input.installed = { ...input.installed, protocol: 6, minClientProtocol: 2 };
+  const report = describeUpgrade(input);
+  const line = report.lines.find((entry) => /pairing on this machine: /.test(entry)) ?? '';
+  assert.match(line, /^fail +pairing on this machine: this install speaks protocol 6, the daemon 1; they speak no common protocol, so the daemon refuses this install/, line);
+  // A daemon that predates the drain request cannot be handed over: the session behind it has to end.
+  assert.match(line, /end or restart the session named on the starter line/, line);
+  assert.doesNotMatch(line, /relay-bridge/, line);
+  assert.equal(report.refused, true);
+  // The upgrade is not called finished, and it names the refusal among what it waits for.
+  const upgrade = report.lines.find((entry) => /upgrade: /.test(entry)) ?? '';
+  assert.match(upgrade, /^info +upgrade: in progress, because the daemon refuses this install/, upgrade);
+  assert.notEqual(report.state, 'finished');
+});
+
+test('a newer daemon that no longer serves this install fails the pairing line and says to update this install', () => {
+  const report = describeUpgrade(threeInstalls(reply([], { version: '0.3.0', protocol: 9, minClientProtocol: 7 }), { version: '0.3.0', protocol: 9 }));
+  const line = report.lines.find((entry) => /pairing on this machine: /.test(entry)) ?? '';
+  assert.match(line, /^fail +pairing on this machine: this install speaks protocol 4, the daemon 9 \(Bellwether 0\.3\.0\); the daemon serves protocols 7 to 9, so it refuses this install/, line);
+  assert.match(line, /Update this install/, line);
+  assert.equal(report.refused, true);
+});
+
+test('a daemon that serves this install leaves the report unrefused', () => {
+  const report = describeUpgrade(threeInstalls(reply([session(2, { build: COMMIT_B })])));
+  assert.equal(report.refused, false);
+  assert.doesNotMatch(report.lines.join('\n'), /^fail/m);
+});
+
+test('doctor names the session that started the daemon, and says it can start that daemon again after a drain', () => {
+  const report = describeUpgrade({
+    ...threeInstalls(reply([session(2, { build: COMMIT_B })]), { starter: { pid: 777, ppid: 700, harness: 'pi', session: 'sess-old', cwd: '/work/old', command: 'pi' } }),
+    daemonParent: { pid: 777, command: 'node /work/old/node_modules/.bin/pi' },
+  });
+  const line = report.lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(line, /^info +starter: pid 777, the pi session sess-old, in \/work\/old, started the daemon, and it still runs/, line);
+  // The daemon runs another install than this one, so that session would start its own install's daemon again.
+  assert.match(line, new RegExp(`That session runs the install that started this daemon, ${PLUGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, so after bellwether drain its next call starts a daemon from it again\\. End or restart that session`), line);
+});
+
+test("doctor says a starter that has ended can no longer start the daemon again", () => {
+  const report = describeUpgrade({
+    ...threeInstalls(reply([session(2, { build: COMMIT_B })]), { starter: { pid: 777, cwd: '/work/old', command: 'bellwether relay-bridge' } }),
+    daemonParent: { pid: 1 },
+  });
+  const line = report.lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(line, /^info +starter: pid 777, bellwether relay-bridge, in \/work\/old, started the daemon, and no longer runs/, line);
+  assert.doesNotMatch(line, /End or restart/);
+});
+
+test("a lock without a starter: doctor names the daemon's parent process from the process table", () => {
+  const input = threeInstalls({ error: 'unknown_type: unknown request type "sessions"' }, { version: undefined, protocol: 1, build: undefined, entry: undefined, origin: undefined });
+  const named = describeUpgrade({ ...input, daemonParent: { pid: 555, command: 'node /work/stale-checkout/src/daemon/client.ts' } }).lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(named, /^info +starter: the daemon that wrote this lock came before that field; its parent process, pid 555, started it and still runs: node \/work\/stale-checkout\/src\/daemon\/client\.ts/, named);
+  const orphan = describeUpgrade({ ...input, daemonParent: { pid: 1 } }).lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(orphan, /^info +starter: the daemon that wrote this lock came before that field, and the process that started it has ended/, orphan);
+});
+
+test('a daemon started by hand in the foreground has no starter line', () => {
+  const report = describeUpgrade({ ...threeInstalls(reply([session(2, { build: COMMIT_B })]), { foreground: true }), daemonParent: { pid: 400, command: '-zsh' } });
+  assert.equal(report.lines.filter((entry) => /starter: /.test(entry)).length, 0, report.lines.join('\n'));
+});

@@ -23,6 +23,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runsAsScript } from './entry.ts';
 import { prBody } from './release.ts';
 import { FEATURES } from '../src/daemon/features.ts';
 import { readNotes } from './release-notes.ts';
@@ -261,7 +262,7 @@ function main(mode: string | undefined): number {
   return 2;
 }
 
-if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === import.meta.filename) {
+if (runsAsScript(import.meta.url)) {
   try {
     process.exitCode = main(process.argv[2]);
   } catch (error) {

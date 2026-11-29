@@ -19,6 +19,7 @@
 //
 // The labels come from PR_LABELS, a JSON array of label names.
 import { execFile } from 'node:child_process';
+import { runsAsScript } from './entry.ts';
 import { NOTES_DIR } from './release-notes.ts';
 
 export const REMOVES_MERGED_WORK = 'removes-merged-work';
@@ -114,7 +115,7 @@ function labelsFromEnvironment(): string[] {
   return parsed;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (runsAsScript(import.meta.url)) {
   const args = process.argv.slice(2);
   const value = (flag: string) => {
     const at = args.indexOf(flag);

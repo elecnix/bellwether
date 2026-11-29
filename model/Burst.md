@@ -8,8 +8,10 @@ because a server is a mutation on a record and a charge on a card.
 
 ## The numbers
 
-One tick stands for a minute. Compressing the design's numbers brings a run down to seconds, and
-the inequalities still hold.
+Tick and minute are not the same length. The check compresses the design's numbers so that a run
+finishes in seconds, and each row takes as much compression as its invariant needs. `QUIET_AFTER` and
+`LEASE_BUDGET` keep their ratio of one to three, and `RENEW_EVERY` is shorter than the quiet window.
+`HARD_CAP` and `HOLD_GRACE` take the most, because a horizon of 120 ticks or 480 would never finish.
 
 | Constant | The design | The model | What it decides |
 | --- | --- | --- | --- |
@@ -122,7 +124,7 @@ gets none of the fifteen minutes.
 `DaemonDies`, `Tick` ×5. The owner stopped with a child live, so nothing wrote the lease back, and
 the only deadline still ahead is the one that child asked for. `QuietReapedAfterDaemonDies` states
 that bound, and it holds at `LEASE_BUDGET` plus two ticks. That is the price of a dead daemon, and
-it stays at three quarters of an hour.
+the design page prices it at three quarters of an hour.
 
 ## The second pass, and what it costs
 

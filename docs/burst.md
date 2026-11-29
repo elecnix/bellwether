@@ -96,7 +96,7 @@ Every termination follows from a small set of numbers, and they belong in one pl
 
 | Constant | Value | What it decides |
 | --- | --- | --- |
-| `QUIET_AFTER` | 15 min | How long a node may have run nothing before the reaper deletes it. The operator's number. |
+| `QUIET_AFTER` | 15 min | How long a node may have run nothing before the reaper deletes it. The operator's number, decided on 2026-11-29. |
 | `RENEW_EVERY` | 60 s | How often the daemon refreshes `burst-busy-until` while a child there is live. |
 | `LEASE_BUDGET` | 45 min | How far ahead a refresh sets `burst-busy-until`. |
 | `HARD_CAP` | 8 h | From `burst-created`, and nothing extends it. |
@@ -202,11 +202,11 @@ An extension that could pass the hard cap would be a way to forget a machine.
 
 The provider bills whole hours.
 
-A machine created at 10:50 and deleted at 11:20 draws a bill for two hours rather than for thirty minutes. Whether the reap comes at fifteen idle minutes or at forty-five, it lands inside the hour that the provider has already billed. The saving falls on the next hour, and on the re-burst. Keep a machine past the top of the hour and it begins a new hour, and a machine deleted before then never begins one.
+A machine created at 10:50 and deleted at 11:20 draws a bill for two hours rather than for thirty minutes. Reaping at fifteen idle minutes or at forty-five lands inside the hour that the provider has already billed, and refunds none of it. Saving happens on the next hour, and on the re-burst: a machine deleted before the top of the hour never begins one.
 
-So a fleet that reaps at fifteen minutes guarantees that an idle machine never starts an hour of its own, and it pays a fresh minimum hour for every burst that arrives more than fifteen minutes after the last one ended.
+Fifteen minutes guarantees that an idle machine never starts an hour of its own. The same window also pays a fresh minimum hour for every burst arriving more than fifteen minutes after the last one ended, and doesn't cost anything while bursts arrive inside that quarter of an hour.
 
-That trade belongs to the operator. `QUIET_AFTER` is one constant, and forty-five would reuse a warm node across a lunch break for the same money as deleting it. Fifteen is the default because the failure that matters here is a forgotten machine. A wasted minute is the cheaper mistake.
+On 2026-11-29 the operator settled the trade at fifteen minutes ([#351](https://github.com/elecnix/bellwether/issues/351)). Forty-five would reuse a warm node across a lunch break for the same money, and would also keep a machine that nobody remembers for another half hour. A wasted hour is the cheaper mistake. `QUIET_AFTER` is one constant, and changing it takes another decision from the operator.
 
 ## Agent needs on a rented node
 

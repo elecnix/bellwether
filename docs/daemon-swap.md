@@ -68,6 +68,8 @@ A message in `daemon.log` gives its text without a timestamp, so the log can't s
 
 ## Swapping under working children today
 
+[docs/upgrading.md](upgrading.md) holds these steps for a person who upgrades, and this page gives the measurements behind them.
+
 1. **Read the state.** Run `bellwether doctor` from the install you are swapping to. Note its `versions:`, `starter:` and `relay` lines, and the number of sessions it lists.
 2. **Give the build a higher version.** Set the version above the running daemon's, such as the next prerelease. A hand-over then holds `daemon.starting`, and the new daemon takes its environment only from that client. Never use a bare `bellwether drain` while the adapters on the machine run another herdr session.
 3. **Time the swap by calls, not turns.** A child in a turn takes nothing from the swap. A spawn, move or teleport in its first seconds does need waiting, because a drain cuts a call after 60 s.

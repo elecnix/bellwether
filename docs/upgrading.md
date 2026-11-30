@@ -36,7 +36,31 @@ A session you start by hand after the upgrade runs the new code and hands the da
 3. `claude plugin marketplace update elecnix-plugins`, then `claude plugin update bellwether@elecnix-plugins`. The marketplace installs the plugin from this repository's default branch, not from npm. The plugin channel needs a Claude Code that takes `--dangerously-load-development-channels` with a plugin entry, which Bellwether has run on 2.1.177 and later. `claude --version` names what a session on that machine loads, and a machine below 2.1.177 needs an update before its session can take a parent's message.
 4. Start your next session by hand, as you would any other, and it hands the daemon over. On a machine where nobody starts a session by hand, because a parent's daemon starts every one, run the new install's `bellwether relay-bridge < /dev/null` instead. It hands the daemon over, then connects briefly. It exits when its input closes. Over SSH, give the absolute path that step 1 found.
 
-Leave the sessions that are already open alone. Then run `bellwether doctor` from the new install, and check that its `versions:` line shows the daemon on the new release.
+Leave the sessions that are already open alone. Then run `bellwether doctor` from the new install, and check that its `versions:` line shows the daemon on the new release. A machine whose agents run in a named herdr session takes the hand-over in the shell that names that session: see [A machine whose agents run in a named herdr session](#a-machine-whose-agents-run-in-a-named-herdr-session).
+
+### A machine whose agents run in a named herdr session
+
+A daemon takes `HERDR_SOCKET_PATH` and `HERDR_SESSION` from the shell that started it (`src/daemon/client.ts:81-86`). Its own quiet pass, its relay prune, a `relay-restart` without a session and `crossing-take` read the herdr server those variables name. A daemon that a relay bridge started resolves the default session, so on a machine whose agents run in a named session it reads the wrong panes and records exits that never happened. [docs/daemon-swap.md](daemon-swap.md) gives the code path and the measurements behind each step.
+
+A swap doesn't need a moment when the machine is idle. A child in a turn keeps running, and the new daemon reads its record back.
+
+1. **Read the state.** Run `bellwether doctor` from the install you are swapping to. Note its `versions:`, `starter:` and `relay` lines, and the number of sessions it lists. Stop if a relay line shows an error you can't explain.
+2. **Install a build with a higher version,** such as the next prerelease. A hand-over then holds `daemon.starting`, so the new daemon takes its environment from your shell alone. Builds that share a version can't hand over that way, and a bare `bellwether drain` leaves the environment to whichever client reconnects first.
+3. **Time the swap by calls, not turns.** A spawn, a move or a teleport in its first seconds needs waiting, because a drain cuts a call after 60 s. A child in a turn takes nothing from the swap.
+4. **Name the herdr server in the shell that hands over,** from any shell on the machine:
+
+   ```sh
+   HERDR_SOCKET_PATH=~/.config/herdr/sessions/<session>/herdr.sock HERDR_SESSION=<session> \
+     <new install>/bin/bellwether relay-bridge < /dev/null
+   ```
+
+   The bridge runs the hand-over and connects once. It exits when its input closes.
+5. **Read the new daemon's start.** `~/.bellwether/daemon.log` ends with `handing over:`, then `drain: N call(s) in flight`, then `listening on … with pid P`. On Linux, read P's herdr variables with `tr '\0' '\n' < /proc/P/environ | rg '^HERDR_'`. Each one must match step 4, and a mismatch means you roll back.
+6. **Read the fleet back.** `bellwether doctor` shows the new build on its `versions:` line, the session count from step 1, and every relay connected. On a machine that runs one of this machine's children, its doctor shows the relay connected again, and nothing waits to go out. A child that was in a turn reports `idle` to its parent when the turn ends.
+7. **Read the quiet pass.** The new daemon's log names any `exited: this machine's herdr no longer lists pane` line. Run `herdr --session <session> agent list` to confirm that herdr no longer lists each pane.
+8. **Look for a cut call.** When step 5 reported calls in flight and the drain ran its 60 s, look in the parent records for a child with `startingUntil` set and no `harnessSeenAt`. Tell its parent before that parent spawns the child again.
+
+To roll back, install a build whose version is above the new one and repeat steps 4 to 7. A rollback through `bellwether drain` works too, and it brings back the race over the environment, so run it from a shell with no adapter from another herdr session.
 
 ### A hand-over over SSH and the SSH agent
 

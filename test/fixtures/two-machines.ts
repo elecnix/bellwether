@@ -22,6 +22,7 @@ import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from './fake-her
 import { fakeWorld, type FakeWorld } from './fake-world.ts';
 import { installFakeSsh, type FakeSsh } from './fake-ssh.ts';
 import { LIVE_HOME } from './isolation.ts';
+import { tree, type Tree } from './tree.ts';
 
 export interface Machine {
   /** That machine's HOME. */
@@ -54,6 +55,12 @@ export interface TwoMachines {
   ssh: FakeSsh;
   parentId: string;
   deps: MachineDeps;
+  /**
+   * A process this case started that writes under the root, such as a daemon
+   * of its own. The tree's removal stops it before it removes anything,
+   * whichever hook the case registers it in (issue #468).
+   */
+  writer(stop: () => void | Promise<unknown>): void;
 }
 
 const FAKE_CLAUDE = `#!/bin/sh
@@ -89,14 +96,14 @@ export function inHome<T>(home: string, fn: () => T): T {
   }
 }
 
-async function machine(t: test.TestContext, root: string, name: string, workspace: string, respond?: Respond, hold?: (request: RecordedRequest) => boolean): Promise<Machine> {
+async function machine(cleanup: Tree, root: string, name: string, workspace: string, respond?: Respond, hold?: (request: RecordedRequest) => boolean): Promise<Machine> {
   const user = path.join(root, name);
   const home = path.join(user, '.bellwether');
   fs.mkdirSync(home, { recursive: true });
   const world = fakeWorld(workspace);
   const herdr = await startFakeHerdr({ respond: (request) => respond?.(world, request) ?? world.respond(request), ...(hold ? { hold } : {}) });
   world.emit = (frame) => herdr.send(frame);
-  t.after(() => herdr.stop());
+  cleanup.writer(() => herdr.stop());
   return { user, home, claude: path.join(user, '.claude'), pi: path.join(user, '.pi', 'agent'), herdr, world, client: new HerdrClient({ socketPath: herdr.socketPath }) };
 }
 
@@ -105,8 +112,11 @@ export async function twoMachines(t: test.TestContext, respond: { here?: Respond
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-two-');
   assert.ok(!root.startsWith(LIVE_HOME));
-  const here = await machine(t, root, 'here', 'w1', respond.here, hold.here);
-  const box = await machine(t, root, 'box', 'w9', respond.box, hold.box);
+  // The removal stops every process this case starts in the tree, wherever its
+  // hook lands among the case's hooks (issue #468).
+  const cleanup = tree(t, root);
+  const here = await machine(cleanup, root, 'here', 'w1', respond.here, hold.here);
+  const box = await machine(cleanup, root, 'box', 'w9', respond.box, hold.box);
   // The box's own daemon, which its CLI starts, reads herdr at the fake socket this case made for that machine.
   const ssh = installFakeSsh(t, root, { box: { home: box.home, userHome: box.user, env: { HERDR_SOCKET_PATH: box.herdr.socketPath } } });
   const bin = path.join(root, 'harness-bin');
@@ -135,12 +145,12 @@ export async function twoMachines(t: test.TestContext, respond: { here?: Respond
     const found = findBinaries(name);
     assert.deepEqual(found, [path.join(bin, name)], `a ${name} outside the test's own fakes is reachable, so a case that needs it missing cannot pass: ${found.join(', ')}`);
   }
-  t.after(() => {
+  cleanup.writer(() => ssh.drop());
+  cleanup.writer(() => {
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    fs.rmSync(root, { recursive: true, force: true });
   });
   const parentId = saveParent(emptyParent('claude-code', 'mover', '/work', { workspaceId: 'w1' })).id;
   const resolve = async (label: string) => {
@@ -161,7 +171,7 @@ export async function twoMachines(t: test.TestContext, respond: { here?: Respond
     startupTimeoutMs: 5_000,
     redrawMs: 20,
   };
-  return { root, here, box, ssh, parentId, deps };
+  return { root, here, box, ssh, parentId, deps, writer: (stop) => cleanup.writer(stop) };
 }
 
 /** Install the fake harnesses on a machine, at the versions given, with pi's models. */

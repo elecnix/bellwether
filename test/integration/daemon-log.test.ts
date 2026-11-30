@@ -18,6 +18,7 @@ import { daemonLogPath, drainPath, readDrain, writeDrain } from '../../src/core/
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { makeInstall } from '../fixtures/installs.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
 const OLD_VERSION = '0.0.9';
@@ -33,13 +34,14 @@ interface Space {
 /** A scratch machine under /tmp with its own home, socket and no herdr behind the tools. */
 function space(t: { after: (fn: () => Promise<void>) => void }): Space {
   const root = fs.mkdtempSync('/tmp/bw-log-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   const home = path.join(root, '.bellwether');
   fs.mkdirSync(home, { recursive: true });
   const clients: { close(): Promise<void> }[] = [];
   t.after(async () => {
     for (const client of clients) await client.close();
     await stopDaemonsUnder(root, home);
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return {
     root,

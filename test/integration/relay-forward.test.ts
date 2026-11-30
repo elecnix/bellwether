@@ -22,6 +22,7 @@ import { startDaemon } from '../../src/daemon/server.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
+import { tree } from '../fixtures/tree.ts';
 import type { MachineProfile } from '../../src/core/machine.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
@@ -50,6 +51,8 @@ function inHome<T>(home: string, fn: () => T): T {
 function world(t: test.TestContext): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-forward-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -66,7 +69,6 @@ function world(t: test.TestContext): World {
     await ssh.drop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   // The child's machine holds a link of its own to the parent's machine, for a
   // child of its own that runs there (issue #190). That link is what the

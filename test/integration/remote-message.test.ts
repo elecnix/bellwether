@@ -33,6 +33,7 @@ import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const channelServer = path.join(here, '..', '..', 'bin', 'bellwether-mcp.js');
@@ -103,6 +104,8 @@ async function room(t: test.TestContext, options: { farDaemon?: (socketPath: str
   const kind = options.kind ?? 'claude';
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-msg-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -149,7 +152,6 @@ async function room(t: test.TestContext, options: { farDaemon?: (socketPath: str
     await ssh.drop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return { root, parentHome, childHome, far, links, parent, inbox: () => held.inbox, farClient, ssh };
 }

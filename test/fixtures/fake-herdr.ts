@@ -236,6 +236,20 @@ export function harnessStart(request: RecordedRequest): HarnessStartRequest | un
   return { request, paneId, kind: launch.words[0], args: launch.words.slice(1), via: 'typed' };
 }
 
+/**
+ * Answer a line herdr types into a pane as a harness at its prompt does: the
+ * pane takes the line, and herdr reports the turn a moment later. A start's
+ * typed brief settles only on that turn, so a scripted pane that models a
+ * harness taking its prompt calls this (issue #459). Returns whether the
+ * request was an agent.prompt.
+ */
+export function takesTypedLine(request: RecordedRequest, turn: (paneId?: string) => void, afterMs = 20): boolean {
+  if (request.method !== 'agent.prompt') return false;
+  const paneId = request.params['target'];
+  setTimeout(() => turn(typeof paneId === 'string' ? paneId : undefined), afterMs);
+  return true;
+}
+
 /** What herdr was asked to type into one pane with agent.prompt, in order. */
 export function prompted(fake: Pick<FakeHerdr, 'requests'>, paneId: string): string[] {
   return fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === paneId).map((request) => String(request.params['text']));

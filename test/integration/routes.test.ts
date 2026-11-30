@@ -143,8 +143,9 @@ test('via a route starts the launcher in front of claude, on the default tier, a
   assert.deepEqual(started.args, [`--mcp-config=${mcp}`, `--settings=${claudeSettingsPath(record.id)}`, '--dangerously-load-development-channels=server:bellwether']);
   assert.equal(harnessStarts(r.fake).length, 0, 'herdr never started a bare claude');
   assert.deepEqual(calls(r.fake, 'agent.rename').map((request) => request.params), [{ target: record.paneId, name: 'routed' }]);
-  // The startup dialog was answered, as for a bare claude child.
-  assert.equal(started.agent_status, 'idle');
+  // The startup dialog was answered, as for a bare claude child, and the
+  // child is working on the brief herdr typed into its prompt.
+  assert.equal(started.agent_status, 'working');
   assert.equal(started.name, 'routed');
 });
 
@@ -231,7 +232,7 @@ test('a bare child starts behind `command`, so a shell function named after its 
   assert.match(started.typed ?? '', /^command claude /, 'the launch line names claude behind `command`');
   const mcp = path.join(bellwetherHome(), 'mcp', `${record.id}.json`);
   assert.deepEqual(started.args, [`--mcp-config=${mcp}`, `--settings=${claudeSettingsPath(record.id)}`, '--dangerously-load-development-channels=server:bellwether'], 'the child got exactly the arguments Bellwether chose');
-  assert.equal(started.agent_status, 'idle', 'the channel question was answered');
+  assert.equal(started.agent_status, 'working', 'the channel question was answered, and the child took the brief herdr typed');
   assert.equal(started.name, 'plain', 'the agent is named after its detection');
 
   await r.tool('agent_spawn', { kind: 'pi', name: 'pi-plain', cwd: '/work/repo', model: 'example-model', provider: 'example-host' });

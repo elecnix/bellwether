@@ -27,6 +27,7 @@ import { childLabel } from './label.ts';
 import { reportViaLine } from './report.ts';
 import { spoolPath } from './paths.ts';
 import { sameSession } from './pane-fate.ts';
+import { readPosition } from './spool-position.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
 import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, RelayHostState, ReportVia, SpoolReport } from './types.ts';
@@ -226,6 +227,8 @@ export class Watcher {
   /** Which pass owns the `reconciling` field, so only the newest clears it. */
   private reconcileGeneration = 0;
   private spoolOffset = 0;
+  /** The same position in bytes, which is what the spool's size on disk counts (issue #477). */
+  private spoolBytes = 0;
   private stopped = true;
 
   constructor(options: WatcherOptions) {
@@ -257,8 +260,13 @@ export class Watcher {
     if (!this.stopped) return;
     this.stopped = false;
     // Resume the child spool where the last run stopped, so a restart neither
-    // replays old reports nor drops one written while the parent was down.
-    this.spoolOffset = readParent(this.parentId)?.spoolOffset ?? 0;
+    // replays old reports nor drops one written while the parent was down. A
+    // record from before issue #477 names only its units, and the spool gives
+    // the bytes behind them.
+    const resuming = readParent(this.parentId);
+    const position = resuming ? readPosition(spoolPath(this.parentId), resuming) : { bytes: 0, units: 0 };
+    this.spoolOffset = position.units;
+    this.spoolBytes = position.bytes;
     this.controller = new AbortController();
     // A pass left over from before the stop belongs to the controller that just went away.
     this.reconciling = undefined;
@@ -1220,7 +1228,7 @@ export class Watcher {
           continue;
         }
       }
-      // A pi turn that ended on a provider or authentication error leaves the
+      // A turn that ended on a provider or authentication error leaves the
       // record as a failure before the parent hears of the turn, so neither
       // agent_list nor the idle event calls such a child healthy (#401).
       const failure = event === 'idle' ? this.turnError(child) : undefined;
@@ -1541,7 +1549,7 @@ export class Watcher {
     const why = failure.auth
       ? `${provider}${model} did not accept its credential, so every turn it takes fails until the credential changes. ${fix}`
       : `${provider}${model} answered with an error, so the turn did not finish. It can try again on its next turn, and agent_restart starts it on the same session if the provider keeps failing.`;
-    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat pi reported: ${failure.message}`;
+    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
   }
 
   private async screenTail(child: ChildRecord, lines = 40): Promise<string> {
@@ -1622,17 +1630,20 @@ export class Watcher {
   /** Read parent_report lines the children appended to the spool. */
   private tailSpool(): void {
     const file = spoolPath(this.parentId);
-    let content: string;
+    let content: Buffer;
     try {
-      content = fs.readFileSync(file, 'utf8');
+      content = fs.readFileSync(file);
     } catch {
       return;
     }
-    if (content.length <= this.spoolOffset) return;
-    const fresh = content.slice(this.spoolOffset);
-    this.spoolOffset = content.length;
+    // The position is a byte count, so it meets the size the prune reads off disk whatever the text holds (issue #477).
+    if (content.length <= this.spoolBytes) return;
+    const fresh = content.subarray(this.spoolBytes).toString('utf8');
+    this.spoolBytes = content.length;
+    this.spoolOffset += fresh.length;
     mutateParent(this.parentId, (record) => {
-      record.spoolOffset = content.length;
+      record.spoolOffset = this.spoolOffset;
+      record.spoolRead = { bytes: this.spoolBytes, units: this.spoolOffset };
     });
     for (const line of fresh.split('\n')) {
       if (!line.trim()) continue;

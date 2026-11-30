@@ -1,8 +1,9 @@
-// Tier 1: the error a pi turn ended on, read from its transcript (#401). pi
-// writes a turn it could not take as an assistant message with
-// `stopReason: "error"` and an `errorMessage`, so the newest assistant message
-// decides: an error there is the turn the child just took. Every provider name
-// and variable here is synthetic.
+// Tier 1: the error a child's turn ended on, read from its transcript (#401,
+// #471). A harness writes a turn it could not take as an assistant message, and
+// the newest assistant message decides: an error there is the turn the child
+// just took. pi writes `stopReason: "error"` with an `errorMessage`, and Claude
+// Code writes a synthetic message flagged `isApiErrorMessage`. Every provider
+// name and variable here is synthetic.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -61,4 +62,61 @@ test('a transcript with no failed turn, and a file that is not there, give no fa
   const root = scratch(t);
   assert.equal(lastTurnError(transcript(root, 'fine', [assistant({ stopReason: 'stop' })])), undefined);
   assert.equal(lastTurnError(path.join(root, 'missing.jsonl')), undefined);
+});
+
+// Claude Code writes a turn its provider refused as a synthetic assistant
+// message: `isApiErrorMessage` set, the provider's line as its content, the
+// status and the error code beside it, and the ordinary `stop_sequence`.
+const CLAUDE_REFUSED = 'Please run /login · API Error: 401 Invalid API key.';
+
+function claudeEntry(top: Record<string, unknown>, message: Record<string, unknown> = {}): unknown {
+  return {
+    type: 'assistant',
+    isSidechain: false,
+    timestamp: '2026-11-30T18:16:11.905Z',
+    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: CLAUDE_REFUSED }], stop_reason: 'stop_sequence', ...message },
+    ...top,
+  };
+}
+
+test('a Claude Code turn the provider refused is read as an authentication failure, in the provider words', (t) => {
+  const root = scratch(t);
+  const file = transcript(root, 'claude-refused', [
+    claudeEntry({}, { model: 'example-model', content: [{ type: 'text', text: 'before' }] }),
+    claudeEntry({ isApiErrorMessage: true, error: 'authentication_failed', apiErrorStatus: 401 }),
+  ]);
+  const failure = lastTurnError(file);
+  assert.ok(failure, 'a refused turn is read');
+  assert.equal(failure.auth, true);
+  assert.equal(failure.message, CLAUDE_REFUSED);
+  assert.equal(failure.at, '2026-11-30T18:16:11.905Z');
+  assert.equal(failure.model, undefined, 'the synthetic model is not a model to report');
+  assert.equal(failure.provider, undefined);
+});
+
+test("a Claude Code subagent's failed turn says nothing about the child's own turn", (t) => {
+  const root = scratch(t);
+  const file = transcript(root, 'claude-sidechain', [
+    claudeEntry({}, { model: 'example-model', content: [{ type: 'text', text: 'the main turn is still working' }] }),
+    claudeEntry({ isSidechain: true, isApiErrorMessage: true, error: 'authentication_failed', apiErrorStatus: 401 }),
+  ]);
+  assert.equal(lastTurnError(file), undefined);
+});
+
+test('a Claude Code turn that finished after a refused one reports no failure', (t) => {
+  const root = scratch(t);
+  const file = transcript(root, 'claude-recovered', [
+    claudeEntry({ isApiErrorMessage: true, error: 'authentication_failed', apiErrorStatus: 401 }),
+    claudeEntry({}, { model: 'example-model', content: [{ type: 'text', text: 'the work is done' }] }),
+  ]);
+  assert.equal(lastTurnError(file), undefined);
+});
+
+test('a Claude Code error entry with no line names its code, and a server error is not an auth failure', (t) => {
+  const root = scratch(t);
+  const file = transcript(root, 'claude-server', [claudeEntry({ isApiErrorMessage: true, error: 'server_error', apiErrorStatus: 503, message: { content: [] } })]);
+  const failure = lastTurnError(file);
+  assert.ok(failure);
+  assert.equal(failure.message, 'server_error');
+  assert.equal(failure.auth, false);
 });

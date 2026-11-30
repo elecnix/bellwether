@@ -424,12 +424,19 @@ export function briefState(child: Pick<ChildRecord, 'messages'>, brief: Pick<Chi
 }
 
 /** The delivery a message's outcome records, before the model's sign. */
-export function briefPushed(outcome: Pick<MessageOutcome, 'message' | 'unanswered'>, at: string): BriefDelivery {
+export function briefPushed(outcome: Pick<MessageOutcome, 'message' | 'unanswered' | 'held'>, at: string): BriefDelivery {
   const message = outcome.message;
+  // Held for a session that had not connected yet, and never typed (issue #459).
+  if (message.path === 'session' && outcome.held) return { path: 'session', via: message.via ?? 'session', message: message.id, at: message.at, held: outcome.held };
   if (message.path === 'session' && outcome.unanswered) return { path: 'session', via: message.via ?? 'session', message: message.id, at: message.at, unanswered: outcome.unanswered };
   return message.path === 'session'
     ? { path: 'session', via: message.via ?? 'session', message: message.id, at: message.at, receivedAt: at }
     : { path: 'keystrokes', reason: message.reason ?? 'the session path was not available', message: message.id, at: message.at };
+}
+
+/** A typed brief the harness submitted: herdr reported a turn after the typing (issue #459). */
+export function briefTypedSettled(delivery: BriefDelivery, turn: string): BriefDelivery {
+  return { ...delivery, takenAt: turn, takenBy: 'turn' };
 }
 
 /** The delivery of a second copy, which names the first. */

@@ -170,6 +170,21 @@ test('a prune removes stale records with their outbox and spool, and the files o
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('a record from before the byte offset counts is pruned once its spool reads clear', () => {
+  const root = scratch();
+  const old = NOW - 8 * DAY;
+  const parent = record('stuck-parent', [child('fake-stuck-child', old)], old);
+  const text = '{"text":"café ✓"}\n';
+  // An older release counted the spool offset in code units, and these bytes take more than that.
+  const legacy = { ...parent, spoolOffset: text.length };
+  persist(legacy);
+  write(spoolPath(legacy.id), text);
+  assert.equal(parentFacts(readParent(legacy.id) ?? legacy, new Set()).spoolUnread, false);
+  assert.equal(pruneState({ connected: new Set(), now: NOW }).parents.removed, 1);
+  assert.equal(fs.existsSync(registryPath(legacy.id)), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('a dry run reports what would go and removes nothing', () => {
   const root = scratch();
   persist(record('hello-only', [], NOW - 2 * HOUR));

@@ -1,9 +1,10 @@
 // Tier 2: a child whose turn ended on a provider error is not reported as
-// healthy (#401). pi writes the failed turn as an assistant message with
-// `stopReason: "error"` and an `errorMessage`, so the watcher reads it from the
-// transcript before the idle event, puts it on the record, and names the
-// provider's own words in the event the parent receives. Every provider name
-// here is synthetic.
+// healthy (#401, #471). A harness writes the failed turn as an assistant
+// message: pi writes `stopReason: "error"` with an `errorMessage`, and Claude
+// Code writes a synthetic message flagged `isApiErrorMessage`. Either way the
+// watcher reads it from the transcript before the idle event, puts it on the
+// record, and names the provider's own words in the event the parent receives.
+// Every provider name here is synthetic.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,12 +32,13 @@ async function until(what: string, check: () => boolean, timeoutMs = 3_000): Pro
   }
 }
 
-/** One pi pane whose herdr status a case moves by hand. */
+/** One pane whose herdr status a case moves by hand. */
 class Pane {
   status = 'working';
   seq = 1;
   stateSeq = 1;
   screen = '';
+  agent = 'pi';
   fake!: FakeHerdr;
   respond = (request: RecordedRequest): { result: unknown } | undefined => {
     if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, this.screen, PANE) };
@@ -47,7 +49,7 @@ class Pane {
     return undefined;
   };
   private info(): Record<string, unknown> {
-    return { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t1', terminal_id: 'term-1', agent: 'pi', name: 'kid', agent_status: this.status, completion_seq: this.seq, state_change_seq: this.stateSeq };
+    return { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t1', terminal_id: 'term-1', agent: this.agent, name: 'kid', agent_status: this.status, completion_seq: this.seq, state_change_seq: this.stateSeq };
   }
   set(status: string, endsTurn = false): void {
     if (endsTurn) this.seq += 1;
@@ -66,7 +68,7 @@ interface Rig {
   stop(): Promise<void>;
 }
 
-async function rig(pane: Pane, transcript: string): Promise<Rig> {
+async function rig(pane: Pane, transcript: string, kind: 'pi' | 'claude' = 'pi'): Promise<Rig> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-turn-'));
   const previous = process.env['BELLWETHER_HOME'];
   const previousRoutes = process.env['BELLWETHER_ROUTES'];
@@ -80,7 +82,7 @@ async function rig(pane: Pane, transcript: string): Promise<Rig> {
   pane.fake = fake;
   const client = new HerdrClient({ socketPath: fake.socketPath });
   const at = new Date(Date.now() - 60_000).toISOString();
-  const child: ChildRecord = { id: 'c0ffee03', name: 'kid', kind: 'pi', harness: 'pi', paneId: PANE, tabId: 'w1:t1', host: 'local', startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: pane.seq, transcript };
+  const child: ChildRecord = { id: 'c0ffee03', name: 'kid', kind, harness: kind === 'claude' ? 'claude-code' : 'pi', paneId: PANE, tabId: 'w1:t1', host: 'local', startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: pane.seq, transcript };
   const record = emptyParent('claude-code', 'turn-error', home, { workspaceId: 'w1' });
   record.children.push(child);
   const parent = saveParent(record);
@@ -121,6 +123,21 @@ function transcript(file: string, failed: boolean): void {
   fs.writeFileSync(file, [assistant({ stopReason: 'stop', content: [{ type: 'text', text: 'before' }] }), failed ? assistant({ stopReason: 'error', errorMessage: REFUSED }) : assistant({ stopReason: 'stop', content: [{ type: 'text', text: 'the work is done' }] })].map((entry) => JSON.stringify(entry)).join('\n'));
 }
 
+const CLAUDE_REFUSED = 'Please run /login · API Error: 401 Invalid API key.';
+
+/** A Claude Code transcript whose newest assistant message is a refused turn, or a finished one. */
+function claudeTranscript(file: string, failed: boolean): void {
+  const assistant = (top: Record<string, unknown>, text: string): unknown => ({
+    type: 'assistant',
+    isSidechain: false,
+    timestamp: new Date().toISOString(),
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text }] },
+    ...top,
+  });
+  const failedTurn = assistant({ isApiErrorMessage: true, error: 'authentication_failed', apiErrorStatus: 401 }, CLAUDE_REFUSED);
+  fs.writeFileSync(file, [assistant({}, 'before'), failed ? failedTurn : assistant({}, 'the work is done')].map((entry) => JSON.stringify(entry)).join('\n'));
+}
+
 test('a turn that failed on a refused key is recorded and named in the idle event, not reported as a finished turn (#401)', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-transcript-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -141,6 +158,32 @@ test('a turn that failed on a refused key is recorded and named in the idle even
     assert.ok(failed, 'the record says the turn failed');
     assert.equal(failed.auth, true);
     assert.equal(failed.provider, 'example-host');
+    assert.match(await r.list(), /last turn failed \(auth\)/, 'agent_list never calls such a child healthy');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a Claude Code turn that failed on a refused key is recorded and named in the idle event (#471)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-transcript-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'session.jsonl');
+  claudeTranscript(file, true);
+  const pane = new Pane();
+  pane.agent = 'claude';
+  const r = await rig(pane, file, 'claude');
+  try {
+    await sleep(200);
+    pane.set('idle', true);
+    await until('the idle event', () => r.published.length >= 1);
+    const idle = r.published.at(-1);
+    assert.equal(idle?.event, 'idle');
+    assert.match(idle?.text ?? '', /and its last turn failed: its provider did not accept its credential, so every turn it takes fails until the credential changes\./, 'the event says the provider refused the credential');
+    assert.match(idle?.text ?? '', /What Claude Code reported: Please run \/login · API Error: 401 Invalid API key\./, "the event names the harness that reported, and quotes its own line");
+    const failed = r.record()?.turnFailed;
+    assert.ok(failed, 'the record says the turn failed');
+    assert.equal(failed.auth, true);
+    assert.equal(failed.model, undefined, 'the synthetic model is not a model to report');
     assert.match(await r.list(), /last turn failed \(auth\)/, 'agent_list never calls such a child healthy');
   } finally {
     await r.stop();

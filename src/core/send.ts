@@ -30,7 +30,7 @@ export type { InboxMessage } from '../daemon/protocol.ts';
  * answer with `refused` comes from a child's machine that holds its pane for
  * someone else: authority refuses the message, and nothing is typed (issue #279).
  */
-export type InboxAnswer = ({ delivered: true; via: string; unanswered?: string; inDoubt?: true } | { delivered: false; reason: string; refused?: string }) & {
+export type InboxAnswer = ({ delivered: true; via: string; unanswered?: string; inDoubt?: true } | { delivered: false; reason: string; refused?: string; held?: true }) & {
   /** What the daemon repaired on the way, for the caller's reply, such as a claim restored on the child's machine (issue #219). */
   note?: string;
 };
@@ -44,6 +44,14 @@ export interface InboxOptions {
    * connected answers at once.
    */
   awaitSession?: boolean;
+  /**
+   * Keep the message for the child's session instead of typing it when that
+   * session has not connected by the end of the wait, and answer `held`: a
+   * start's brief belongs to the session path even before the session is
+   * there, because a pane still drawing its startup screen takes keystrokes
+   * for a banner or a first-run question (issue #459).
+   */
+  hold?: boolean;
 }
 
 /**
@@ -88,6 +96,8 @@ export interface MessageOutcome {
   message: ChildMessage;
   /** For the session path: why the session's answer is not known yet, when it had not answered within the bound. */
   unanswered?: string;
+  /** For the session path: why the message waits on the record for a session that had not connected, instead of going into the pane (issue #459). */
+  held?: string;
   /** The reply for the caller. */
   text: string;
 }
@@ -167,7 +177,10 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
     updateChild(parentId, child.id, (entry) => {
       sent = messageSending(entry, fresh);
     });
-    const pushed = input.inbox(parentId, child, { id, from: input.from, text, at }, input.brief || input.awaitSession ? { awaitSession: true } : {}).catch((error: unknown): InboxAnswer => ({ delivered: false, reason: (error as Error).message }));
+    // A brief, and a notice that must never be typed, ask the session's machine
+    // to keep the message for the session when it has not connected yet
+    // (issue #459).
+    const pushed = input.inbox(parentId, child, { id, from: input.from, text, at }, input.brief || input.awaitSession ? { awaitSession: true, ...(input.brief || input.typing === false ? { hold: true } : {}) } : {}).catch((error: unknown): InboxAnswer => ({ delivered: false, reason: (error as Error).message }));
     let answer: InboxAnswer;
     try {
       answer = await (input.gone ? Promise.race([pushed, input.gone]) : pushed);
@@ -210,6 +223,20 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
     }
     // A repair on the way, such as a claim restored on the child's machine, still goes in the reply (issue #219).
     reason = answer.note ? `${answer.reason.replace(/\.$/, '')}. ${answer.note}` : answer.reason;
+    // Its harness has a session path, and nothing was connected by the end of
+    // the wait: the message waits on the record for the session's next hello
+    // rather than going into a pane that may still draw its startup screen
+    // (issue #459). A far daemon that predates `hold` answers without it, and
+    // the message takes the typed path below.
+    if (answer.held) {
+      const why = reason;
+      const message = update(parentId, child.id, sent, (entry) => messageHeld(entry, id, why));
+      return {
+        message,
+        held: why,
+        text: `${child.name}'s session has not connected yet, so Bellwether held message ${id} for it: ${why.replace(/\.$/, '')}. Nothing was typed into its pane, and its session is offered the message when it connects.`,
+      };
+    }
     // A message that is never typed stays on the record, held for the
     // session's next hello, which offers it (issue #278).
     if (input.typing === false) {
@@ -228,6 +255,10 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
     });
     return { message: kept, unanswered: why, text: `${child.name}'s session cannot take message ${id}, because ${why.replace(/\.$/, '')}, and it is never typed.` };
   }
+  // A start's brief reaches here only as a last resort, and its start then
+  // requires a turn from herdr after the typing (issue #459). agent_send keeps
+  // the typing path as it was: a person's live message to a running child is
+  // not a start's promise, and its reply names the pane that took it.
   await input.beforeTyping?.();
   return typeInto(input, id, at, reason ?? 'the session path was not available');
 }

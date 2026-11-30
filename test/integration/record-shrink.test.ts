@@ -59,10 +59,8 @@ test('a record that spawned forty children keeps its live one, and the exited on
     }
     clock += 1000;
     const before = fs.statSync(registryPath(id)).size;
-    // What one update of the live child costs while the record holds forty dead entries.
-    const started = performance.now();
+    // What one update of the live child writes while the record holds forty dead entries. The case measures bytes rather than milliseconds: a wall clock on a shared runner reports the runner's load as much as this record's size, and the byte count is the thing the prune changes.
     for (let index = 0; index < 20; index += 1) updateChild(id, 'fake-live', (entry) => statusChanged(entry, new Date(clock + index).toISOString()));
-    const beforeMs = performance.now() - started;
 
     await until(() => readParent(id)?.children.length === 1);
     assert.deepEqual(readParent(id)?.children.map((entry) => entry.id), ['fake-live'], 'only the child that runs stays');
@@ -70,10 +68,8 @@ test('a record that spawned forty children keeps its live one, and the exited on
     assert.ok(after < before / 4, `the record fell from ${before} to ${after} bytes`);
     assert.equal(exitedIndex(id).length, 40, 'every exited child waits in the archive');
 
-    const startedAfter = performance.now();
     for (let index = 0; index < 20; index += 1) updateChild(id, 'fake-live', (entry) => statusChanged(entry, new Date(clock + 1000 + index).toISOString()));
-    const afterMs = performance.now() - startedAfter;
-    assert.ok(afterMs < beforeMs, `twenty updates took ${beforeMs.toFixed(1)} ms with the dead entries and ${afterMs.toFixed(1)} ms without`);
+    assert.equal(fs.statSync(registryPath(id)).size, after, 'twenty updates write the same record the prune left, and not one byte more');
 
     // The promise is kept: a resume by name finds the child and puts its record back under the same id.
     const found = resumableChild(readParent(id)!, 'fake-exited-7');

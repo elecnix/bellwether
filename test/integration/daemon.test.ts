@@ -306,6 +306,49 @@ test('a hello with another protocol is refused and names the daemon protocol', a
   space.cleanup();
 });
 
+test('the relay hello lists what the daemon serves, so a peer reads the skew at the connect (issue #318)', async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  const socket = net.createConnection(space.socket);
+  await new Promise<void>((resolve) => socket.once('connect', () => resolve()));
+  let reply = '';
+  socket.on('data', (chunk) => { reply += chunk.toString('utf8'); });
+  socket.write(`${JSON.stringify({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: ['a-parent'] })}\n`);
+  await until(() => reply.includes('relay-drained'));
+  const hello = reply.split('\n').filter(Boolean).map((line) => JSON.parse(line) as { type: string; features?: string[] }).find((parsed) => parsed.type === 'relay-hello');
+  assert.ok(hello, `the relay hello carries the list: ${reply}`);
+  assert.equal(hello.features?.includes('relay-confirm'), true, 'a parent reads what this machine serves, without asking for one it lacks');
+  assert.equal(hello.features?.includes('relay-retire'), true);
+  socket.destroy();
+  await daemon.close();
+  space.cleanup();
+});
+
+test('a request type the daemon cannot parse is refused with its own id, and the connection keeps answering (issue #318)', async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  const socket = net.createConnection(space.socket);
+  await new Promise<void>((resolve) => socket.once('connect', () => resolve()));
+  let reply = '';
+  socket.on('data', (chunk) => { reply += chunk.toString('utf8'); });
+  // A request a build ahead of this one sends, from the parent's daemon to this machine.
+  socket.write(`${JSON.stringify({ type: 'relay-confirm-from-ahead', id: 'r7', childId: 'kid', parentId: 'a-parent', paneId: 'w1:p1' })}\n`);
+  await until(() => reply.includes('unknown_type'));
+  const refused = JSON.parse(reply.trim()) as { type: string; id?: string; code: string; message: string };
+  assert.equal(refused.code, 'unknown_type');
+  assert.equal(refused.id, 'r7', 'the answer settles that one request, not the connection');
+  assert.match(refused.message, /relay-confirm-from-ahead/);
+  // The same socket takes the next request, which is what a peer needs from a link that every report rides.
+  socket.write(`${JSON.stringify({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: ['a-parent'] })}\n`);
+  await until(() => reply.includes('relay-drained'));
+  assert.equal(socket.destroyed, false);
+  socket.destroy();
+  await daemon.close();
+  space.cleanup();
+});
+
 /** A daemon from an older release: it refuses a newer hello and closes on drain. */
 async function olderDaemon(socketPath: string, protocol: number): Promise<{ drained: () => boolean; close: () => Promise<void> }> {
   let drained = false;

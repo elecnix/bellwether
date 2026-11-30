@@ -9,7 +9,7 @@ import { locateHerdr } from '../core/herdr-bin.ts';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, namedRequestId, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, onRegistryWrite, readParent } from '../core/registry.ts';
@@ -1504,7 +1504,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         request = parseRequest(line);
       } catch (error) {
         const fault = error as ProtocolError;
-        reply({ type: 'error', code: fault.code, message: fault.message, ...(fault.code === 'protocol_mismatch' ? servedRange : {}) });
+        // A request this daemon cannot parse is that request's refusal, not the
+        // connection's end. The line's own id, when it carries one, settles the
+        // one request, so the peer keeps the link that every report rides (issue #318).
+        const id = namedRequestId(line);
+        reply({ type: 'error', ...(id ? { id } : {}), code: fault.code, message: fault.message, ...(fault.code === 'protocol_mismatch' ? servedRange : {}) });
         return;
       }
       // An observer reads the fleet and never drives it (issue #332). The
@@ -1653,7 +1657,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         relaySockets.add(socket);
         const parentIds = new Set(request.parentIds);
         const waiting = outbox.waiting(parentIds).length;
-        reply({ type: 'relay-hello', protocol: DAEMON_PROTOCOL, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID });
+        // The feature list answers what this daemon serves once, at the connect, so a peer a build apart asks only
+        // for what is here (issue #318).
+        reply({ type: 'relay-hello', protocol: DAEMON_PROTOCOL, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
         const { sent, stop } = outbox.subscribe({ parentIds, protocol: request.protocol, send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = stop;
         reply({ type: 'relay-drained', sent });

@@ -68,6 +68,13 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 //    refuses every other request on it. A daemon that predates it answers
 //    unknown_type, and `bellwether observe` names the release that brings it.
 //
+//    Later still, without a bump: a request type this daemon does not parse is
+//    refused for that request alone, and the error names the request's own
+//    `id` so the peer settles the one request and keeps the connection.
+//    The relay hello also lists the features this daemon serves, so a peer
+//    learns what this machine lacks once, at the connect, instead of by a
+//    request that fails (issue #318).
+//
 // Change the wire additively: a new request type, or a new optional field,
 // needs no bump, because a daemon answers a request it does not know with
 // unknown_type and a client ignores a field it does not read. List a new
@@ -896,6 +903,13 @@ export interface RelayHelloReply {
   version?: string;
   /** The build of the child machine's daemon, its commit. An older one leaves it out. */
   build?: string;
+  /**
+   * What that daemon serves, the names its `sessions` answer lists. A daemon
+   * from before 0.1.16 leaves it out, and the parent then learns what the
+   * machine lacks only from a request that answers unknown_type
+   * (issue #318).
+   */
+  features?: string[];
 }
 
 /** One report for a subscribed parent. */
@@ -1169,6 +1183,23 @@ function parseRestartChange(value: unknown): { via?: string; model?: string; key
   if (!isRecord(value)) throw new ProtocolError('invalid_restart', 'a relay restart names what it changes about the route as an object');
   const change = { ...(text(value['via']) ? { via: text(value['via']) } : {}), ...(text(value['model']) ? { model: text(value['model']) } : {}), ...(text(value['keyFile']) ? { keyFile: text(value['keyFile']) } : {}), ...(text(value['provider']) ? { provider: text(value['provider']) } : {}) };
   return Object.keys(change).length ? change : undefined;
+}
+
+/**
+ * The id a line names, for the reply about a request this daemon could not
+ * parse. It reads the raw JSON, because the request's own parser refused it,
+ * and the peer then settles that one request rather than the connection
+ * (issue #318).
+ */
+export function namedRequestId(line: string): string | undefined {
+  try {
+    const value = JSON.parse(line) as unknown;
+    if (!isRecord(value)) return undefined;
+    const id = value['id'];
+    return typeof id === 'string' && id ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function parseRequest(line: string): DaemonRequest {

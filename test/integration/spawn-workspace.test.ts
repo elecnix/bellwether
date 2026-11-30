@@ -8,10 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { LOCAL_HOST } from '../../src/core/machine.ts';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnResume } from '../../src/core/spawn-resume.ts';
 import { parseWorkspaces } from '../../src/core/workspace.ts';
-import type { ParentRecord } from '../../src/core/types.ts';
+import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, type RecordedRequest, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { FAKE_KIND } from '../fixtures/fake-harness.ts';
 
@@ -41,6 +43,7 @@ function herdrState(initial = WORKSPACES): { options: FakeHerdrOptions; tabs: Ma
     }
     if (request.method === 'tab.create') {
       const id = typeof request.params['workspace_id'] === 'string' ? request.params['workspace_id'] : 'w1';
+      if (!workspaces.has(id)) return { error: { code: 'workspace_not_found', message: `workspace ${id} not found` } };
       const list = tabs.get(id) ?? [];
       const tab = `${id}:t${list.length + 1}`;
       list.push(tab);
@@ -59,12 +62,12 @@ interface Room {
   close: () => Promise<void>;
 }
 
-async function room(options: FakeHerdrOptions = {}, depth = 0): Promise<Room> {
+async function room(options: FakeHerdrOptions = {}, depth = 0, parentWorkspace = 'w1'): Promise<Room> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-workspace-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
   const herdr = await startFakeHerdr(options);
-  const parent = saveParent(emptyParent('pi', `workspace-${path.basename(home)}`, home, { workspaceId: 'w1', depth }));
+  const parent = saveParent(emptyParent('pi', `workspace-${path.basename(home)}`, home, { workspaceId: parentWorkspace, depth }));
   return {
     herdr,
     client: new HerdrClient({ socketPath: herdr.socketPath }),
@@ -222,6 +225,140 @@ test('a remote spawn with "new" creates the workspace on the child\'s machine, a
     assert.equal(named.child.workspaceId, 'w3');
   } finally {
     await far.stop();
+    await space.close();
+  }
+});
+
+/**
+ * A child that ran in a workspace a person made, `scratch` (w7), and has
+ * exited, so a resume brings it back in a new tab (issue #450).
+ */
+function exitedIn(space: Room, workspaceId = 'w7', workspaceLabel = 'scratch'): ChildRecord {
+  const at = new Date(Date.now() - 3_600_000).toISOString();
+  const child: ChildRecord = {
+    id: 'child-back',
+    name: 'back',
+    kind: FAKE_KIND,
+    harness: 'fake-agent',
+    paneId: `${workspaceId}:p9`,
+    tabId: `${workspaceId}:t9`,
+    host: LOCAL_HOST,
+    cwd: space.parent.cwd,
+    startedAt: at,
+    lastStatus: 'unknown',
+    statusChangedAt: at,
+    lastBusyAt: at,
+    session: { kind: 'path', value: path.join(space.parent.cwd, 'back-session.jsonl') },
+    workspaceId,
+    workspaceLabel,
+    depth: 1,
+    exitedAt: at,
+  };
+  upsertChild(space.parent.id, child);
+  return child;
+}
+
+const labelled = (state: ReturnType<typeof herdrState>, label: string): string[] => [...state.workspaces].filter(([, name]) => name === label).map(([id]) => id);
+const resumeFast = { startupTimeoutMs: 5_000, redrawMs: 20 };
+
+test('a resume that names an existing workspace by id opens its tab there, and creates no workspace', async () => {
+  const state = herdrState();
+  const space = await room(state.options);
+  try {
+    exitedIn(space, 'w1', 'operator');
+    const result = await spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'w7', ...resumeFast });
+    assert.equal(result.action, 'resumed');
+    assert.ok(!methods(space.herdr).includes('workspace.create'), `a resume into w7 created a workspace: ${methods(space.herdr).join(', ')}`);
+    assert.equal(space.herdr.requests.find((request) => request.method === 'tab.create')?.params['workspace_id'], 'w7');
+    assert.deepEqual(labelled(state, 'scratch'), ['w7'], 'a second workspace carries the label scratch');
+    const saved = readParent(space.parent.id)?.children[0];
+    assert.equal(saved?.workspaceId, 'w7');
+    assert.equal(saved?.workspaceLabel, 'scratch');
+    assert.equal(saved?.ownsWorkspace, undefined, 'a person\'s workspace was marked as Bellwether\'s');
+    assert.equal(saved?.exitedAt, undefined);
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume with no workspace, whose parent\'s workspace herdr has closed, never makes a workspace under the label of another that still exists', async () => {
+  // The parent's record names w5, which herdr no longer lists. The child last
+  // ran in scratch (w7), which is still there and is a person's.
+  const state = herdrState();
+  const space = await room(state.options, 0, 'w5');
+  try {
+    exitedIn(space);
+    await spawnResume(async () => space.client, space.parent.id, { target: 'back', ...resumeFast });
+    assert.deepEqual(labelled(state, 'scratch'), ['w7'], `two workspaces are labelled scratch: ${[...state.workspaces].map(([id, label]) => `${id}=${label}`).join(', ')}`);
+    const saved = readParent(space.parent.id)?.children[0];
+    assert.notEqual(saved?.workspaceLabel, 'scratch');
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume that names a workspace that matches nothing is refused by name, and the record and herdr stay as they were', async () => {
+  const state = herdrState();
+  const space = await room(state.options);
+  try {
+    const before = exitedIn(space);
+    await assert.rejects(
+      spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'w99', ...resumeFast }),
+      /back was not resumed: no workspace on this machine answers to w99, by id or by label, and its workspaces are operator \(w1\), scratch \(w7\), twin \(w8\), twin \(w9\)\./,
+    );
+    await assert.rejects(spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'twin', ...resumeFast }), /back was not resumed: 2 workspaces on this machine are labelled twin \(w8, w9\)\. Name one by its id\./);
+    const saved = readParent(space.parent.id)?.children[0];
+    assert.equal(saved?.paneId, before.paneId);
+    assert.equal(saved?.exitedAt, before.exitedAt);
+    assert.ok(!methods(space.herdr).some((method) => method === 'tab.create' || method === 'workspace.create' || method === 'agent.start' || method === 'pane.send_input'), methods(space.herdr).join(', '));
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume into a named workspace that herdr closes before the tab opens is refused, and no workspace takes its label', async () => {
+  const state = herdrState();
+  // herdr lists scratch, then has closed it by the time the tab is asked for.
+  const closing: FakeHerdrOptions = {
+    respond: (request) => {
+      if (request.method === 'tab.create' && request.params['workspace_id'] === 'w7') {
+        state.workspaces.delete('w7');
+        return { error: { code: 'workspace_not_found', message: 'workspace w7 not found' } };
+      }
+      return state.options.respond?.(request);
+    },
+  };
+  const space = await room(closing);
+  try {
+    const before = exitedIn(space, 'w1', 'operator');
+    await assert.rejects(spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'w7', ...resumeFast }), /back was not resumed: herdr closed workspace w7 \(scratch\) before the tab opened there/);
+    assert.ok(!methods(space.herdr).includes('workspace.create'), 'the resume made a workspace in place of the one the caller named');
+    assert.deepEqual(labelled(state, 'scratch'), []);
+    const saved = readParent(space.parent.id)?.children[0];
+    assert.equal(saved?.exitedAt, before.exitedAt);
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume that names a workspace for a child still alive elsewhere is refused, since a message cannot move it', async () => {
+  const state = herdrState();
+  const live: FakeHerdrOptions = {
+    respond: (request) => {
+      if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [{ pane_id: 'w1:p9', workspace_id: 'w1', agent: FAKE_KIND, agent_status: 'idle', agent_session: { value: path.join(space.parent.cwd, 'back-session.jsonl') } }] } };
+      return state.options.respond?.(request);
+    },
+  };
+  const space: Room = await room(live);
+  try {
+    const child = exitedIn(space, 'w1', 'operator');
+    upsertChild(space.parent.id, { ...child, exitedAt: undefined } as ChildRecord);
+    await assert.rejects(spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'w7', prompt: 'hello', ...resumeFast }), /back is alive in pane w1:p9, in workspace w1 \(operator\), so a resume would only message it and could not move it to workspace w7 \(scratch\)/);
+    // The same workspace it runs in is no move, so the prompt goes as a message.
+    const same = await spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'operator', prompt: 'hello', ...resumeFast });
+    assert.equal(same.action, 'messaged');
+    assert.ok(!methods(space.herdr).some((method) => method === 'tab.create' || method === 'workspace.create'));
+  } finally {
     await space.close();
   }
 });

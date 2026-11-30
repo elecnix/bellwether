@@ -243,10 +243,13 @@ A daemon a client starts writes its stderr to `~/.bellwether/daemon.log`, mode 0
 `bellwether doctor` shows the growth before it becomes a problem:
 
 ```
-  info  state: 65 parent records, 42 stale; 6 briefs, 6 MCP configurations; 3 outbox files holding 0 unread events; 3 spool files
+  info  state: 65 parent records, 42 stale; 6 briefs, 6 MCP configurations; 3 spool files
+  ok    outbox: nothing waits, in 3 outbox files, and 8 read entries
   info  logs: daemon.log 2 KiB, retire.log 1 KiB, each moved to <name>.1 past 1 MiB
   info  prune: last ran 2026-11-27T09:00:00.000Z, removed 42 parent records, gave up 1 request
   info  request: retire of reassign-probe (child e0f465b4 of claude-code-e1cce4d7), acted since 2026-11-27T20:50:23.130Z, outlived its bound 2026-11-27T21:50:23.130Z. No session of that parent is connected, so nothing will ever end it: its owner was the watcher's retirement, which runs once herdr no longer lists pane w74:p30. The next prune gives it up.
 ```
+
+The `outbox:` lines split what waits in the outbox files by what became of it: `delivered and unread` for events the daemon delivered to a parent that never stamped a read, `undelivered, and a parent session is connected` for events that parent hears at its next turn, and `undelivered, and no parent session is connected` for events nothing will deliver until that session comes back. Each line gives the age of its oldest entry. The `and a parent session is connected` group is nearly always empty, because the daemon pushes an event to a connected parent as soon as it arrives, so a wait shows there while a connection comes up. A `bellwether watch` parent never stamps a read, so its events stay in the first group and replay on every hello. That line warns for this reason. An event a newer state replaced counts as superseded, on a line of its own, and stays out of the three.
 
 Stale means the next prune would remove it. Doctor's prune line comes from `~/.bellwether/hygiene.json`. Parents with a running child each get a line of their own, while the rest appear in the count. Doctor prints such a request once, as that `info` line, and the prune gives it up at its next run.

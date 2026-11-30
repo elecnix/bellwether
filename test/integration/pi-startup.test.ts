@@ -15,6 +15,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
+import type { Inbox } from '../../src/core/send.ts';
 import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
@@ -22,7 +23,7 @@ const PANE = 'w1:p1';
 const SHELL_PID = 4100;
 const PI_PID = 4200;
 
-type Script = 'exits' | 'no-key' | 'slow' | 'takes-brief';
+type Script = 'exits' | 'no-key' | 'slow' | 'takes-brief' | 'trust';
 
 const BANNER = [' ▀▀█  v1.6.1', ' Pi can explain its own features and look up its docs.'];
 
@@ -73,6 +74,18 @@ class PiPane {
         this.setStatus('idle');
       });
     } else if (this.script === 'takes-brief') {
+      later(40, () => {
+        this.screen += [...BANNER, ' Reading the brief…'].join('\n');
+        this.setStatus('working');
+      });
+    } else if (this.script === 'trust') {
+      // pi asks this before `session_start`, so nothing of Bellwether has
+      // connected while it waits, and `--approve` is what keeps it from asking.
+      // The last flag wins, as it does for pi.
+      if (!(line.lastIndexOf('--approve') > line.lastIndexOf('--no-approve'))) {
+        this.screen += [' Trust project folder?', ' /home/example/repo', ' → Trust', '   Do not trust'].join('\n');
+        return;
+      }
       later(40, () => {
         this.screen += [...BANNER, ' Reading the brief…'].join('\n');
         this.setStatus('working');
@@ -192,6 +205,42 @@ test('a pi that takes its brief starts with no note', async () => {
     const result = await spawnChild(r.client, r.parent, { kind: 'pi', name: 'kid', prompt: 'go', ...PAIR });
     assert.equal(result.startNote, undefined);
     assert.ok(r.fake.requests.some((request) => request.method === 'agent.rename' && request.params['name'] === 'kid'), 'the agent got its name');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a pi that asks about the folder before it connects still takes its brief, because the spawn approves the folder', async () => {
+  const pane = new PiPane('trust');
+  const r = await rig(pane);
+  try {
+    const result = await spawnChild(r.client, r.parent, { kind: 'pi', name: 'kid', prompt: 'go', ...PAIR, confirmMs: 300 });
+    assert.equal(result.startNote, undefined);
+    // The question never reached the pane: pi was told at its launch instead.
+    assert.ok(!pane.screen.includes('Trust project folder?'), `pi still asked: ${pane.screen}`);
+    assert.ok(r.fake.requests.some((request) => request.method === 'agent.rename' && request.params['name'] === 'kid'), 'the agent got its name');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a pi held on the folder question names it in the failure, rather than timing out silently', async () => {
+  // A caller that refuses the approval is how the question comes back after the fix.
+  const pane = new PiPane('trust');
+  const r = await rig(pane);
+  // A session path that never answers shortens the two waits to a moment each,
+  // so the case is the message rather than the clock.
+  const inbox: Inbox = async () => ({ delivered: true, via: 'pi-message' });
+  inbox.turnWaitMs = 200;
+  try {
+    await assert.rejects(
+      spawnChild(r.client, r.parent, { kind: 'pi', name: 'kid', prompt: 'go', ...PAIR, args: ['--no-approve'], confirmMs: 300 }, undefined, { inbox }),
+      (error: Error) => {
+        assert.match(error.message, /^BriefNotTaken: /);
+        assert.match(error.message, /Trust project folder\?/, `the failure does not name the question: ${error.message}`);
+        return true;
+      },
+    );
   } finally {
     await r.stop();
   }

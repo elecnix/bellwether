@@ -79,7 +79,7 @@ test('a pi spawn starts the child with -e naming the extension in the running pa
   const space = await room(t);
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-drill', prompt: 'report back', cwd: space.cwd });
   const extension = piExtensionEntry();
-  assert.deepEqual(startArgs(space.fake), ['-e', extension]);
+  assert.deepEqual(startArgs(space.fake), ['-e', extension, '--approve']);
   assert.ok(fs.existsSync(extension), `${extension} is not in the package`);
   // The file the package declares to pi, from the sources rather than dist/.
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { pi: { extensions: string[] } };
@@ -88,6 +88,24 @@ test('a pi spawn starts the child with -e naming the extension in the running pa
   // The tab names the same file, so a second copy of the extension stands down.
   const create = space.fake.requests.find((request) => request.method === 'tab.create');
   assert.equal((create?.params['env'] as Record<string, string>)[PI_EXTENSION_ENV], extension);
+});
+
+test('a pi spawn approves the folder, because pi would otherwise ask before its extension connects', async (t) => {
+  const space = await room(t);
+  // pi asks about a folder holding .agents/skills or project settings, and asks
+  // before session_start, which is the only moment its extension connects. An
+  // unanswered question is a child that never reaches its daemon.
+  await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-approve', prompt: 'report back', cwd: space.cwd });
+  const args = startArgs(space.fake);
+  assert.equal(args.filter((arg) => arg === '--approve').length, 1, `the launch line names --approve once, if at all: ${args.join(' ')}`);
+  assert.equal(args.at(-1), '--approve', `--approve goes before the caller's own arguments: ${args.join(' ')}`);
+});
+
+test('a caller\'s own arguments come after the approval, so a caller can refuse it', async (t) => {
+  const space = await room(t);
+  await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-refused', prompt: 'report back', cwd: space.cwd, args: ['--no-approve'] });
+  const args = startArgs(space.fake);
+  assert.ok(args.indexOf('--approve') < args.indexOf('--no-approve'), `the caller's argument is not last: ${args.join(' ')}`);
 });
 
 test('a pi spawn whose extension cannot be found fails, and leaves no tab, record or brief', async (t) => {
@@ -125,6 +143,8 @@ test('a Claude child starts with no pi extension and no brief on its launch line
   assert.deepEqual(startArgs(space.fake), [`--mcp-config=${mcpConfigPath(child.id)}`, `--settings=${claudeSettingsPath(child.id)}`, '--dangerously-load-development-channels=server:bellwether']);
   const create = space.fake.requests.find((request) => request.method === 'tab.create');
   assert.equal((create?.params['env'] as Record<string, string>)[PI_EXTENSION_ENV], undefined);
+  // pi's folder approval is pi's alone, so no other harness's launch line carries it.
+  assert.ok(!startArgs(space.fake).includes('--approve'), 'a Claude child was told to approve pi\'s folder');
 });
 
 test('a pi child records the session path herdr reports after the spawn, and keeps it after exit', async (t) => {

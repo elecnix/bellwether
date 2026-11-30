@@ -17,13 +17,21 @@ export const pi: HarnessEntry = {
   // The brief arrives through the child's Bellwether extension as a message.
   brief: { where: 'prompts' },
   chosenBy: 'pair',
-  launchArgs({ model, provider, extra = [], resume = [], files }) {
+  launchArgs({ model, provider, extra = [], resume = [], origin, files }) {
     return [
       // pi needs both flags. A flag the caller already put in its arguments is not repeated.
       ...(provider && argValue(extra, '--provider') === undefined ? ['--provider', provider] : []),
       ...modelFlag(model, extra),
       // A pi child loads the extension it is given, whatever the host's pi settings hold.
       ...(files.piExtension ? ['-e', files.piExtension] : []),
+      // pi 1.6 asks `Trust project folder?` before `session_start` when the
+      // folder, or one above it, holds `.agents/skills` or project pi settings,
+      // and the extension connects only at `session_start`, so an unanswered
+      // question is a child that never reaches its daemon (issue #508). `--approve`
+      // trusts the folder for this process and saves no decision. The spawn is
+      // the approval, so it goes on a child Bellwether started, and never on an
+      // adopted one, whose session and pane are the person's.
+      ...(origin === 'adopt' ? [] : ['--approve']),
       ...resume,
       ...extra,
     ];

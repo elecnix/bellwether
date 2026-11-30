@@ -34,7 +34,7 @@ Each kind has the same three bullets, so a reader can line up two kinds. The bul
 
 - **Can:** report, request retirement, request depth, and start and message children of its own within its depth ceiling.
 - **Cannot:** send input to a pane it did not start, resume or adopt.
-- **How:** the Bellwether pi extension, loaded with `-e` from the package that spawned it. The extension stores this child's id, so each call reaches only its own parent.
+- **How:** the Bellwether pi extension, loaded with `-e` from the package that spawned it. The extension stores this child's id, so each call reaches only its own parent. The launch also passes `--approve`, which answers pi's `Trust project folder?` before its extension connects (issue [#508](https://github.com/elecnix/bellwether/issues/508)).
 
 ### `claude`
 

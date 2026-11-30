@@ -882,7 +882,9 @@ async function reapFar(parentId: string, child: ChildRecord, deps: ReapDeps, log
       continue;
     }
     if (!deps.retireFar) {
-      const reason = `${now.worktree} on ${now.host} stays in place: this daemon holds no relay connection to machine ${now.host}, so it cannot ask the daemon there to take retirement's proofs. Remove it by hand on ${now.host} once its work is safe, unless it is a main worktree, which Bellwether never removes.`;
+      // A directory this daemon has not read may be the shared checkout on that machine, so the
+      // refusal names it and never tells anyone to remove it (issue #328).
+      const reason = `${now.worktree} on ${now.host} stays in place: this daemon holds no relay connection to machine ${now.host}, so it cannot ask the daemon there to take retirement's proofs, and it removes nothing it has not read. A later request or stop asks that machine again once the connection is up.`;
       settleFar(parentId, child.id, now.host, now.worktree, { outcome: 'refused', reason }, log);
       refusals.push(reason);
       continue;
@@ -903,7 +905,8 @@ async function reapFar(parentId: string, child: ChildRecord, deps: ReapDeps, log
         log(`retire ${child.name}: the answer for ${now.worktree} on ${now.host} was lost (${error.message}); it waits in that machine's relay outbox`);
         continue;
       }
-      answer = { outcome: 'refused', reason: `${now.worktree} on ${now.host} stays in place: machine ${now.host} could not be asked to retire it (${(error as Error).message.trim()}). Remove it by hand on ${now.host} once its work is safe, unless it is a main worktree, which Bellwether never removes.` };
+      // The same caution: a directory nothing here read is never a reason to tell a person to delete it (issue #328).
+      answer = { outcome: 'refused', reason: `${now.worktree} on ${now.host} stays in place: machine ${now.host} could not be asked to retire it (${(error as Error).message.trim()}), so nothing was removed. A later request or stop asks that machine again.` };
     }
     // The same answer also crosses in that machine's relay outbox, and may be written first, so read the entry as saved.
     const outcome = settleFar(parentId, child.id, now.host, now.worktree, answer, log, requestId) ?? readParent(parentId)?.children.find((item) => item.id === child.id)?.retireIntent?.far?.find((item) => item.host === now.host && item.worktree === now.worktree);

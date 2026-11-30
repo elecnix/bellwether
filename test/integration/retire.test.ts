@@ -784,6 +784,28 @@ test('agent_stop of a child that only ever ran on another machine asks for its f
   assert.ok(text.includes(FAR) && text.includes('hawthorne'), text);
 });
 
+test('a far worktree that this daemon could not read is refused without an instruction to remove it (issue #328)', async (t) => {
+  // The child's directory is on hawthorne, where this daemon cannot look, so it cannot tell a child's
+  // worktree from the shared checkout the fleet keeps. It must not put a path in a removal sentence.
+  const w = await world(t, { host: 'hawthorne', cwd: FAR });
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const text = await stop(w, watcher, () => {
+    w.panes.delete(PANE);
+  });
+  assert.doesNotMatch(text, /Remove it by hand/i, `no instruction to delete a directory nothing here read: ${text}`);
+  assert.doesNotMatch(text, /remove it|delete it/i, text);
+  assert.match(text, /stays in place/, text);
+  assert.match(text, /removes nothing it has not read/, text);
+  // The record keeps the same refusal, so agent_list and retire.log do not instruct either.
+  const far = w.child().retireIntent?.far?.[0];
+  assert.doesNotMatch(far?.refusal ?? '', /Remove it by hand/i, far?.refusal);
+  assert.match(far?.refusal ?? '', /removes nothing it has not read/, far?.refusal);
+  const line = w.log().find((entry) => entry['far']);
+  assert.doesNotMatch(String(line?.['reason'] ?? ''), /Remove it by hand/i);
+});
+
 // A child that crossed machines and came back has a worktree on the machine it
 // left, where this daemon cannot take a proof. Whichever path retires it, the
 // record, retire.log and the reply name that worktree, and none of them says

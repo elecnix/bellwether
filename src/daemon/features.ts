@@ -347,6 +347,13 @@ const BASE: readonly Feature[] = [
   ...brought('notice', 6, '0.1.16', {
     session_name: "A session's adapter reports the name its harness gave the session, so an observer reads that name instead of a session id prefix.",
   }, [PR_SESSION_NAME]),
+  // A machine that keeps a relay record reads the child ids its parent's registry
+  // holds, so a record for a child that parent dropped is provably stale. A daemon
+  // that predates the field keeps every record, as it does today (issue #428).
+  ...brought('argument', 4, '0.1.17', {
+    'relay-subscribe.children': "A parent's daemon names the children its registry holds on another machine, and that machine removes a relay record for a child its parent no longer names.",
+    'relay-subscribe.drain': "A parent's daemon says when its subscribe only updates the child list, so the machine there sends only what that parent has not taken yet.",
+  }),
 ];
 
 /**

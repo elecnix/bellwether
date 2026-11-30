@@ -8,7 +8,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { relayChildPath, relayChildrenDir, relayOutboxDir, relayOutboxPath } from './paths.ts';
+import { relayChildPath, relayChildrenDir, relayOutboxDir, relayOutboxPath, relayParentPath, relayParentsDir } from './paths.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
 import type { SecretDelivery } from './secrets.ts';
@@ -212,6 +212,42 @@ export function updateRelayRecord(childId: string, change: (record: RelayRecord)
   if (!record) return undefined;
   change(record);
   return saveRelayRecord(record);
+}
+
+/**
+ * What one parent's daemon last said about its own registry: the child ids it
+ * holds on this machine, and when it said so. Its daemon sends that list with
+ * every relay subscribe, so a record for a child its parent no longer names is
+ * provably stale, one hello later (issue #428).
+ */
+export interface RelayParentList {
+  parentId: string;
+  childIds: string[];
+  at: string;
+}
+
+export function readRelayParentList(parentId: string): RelayParentList | undefined {
+  const list = readJson<RelayParentList>(relayParentPath(parentId));
+  return list && typeof list.parentId === 'string' && Array.isArray(list.childIds) ? list : undefined;
+}
+
+export function saveRelayParentList(list: RelayParentList): RelayParentList {
+  writePrivate(relayParentPath(list.parentId), list);
+  return list;
+}
+
+/** Every parent's latest list, newest last. */
+export function listRelayParentLists(): RelayParentList[] {
+  let files: string[];
+  try {
+    files = fs.readdirSync(relayParentsDir());
+  } catch {
+    return [];
+  }
+  return files
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => readJson<RelayParentList>(path.join(relayParentsDir(), file)))
+    .filter((list): list is RelayParentList => list !== undefined && typeof list.parentId === 'string' && Array.isArray(list.childIds));
 }
 
 export function saveForward(entry: ForwardEntry): void {

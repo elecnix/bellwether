@@ -27,6 +27,12 @@ export interface RelaySubscriber {
   parentIds: Set<string>;
   /** The protocol that daemon serves, as its relay-subscribe said, so a request it cannot read is refused rather than misread. */
   protocol: number;
+  /**
+   * Whether the subscribe asks for the waiting reports again. A subscribe that
+   * only says which children the parent's registry holds sends nothing, so a
+   * one-shot request such as a freeing is never handed over twice (issue #428).
+   */
+  drain?: boolean;
   send(report: RelayReport): void;
 }
 
@@ -72,6 +78,9 @@ export class RelayOutbox {
    */
   subscribe(subscriber: RelaySubscriber): { sent: number; stop: () => void } {
     this.subscribers.add(subscriber);
+    // A subscribe that only updates the child list registers and sends nothing:
+    // a report already handed over is idempotent, but a freeing is not (issue #428).
+    if (subscriber.drain === false) return { sent: 0, stop: () => this.subscribers.delete(subscriber) };
     const waiting = this.waiting(subscriber.parentIds).filter((entry) => {
       // One already on disk, from an older Bellwether or a hand, would cut this connection and every one after it.
       const tooLong = overLong(entry);

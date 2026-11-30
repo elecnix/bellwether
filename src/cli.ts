@@ -38,6 +38,7 @@ import { describeState } from './core/hygiene.ts';
 import { outboxReportLines } from './core/outbox-report.ts';
 import { quietParentNote } from './core/quiet-parent.ts';
 import { drainPath, recordDrain } from './core/daemon-record.ts';
+import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
 import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
@@ -1203,7 +1204,10 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<nu
   // Each freeing a child here asked for, at its own request, which that daemon has not taken or has refused (issue #262).
   const freeings = freeWaitLines();
   for (const line of freeings) console.log(`  ${line}`);
-  return failures + [...retirements, ...teleports, ...freeings].filter((line) => line.startsWith('fail')).length;
+  // Each relay record that holds a report this machine never handed over, with its age (issue #428).
+  const withheld = relayForwardLines();
+  for (const line of withheld) console.log(`  ${line}`);
+  return failures + [...retirements, ...teleports, ...freeings, ...withheld].filter((line) => line.startsWith('fail')).length;
 }
 
 /**

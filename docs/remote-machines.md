@@ -260,3 +260,17 @@ Refusals from the parent's daemon are final. A refused report stays on disk, mar
 Each report crosses to the parent's machine as one line of the daemon protocol, and that line can't exceed 4 MiB. On the child's machine, the daemon refuses a longer report before it saves it. Its error message tells the child to report a shorter summary and leave the rest in a file.
 
 An older Bellwether may have saved a longer report already. When a parent's daemon connects, the child's daemon marks that report `refused` and leaves it on disk, and the reports after it still arrive.
+
+## A record whose parent dropped its child
+
+A relay record remains on the child's machine after the parent's connection closes, because that machine never dials the parent's. A machine a parent abandoned keeps one record per child. Hawthorne had 13, and five of them named parent sessions that exist nowhere.
+
+The relay subscribe a parent's daemon sends names the child ids its registry holds on that machine. A subscribe that only updates that list says so, and the daemon there then reads it without sending the waiting reports again, so a freeing arrives once. The daemon there keeps the newest list per parent, and the pass that records the exit of an unconnected session's children prunes these records. It runs at the daemon's start, and again when a session's last connection closes or a relay link changes.
+
+A record goes when the parent's newest list leaves its child out, whatever a herdr agent there looks like, because the parent has spoken about its own registry. The parent's list proves nothing about a record this machine made by adoption, which has a child id of its own that the registry may never have listed. Its pane decides instead, and it goes only once that agent left.
+
+Without any list, it goes once 30 days pass from `lastForwardedAt` or `registeredAt` and no herdr agent runs in the record's pane, or in its directory on its kind. A freed record goes the same way once its pair no longer has the link.
+
+A record stays while anything here still needs it.
+
+That covers an `unforwarded` count above zero, a report waiting in the outbox, a retirement request, a teleport request, a message from the parent and a connected adapter for the child. Each removal writes one line to the daemon log with the child id, the parent id and the proof that allowed it. `bellwether doctor` names each record with a report this machine never handed over, with its age, so a person sees a parent that owes this machine a read.

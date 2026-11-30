@@ -21,6 +21,7 @@ import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
 import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFactory } from './service.ts';
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
+import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -31,7 +32,7 @@ import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from '../core/machine.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
-import { readRelayRecord, updateRelayRecord } from '../core/relay-records.ts';
+import { readRelayRecord, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
 import { adoptedInboxGap, adoptedParentOf, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
@@ -226,6 +227,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const paneWatches = new Map<net.Socket, (() => void)[]>();
   const attached = new Map<net.Socket, Attached>();
   const relaySockets = new Set<net.Socket>();
+  /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */
+  const relayParents = new Map<net.Socket, string[]>();
   const startedAt = new Date(now()).toISOString();
   const drainGraceMs = options.drainGraceMs ?? DRAIN_GRACE_MS;
   let lastActivity = now();
@@ -260,8 +263,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       try {
         do {
           quietAgain = false;
+          const client = herdrOfThisMachine();
           const exits = await reconcileQuietParents({
-            client: herdrOfThisMachine(),
+            client,
             connected: (parentId) => services.has(parentId),
             log,
             now,
@@ -269,6 +273,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             retireFar: (host, ask) => links.retire(host, ask),
           });
           for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: this machine's herdr no longer lists pane ${exit.paneId}`);
+          // The relay records: a parent's daemon said what its registry holds,
+          // so a record for a child that parent dropped can go (issue #428).
+          let agents: Awaited<ReturnType<HerdrClient['agentList']>> | undefined;
+          try {
+            agents = await client.agentList();
+          } catch {
+            // Not being able to ask is no proof that a child stopped, so the loose match keeps its record.
+          }
+          pruneRelayRecords({
+            connected: connectedChildIds(),
+            ...(agents ? { agents } : {}),
+            linked: (parentId) => [...relayParents.values()].some((ids) => ids.includes(parentId)),
+            log,
+            now,
+          });
         } while (quietAgain && !closed);
       } catch (error) {
         log(`could not record the exits of an unconnected session's children: ${(error as Error).message}`);
@@ -384,6 +403,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   /** The live connections of one child's session, newest last. */
   const childSockets = (childId: string): [net.Socket, Attached][] => [...attached].filter(([socket, entry]) => socket.writable && childIdOf(entry) === childId);
+  /** The child ids whose adapter is connected here now, so a relay record for one of them is never pruned (issue #428). */
+  const connectedChildIds = (): Set<string> => {
+    const ids = new Set<string>();
+    for (const entry of attached.values()) {
+      const id = childIdOf(entry);
+      if (id) ids.add(id);
+    }
+    return ids;
+  };
 
   /**
    * The registry ids this machine's connections name for a child's own session.
@@ -764,6 +792,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     observers.delete(socket);
     childLeft(socket);
     relaySockets.delete(socket);
+    if (relayParents.delete(socket)) reconcileQuiet();
     for (const stop of paneWatches.get(socket) ?? []) stop();
     paneWatches.delete(socket);
     for (const [parentId, set] of subscribers) {
@@ -1704,13 +1733,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         relaySubscription?.();
         relaySockets.add(socket);
         const parentIds = new Set(request.parentIds);
+        relayParents.set(socket, [...parentIds]);
+        // The child ids that parent's registry holds here, so a record for a child
+        // it dropped is provably stale one hello later (issue #428).
+        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString() });
         const waiting = outbox.waiting(parentIds).length;
         // The feature list answers what this daemon serves once, at the connect, so a peer a build apart asks only
         // for what is here (issue #318).
         reply({ type: 'relay-hello', protocol: DAEMON_PROTOCOL, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
-        const { sent, stop } = outbox.subscribe({ parentIds, protocol: request.protocol, send: (report) => reply({ type: 'relay-report', report }) });
+        const { sent, stop } = outbox.subscribe({ parentIds, protocol: request.protocol, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = stop;
         reply({ type: 'relay-drained', sent });
+        // A parent's daemon just spoke, and the pass reads that as proof about its children (issue #428).
+        reconcileQuiet();
         return;
       }
       if (request.type === 'relay-forward') {

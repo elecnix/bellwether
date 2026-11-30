@@ -111,7 +111,7 @@ export class FilesStore implements Store {
   }
 
   mutateParent(id: string, change: (record: ParentRecord) => void): ParentRecord | undefined {
-    const record = this.readParent(id);
+    const record = this.parent(id);
     if (!record) return undefined;
     change(record);
     return this.saveParent(record);
@@ -321,7 +321,7 @@ export class FilesStore implements Store {
   }
 
   reportCursor(parentId: string): SpoolCursor {
-    const record = this.readParent(parentId);
+    const record = this.parent(parentId);
     if (!record) return { bytes: 0, units: 0 };
     return readPosition(spoolPath(parentId, this.home), record);
   }

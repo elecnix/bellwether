@@ -2,9 +2,12 @@
 // session and leaves no pane behind: a child comes back in a new tab under the
 // same child id, a parent session's pane closes before the same session starts
 // in a new one, and a caller restarting itself is deferred until its turn
-// ends. The daemon refuses a target with no session to name, one on another
-// machine it holds no relay to, a pane no registry holds, a parent pane that now holds another
-// session, and a mid-turn pane that never settles. Each case runs in its own root.
+// ends. A live agent no registry holds restarts in its own pane from what herdr
+// names for it, and the call records no child. The daemon refuses a target with
+// no session to name, one on another machine it holds no relay to, a session
+// whose file it cannot find or that the file does not name, a parent pane that
+// now holds another session, and a mid-turn pane that never settles. Each case
+// runs in its own root.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,10 +26,10 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart, harnessStarts, type HarnessStartRequest } from '../fixtures/fake-herdr.ts';
-import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED } from '../fixtures/ghost-screens.ts';
+import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED, TYPED } from '../fixtures/ghost-screens.ts';
 import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
 import { resumeChild } from '../../src/core/resume.ts';
-import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
+import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 interface Rig {
@@ -302,6 +305,19 @@ test('a spawned child restarts in its own pane, and its tab keeps its id', async
   assert.equal(children(id)[0]?.tabId, 'w1:t3', 'the tab id stays');
   assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the pane stays');
   assert.equal(harnessStarts(rig.fake)[0]?.paneId, 'w1:p3');
+});
+
+test('a session id a child record holds restarts that child, not a pane the record leaves out', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-child-by-session');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'sess-1' });
+  assert.match(text, /Restarted worker \(child child-worker\): kept pane w1:p3 \(tab w1:t3\) and started claude there/);
+  assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the child keeps its pane');
+  assert.equal(children(id)[0]?.restartedAt === undefined, false, 'the record takes the restart as a child restart');
 });
 
 test('a keystroke herdr answers with an error still keeps the pane when the harness left', async (t) => {
@@ -686,22 +702,145 @@ test('an adopted child, and a child on another machine with no relay to it, are 
   assert.equal(calls(rig.fake, 'tab.close').length, 0);
 });
 
-test('a live agent no registry holds is refused, and nothing is closed or started', async (t) => {
-  isolate(t, 'bellwether-restart-');
+function piSessionFile(root: string, id: string, cwd = '/work/stray'): string {
+  const dir = path.join(root, '.pi', 'agent', 'sessions', '--work-stray--');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `2026-11-27T00-00-00-000Z_${id}.jsonl`);
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'session', version: 3, id, timestamp: '2026-11-27T00:00:00.000Z', cwd })}\n`);
+  return file;
+}
+
+/** A pane no registry holds: a bare `pi` the operator started, herdr naming its session file. */
+function unmanagedPi(world: FakeWorld, paneId: string, file: string, extra: Partial<FakePane> = {}): void {
+  world.add({ pane_id: paneId, tab_id: `w1:t${paneId.slice(3).replace(/^p/, '')}`, agent: 'pi', name: 'stray', agent_status: 'idle', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file }, cwd: '/work/stray', screen: CLAUDE_EMPTY, ...extra });
+}
+
+test('a pi session no registry holds restarts in its own pane, and this session gains no child', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  const id = parent('restart-stray');
-  rig.world.add({ pane_id: 'w1:p9', tab_id: 'w1:t9', agent: 'pi', name: 'stray', agent_status: 'idle', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: '/sessions/2026-11-27_stray.jsonl' }, cwd: '/work/stray' });
+  const id = parent('restart-unmanaged-pi');
+  const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000001');
+  unmanagedPi(rig.world, 'w1:p9', file);
+  const before = JSON.stringify(readParent(id));
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'w1:p9' });
+  assert.match(text, /Restarted stray in pane w1:p9, keeping tab w1:t9, with `pi --session .*000000000001\.jsonl` on the same session\./);
+  assert.match(text, /The pane was idle before the restart, so no turn was lost\./);
+  assert.match(text, /Bellwether recorded nothing for it/);
+
+  const starts = harnessStarts(rig.fake);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0]?.paneId, 'w1:p9', 'the same pane got the new harness');
+  assert.equal(starts[0]?.via, 'typed');
+  assert.equal(starts[0]?.kind, 'pi');
+  assert.deepEqual(starts[0]?.args, ['--session', file], 'the same session file, under --session');
+  assert.equal(calls(rig.fake, 'agent.start').length, 0, 'herdr started nothing');
+  assert.equal(calls(rig.fake, 'tab.create').length, 0, 'no new tab');
+  assert.equal(calls(rig.fake, 'pane.close').length, 0, 'nothing was closed');
+  assert.equal(calls(rig.fake, 'tab.close').length, 0, 'nothing was closed');
+  assert.deepEqual([...rig.world.panes.keys()], ['w1:p9'], 'the pane is the only one there was');
+  const pane = rig.world.panes.get('w1:p9');
+  assert.equal(pane?.tab_id, 'w1:t9', 'the tab id is unchanged');
+  assert.equal(pane?.agent, 'pi', 'the same harness runs there again');
+  assert.equal(pane?.agent_session?.value, file, 'herdr names the same session');
+  assert.equal(JSON.stringify(readParent(id)), before, 'the child registry is unchanged by the call');
+
+  // The harness herdr started draws its box again, as a restarted pi does.
+  const restarted = rig.world.panes.get('w1:p9');
+  if (restarted) restarted.screen = CLAUDE_EMPTY;
+  // The session id names the same pane as the pane id does.
+  const again = await context(id, rig).tool('agent_restart', { target: file });
+  assert.match(again, /Restarted stray in pane w1:p9, keeping tab w1:t9/);
+  assert.equal(harnessStarts(rig.fake).length, 2);
+  assert.deepEqual([...rig.world.panes.keys()], ['w1:p9']);
+});
+
+test('a restart of a pane no registry holds refuses what it cannot prove, and sends nothing', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-unmanaged-refused');
+  const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000002');
+
+  // herdr reports no session for the pane.
+  rig.world.add({ pane_id: 'w1:p10', tab_id: 'w1:t10', agent: 'pi', name: 'stray-a', agent_status: 'idle', cwd: '/work/stray', screen: CLAUDE_EMPTY });
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p10' }), /herdr reports no session for pane w1:p10, which runs pi and reads idle, so Bellwether cannot tell which session to reopen\. Nothing was sent to the pane\./);
+
+  // A harness whose entry names no keys to quit it.
+  rig.world.add({ pane_id: 'w1:p11', tab_id: 'w1:t11', agent: 'cline', name: 'stray-b', agent_status: 'idle', agent_session: { agent: 'cline', kind: 'id', source: 'herdr:cline', value: 'cline-1' }, cwd: '/work/stray', screen: CLAUDE_EMPTY });
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p11' }), /Bellwether's entry for the cline harness names no keys that quit it, so agent_restart cannot leave pane w1:p11 at its shell and will not close it\. Nothing was sent to the pane\./);
+
+  // A session file that is not on this machine.
+  const missing = path.join(root, '.pi', 'agent', 'sessions', '--gone--', '2026-11-27T00-00-00-000Z_7f3c1d90-1111-4a2b-9c3d-000000000003.jsonl');
+  unmanagedPi(rig.world, 'w1:p12', missing);
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p12' }), /Bellwether cannot find a file for session .*000000000003\.jsonl on this machine/);
+
+  // A file herdr names that carries another session.
+  const swapped = path.join(path.dirname(file), '2026-11-27T00-00-00-000Z_7f3c1d90-1111-4a2b-9c3d-000000000004.jsonl');
+  fs.writeFileSync(swapped, `${JSON.stringify({ type: 'session', version: 3, id: '7f3c1d90-1111-4a2b-9c3d-000000000099', timestamp: '2026-11-27T00:00:00.000Z', cwd: '/work/stray' })}\n`);
+  unmanagedPi(rig.world, 'w1:p13', swapped);
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p13' }), /carries session 7f3c1d90-1111-4a2b-9c3d-000000000099, not .*000000000004\.jsonl, so Bellwether cannot prove it is the session herdr reported\. Nothing was sent to the pane\./);
+
+  // A pane whose input box holds a draft.
+  unmanagedPi(rig.world, 'w1:p14', file, { draft: TYPED, screen: CLAUDE_DRAFT });
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p14' }), /stray in pane w1:p14 was not restarted, and nothing was sent to it: stray's input box in pane w1:p14 holds text nobody sent, and quitting would throw it away\. Send it or clear it, then restart\./);
+
+  assert.equal(calls(rig.fake, 'pane.send_input').length, 0, 'no line was typed anywhere');
+  assert.equal(calls(rig.fake, 'agent.send_keys').length, 0, 'no key went out');
+  assert.equal(calls(rig.fake, 'agent.start').length, 0);
+  assert.deepEqual([...rig.world.panes.keys()].sort(), ['w1:p10', 'w1:p11', 'w1:p12', 'w1:p13', 'w1:p14']);
+  assert.equal(rig.world.panes.get('w1:p14')?.draft, TYPED, 'the draft is still in the box');
+
+  // A pane herdr holds no agent in is still refused, as before.
   rig.world.add({ pane_id: 'w1:p30' });
-
-  for (const target of ['stray', 'w1:p9']) {
-    await assert.rejects(context(id, rig).tool('agent_restart', { target }), /stray in pane w1:p9 is not a session any Bellwether registry holds, so agent_restart neither closes that pane nor starts a second copy of its session/);
-  }
-  assert.equal(calls(rig.fake, 'pane.close').length, 0);
-  assert.equal(calls(rig.fake, 'tab.close').length, 0);
-  assert.equal(calls(rig.fake, 'tab.create').length, 0);
-  assert.equal(rig.world.panes.has('w1:p9'), true);
-
   await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p30' }), /Pane w1:p30 holds no agent herdr recognizes, so there is nothing to restart/);
+});
+
+test('a restart of a working pane names the turn it cut, and one that ends is named as ended', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-unmanaged-working');
+  const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000005');
+  unmanagedPi(rig.world, 'w1:p9', file, { agent_status: 'working' });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'w1:p9' });
+  assert.match(text, /Restarted stray in pane w1:p9/);
+  assert.match(text, /herdr reported it working, and it had not ended a turn within 300 ms, so the turn it was in is gone\./);
+  assert.equal(harnessStarts(rig.fake).length, 1);
+  assert.deepEqual([...rig.world.panes.keys()], ['w1:p9']);
+});
+
+test('a working pane whose turn ends before the restart loses no turn', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-unmanaged-turn-ended');
+  const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000006');
+  unmanagedPi(rig.world, 'w1:p9', file, { agent_status: 'working' });
+
+  const run = context(id, rig).tool('agent_restart', { target: 'w1:p9', wait_seconds: 30 });
+  await rig.fake.waitFor('events.subscribe');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  setStatus(rig, 'w1:p9', 'idle');
+  const text = await run;
+  assert.match(text, /Restarted stray in pane w1:p9/);
+  assert.match(text, /herdr reported it working, and its turn ended before the restart, so no turn was lost\./);
+  assert.equal(harnessStarts(rig.fake).length, 1);
+});
+
+test('a record that already names the session is reused, so the session shows once', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-unmanaged-held');
+  const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000007');
+  upsertChild(id, worker({ kind: 'pi', harness: 'pi', name: 'stray', paneId: '', tabId: undefined, session: { kind: 'path', value: file }, cwd: '/work/stray' }));
+  unmanagedPi(rig.world, 'w1:p9', file);
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'w1:p9' });
+  assert.match(text, /The record of stray \(child child-worker\) already held this session; the daemon points it at pane w1:p9, so the topology shows the session once\./);
+  const holding = listParents().flatMap((record) => record.children).filter((child) => child.session?.value === file);
+  assert.equal(holding.length, 1, 'the session appears once');
+  assert.equal(holding[0]?.paneId, 'w1:p9');
+  assert.equal(holding[0]?.tabId, 'w1:t9');
+  assert.equal(harnessStarts(rig.fake).length, 1);
 });
 
 test('a parent session named by its session id restarts in a new pane whose command carries that session', async (t) => {

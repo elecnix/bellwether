@@ -6,7 +6,10 @@
 // Quitting a harness is only safe once the pane shows nothing to lose. So this
 // module refuses before it sends a key when herdr reports a turn in progress,
 // when a dialog is on screen, or when the input box holds text somebody typed.
-// A suggestion the harness drew faint is not text, and quits like an empty box.
+// A caller that has accepted the loss of a live turn passes `allowMidTurn`,
+// which lets a working harness go and still refuses a blocked one, a dialog
+// and a draft. Faint text that a harness drew for a suggestion is not somebody's,
+// so it quits like an empty box.
 // Claude Code asks for its two ctrl+d presses to arrive together, so the keys
 // of one harness travel in one call.
 //
@@ -58,6 +61,12 @@ export interface QuitOptions {
   shellTimeoutMs?: number;
   signal?: AbortSignal;
   log?: (message: string) => void;
+  /**
+   * Quit a harness herdr reports working, whose turn the caller has already
+   * said it will lose. A pane herdr reports blocked still refuses, because it
+   * waits on a question, and so does a dialog or a draft on the screen.
+   */
+  allowMidTurn?: boolean;
 }
 
 function paneNotThere(error: unknown): boolean {
@@ -117,7 +126,8 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
     return (await paneAtShell(client, paneId, options.signal)) ? { ended: 'prompt' } : { ended: 'no-prompt' };
   }
   if (status !== 'idle' && status !== 'done') {
-    return notReusable(`herdr reports ${name} ${status} in pane ${paneId}, and agent_restart never quits a harness mid-turn. Ask it to finish, then restart it.`);
+    if (!options.allowMidTurn || status !== 'working') return notReusable(`herdr reports ${name} ${status} in pane ${paneId}, and agent_restart never quits a harness mid-turn. Ask it to finish, then restart it.`);
+    options.log?.(`pane ${paneId}: herdr reports ${name} working, and the restart cuts that turn short at the caller's request`);
   }
 
   let screen;

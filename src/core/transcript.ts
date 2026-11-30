@@ -202,10 +202,13 @@ const AUTH_FAILURE = /api[ _-]?key|unauthori[sz]ed|forbidden|credential|authenti
 
 /**
  * The error the last turn of a transcript ended on, or undefined when that
- * turn finished. A harness writes a failed turn as an assistant message with
- * `stopReason: "error"` and an `errorMessage`, so the newest assistant message
- * decides: an error there is the turn the child just took, and any message
- * after it means the child has moved on.
+ * turn finished. A harness writes a failed turn as an assistant message, and
+ * the newest assistant message decides: an error there is the turn the child
+ * just took, and any message after it means the child has moved on. pi writes
+ * `stopReason: "error"` with an `errorMessage`. Claude Code writes a synthetic
+ * message flagged `isApiErrorMessage`, with the provider's line as its content
+ * and the status beside it, and it writes a subagent's turn as a sidechain
+ * entry, which is not the child's own turn.
  */
 export function lastTurnError(file: string): TurnError | undefined {
   let content: string;
@@ -226,10 +229,23 @@ export function lastTurnError(file: string): TurnError | undefined {
     }
     if (typeof entry !== 'object' || entry === null) continue;
     const record = entry as Record<string, unknown>;
+    // A subagent's turn is not the child's, so it never decides the turn.
+    if (record['isSidechain'] === true) continue;
     const message = record['message'];
     const role = record['type'] === 'assistant' ? 'assistant' : typeof message === 'object' && message !== null ? (message as Record<string, unknown>)['role'] : undefined;
     if (role !== 'assistant') continue;
     const body = (typeof message === 'object' && message !== null ? message : record) as Record<string, unknown>;
+    // Claude Code's own failed turn: a synthetic message whose model reads
+    // `<synthetic>` and whose status and error code sit on the entry.
+    if (record['isApiErrorMessage'] === true) {
+      const code = typeof record['error'] === 'string' ? record['error'].trim() : '';
+      const text = messageText(body['content'])?.trim() || code;
+      if (!text) return undefined;
+      const status = typeof record['apiErrorStatus'] === 'number' ? record['apiErrorStatus'] : undefined;
+      const model = typeof body['model'] === 'string' && !body['model'].startsWith('<') ? body['model'] : undefined;
+      const at = typeof record['timestamp'] === 'string' ? record['timestamp'] : new Date().toISOString();
+      return { at, message: text, ...(model ? { model } : {}), auth: AUTH_FAILURE.test(text) || AUTH_FAILURE.test(code) || status === 401 || status === 403 };
+    }
     if (body['stopReason'] !== 'error') return undefined;
     const text = typeof body['errorMessage'] === 'string' ? body['errorMessage'].trim() : '';
     if (!text) return undefined;

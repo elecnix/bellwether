@@ -306,7 +306,7 @@ export class FilesStore implements Store {
     if (!buffer || buffer.length <= cursor.bytes) return undefined;
     const fresh = buffer.subarray(cursor.bytes).toString('utf8');
     const reports: SpoolReport[] = [];
-    const ignored: string[] = [];
+    let ignored = 0;
     for (const line of fresh.split('\n')) {
       if (!line.trim()) continue;
       try {
@@ -314,7 +314,7 @@ export class FilesStore implements Store {
       } catch {
         // A line a write has not finished, or one nothing can read. The
         // cursor moves past it, which is what the watcher has always done.
-        ignored.push(line);
+        ignored += 1;
       }
     }
     return { reports, ignored, cursor: { bytes: buffer.length, units: cursor.units + fresh.length } };

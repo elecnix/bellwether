@@ -79,12 +79,12 @@ export interface MetaRecord<T> {
 
 /**
  * What one read of a parent's reports found. `reports` are the entries the
- * region held, in arrival order, and `ignored` the lines that parsed as none,
- * which the watcher logs once each. `cursor` is where the next read begins.
+ * region held, in arrival order, and `ignored` counts the lines that parsed as
+ * none, which the watcher logs once each. `cursor` is where the next read begins.
  */
 export interface ReportsRead {
   reports: SpoolReport[];
-  ignored: string[];
+  ignored: number;
   cursor: SpoolCursor;
 }
 

@@ -255,7 +255,7 @@ export const CONFORMANCE: StoreCase[] = [
     promise: 'crash',
     unkept: {
       backend: 'files',
-      why: 'A crash inside an append leaves half a line, and the next append joins it, so the report that follows cannot be read. docs/storage.md lists this as the spool defect it does not repair in the extraction step.',
+      why: 'A crash inside an append leaves half a line, and the next append joins it, so the report that follows cannot be read. Issue #485 records the repair at the writer, and docs/storage.md leaves it out of the extraction step.',
     },
     run(harness) {
       const store = harness.fresh();

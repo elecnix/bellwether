@@ -1633,7 +1633,7 @@ export class Watcher {
     this.spoolBytes = read.cursor.bytes;
     this.spoolOffset = read.cursor.units;
     store().markReportsRead(this.parentId, read.cursor);
-    for (const _line of read.ignored) this.log('ignored an unreadable spool line');
+    for (let ignored = 0; ignored < read.ignored; ignored += 1) this.log('ignored an unreadable spool line');
     for (const report of read.reports) this.acceptReport(report);
   }
 

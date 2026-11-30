@@ -1,0 +1,607 @@
+// Backend 1: the JSON files this fleet runs today, behind the interface. Every
+// path, mode, format and atomic write below is the one the modules it replaced
+// used, so nothing a person or a client observes changes: the registry is one
+// file per parent, the outbox one file per parent, the spool one line per
+// report, and each of those writes a temp file and renames it.
+//
+// What this backend promises, and where it does not:
+//
+// - One call changes one file, or two for an archive entry and its index. A
+//   crash between the two leaves an index short of an entry, which the next
+//   read repairs (`archived`), so those calls promise repairability rather
+//   than atomicity.
+// - A report is one appended line. A reader takes whole lines from a cursor,
+//   so it never reads half of a finished one, and a line a write left
+//   unfinished parses as nothing and is reported as ignored. A process that
+//   stops inside an append can leave half a line, which the next append joins
+//   and which no reader can recover. That defect, docs/storage.md calls it the
+//   second one in its survey, belongs to the spool and not to this extraction,
+//   and it is the one promise below the suite marks as unkept here.
+// - `changesSince` reads a log this daemon keeps in memory, bounded to the
+//   last 1024 changes. A sequence older than that answers undefined, which
+//   means "take a snapshot": the files hold no sequence a restart can read.
+import path from 'node:path';
+import {
+  archivedChildPath,
+  exitedDir,
+  exitedIndexPath,
+  hygienePath,
+  observerPath,
+  observersDir,
+  outboxDir,
+  outboxPath,
+  parentsDir,
+  peerBookPath,
+  peersDir,
+  registryPath,
+  relayChildPath,
+  relayChildrenDir,
+  relayHostsPath,
+  relayOutboxDir,
+  relayOutboxPath,
+  relayParentPath,
+  relayParentsDir,
+  spoolDir,
+  spoolPath,
+} from '../../paths.ts';
+import { readPosition } from '../../spool-position.ts';
+import { migrateParent } from '../../migrate-record.ts';
+import type { ArchivedChild } from '../../exited.ts';
+import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
+import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
+import type { MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions } from '../interface.ts';
+import { newReceipt } from '../ids.ts';
+import { onStoreChanged, storeChanged } from '../listeners.ts';
+import { archivedExpired, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale } from '../rules.ts';
+import { systemIo, type FileIo } from './io.ts';
+
+/** How many commits `changesSince` can name before a caller has to take a snapshot instead. */
+const CHANGE_LOG_LIMIT = 1024;
+
+/** How long a read entry stays in the outbox, as the daemon pruned it before the interface existed. */
+const OUTBOX_READ_MAX_AGE_MS = 24 * 60 * 60_000;
+
+export interface FilesStoreOptions {
+  home: string;
+  selection: StoreSelection;
+  /** The file primitives, which a conformance case replaces to stop the process at a chosen write. */
+  io?: FileIo;
+}
+
+export class FilesStore implements Store {
+  private readonly home: string;
+  private readonly io: FileIo;
+  readonly selection: StoreSelection;
+  /** The changes this process committed, oldest first, bounded to CHANGE_LOG_LIMIT. */
+  private changes: StoreChange[] = [];
+  private seq = 0;
+
+  constructor(options: FilesStoreOptions) {
+    this.home = options.home;
+    this.io = options.io ?? systemIo();
+    this.selection = options.selection;
+  }
+
+  // Registry
+
+  parent(id: string): ParentRecord | undefined {
+    // A caller that names no parent, such as a tool dispatched with no identity,
+    // reads no record rather than failing: that is what the files always did.
+    try {
+      return this.readParent(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  parents(): ParentRecord[] {
+    return this.readAll().filter((record) => !record.releasedAt);
+  }
+
+  allParents(): ParentRecord[] {
+    return this.readAll();
+  }
+
+  saveParent(record: ParentRecord): ParentRecord {
+    record.updatedAt = new Date().toISOString();
+    this.io.writeAtomic(registryPath(record.id, this.home), `${JSON.stringify(record, null, 2)}\n`);
+    this.record({ kind: 'parent', parentId: record.id });
+    storeChanged();
+    return record;
+  }
+
+  mutateParent(id: string, change: (record: ParentRecord) => void): ParentRecord | undefined {
+    const record = this.readParent(id);
+    if (!record) return undefined;
+    change(record);
+    return this.saveParent(record);
+  }
+
+  updateChild(parentId: string, childId: string, change: (child: ChildRecord) => void): ChildRecord | undefined {
+    let updated: ChildRecord | undefined;
+    this.mutateParent(parentId, (record) => {
+      const child = record.children.find((entry) => entry.id === childId);
+      if (!child) return;
+      change(child);
+      updated = child;
+    });
+    return updated;
+  }
+
+  upsertChild(parentId: string, child: ChildRecord): ParentRecord | undefined {
+    return this.mutateParent(parentId, (record) => {
+      const index = record.children.findIndex((entry) => entry.id === child.id);
+      if (index < 0) record.children.push(child);
+      else record.children[index] = child;
+    });
+  }
+
+  removeChild(parentId: string, childId: string): ParentRecord | undefined {
+    return this.mutateParent(parentId, (record) => {
+      record.children = record.children.filter((entry) => entry.id !== childId);
+    });
+  }
+
+  removeParent(parentId: string): boolean {
+    return this.io.remove(registryPath(parentId, this.home));
+  }
+
+  // Archive
+
+  archived(parentId: string): ArchivedChild[] {
+    const indexFile = exitedIndexPath(parentId, this.home);
+    const index = this.readJson<{ entries?: ArchivedChild[] }>(indexFile);
+    const listed = Array.isArray(index?.entries) ? index.entries.filter((entry) => typeof entry?.id === 'string' && typeof entry.exitedAt === 'string') : undefined;
+    const files = this.entryFiles(parentId);
+    const whole = listed !== undefined && listed.length === files.length && listed.every((entry) => this.io.exists(archivedChildPath(parentId, entry.id, this.home)));
+    if (whole) return listed;
+    const rebuilt = this.entriesFromFiles(parentId);
+    if (rebuilt.length || listed) this.writeIndex(parentId, rebuilt);
+    return rebuilt;
+  }
+
+  archivedRecord(parentId: string, childId: string): ChildRecord | undefined {
+    return this.readJson<{ child?: ChildRecord }>(archivedChildPath(parentId, childId, this.home))?.child;
+  }
+
+  findArchived(parentId: string, target: string): ArchivedChild | undefined {
+    return this.archived(parentId).find((entry) => matchArchived(entry, target));
+  }
+
+  archiveChild(parentId: string, child: ChildRecord, options: ArchiveOptions): void {
+    const entry = entryFor(child, options.unreadBrief);
+    // The entry first, then the index: a crash between the two leaves an index
+    // short of an entry, and `archived` repairs it on the next read.
+    this.io.writeAtomic(archivedChildPath(parentId, child.id, this.home), `${JSON.stringify({ entry, child })}\n`, { mode: 0o600, dirMode: 0o700 });
+    this.writeIndex(parentId, [...this.archived(parentId).filter((each) => each.id !== child.id), entry]);
+  }
+
+  forgetArchived(parentId: string, childId: string): void {
+    this.io.remove(archivedChildPath(parentId, childId, this.home));
+    const remaining = this.archived(parentId).filter((entry) => entry.id !== childId);
+    if (remaining.length || this.io.exists(exitedIndexPath(parentId, this.home))) this.writeIndex(parentId, remaining);
+  }
+
+  expireArchived(parentId: string, now: number): string[] {
+    if (!this.io.isDir(exitedDir(parentId, this.home))) return [];
+    const entries = this.archived(parentId);
+    const expired = entries.filter((entry) => archivedExpired(entry, now)).map((entry) => entry.id);
+    if (!expired.length) return [];
+    for (const id of expired) this.io.remove(archivedChildPath(parentId, id, this.home));
+    this.writeIndex(parentId, entries.filter((entry) => !expired.includes(entry.id)));
+    // An entry still sits there, which is the archive's to keep.
+    this.io.removeDir(exitedDir(parentId, this.home));
+    return expired;
+  }
+
+  removeArchive(parentId: string): void {
+    this.io.removeTree(exitedDir(parentId, this.home));
+    // Something else still sits under the parent's directory, which is not the archive's to remove.
+    this.io.removeDir(path.dirname(exitedDir(parentId, this.home)));
+  }
+
+  hasArchive(parentId: string): boolean {
+    return this.io.isDir(exitedDir(parentId, this.home));
+  }
+
+  // Outbox
+
+  outbox(parentId: string): OutboxEntry[] {
+    try {
+      const parsed = this.readJson<unknown>(outboxPath(parentId, this.home));
+      return Array.isArray(parsed) ? (parsed as OutboxEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  offerOutbox(parentId: string, entry: Omit<OutboxEntry, 'receipt' | 'read'>): { entry: OutboxEntry; superseded: OutboxEntry[] } {
+    const entries = this.outbox(parentId);
+    const next: OutboxEntry = { ...entry, receipt: newReceipt(), read: false };
+    const superseded: OutboxEntry[] = [];
+    offerInto(entries, next, (existing, by) => {
+      existing.read = true;
+      existing.supersededBy = by;
+      superseded.push(existing);
+    });
+    this.saveEntries(parentId, entries);
+    return { entry: next, superseded };
+  }
+
+  addOutbox(parentId: string, entry: OutboxEntry): void {
+    const entries = this.outbox(parentId);
+    if (entries.some((candidate) => candidate.receipt === entry.receipt)) return;
+    entries.push(entry);
+    this.saveEntries(parentId, entries);
+  }
+
+  saveOutbox(parentId: string): void {
+    this.saveEntries(parentId, this.outbox(parentId));
+  }
+
+  settleOutbox(parentId: string, children: readonly ChildRecord[]): OutboxEntry[] {
+    const entries = this.outbox(parentId);
+    const settled = settleStale(entries, children, (existing, by) => {
+      existing.read = true;
+      existing.supersededBy = by;
+    });
+    if (settled.length) this.saveEntries(parentId, entries);
+    return settled;
+  }
+
+  markOutboxRead(parentId: string, receipt: string, at = new Date().toISOString()): boolean {
+    const entries = this.outbox(parentId);
+    if (!markInto(entries, receipt, at)) return false;
+    this.saveEntries(parentId, entries);
+    return true;
+  }
+
+  dropOutbox(parentId: string, childId: string): boolean {
+    const entries = this.outbox(parentId);
+    const kept = entries.filter((entry) => entry.childId !== childId);
+    if (kept.length === entries.length) return false;
+    this.saveEntries(parentId, kept);
+    return true;
+  }
+
+  pruneOutbox(parentId: string, now = Date.now()): void {
+    const entries = this.outbox(parentId);
+    const kept = pruneEntries(entries, now, OUTBOX_READ_MAX_AGE_MS);
+    // A prune that drops nothing still rewrites the file, as the daemon did
+    // before the interface existed: its mtime is what says an orphan is fresh.
+    this.saveEntries(parentId, kept);
+  }
+
+  outboxIds(): string[] {
+    return this.io
+      .list(outboxDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => file.slice(0, -'.json'.length));
+  }
+
+  hasOutbox(parentId: string): boolean {
+    return this.io.exists(outboxPath(parentId, this.home));
+  }
+
+  removeOutbox(parentId: string): boolean {
+    return this.io.remove(outboxPath(parentId, this.home));
+  }
+
+  outboxChangedAt(parentId: string): number | undefined {
+    return this.io.changedAt(outboxPath(parentId, this.home));
+  }
+
+  // Reports
+
+  appendReport(report: Omit<SpoolReport, 'at' | 'seq'> & { at?: string; seq?: number }): { report: SpoolReport; duplicate: boolean } {
+    const seq = report.seq ?? Date.now();
+    const entry: SpoolReport = { ...report, at: report.at ?? new Date().toISOString(), seq };
+    if (entry.receipt && this.hasReport(entry.parentId, entry.receipt)) return { report: entry, duplicate: true };
+    this.io.append(spoolPath(entry.parentId, this.home), `${JSON.stringify(entry)}\n`);
+    return { report: entry, duplicate: false };
+  }
+
+  reportsSince(parentId: string, cursor: SpoolCursor): ReportsRead | undefined {
+    const buffer = this.io.readBuffer(spoolPath(parentId, this.home));
+    if (!buffer || buffer.length <= cursor.bytes) return undefined;
+    const fresh = buffer.subarray(cursor.bytes).toString('utf8');
+    const reports: SpoolReport[] = [];
+    const ignored: string[] = [];
+    for (const line of fresh.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        reports.push(JSON.parse(line) as SpoolReport);
+      } catch {
+        // A line a write has not finished, or one nothing can read. The
+        // cursor moves past it, which is what the watcher has always done.
+        ignored.push(line);
+      }
+    }
+    return { reports, ignored, cursor: { bytes: buffer.length, units: cursor.units + fresh.length } };
+  }
+
+  reportCursor(parentId: string): SpoolCursor {
+    const record = this.readParent(parentId);
+    if (!record) return { bytes: 0, units: 0 };
+    return readPosition(spoolPath(parentId, this.home), record);
+  }
+
+  markReportsRead(parentId: string, cursor: SpoolCursor): void {
+    this.mutateParent(parentId, (record) => {
+      record.spoolOffset = cursor.units;
+      record.spoolRead = { bytes: cursor.bytes, units: cursor.units };
+    });
+  }
+
+  hasReport(parentId: string, receipt: string): boolean {
+    let content: string | undefined;
+    try {
+      content = this.io.readText(spoolPath(parentId, this.home));
+    } catch {
+      return false;
+    }
+    if (content === undefined) return false;
+    const needle = JSON.stringify(receipt);
+    for (const line of content.split('\n')) {
+      if (!line.includes(needle)) continue;
+      try {
+        if ((JSON.parse(line) as SpoolReport).receipt === receipt) return true;
+      } catch {
+        // An unreadable line holds no receipt.
+      }
+    }
+    return false;
+  }
+
+  hasReports(parentId: string): boolean {
+    return this.io.exists(spoolPath(parentId, this.home));
+  }
+
+  removeReports(parentId: string): boolean {
+    return this.io.remove(spoolPath(parentId, this.home));
+  }
+
+  reportIds(): string[] {
+    return this.io
+      .list(spoolDir(this.home))
+      .filter((file) => file.endsWith('.jsonl'))
+      .map((file) => file.slice(0, -'.jsonl'.length));
+  }
+
+  reportsChangedAt(parentId: string): number | undefined {
+    return this.io.changedAt(spoolPath(parentId, this.home));
+  }
+
+  unreadReports(parentId: string, record: ParentRecord): boolean {
+    const file = spoolPath(parentId, this.home);
+    return this.io.size(file) > readPosition(file, record).bytes;
+  }
+
+  // Relay
+
+  relayRecord(childId: string): RelayRecord | undefined {
+    return this.readJson<RelayRecord>(relayChildPath(childId, this.home));
+  }
+
+  relayRecords(): RelayRecord[] {
+    return this.io
+      .list(relayChildrenDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => this.readJson<RelayRecord>(path.join(relayChildrenDir(this.home), file)))
+      .filter((record): record is RelayRecord => record !== undefined && typeof record.childId === 'string');
+  }
+
+  saveRelayRecord(record: RelayRecord): RelayRecord {
+    this.writePrivate(relayChildPath(record.childId, this.home), record);
+    return record;
+  }
+
+  updateRelayRecord(childId: string, change: (record: RelayRecord) => void): RelayRecord | undefined {
+    const record = this.relayRecord(childId);
+    if (!record) return undefined;
+    change(record);
+    return this.saveRelayRecord(record);
+  }
+
+  removeRelayRecord(childId: string): void {
+    this.io.remove(relayChildPath(childId, this.home));
+  }
+
+  hasRelayRecord(childId: string): boolean {
+    return this.io.exists(relayChildPath(childId, this.home));
+  }
+
+  relayParentList(parentId: string): RelayParentList | undefined {
+    const list = this.readJson<RelayParentList>(relayParentPath(parentId, this.home));
+    return list && typeof list.parentId === 'string' && Array.isArray(list.childIds) ? list : undefined;
+  }
+
+  relayParentLists(): RelayParentList[] {
+    return this.io
+      .list(relayParentsDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => this.readJson<RelayParentList>(path.join(relayParentsDir(this.home), file)))
+      .filter((list): list is RelayParentList => list !== undefined && typeof list.parentId === 'string' && Array.isArray(list.childIds));
+  }
+
+  saveRelayParentList(list: RelayParentList): RelayParentList {
+    this.writePrivate(relayParentPath(list.parentId, this.home), list);
+    return list;
+  }
+
+  removeRelayParentList(parentId: string): void {
+    // A list that cannot go stays, and the next hello writes over it.
+    this.io.remove(relayParentPath(parentId, this.home));
+  }
+
+  forwards(): ForwardEntry[] {
+    return this.io
+      .list(relayOutboxDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => this.readJson<ForwardEntry>(path.join(relayOutboxDir(this.home), file)))
+      .filter((entry): entry is ForwardEntry => entry !== undefined && typeof entry.receipt === 'string');
+  }
+
+  saveForward(entry: ForwardEntry): void {
+    this.writePrivate(relayOutboxPath(entry.receipt, this.home), entry);
+  }
+
+  removeForward(receipt: string): void {
+    this.io.remove(relayOutboxPath(receipt, this.home));
+  }
+
+  // Topology
+
+  changesSince(seq: number): StoreChange[] | undefined {
+    const first = this.changes[0]?.seq;
+    if (first !== undefined && seq < first - 1) return undefined;
+    return this.changes.filter((change) => change.seq > seq);
+  }
+
+  snapshot(): StoreSnapshot {
+    return { seq: this.seq, parents: this.parents() };
+  }
+
+  onChange(listener: () => void): () => void {
+    return onStoreChanged(listener);
+  }
+
+  // Metadata
+
+  meta<T>(kind: MetaKind, key: string): T | undefined {
+    const file = this.metaPath(kind, key);
+    return file === undefined ? undefined : this.readJson<T>(file);
+  }
+
+  putMeta(kind: MetaKind, key: string, value: unknown): void {
+    const file = this.metaPath(kind, key);
+    if (file === undefined) throw new Error(`backend 1 keeps no ${kind} record named ${JSON.stringify(key)}`);
+    // A peer book and an observer record hold a token's hash under a directory
+    // only its owner may list; the prune summary and the host memory do not.
+    if (kind === 'peer' || kind === 'observer') this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+    else this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+  }
+
+  listMeta<T>(kind: MetaKind): MetaRecord<T>[] {
+    if (kind === 'peer' || kind === 'observer') {
+      const dir = kind === 'peer' ? peersDir(this.home) : observersDir(this.home);
+      return this.io
+        .list(dir)
+        .filter((file) => file.endsWith('.json'))
+        .flatMap((file) => {
+          const value = this.readJson<T>(path.join(dir, file));
+          return value === undefined ? [] : [{ key: file.slice(0, -'.json'.length), value }];
+        });
+    }
+    const key = kind === 'prune' ? 'last' : 'hosts';
+    const value = this.meta<T>(kind, key);
+    return value === undefined ? [] : [{ key, value }];
+  }
+
+  removeMeta(kind: MetaKind, key: string): boolean {
+    const file = this.metaPath(kind, key);
+    return file === undefined ? false : this.io.remove(file);
+  }
+
+  // Lifecycle
+
+  close(): void {
+    // Every call opens and closes its own file, so a close has nothing to do.
+  }
+
+  check(): StoreCheck {
+    const repaired: string[] = [];
+    // An archive sits under its parent's id, and a parent record with an archive
+    // is kept a week, so the parent's directory names every archive to check.
+    for (const name of this.io.list(parentsDir(this.home))) {
+      if (!this.io.isDir(exitedDir(name, this.home))) continue;
+      const indexFile = exitedIndexPath(name, this.home);
+      const before = this.io.readText(indexFile);
+      // Reading the archive repairs an index that is missing or short of an
+      // entry, and it writes nothing when the index already names every entry.
+      this.archived(name);
+      if (this.io.readText(indexFile) !== before) repaired.push(`archive index of ${name}`);
+    }
+    return { selection: this.selection, repaired };
+  }
+
+  // Internals
+
+  private record(change: Omit<StoreChange, 'seq'>): void {
+    this.seq += 1;
+    this.changes.push({ seq: this.seq, ...change });
+    if (this.changes.length > CHANGE_LOG_LIMIT) this.changes = this.changes.slice(-CHANGE_LOG_LIMIT);
+  }
+
+  private readParent(id: string): ParentRecord | undefined {
+    const raw = this.io.readText(registryPath(id, this.home));
+    if (raw === undefined) return undefined;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== 'object' || parsed === null) return undefined;
+      return migrateParent(parsed as ParentRecord);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private readAll(): ParentRecord[] {
+    return this.io
+      .list(parentsDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => this.readParent(file.slice(0, -'.json'.length)))
+      .filter((record): record is ParentRecord => record !== undefined);
+  }
+
+  private readJson<T>(file: string): T | undefined {
+    const raw = this.io.readText(file);
+    if (raw === undefined) return undefined;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private saveEntries(parentId: string, entries: readonly OutboxEntry[]): void {
+    this.io.writeAtomic(outboxPath(parentId, this.home), `${JSON.stringify(entries, null, 2)}\n`);
+  }
+
+  /** Write atomically with mode 0600 under a directory only its owner lists. */
+  private writePrivate(file: string, value: unknown): void {
+    this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+  }
+
+  private entryFiles(parentId: string): string[] {
+    return this.io
+      .list(exitedDir(parentId, this.home))
+      .filter((file) => file.endsWith('.json') && file !== 'index.json');
+  }
+
+  private entriesFromFiles(parentId: string): ArchivedChild[] {
+    return this.entryFiles(parentId).flatMap((file) => {
+      const kept = this.readJson<{ entry?: ArchivedChild; child?: ChildRecord }>(path.join(exitedDir(parentId, this.home), file));
+      if (kept?.entry && typeof kept.entry.id === 'string' && typeof kept.entry.exitedAt === 'string') return [kept.entry];
+      if (kept?.child && typeof kept.child.id === 'string' && typeof kept.child.exitedAt === 'string') return [entryFor(kept.child, false)];
+      return [];
+    });
+  }
+
+  private writeIndex(parentId: string, entries: readonly ArchivedChild[]): void {
+    const file = exitedIndexPath(parentId, this.home);
+    // An archive with no entry left writes no index either, so a directory that
+    // still says "this parent archived a child" always holds one.
+    if (!entries.length) {
+      this.io.remove(file);
+      return;
+    }
+    this.io.writeAtomic(file, `${JSON.stringify({ entries: indexOrder(entries) })}\n`, { mode: 0o600, dirMode: 0o700 });
+  }
+
+  private metaPath(kind: MetaKind, key: string): string | undefined {
+    if (kind === 'peer') return peerBookPath(key, this.home);
+    if (kind === 'observer') return observerPath(key, this.home);
+    if (kind === 'prune') return hygienePath(this.home);
+    return relayHostsPath(this.home);
+  }
+}

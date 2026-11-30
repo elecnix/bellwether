@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { daemonEntry, daemonStartLines, writeDaemonLog } from '../core/daemon-record.ts';
+import { openStore } from '../core/store/index.ts';
 import { startDaemon } from './server.ts';
 import { STARTER_VARIABLE, takeStarter } from './starter.ts';
 
@@ -24,6 +25,9 @@ async function main(): Promise<void> {
   // so the daemon never counts as a process inside a worktree.
   fs.mkdirSync(home, { recursive: true });
   process.chdir(home);
+  // The home names its backend before the daemon takes the lock, so a selection
+  // this release cannot serve refuses here, before anything is written.
+  openStore(home);
   // The entry point this daemon runs, named by the path that outlives the upgrade a replacement installs.
   const entry = daemonEntry();
   for (const line of daemonStartLines(entry)) log(line);

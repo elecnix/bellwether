@@ -12,11 +12,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { keepsBriefs } from './brief-history.ts';
 import { childLockHeld } from './child-lock.ts';
-import { archiveChild, archivedChildren, archivedExpired, exitedIndex, expireArchived, removeArchive } from './exited.ts';
+import { archiveChild, archivedChildren, expireArchived, removeArchive } from './exited.ts';
 import { Outbox } from './outbox.ts';
-import { bellwetherHome, claudeSettingsDir, exitedDir, mcpDir, outboxDir, outboxPath, promptPath, promptsDir, registryPath, relayChildPath, relayHostsPath, spoolDir, spoolPath } from './paths.ts';
+import { bellwetherHome, claudeSettingsDir, hygienePath, mcpDir, promptPath, promptsDir } from './paths.ts';
 import { listParents, saveParent } from './registry.ts';
-import { readPosition } from './spool-position.ts';
+import { hasRelayRecord } from './relay-records.ts';
+import { store } from './store/index.ts';
 import { restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
 import { retirementGivenUp, retirementPending } from './retire.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
@@ -203,6 +204,15 @@ function duration(ms: number): string {
   return `${Math.max(0, Math.round(ms / 60_000))} min`;
 }
 
+function removeOwnedFile(file: string): boolean {
+  try {
+    fs.rmSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function names(dir: string, extension: string): string[] {
   try {
     return fs
@@ -236,8 +246,8 @@ export function parentFacts(record: ParentRecord, connected: ReadonlySet<string>
     record,
     connected: connected.has(record.id),
     unread: Outbox.load(record.id).pending().length,
-    spoolUnread: fileSize(spoolPath(record.id)) > readPosition(spoolPath(record.id), record).bytes,
-    archived: fs.existsSync(exitedDir(record.id)),
+    spoolUnread: store().unreadReports(record.id, record),
+    archived: store().hasArchive(record.id),
   };
 }
 
@@ -263,12 +273,8 @@ export function waitsOnChild(child: ChildRecord, now: number): boolean {
  * their own state; this is the fallback for a doctor or a CLI with no daemon.
  */
 export function readRelayMemory(): Record<string, { lastDrainAt?: string }> {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as unknown;
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, { lastDrainAt?: string }>) : {};
-  } catch {
-    return {};
-  }
+  const parsed = store().meta<unknown>('relay-hosts', 'hosts');
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, { lastDrainAt?: string }>) : {};
 }
 
 /** When this machine last drained `host`, by what its daemon recorded. */
@@ -310,7 +316,7 @@ export function childFileFacts(parents: readonly ParentRecord[], now = Date.now(
       const file = path.join(dir(), `${name}${extension}`);
       const mtimeMs = mtime(file);
       if (mtimeMs === undefined) continue;
-      out.push({ kind, file, facts: { childId, mtimeMs, live: live.has(childId), known: known.has(childId), relayed: fs.existsSync(relayChildPath(childId)), ...(kind === 'brief' ? { unread: unread.has(childId) } : {}) } });
+      out.push({ kind, file, facts: { childId, mtimeMs, live: live.has(childId), known: known.has(childId), relayed: hasRelayRecord(childId), ...(kind === 'brief' ? { unread: unread.has(childId) } : {}) } });
     }
   }
   return out;
@@ -332,26 +338,10 @@ export interface PruneSummary {
   rotated: string[];
 }
 
-/** Where the daemon records the last prune, for `doctor`. */
-export function hygienePath(): string {
-  return path.join(bellwetherHome(), 'hygiene.json');
-}
+export { hygienePath };
 
 export function readLastPrune(): PruneSummary | undefined {
-  try {
-    return JSON.parse(fs.readFileSync(hygienePath(), 'utf8')) as PruneSummary;
-  } catch {
-    return undefined;
-  }
-}
-
-function remove(file: string): boolean {
-  try {
-    fs.rmSync(file);
-    return true;
-  } catch {
-    return false;
-  }
+  return store().meta<PruneSummary>('prune', 'last');
 }
 
 export interface PruneOptions {
@@ -475,7 +465,6 @@ function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): str
  */
 export function pruneState(options: PruneOptions): PruneSummary {
   const { now, log = () => {} } = options;
-  const act = (file: string): boolean => (options.dryRun ? fs.existsSync(file) : remove(file));
   const parents = listParents();
   // The daemon's live connections answer for each machine it holds open; a doctor or a CLI reads what earlier daemons kept.
   const memory = options.drainedAt ? undefined : readRelayMemory();
@@ -511,9 +500,9 @@ export function pruneState(options: PruneOptions): PruneSummary {
       for (const line of archiveSettledChildren(record, { now, dryRun: Boolean(options.dryRun), drainedAt })) log(line);
       continue;
     }
-    if (act(registryPath(record.id))) parentsRemoved += 1;
-    if (act(outboxPath(record.id))) outboxesRemoved += 1;
-    if (act(spoolPath(record.id))) spoolsRemoved += 1;
+    if (options.dryRun || store().removeParent(record.id)) parentsRemoved += 1;
+    if (options.dryRun ? store().hasOutbox(record.id) : store().removeOutbox(record.id)) outboxesRemoved += 1;
+    if (options.dryRun ? store().hasReports(record.id) : store().removeReports(record.id)) spoolsRemoved += 1;
     if (!options.dryRun) removeArchive(record.id);
     log(`prune: parent ${record.id}: ${verdict.reason}`);
   }
@@ -523,7 +512,9 @@ export function pruneState(options: PruneOptions): PruneSummary {
   let mcpRemoved = 0;
   for (const { kind, file, facts } of files) {
     const verdict = childFileVerdict(facts, now);
-    if (!verdict.prune || !act(file)) continue;
+    // A brief and an MCP configuration are files the store does not own: the
+    // harness opens them at its own start, so the prune removes them itself.
+    if (!verdict.prune || !(options.dryRun ? fs.existsSync(file) : removeOwnedFile(file))) continue;
     if (kind === 'brief') briefsRemoved += 1;
     else mcpRemoved += 1;
     log(`prune: ${kind === 'brief' ? 'brief' : 'MCP configuration'} of child ${facts.childId}: ${verdict.reason}`);
@@ -532,20 +523,18 @@ export function pruneState(options: PruneOptions): PruneSummary {
   // An outbox or spool whose parent record is gone, from a removal by hand or an older daemon.
   const owners = new Set(kept.map((record) => record.id));
   const removedIds = new Set(parents.filter((record) => !owners.has(record.id)).map((record) => record.id));
-  for (const id of names(outboxDir(), '.json')) {
+  for (const id of store().outboxIds()) {
     if (owners.has(id) || removedIds.has(id)) continue;
-    const file = outboxPath(id);
-    if (Outbox.load(id).pending().length || now - (mtime(file) ?? now) < DAY_MS) continue;
-    if (act(file)) {
+    if (Outbox.load(id).pending().length || now - (store().outboxChangedAt(id) ?? now) < DAY_MS) continue;
+    if (options.dryRun ? store().hasOutbox(id) : store().removeOutbox(id)) {
       outboxesRemoved += 1;
       log(`prune: outbox ${id}: no parent record, nothing unread`);
     }
   }
-  for (const id of names(spoolDir(), '.jsonl')) {
+  for (const id of store().reportIds()) {
     if (owners.has(id) || removedIds.has(id)) continue;
-    const file = spoolPath(id);
-    if (now - (mtime(file) ?? now) < DAY_MS) continue;
-    if (act(file)) {
+    if (now - (store().reportsChangedAt(id) ?? now) < DAY_MS) continue;
+    if (options.dryRun ? store().hasReports(id) : store().removeReports(id)) {
       spoolsRemoved += 1;
       log(`prune: spool ${id}: no parent record, untouched for a day`);
     }
@@ -559,17 +548,12 @@ export function pruneState(options: PruneOptions): PruneSummary {
     archived: { removed: archivedRemoved },
     briefs: { total: files.filter((entry) => entry.kind === 'brief').length, removed: briefsRemoved },
     mcpConfigs: { total: files.filter((entry) => entry.kind === 'mcp').length, removed: mcpRemoved },
-    outboxes: { total: names(outboxDir(), '.json').length + (options.dryRun ? 0 : outboxesRemoved), removed: outboxesRemoved },
-    spools: { total: names(spoolDir(), '.jsonl').length + (options.dryRun ? 0 : spoolsRemoved), removed: spoolsRemoved },
+    outboxes: { total: store().outboxIds().length + (options.dryRun ? 0 : outboxesRemoved), removed: outboxesRemoved },
+    spools: { total: store().reportIds().length + (options.dryRun ? 0 : spoolsRemoved), removed: spoolsRemoved },
     givenUp,
     rotated,
   };
-  if (!options.dryRun) {
-    fs.mkdirSync(path.dirname(hygienePath()), { recursive: true });
-    const temp = `${hygienePath()}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify(summary, null, 2)}\n`);
-    fs.renameSync(temp, hygienePath());
-  }
+  if (!options.dryRun) store().putMeta('prune', 'last', summary);
   return summary;
 }
 
@@ -608,7 +592,7 @@ export function describeState(options: { connected: ReadonlySet<string>; now: nu
   };
   const logs = ROTATED_LOGS.map((name) => ({ name, size: fileSize(path.join(bellwetherHome(), name)) })).filter((log) => log.size > 0);
   const lines = [
-    `info  state: ${parents.length} parent record${parents.length === 1 ? '' : 's'}, ${stale} stale${options.connectedUnknown && stale ? ' (no daemon listed its sessions, so a connected session counts as stale here, and the daemon keeps it)' : ''}; ${orphan('brief')} briefs, ${orphan('mcp')} MCP configurations; ${names(spoolDir(), '.jsonl').length} spool files${archived ? `; ${archived} archived child${archived === 1 ? '' : 'ren'}` : ''}`,
+    `info  state: ${parents.length} parent record${parents.length === 1 ? '' : 's'}, ${stale} stale${options.connectedUnknown && stale ? ' (no daemon listed its sessions, so a connected session counts as stale here, and the daemon keeps it)' : ''}; ${orphan('brief')} briefs, ${orphan('mcp')} MCP configurations; ${store().reportIds().length} spool files${archived ? `; ${archived} archived child${archived === 1 ? '' : 'ren'}` : ''}`,
   ];
   if (logs.length) lines.push(`info  logs: ${logs.map((log) => `${log.name} ${Math.ceil(log.size / 1024)} KiB`).join(', ')}, each moved to <name>.1 past ${LOG_MAX_BYTES / 1024 / 1024} MiB`);
   const last = readLastPrune();

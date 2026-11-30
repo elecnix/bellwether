@@ -15,11 +15,9 @@
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
-import fs from 'node:fs';
-import path from 'node:path';
 import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, MachineNames, hostOf, resolveMachine, type MachineResolver } from '../core/machine.ts';
-import { relayHostsPath } from '../core/paths.ts';
+import { store } from '../core/store/index.ts';
 import { listParents, updateChild } from '../core/registry.ts';
 import { adoptionClaim } from '../core/adopt.ts';
 import { EXIT_255_NOTE, ONLY_A_WARNING, farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
@@ -1170,21 +1168,13 @@ export interface RelayMemory {
 
 /** What earlier daemons on this machine learnt about each remote host. */
 export function readMemory(): Record<string, RelayMemory> {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as unknown;
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, { lastDrainAt?: string }>) : {};
-  } catch {
-    return {};
-  }
+  const parsed = store().meta<unknown>('relay-hosts', 'hosts');
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, { lastDrainAt?: string }>) : {};
 }
 
 function writeMemory(memory: Record<string, unknown>): void {
-  const file = relayHostsPath();
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const temp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify(memory, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(temp, file);
+    store().putMeta('relay-hosts', 'hosts', memory);
   } catch {
     // The state in memory still holds; a restart only forgets the last drain.
   }

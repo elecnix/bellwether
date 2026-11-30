@@ -12,7 +12,9 @@ import path from 'node:path';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, namedRequestId, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
-import { listParents, mutateParent, onRegistryWrite, readParent } from '../core/registry.ts';
+import { listParents, mutateParent, readParent } from '../core/registry.ts';
+import { onStoreChanged } from '../core/store/listeners.ts';
+import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
 import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, type HerdrPane } from '../core/herdr-client.ts';
@@ -345,7 +347,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let lastTopologyInput: TopologyInput | undefined;
   let topologyScheduled = false;
   const currentTopologyInput = (): TopologyInput => ({
-    parents: listParents(),
+    parents: store().snapshot().parents,
     links: links.states().map((state) => ({ host: state.host, status: state.status, since: state.since, ...(state.lastError ? { lastError: state.lastError } : {}), ...(state.lastStoppedAt ? { lastStoppedAt: state.lastStoppedAt } : {}), ...(state.lastStopReason ? { lastStopReason: state.lastStopReason } : {}) })),
     sessions: [...attached.values()].map((entry) => ({ parentId: entry.parentId, connectedAt: entry.connectedAt })),
     now,
@@ -2203,7 +2205,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   clearDrain(home, options.socketPath);
   links.start(acceptRelayed);
   // Each write this daemon makes to the registry, and each relay link it opens, drops or brings up, is a topology change (issue #332).
-  const stopListening = onRegistryWrite(topologyChanged);
+  const stopListening = onStoreChanged(topologyChanged);
   const stopLinkListening = links.onStatus(topologyChanged);
   // Every upgrade ends in a hand-over, so a new daemon checks every child's files once.
   repairTools();

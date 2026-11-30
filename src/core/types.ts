@@ -1260,4 +1260,6 @@ export interface RelayHostState {
   farBuild?: string;
   /** The newest protocol the daemon on that machine serves, from its last relay-hello. */
   farProtocol?: number;
+  /** What that daemon serves, from its last relay-hello. A daemon from before 0.1.16 lists nothing (issue #318). */
+  farFeatures?: string[];
 }

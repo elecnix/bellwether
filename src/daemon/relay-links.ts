@@ -522,6 +522,7 @@ export class RelayLinks {
       this.sync();
       const link = this.links.get(key) ?? this.ensure(host);
       await this.connected(link);
+      this.requireServed(link, type);
       const id = `r${++this.sequence}`;
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -794,6 +795,18 @@ export class RelayLinks {
     }
   }
 
+  /**
+   * Refuse a request the far daemon said it does not serve, in the words of the
+   * build it runs, before the request goes out. A daemon from before 0.1.16
+   * lists no features, and then only the request itself can answer
+   * (issue #318).
+   */
+  private requireServed(link: Link, type: PendingRead['type']): void {
+    const served = link.state.farFeatures;
+    if (!served || served.includes(type) || !featureNamed(type)) return;
+    throw new FarPredates(predates(link.state, type));
+  }
+
   private dispatch(link: Link, child: ChildProcess, reply: DaemonReply): void {
     if (reply.type === 'relay-hello') {
       const was = link.state.status;
@@ -809,6 +822,10 @@ export class RelayLinks {
       else delete link.state.farVersion;
       if (reply.build) link.state.farBuild = reply.build;
       else delete link.state.farBuild;
+      // What that daemon serves, so a request it lacks is refused here, by name, rather than at the far end (issue #318).
+      const features = Array.isArray(reply.features) ? reply.features.filter((name): name is string => typeof name === 'string') : undefined;
+      if (features?.length) link.state.farFeatures = features;
+      else delete link.state.farFeatures;
       if (was !== 'connected') {
         link.state.status = 'connected';
         link.state.since = this.iso();
@@ -859,8 +876,11 @@ export class RelayLinks {
       // one build behind costs its features, never the link that carries every
       // report (issue #318). A far end that refused the relay itself, before
       // answering it or on a later subscription, is the branch below instead.
-      for (const [id, read] of [...link.reads]) {
-        if (!reply.message.includes(JSON.stringify(read.type))) continue;
+      // The far daemon names the request's own id when its build echoes one, so exactly that request is settled.
+      // A build from before that names only the type, and then each request of that type is refused.
+      const named = reply.id ? [...link.reads].filter(([id]) => id === reply.id) : [];
+      const refused = named.length ? named : [...link.reads].filter(([, read]) => reply.message.includes(JSON.stringify(read.type)));
+      for (const [id, read] of refused) {
         link.reads.delete(id);
         clearTimeout(read.timer);
         read.reject(new FarPredates(predates(link.state, read.type)));

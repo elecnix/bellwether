@@ -62,6 +62,9 @@ const PR_SECRETS = 316;
 /** The pull request that made a revocation wait for the delete it can see (issue #321). */
 const PR_REVOKE = 324;
 
+/** The pull request that lets a relay peer read what a machine serves at the connect (issue #318). */
+const PR_RELAY_HELLO = 0;
+
 /** The pull request that keeps a freed child out of its former parent's supervision on the wire (issue #322). */
 const PR_FREEING_WIRE = 329;
 
@@ -231,6 +234,10 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 4, '0.1.11', {
     'relay-report.secretDropped': 'Whether a child on another machine deleted a revoked value, and why not, crosses back so the parent\'s record closes the grant only on a confirmed delete.',
   }, [PR_REVOKE]),
+  // A peer reads what a machine serves at the connect, so a request it lacks never goes out (issue #318).
+  ...brought('argument', 4, '0.1.16', {
+    'relay-hello.features': 'The daemon on a child\'s machine answers the relay subscribe with the list of requests it serves. A parent then refuses one that machine lacks, quoting the build it runs, and every report on that link keeps arriving.',
+  }, [PR_RELAY_HELLO]),
   // A daemon that predates it answers unknown_type, and `bellwether resume` names the release that brought it.
   ...brought('request', 4, '0.1.10', {
     resume: '`bellwether resume <session>` brings back a session that has lost its pane, from its own record, and reports the pane and tab it opened.',

@@ -66,6 +66,17 @@ function logText(machine: Space): string {
   return fs.readFileSync(daemonLogPath(machine.home), 'utf8');
 }
 
+/**
+ * Assert that a path a daemon recorded names the same file as the path a case
+ * built. macOS spells a scratch directory twice, as /tmp and /private/tmp, and
+ * the code resolves a path before it records it, so both sides resolve before
+ * they compare and a failure prints both spellings (issue #456).
+ */
+function assertSameFile(actual: string | undefined, expected: string, what: string): void {
+  assert.ok(actual, `${what}: the daemon recorded no path, where ${expected} is the entry`);
+  assert.equal(fs.realpathSync(actual), fs.realpathSync(expected), `${what}: the daemon recorded ${actual}, and the install names ${expected}`);
+}
+
 async function until<T>(probe: () => T | undefined, what: string, timeoutMs = 20_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -126,7 +137,7 @@ test('a hand-over appends the drain reason, and the new process writes its entry
   const oldModule = await old.client();
   machine.track(await oldModule.DaemonClient.connect(parent('old-session', machine.herdr), { home: machine.home, socketPath: machine.socket }));
   const firstEntry = readLock(machine.home)?.entry;
-  assert.equal(firstEntry, old.entry);
+  assertSameFile(firstEntry, old.entry, "the entry the old install's daemon recorded");
 
   // This install's client hands the older daemon over, which is the path `bellwether relay-bridge` takes.
   const session = machine.track(await DaemonClient.connect(parent('session', machine.herdr), { home: machine.home, socketPath: machine.socket }));
@@ -193,7 +204,7 @@ test('a client at the recorded version starts the recorded entry rather than its
   const other = makeInstall(machine.root, 'other-install', BELLWETHER_VERSION, DAEMON_PROTOCOL);
   writeDrain({ at: new Date().toISOString(), version: BELLWETHER_VERSION, entry: other.entry, socket: path.resolve(machine.socket) }, machine.home);
   await ensureDaemon(machine.home, machine.socket);
-  assert.equal(readLock(machine.home)?.entry, other.entry);
+  assertSameFile(readLock(machine.home)?.entry, other.entry, 'the entry the lock records for a start from the drain record');
   assert.equal(readDrain(machine.home), undefined);
 });
 

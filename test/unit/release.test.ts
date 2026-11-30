@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { FEATURES, type Feature } from '../../src/daemon/features.ts';
 import { readNotes, type Behavior } from '../../scripts/release-notes.ts';
-import { approvalNotice, behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, NO_ENTRY_LABEL, prBody, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
+import { approvalNotice, behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, NO_ENTRY_LABEL, prBody, STAGED_PACKAGES_URL, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
@@ -232,7 +232,7 @@ test('a fresh release runs the gates, bumps, opens and merges the pull request, 
   assert.deepEqual(outcome, {
     state: 'awaiting-approval',
     stageId: 'stage-1',
-    approve: 'npx -y npm@12 stage approve stage-1 --otp <code>',
+    approveUrl: STAGED_PACKAGES_URL,
     protocolChange: { from: 2, to: 3 },
   });
   const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npx -y npm@12 stage publish'];

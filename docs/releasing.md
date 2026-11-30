@@ -1,12 +1,22 @@
 # Releasing
 
-Maintainers use this page. npm's staged publishing carries every version, so the operator's one-time code approves it. `npm run release` does the rest, and you run it twice:
+Maintainers use this page. npm's staged publishing carries every version, so a person approves it before npm serves it. `npm run release` does the rest, and you run it twice:
 
 ```sh
 npm run release -- 0.1.5    # gates, version bump, release PR, merge, stage, review
-npx -y npm@12 stage approve <stage id> --otp <code>    # the person, with their code
+# the person approves the stage at https://www.npmjs.com/settings/elecnix/staged-packages
 npm run release -- 0.1.5    # the Homebrew formula and the documentation site
 ```
+
+## Approving a staged version
+
+npm offers this account a passkey rather than an authenticator app, so no code exists for a shell to answer. The person approves in a browser, signed in as the account owner:
+
+1. Open [npm's staged packages](https://www.npmjs.com/settings/elecnix/staged-packages).
+
+2. Approve the stage whose id the first run printed.
+
+An agent cannot take this step. It reports the stage id and that URL, and stops there. A staged version nobody has approved is a fact to report, never a failure to retry: nothing is wrong with the release, which waits for the person.
 
 Each run reads where the release stands, then takes it one stage further:
 
@@ -18,7 +28,7 @@ Each run reads where the release stands, then takes it one stage further:
 
    On a machine without network access to the site, pass `--skip-site`. The script then prints that it skipped the site, and you open the page and check its byline yourself.
 
-2. With the version staged on npm, the script waits up to 30 minutes while the registry's review shows `validating`, then prints the `stage approve` command. A rejected stage stops it.
+2. With the version staged on npm, the script waits up to 30 minutes while the registry's review shows `validating`, then prints the stage id and the URL where the person approves it. A rejected stage stops it.
 
 3. If `origin/main` already declares the version, the script checks the pull requests merged into that commit, as [A pull request that merges during the gates](#a-pull-request-that-merges-during-the-gates) describes. It then checks out the commit that set the version in a `release-<version>` worktree beside the current one. After `npm ci` there, it checks that the packed tarball installs. Then it stages the version and continues as in step 2.
 
@@ -32,9 +42,21 @@ Each run reads where the release stands, then takes it one stage further:
 
    Typecheck, tests and `doctor` run by hand in a new worktree need the same step: run `vale sync` there after `npm ci`. Without it, `npm run check:prose` and the prose cases in the unit tier stop with the same command.
 
-Run it again after any stop, whether a failed check, a timeout or a closed terminal, and it resumes from the same stage. The script stops at the `stage approve` command and leaves the code to the person. The script runs on the machine's `gh` and `npm` logins, which need write access to both repositories and publish rights on the package. It doesn't use a token or an Actions secret.
+Run it again after any stop, whether a failed check, a timeout or a closed terminal, and it resumes from the same stage. The script stops at the approval step and leaves it to the person. The script runs on the machine's `gh` and `npm` logins, which need write access to both repositories and publish rights on the package. It doesn't use a token or an Actions secret.
 
 After the release, follow [upgrading.md](upgrading.md) on each machine.
+
+## Checking what npm serves
+
+The second run bumps the Homebrew formula from the tarball it downloads, and reads the site byline. Both come from the registry, so read the registry's answers as well:
+
+1. `npm view @elecnix/bellwether dist-tags.latest` prints the new version, once npm moves the `latest` tag.
+
+2. Ask for `npm view @elecnix/bellwether@<version> version` and confirm the same version comes back, not a cached copy.
+
+3. Take the URL from `npm view @elecnix/bellwether@<version> dist.tarball`, download that tarball, and hash it with `shasum -a 256`. Compare the result with the `sha256` in the tap formula.
+
+4. Read the byline on the site's first page. It shows the version.
 
 ## The hash in a formula
 
@@ -125,7 +147,7 @@ Until 0.1.9, every note was a line in one array in `src/daemon/features.ts`. Eac
 
 Changing `DAEMON_PROTOCOL` in `src/daemon/protocol.ts` needs a new entry in `PROTOCOL_HISTORY` beside it. The entry says whether the change breaks the protocol before it. A daemon serves every protocol back to the newest breaking entry, so a change that only adds doesn't drop any session.
 
-`npm run release` compares the value with the published `latest`, and flags a change in the release pull request and beside the approve command. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it and the release pull request lists it under its version.
+`npm run release` compares the value with the published `latest`, and flags a change in the release pull request and beside the approval step. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it and the release pull request lists it under its version.
 
 Before the person approves a release that changes the protocol, the releasing agent does this:
 

@@ -8,7 +8,7 @@
 //   1. The version is on npm: bump the Homebrew formula in the tap, then wait
 //      for the documentation site to name the version, and stop.
 //   2. The version is staged on npm: wait out `validating`, then print the
-//      `npm stage approve` command for a person to run with a one-time code.
+//      stage id and the URL where a person approves it in a browser.
 //   3. origin/main carries the version: build that commit, install its tarball
 //      into throwaway global prefixes as a user would, and stage it.
 //   4. An open pull request from release/<version>: merge it once CI is green.
@@ -17,8 +17,9 @@
 //      gates in a worktree of origin/main, bump the version fields, push, open
 //      the pull request and merge it once CI is green.
 //
-// The script never approves a staged version. Approval needs the operator's
-// one-time code, so it prints the command and exits.
+// The script never approves a staged version. Approval happens in npm's web
+// interface under the account owner's own login, so the script prints where and
+// exits.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -37,6 +38,9 @@ export const REPO = 'elecnix/bellwether';
 export const TAP = 'elecnix/homebrew-tap';
 export const FORMULA = 'Formula/bellwether.rb';
 const NPM12 = ['-y', 'npm@12'];
+
+/** Where the account owner approves a staged version, since npm offers a passkey and no code. */
+export const STAGED_PACKAGES_URL = 'https://www.npmjs.com/settings/elecnix/staged-packages';
 
 export interface RunResult { code: number; stdout: string; stderr: string }
 export interface RunOptions { cwd?: string; inherit?: boolean }
@@ -68,7 +72,7 @@ export interface ReleaseOptions {
 }
 
 export type Outcome =
-  | { state: 'awaiting-approval'; stageId: string; approve: string; protocolChange?: ProtocolChange }
+  | { state: 'awaiting-approval'; stageId: string; approveUrl: string; protocolChange?: ProtocolChange }
   | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; site: SiteCheck };
 
 /** current: the deployed site names the version. skipped: --skip-site. superseded: npm serves a newer version, which the site names. */
@@ -155,7 +159,7 @@ export function protocolOf(source: string): number | undefined {
 /** Where the release and upgrade docs live, for a pull request body that GitHub renders. */
 const DOCS_URL = 'https://github.com/elecnix/bellwether/blob/main/docs';
 
-/** The line printed beside the approve command when the daemon protocol moves. */
+/** The line printed beside the approval instructions when the daemon protocol moves. */
 export function approvalNotice(change: ProtocolChange): string {
   return `The daemon protocol moves from ${change.from} to ${change.to}. Before you approve, follow the protocol-change steps in docs/releasing.md#a-release-that-changes-the-daemon-protocol.`;
 }
@@ -411,7 +415,7 @@ class Release {
       throw new ReleaseError(`the staged ${this.version} left npm stage list without being published. It was rejected; stage it again.`);
     }
     if (item.status !== 'staged') throw new ReleaseError(`stage ${item.id} is ${item.status}, so it cannot be approved`);
-    const outcome: Outcome = { state: 'awaiting-approval', stageId: item.id, approve: `npx -y npm@12 stage approve ${item.id} --otp <code>` };
+    const outcome: Outcome = { state: 'awaiting-approval', stageId: item.id, approveUrl: STAGED_PACKAGES_URL };
     if (change) outcome.protocolChange = change;
     return outcome;
   }
@@ -982,7 +986,7 @@ async function main(argv: string[]): Promise<number> {
       if (outcome.protocolChange) {
         console.log(approvalNotice(outcome.protocolChange));
       }
-      console.log(`Approve it with your one-time code:\n\n  ${outcome.approve}\n\nThen run \`npm run release -- ${version}\` again to bump the Homebrew formula.`);
+      console.log(`Approve it at ${outcome.approveUrl}, signed in as the account owner. npm offers this account a passkey rather than an authenticator app, so the approval never reaches a shell.\n\nThen run \`npm run release -- ${version}\` again to bump the Homebrew formula.`);
     } else {
       const formula = outcome.formula === 'merged' ? `the tap formula moved to ${version} in ${outcome.tapPr}` : outcome.formula === 'current' ? `the tap formula already points at ${version}` : 'the tap was skipped';
       console.log(`\n${installNotice(version, formula)}`);

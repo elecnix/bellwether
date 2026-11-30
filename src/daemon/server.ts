@@ -32,7 +32,7 @@ import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from '../core/machine.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
-import { readRelayRecord, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
+import { readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
 import { adoptedInboxGap, adoptedParentOf, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
@@ -1742,8 +1742,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const parentIds = new Set(request.parentIds);
         relayParents.set(socket, [...parentIds]);
         // The child ids that parent's registry holds here, so a record for a child
-        // it dropped is provably stale one hello later (issue #428).
+        // it dropped is provably stale one hello later (issue #428). A hello replaces
+        // what this machine held for each parent it names: a parent with no list is
+        // one whose children are no longer here, which is no longer the list that
+        // was saved for it (issue #445). A subscribe with no `children` at all is
+        // from a daemon before the field and says nothing (issue #439).
         for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString() });
+        if (request.children) {
+          const listed = new Set(request.children.map((list) => list.parentId));
+          for (const parentId of parentIds) if (!listed.has(parentId)) removeRelayParentList(parentId);
+        }
         // The pair speaks the lower of the two protocols (issue #414). The subscribe's protocol gates what
         // this machine hands that daemon, and the relay-hello states this daemon's own.
         const spoken = Math.min(request.protocol, ownProtocol);

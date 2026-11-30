@@ -525,7 +525,7 @@ test('a link lost with only a Node warning on stderr names the ssh exit as the c
   const { links: relayLinks } = await parentDaemon(w, links(w, { ssh: warned }));
   await until(() => relayLinks.state('child-box')?.status === 'reconnecting', 'the link to fail');
   const error = relayLinks.state('child-box')?.lastError ?? '';
-  assert.match(error, /^ssh child-box exited with 255: it printed only a Node warning, which is not the cause: \(node:3263\) ExperimentalWarning/);
+  assert.match(error, /^ssh child-box bellwether relay-bridge exited with 255: it printed nothing but a Node warning, and its output ends: \(node:3263\) ExperimentalWarning/);
   assert.doesNotMatch(error, /trace-warnings/);
 });
 
@@ -734,7 +734,7 @@ test('a spawn on another machine whose brief cannot be copied fails, with no tab
   const ops = remoteOps(machines);
   await assert.rejects(
     spawnChild(new HerdrClient({ socketPath: herdr.socketPath }), parent, { kind: 'claude', name: 'mute', host: 'child-box', prompt: 'do the thing', startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) }),
-    /mute was not started on machine child-box, because its brief could not be copied there: ssh child-box exited with 255/,
+    /mute was not started on machine child-box, because its brief could not be copied there: ssh child-box bellwether relay-register exited with 255/,
   );
   assert.equal(herdr.requests.filter((request) => request.method === 'tab.create').length, 0, 'no tab was opened');
   assert.equal(harnessStarts(herdr).length, 0);

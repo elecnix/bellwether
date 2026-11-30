@@ -22,7 +22,7 @@ import { LOCAL_HOST, MachineNames, hostOf, resolveMachine, type MachineResolver 
 import { relayHostsPath } from '../core/paths.ts';
 import { listParents, updateChild } from '../core/registry.ts';
 import { adoptionClaim } from '../core/adopt.ts';
-import { farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
+import { EXIT_255_NOTE, ONLY_A_WARNING, farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import { endingOf } from '../core/link-ending.ts';
 import type { ChildRecord } from '../core/types.ts';
@@ -672,10 +672,20 @@ export class RelayLinks {
           // child goes on proof rather than on the age. Only a child that has not
           // exited belongs on it, since an exited id would keep that record
           // forever (issue #436).
-          if (this.names.same(host, here)) {
+          //
+          // A place the child left speaks the same way, and its list is empty
+          // when the child is the only one there: the record a move left behind
+          // is one its parent no longer runs, and the hello that omits it is the
+          // proof its machine needs (issue #445). A child caught mid-crossing
+          // still runs at the place its record names until the crossing ends,
+          // so it stays on that place's list and its record there is kept.
+          const there = this.names.same(host, here);
+          const crossing = child.moving !== undefined && !there;
+          if (there || left !== undefined) {
             const list = entry.byParent.get(parent.id) ?? [];
             entry.byParent.set(parent.id, list);
-            if (left === undefined) list.push(child.id);
+            if (there && left === undefined) list.push(child.id);
+            else if (crossing && left !== undefined) list.push(child.id);
           }
           const drained = Date.parse(this.links.get(entry.key)?.state.lastDrainAt ?? this.memoryFor(entry.key, entry.host).lastDrainAt ?? '') || 0;
           if (left === undefined) entry.children.push(child.id);
@@ -774,7 +784,10 @@ export class RelayLinks {
     const detail = link.farError ?? farErrorLine(link.stderr);
     const advice = link.farError || code === 255 || code === null ? undefined : releaseAdvice(link.host, { code, stdout: '', stderr: link.stderr, command: ['relay-bridge'] });
     if (code === 0 && !detail) return { kind: 'stop', reason: `the far daemon closed the connection, and ssh ${target} exited with 0` };
-    return { kind: 'error', reason: `ssh ${target} ${code === null ? `ended on ${signal ?? 'a signal'}` : `exited with ${code}`}${detail ? `: ${detail}` : ''}${advice ? ` ${advice}` : ''}` };
+    // The invocation ssh ran, so a reader knows which command answered, and, when the only thing it printed is a Node warning, what the tail was (issue #445).
+    const warned = !link.farError && code === 255 && detail?.startsWith(ONLY_A_WARNING);
+    const unknown = warned ? ` ${EXIT_255_NOTE}.` : '';
+    return { kind: 'error', reason: `ssh ${target} bellwether relay-bridge ${code === null ? `ended on ${signal ?? 'a signal'}` : `exited with ${code}`}${detail ? `: ${detail}` : ''}${unknown}${advice ? ` ${advice}` : ''}` };
   }
 
   /**
@@ -884,8 +897,8 @@ export class RelayLinks {
   private dispatch(link: Link, child: ChildProcess, reply: DaemonReply): void {
     if (reply.type === 'relay-hello') {
       const was = link.state.status;
+      const before = JSON.stringify(link.state);
       if (typeof reply.protocol === 'number') {
-        link.state.farProtocol = reply.protocol;
         // The pair speaks the lower of the two protocols (issue #414). A far daemon from this fix accepts the
         // newer offer and answers with its own, so say the choice once where an operator reads it.
         if (reply.protocol < link.offer) this.log(`relay: machine ${link.host} serves up to protocol ${reply.protocol}, below this daemon's ${link.offer}; the pair speaks ${reply.protocol}`);
@@ -893,27 +906,35 @@ export class RelayLinks {
       link.subscribed = true;
       link.answered = true;
       this.startHeartbeat(link);
-      link.state.attempts = 0;
-      link.state.lastConnectedAt = this.iso();
-      // The far end answered, so no failure is the newest thing this link knows, and the record must not go on naming one.
-      delete link.state.lastError;
-      delete link.state.nextAttemptAt;
-      // An older daemon there names neither, and then neither is kept from an earlier connection.
-      if (reply.version) link.state.farVersion = reply.version;
-      else delete link.state.farVersion;
-      if (reply.build) link.state.farBuild = reply.build;
-      else delete link.state.farBuild;
-      // What that daemon serves, so a request it lacks is refused here, by name, rather than at the far end (issue #318).
+      // A hello replaces the record's relay state rather than merging into it (issue #445). An ending from
+      // before this hello, a failure or a stop, is not something this link knows any more: the far end just
+      // answered, and a reader that saw the old ending beside `connected` would read a machine that works as
+      // one that is away. What is not a fact of this connection, the drain of the machine and the agent
+      // socket and target this process holds, stays.
       const features = Array.isArray(reply.features) ? reply.features.filter((name): name is string => typeof name === 'string') : undefined;
-      if (features?.length) link.state.farFeatures = features;
-      else delete link.state.farFeatures;
-      if (was !== 'connected') {
-        link.state.status = 'connected';
-        link.state.since = this.iso();
-        this.log(`relay: connected to machine ${link.host} as ${link.state.target}, which runs ${runsOn(reply)}, where ${reply.waiting} report(s) wait`);
-      }
+      const protocol = typeof reply.protocol === 'number' ? reply.protocol : link.state.farProtocol;
+      link.state = {
+        host: link.host,
+        ...(link.state.target ? { target: link.state.target } : {}),
+        status: 'connected',
+        since: was === 'connected' ? link.state.since : this.iso(),
+        attempts: 0,
+        children: link.state.children,
+        ...(link.state.lastDrainAt ? { lastDrainAt: link.state.lastDrainAt } : {}),
+        ...(link.state.sshAgent !== undefined ? { sshAgent: link.state.sshAgent } : {}),
+        lastConnectedAt: this.iso(),
+        // A hello that names no protocol is from a daemon that predates the field, which leaves the newest one known as it was.
+        ...(protocol !== undefined ? { farProtocol: protocol } : {}),
+        // An older daemon there names none of these, and then none is kept from an earlier connection.
+        ...(reply.version ? { farVersion: reply.version } : {}),
+        ...(reply.build ? { farBuild: reply.build } : {}),
+        // What that daemon serves, so a request it lacks is refused here, by name, rather than at the far end (issue #318).
+        ...(features?.length ? { farFeatures: features } : {}),
+      };
+      if (was !== 'connected') this.log(`relay: connected to machine ${link.host} as ${link.state.target}, which runs ${runsOn(reply)}, where ${reply.waiting} report(s) wait`);
       this.remember(link);
-      if (was !== 'connected') this.statusChanged();
+      // Any change a person can read is a topology change, so an observer's snapshot never presents a state older than this hello.
+      if (before !== JSON.stringify(link.state)) this.statusChanged();
       for (const waiter of [...link.waiters]) waiter();
       for (const handler of this.connectedHandlers) handler(link.host, was !== 'connected');
       return;
@@ -1073,6 +1094,14 @@ export class RelayLinks {
   private remember(link: Link): void {
     const { lastDrainAt, lastConnectedAt, lastError, lastStoppedAt, lastStopReason, target } = link.state;
     this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastError ? { lastError } : {}), ...(lastStoppedAt ? { lastStoppedAt } : {}), ...(lastStopReason ? { lastStopReason } : {}) };
+    // One machine keeps one entry, under the name a person reads now (issue #445). An entry under a spelling
+    // this process has since learnt, its herdr id or a name it no longer answers to, would go on holding the
+    // older ending beside the new one, and a reader that joins records on the other spelling would take it.
+    for (const [spelling, entry] of Object.entries(this.memory)) {
+      if (spelling === link.host) continue;
+      const same = this.names.identity(spelling) === link.key || (target !== undefined && entry.target === target);
+      if (same) delete this.memory[spelling];
+    }
     writeMemory(this.memory);
   }
 

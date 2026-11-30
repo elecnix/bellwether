@@ -155,19 +155,44 @@ const ERROR_LINE = /^(?:Uncaught\s+)?(?:[A-Z][A-Za-z]*)?Error(?:\s\[[A-Z0-9_]+\]
 const BELLWETHER_LINE = /^bellwether [a-z-]+: /;
 
 /**
+ * How many trailing lines of the far end's output a failure quotes when no
+ * line names its cause (issue #445). The tail is what a reader needs next:
+ * the words the far process printed last, such as `command not found`, even
+ * when a Node warning sits under them.
+ */
+const TAIL_LINES = 2;
+
+/** A line Node prints about its own tracing, which is no part of what the far process meant to say. */
+function isTraceHint(line: string): boolean {
+  return /^\s*\(Use `node --trace-[a-z-]+ \.\.\.` to show where the warning was created\)\s*$/.test(line);
+}
+
+/** The last lines of the far end's output, with the tracer's hint and blank lines left out. */
+function outputTail(lines: string[]): string[] {
+  return lines
+    .filter((line) => line.trim() && !isTraceHint(line))
+    .slice(-TAIL_LINES)
+    .map((line) => line.trim());
+}
+
+/**
  * The line the far machine meant as its error. In order: the one line a
  * bellwether command prints for its own failure, then the line a Node crash
  * prints for the error it threw, then the first line that is not a stack
  * frame, a Node.js banner, a source excerpt's caret or location, or SSH's
- * host-key note or a Node warning. A Node warning comes last, marked as the
- * only thing the far end printed, because it is never the cause. Undefined
- * when the output holds nothing but those.
+ * host-key note or a Node warning. When the output holds nothing but those, it
+ * quotes the tail of the output, because the far process's own last words are
+ * what a reader needs even when a Node warning is all it printed alone.
+ * Undefined when the output holds nothing but those and is empty once they go.
  */
 export function farErrorLine(output: string): string | undefined {
   return farError(output.split('\n')).cause;
 }
 
-function farError(lines: string[]): { cause?: string; index: number } {
+/** What a cause with only a Node warning is marked with, so a caller can word the ssh exit beside it. */
+export const ONLY_A_WARNING = 'it printed nothing but a Node warning, and its output ends: ';
+
+function farError(lines: string[]): { cause?: string; index: number; warned?: boolean } {
   const own = lines.findLastIndex((line) => BELLWETHER_LINE.test(line));
   if (own >= 0) return { cause: lines[own]!.trim(), index: own };
   const thrown = lines.findIndex((line) => ERROR_LINE.test(line));
@@ -177,21 +202,30 @@ function farError(lines: string[]): { cause?: string; index: number } {
   const plain = lines.findIndex((line, index) => index > caret && line.trim() && !isNoise(line));
   if (plain >= 0) return { cause: lines[plain]!.trim(), index: plain };
   const warning = lines.findIndex((line) => /^\s*\(node:\d+\) /.test(line) && isNodeWarning(line));
-  return warning >= 0 ? { cause: `it printed only a Node warning, which is not the cause: ${lines[warning]!.trim()}`, index: warning } : { index: -1 };
+  if (warning < 0) return { index: -1 };
+  const tail = outputTail(lines);
+  return { cause: `${ONLY_A_WARNING}${tail.join(' / ')}`, index: warning, warned: true };
 }
 
 /** How many lines of context follow the cause in a failure's message. */
 const CONTEXT_LINES = 2;
 
 /**
- * Why a remote command failed, for a log, a record or a tool's error. It
- * leads with the far end's own error line and a little context after it,
- * says where the rest of the output is, and advises an upgrade only when the
- * far end's failure shows a release difference.
+ * What an ssh exit of 255 means when the far end printed nothing that names a
+ * cause: ssh uses the same code for its own failures, so either side may have
+ * ended the command (issue #445).
+ */
+export const EXIT_255_NOTE = '255 is also the code ssh returns for its own failures, so either the far process exited with 255 and this is its own output, or ssh never reached it';
+
+/**
+ * Why a remote command failed, for a log, a record or a tool's error. It leads
+ * with the invocation ssh ran, then the far end's own error line and a little
+ * context after it, says where the rest of the output is, and advises an
+ * upgrade only when the far end's failure shows a release difference.
  */
 export function describeFailure(target: string, result: SshResult): string {
   const lines = `${result.stderr}\n${result.stdout}`.split('\n');
-  const { cause, index } = farError(lines);
+  const { cause, index, warned } = farError(lines);
   const context = cause ? lines.slice(index + 1).filter((line) => line.trim() && !isNoise(line)) : [];
   const shown = [cause, ...context.slice(0, CONTEXT_LINES)].filter(Boolean).map((line) => line!.trim());
   // The source line Node quotes above its caret is code, not output a person needs counted.
@@ -199,7 +233,10 @@ export function describeFailure(target: string, result: SshResult): string {
   const left = lines.filter((line, index) => line.trim() && !isNoise(line) && !excerpt(index)).length - shown.length;
   const rest = left > 0 ? ` (${left} more line${left === 1 ? '' : 's'} ${result.log ? `in ${result.log}` : 'left out'})` : '';
   const advice = releaseAdvice(target, result);
-  const head = `ssh ${target} exited with ${result.code}${shown.length ? `: ${shown.join(' / ')}` : ''}${rest}`;
+  // The invocation ssh ran, so a reader knows which command on which machine answered, not only that ssh failed (issue #445).
+  const ran = result.command?.[0] ? ` bellwether ${result.command[0]}` : '';
+  const unknown = warned && result.code === 255 ? ` ${EXIT_255_NOTE}.` : '';
+  const head = `ssh ${target}${ran} exited with ${result.code}${shown.length ? `: ${shown.join(' / ')}` : ''}${rest}${unknown}`;
   if (!advice) return head;
   return `${head}${/[.!?]$/.test(head) ? '' : '.'} ${advice}`;
 }

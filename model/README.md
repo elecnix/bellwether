@@ -21,6 +21,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | --- | --- |
 | `Claims.tla` | Who watches which pane: local and far adoption, a session changing under a pane, resume checks, and the relay's claims |
 | `Lifecycle.tla` | Panes, workspaces and worktrees: restarts, crashes during a restart, a far restart that loses its answer, reaping under the child lock, resumes, and the workspace turn |
+| `PaneFollow.tla` | A parent session's own pane (issue #479): the pane herdr reports after a move, the pane the adapter's environment names, the pass that writes it, the guarded hello, the session that ends, and the observer that reads the record |
 | `Ownership.tla` | Whose worktree a retirement removes: the spawn's claim, a worktree the child makes and names, the shared main checkout, and the inference each replaced (issues #341, #328) |
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy and the hello replay |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
@@ -85,8 +86,12 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at e30b9c7, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
 | `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
 | `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at e30b9c7, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
+| `SettledNamesHerdr` | Once no pass is owed, the record names the pane herdr reports for a session that runs | **Holds** at 497bfd8, 290 generated and 75 distinct states; breaks on `Move` when herdr moves a session without reporting it, and on `Move, PassRead, PassFail` when a pass asks a herdr that does not answer |
+| `HelloDoesNotUndo` | A hello still naming the pane the record left does not write it back | **Holds** at 497bfd8, 75 states; breaks `Move, PassRead, PassWrite, Hello` with `HelloGuard` off |
+| `EndedSettled` | A session herdr reports in no pane, with no connection open, is recorded as ended | **Holds** at 497bfd8, 75 states; breaks `Leave, Disconnect, PassRead, PassWrite` with `RecordsEnd` off |
+| `ConnectedNeverEnded` | An open connection keeps a session from reading as ended | **Holds** at 497bfd8, 75 states |
 
-Sixty-three configurations hold. Each one shows what a breach depends on:
+Sixty-seven configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
@@ -100,6 +105,7 @@ Sixty-three configurations hold. Each one shows what a breach depends on:
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
 - `Observer-NoActingObserver.cfg`, `Observer-SeenOnce.cfg`, `Observer-SeenAll.cfg` and `Observer-RevokeEndsStream.cfg` hold on the spec as written, at one connection, one observer name, three changes and three record generations. Each one's calibration turns off the condition the code keeps: `Observer-NoActingObserverUngated.cfg` reads the role after the act, `Observer-SeenOnceUnflushed.cfg` attaches ahead of the pending read, and `Observer-RevokeEndsStreamUnchecked.cfg` trusts the record it read at attach.
+- `PaneFollow-SettledNamesHerdr.cfg`, `PaneFollow-HelloDoesNotUndo.cfg`, `PaneFollow-EndedSettled.cfg` and `PaneFollow-ConnectedNeverEnded.cfg` hold on the spec as written, at 290 generated and 75 distinct states. Each calibration turns one guard off: `PaneFollowSilentMove` has herdr move a session without reporting it, `PaneFollowHelloNoGuard` writes a stale hello back, `PaneFollowRecordsNoEnd` keeps a record at a pane that closed, and `PaneFollowPassFails` asks a herdr that does not answer.
 - `Ownership-ForeignWorktreeKept.cfg`, `Ownership-OwnWorktreeRetired.cfg` and `Ownership-MainKept.cfg` hold on the spec as written. `OwnershipParentMisdeclares-OwnWorktreeRetired.cfg` and `OwnershipChildNamesOther-OwnWorktreeRetired.cfg` hold too: a parent that claims its own directory, or a child that names one, does not change which worktree the one it made is.
 
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
@@ -366,3 +372,31 @@ Each condition below makes a node outlive its welcome, and each is a constant th
 The last two are the design's own corrections, and they have configurations too. `WithdrawsLease = FALSE` shows why the owner writes the lease back when it holds no live child; without that write, the last burst's lease stands for three quarters of an hour with the daemon healthy. `SecondPass = FALSE` shows the enforcer deleting on a single pass, which leaves one tick in which a hold can arrive after the labels were read.
 
 The bound is one node, one child and a clock of eight ticks, which is enough for each breach and small enough to finish in seconds. Every configuration runs through `check.sh`, and the whole set takes about ten seconds.
+
+### The pane a session follows, at 497bfd8
+
+`PaneFollow.tla` came with the change that reads a parent session's pane back
+from herdr (issue [#479](https://github.com/elecnix/bellwether/issues/479)). A
+record kept the pane its hello named, which is the pane herdr put in the
+adapter's environment at the harness's start, and herdr can move a session
+afterwards. A viewer of the fleet then looked for a pane that holds nothing, and
+the session's children drew with no parent above them.
+
+The spec has one session, two panes and the pane the environment names. Four
+constants turn one way of getting the order or the guard wrong on, alone:
+
+- `HelloGuard`: left out, a hello writes its environment pane back over what herdr reported.
+- `RecordsEnd`: left out, a session herdr reports in no pane, with no connection open, keeps a record that names a pane nothing holds.
+- `MoveReports`: off, herdr moves a session without reporting it, so no pass follows it.
+- `PassFails`: on, the herdr a pass asks does not answer.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `SettledNamesHerdr` | Breaks `Move` in 2 states with `MoveReports` off, and `Move, PassRead, PassFail` in 17 states with `PassFails` on | **Holds**, 290 generated and 75 distinct states | **The record follows every move herdr reports.** The daemon asks herdr again at its start, on a hello, on the last connection closing, on an observer connecting, and on an event about the session's own pane, so a record settles on the pane that holds the session. A herdr that moves a session silently leaves the record stale until the next of those moments, and a herdr that does not answer leaves it as it was; the model states both limits, and issue #479 names the move's cause as unknown. |
+| `HelloDoesNotUndo` | Breaks `Move, PassRead, PassWrite, Hello` in 37 states with `HelloGuard` off | **Holds**, 75 states | **The hello is guarded.** The adapter reads its pane from the environment herdr set at the harness's start, so a moved session's hello names the pane the record has left. `helloKeepsFollowed` keeps the pane herdr reported for exactly that case, and any other hello writes its own. |
+| `EndedSettled` | Breaks `Leave, Disconnect, PassRead, PassWrite` in 37 states with `RecordsEnd` off | **Holds**, 75 states | **A session in no pane, with no connection, is recorded as ended.** The record keeps the pane it last ran in and adds `paneEnd` with `how: missing`, so `bellwether doctor` and the topology say the pane closed. A later hello, or a pane herdr reports again, clears the mark. |
+| `ConnectedNeverEnded` | Holds on the spec as written, because a pass records an end only with no connection open | **Holds**, 75 states | **A connected session never reads as ended.** herdr can report no pane for a session that has only started, and the connection is the proof that it runs. |
+
+Each of `PaneFollow-<Invariant>.cfg` runs one invariant against the change, and
+each `<Name>-<Invariant>.cfg` turns one guard off. `PaneFollow.cfg` runs all four
+together.

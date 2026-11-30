@@ -114,7 +114,44 @@ test('a Node warning gives way to any line that names the failure', () => {
   assert.doesNotMatch(message, /ExperimentalWarning|trace-warnings|more line/, 'a warning after the cause is neither context nor output left out');
 });
 
-test('a Node warning that is all the far end printed is quoted as not the cause', () => {
-  assert.equal(farErrorLine(NODE_WARNING), 'it printed only a Node warning, which is not the cause: (node:3263) ExperimentalWarning: SQLite is an experimental feature and might change at any time');
-  assert.match(describeFailure('hawthorne', { code: 255, stdout: '', stderr: NODE_WARNING }), /^ssh hawthorne exited with 255: it printed only a Node warning, which is not the cause: \(node:3263\) ExperimentalWarning/);
+test('a Node warning that is all the far end printed is quoted as the tail of its output', () => {
+  assert.equal(farErrorLine(NODE_WARNING), 'it printed nothing but a Node warning, and its output ends: (node:3263) ExperimentalWarning: SQLite is an experimental feature and might change at any time');
+  const message = describeFailure('hawthorne', { code: 255, stdout: '', stderr: NODE_WARNING, command: ['relay-bridge'] });
+  assert.match(message, /^ssh hawthorne bellwether relay-bridge exited with 255: it printed nothing but a Node warning, and its output ends: \(node:3263\) ExperimentalWarning/);
+  assert.doesNotMatch(message, /trace-warnings/);
+});
+
+test('a failure names the invocation ssh ran, so a reader knows which command answered (issue #445)', () => {
+  const message = describeFailure('child-box', { code: 1, stdout: '', stderr: 'Error: EACCES: permission denied\n', command: ['relay-register', '--child', 'c1'] });
+  assert.match(message, /^ssh child-box bellwether relay-register exited with 1: Error: EACCES/);
+  const unnamed = describeFailure('child-box', { code: 1, stdout: '', stderr: 'Error: EACCES: permission denied\n' });
+  assert.match(unnamed, /^ssh child-box exited with 1:/, 'a result that names no command still says what failed');
+});
+
+test('a Node warning at the end of the output is quoted as the tail, not as the last word on the cause (issue #445)', () => {
+  // What a far process printed before it ended: its own cause first, then a warning from the Node runtime under it.
+  const output = [
+    'sh: 1: bellwether: not found',
+    '',
+    '(node:3751841) ExperimentalWarning: SQLite is an experimental feature and might change at any time',
+    '(Use `node --trace-warnings ...` to show where the warning was created)',
+  ].join('\n');
+  const message = describeFailure('vandenberg', { code: 255, stdout: '', stderr: output, command: ['relay-bridge'] });
+  assert.match(message, /^ssh vandenberg bellwether relay-bridge exited with 255: sh: 1: bellwether: not found/);
+  assert.doesNotMatch(message, /only a Node warning/);
+  assert.doesNotMatch(message, /trace-warnings/);
+});
+
+test('a warning that is all the far end printed names the tail of its output and what ssh 255 means (issue #445)', () => {
+  const output = [
+    '(node:3751841) ExperimentalWarning: SQLite is an experimental feature and might change at any time',
+    '(Use `node --trace-warnings ...` to show where the warning was created)',
+  ].join('\n');
+  const message = describeFailure('vandenberg', { code: 255, stdout: '', stderr: output, command: ['relay-bridge'] });
+  assert.match(message, /^ssh vandenberg bellwether relay-bridge exited with 255: /);
+  assert.match(message, /it printed nothing but a Node warning, and its output ends: \(node:3751841\) ExperimentalWarning: SQLite is an experimental feature/);
+  assert.match(message, /255 is also the code/);
+  assert.match(message, /the far process exited with 255/);
+  assert.doesNotMatch(message, /trace-warnings/);
+  assert.doesNotMatch(message, /only a Node warning, which is not the cause/);
 });

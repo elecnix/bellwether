@@ -361,3 +361,18 @@ test('a freed record stays while its pair still holds the link, and goes past th
   assert.ok(inHome(w.childHome, () => readRelayRecord('99998888')), 'a freed record inside the bound stays');
   assert.equal(fs.existsSync(relayParentPath(PARENT_ID)), false);
 });
+
+test('a child that left this machine is off its parent\'s list for it, so the record it left goes (issue #445)', async (t) => {
+  const w = scratch(t);
+  w.herdr = await startFakeHerdr();
+  w.ssh = installFakeSsh(t, w.root, { [MACHINE]: { home: w.childHome, userHome: path.dirname(w.childHome), env: { HERDR_SOCKET_PATH: w.herdr.socketPath } } });
+  // The child ran here, and a move took it to the parent's own machine. Its record names
+  // the place it left, and its parent's registry no longer runs it here.
+  const earlier = new Date(Date.now() - 60_000).toISOString();
+  const moved: ChildRecord = { ...child('mmmm1111', '/work/one'), host: 'local', movedFrom: { host: MACHINE, at: earlier, verb: 'move' } };
+  parentHolds(w, [moved]);
+  childHolds(w, relayRecord('mmmm1111'));
+  await parentDaemon(w, links(w));
+  await until(() => inHome(w.childHome, () => readRelayRecord('mmmm1111') === undefined), 'the record of the child that left to go');
+  assert.deepEqual(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds), [], 'the parent speaks for this machine with the child gone from it');
+});

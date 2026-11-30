@@ -525,7 +525,7 @@ test('a link lost with only a Node warning on stderr names the ssh exit as the c
   const { links: relayLinks } = await parentDaemon(w, links(w, { ssh: warned }));
   await until(() => relayLinks.state('child-box')?.status === 'reconnecting', 'the link to fail');
   const error = relayLinks.state('child-box')?.lastError ?? '';
-  assert.match(error, /^ssh child-box exited with 255: it printed only a Node warning, which is not the cause: \(node:3263\) ExperimentalWarning/);
+  assert.match(error, /^ssh child-box bellwether relay-bridge exited with 255: it printed nothing but a Node warning, and its output ends: \(node:3263\) ExperimentalWarning/);
   assert.doesNotMatch(error, /trace-warnings/);
 });
 

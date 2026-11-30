@@ -273,6 +273,17 @@ export class RelayLinks {
     return [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] })).sort((a, b) => a.host.localeCompare(b.host));
   }
 
+  /**
+   * When this machine last drained the far machine a child ran on, for the
+   * child rule: an exited child there stays in its record until the drain that
+   * follows its exit has collected the report it wrote last (issue #447).
+   */
+  drainedAt(host: string): number {
+    const direct = Date.parse(this.links.get(this.names.identity(host))?.state.lastDrainAt ?? '') || 0;
+    const known = Date.parse(this.memoryFor(this.names.identity(host), host).lastDrainAt ?? '') || 0;
+    return Math.max(direct, known);
+  }
+
   /** Whether two spellings name one machine, as herdr's own names do (issue #396). */
   sameMachine(a: string, b: string): boolean {
     return this.names.same(a, b);

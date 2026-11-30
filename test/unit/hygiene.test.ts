@@ -6,10 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { CHILDLESS_PARENT_IDLE_MS, ORPHAN_FILE_GRACE_MS, PARENT_WITH_CHILDREN_IDLE_MS, childFileVerdict, describeState, parentVerdict, pruneState, readLastPrune, rotateLogs, type ChildFileFacts, type ParentFacts } from '../../src/core/hygiene.ts';
+import { CHILDLESS_PARENT_IDLE_MS, EXITED_CHILD_GRACE_MS, ORPHAN_FILE_GRACE_MS, PARENT_WITH_CHILDREN_IDLE_MS, childFileFacts, childFileVerdict, childVerdict, describeState, parentFacts, parentVerdict, pruneState, readLastPrune, rotateLogs, type ChildFacts, type ChildFileFacts, type ParentFacts } from '../../src/core/hygiene.ts';
+import { withChildLock } from '../../src/core/child-lock.ts';
+import { archivedChildPath, exitedDir, exitedIndexPath } from '../../src/core/paths.ts';
+import { archiveChild, archivedRecord, exitedIndex } from '../../src/core/exited.ts';
 import { Outbox } from '../../src/core/outbox.ts';
 import { mcpConfigPath, outboxPath, promptPath, registryPath, relayChildPath, spoolPath } from '../../src/core/paths.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, listParents, parentId, readParent, saveParent } from '../../src/core/registry.ts';
 import { restartPhase, teleportPhase } from '../../src/core/requests.ts';
 import { retirementPending, retireLogPath } from '../../src/core/retire.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
@@ -28,7 +31,7 @@ function child(id: string, exitedAt?: number): ChildRecord {
 }
 
 function record(session: string, children: ChildRecord[], updatedAt: number): ParentRecord {
-  return { ...emptyParent('pi', session, '/tmp'), children, updatedAt: iso(updatedAt) };
+  return { ...emptyParent('pi', session, '/tmp', { children }), updatedAt: iso(updatedAt) };
 }
 
 function facts(parent: ParentRecord, extra: Partial<ParentFacts> = {}): ParentFacts {
@@ -207,7 +210,10 @@ test('the pass gives up a retirement no session can run, keeps one a connected s
 
   const summary = pruneState({ connected: new Set([owned.id]), now: NOW, log: (line) => lines.push(line) });
 
-  const after = readParent(orphan.id)?.children[0] as ChildRecord;
+  // Once nothing waits on it, the archived record holds what the pass gave up on (issue #447).
+  assert.deepEqual(readParent(orphan.id)?.children.map((entry) => entry.id), [], 'the child left the record');
+  const after = archivedRecord(orphan.id, 'fake-orphan') as ChildRecord;
+  assert.ok(after, 'its whole record waits in the archive');
   assert.equal(retirementPending(after), false, 'the request is over');
   assert.equal(after.retireOutcome, 'refused');
   assert.match(after.retireReason ?? '', /no session that could run it was connected once it outlived its bound 2026-11-27T11:00:00\.000Z/, 'the reason names the bound nobody met');
@@ -284,4 +290,147 @@ test('doctor names the requests the last prune gave up', () => {
   const state = describeState({ connected: new Set(), now: NOW });
   assert.match(state.at(-1) ?? '', /prune: last ran 2026-11-27T12:00:00.000Z, removed nothing, gave up 1 request/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+
+function childFacts(extra: Partial<ChildFacts> = {}): ChildFacts {
+  return { waits: false, drainedAt: 0, unread: false, locked: false, ...extra };
+}
+
+test('an exited child is archived after the grace, and the record keeps its live children', () => {
+  scratch();
+  const id = 'parent-archive';
+  const live = child('fake-live');
+  const exited = child('fake-exited', NOW - 2 * HOUR);
+  persist(record('archive-run', [live, exited], NOW - 3 * HOUR));
+  const summary = pruneState({ connected: new Set(), now: NOW });
+  const stored = readParent(parentId('pi', 'archive-run'));
+  assert.deepEqual(stored?.children.map((entry) => entry.id), ['fake-live'], 'the exited child left the record');
+  assert.deepEqual(exitedIndex(parentId('pi', 'archive-run')).map((entry) => entry.id), ['fake-exited']);
+  assert.equal(fs.existsSync(archivedChildPath(parentId('pi', 'archive-run'), 'fake-exited')), true, 'its whole record waits in the archive');
+  assert.equal(summary.parents.removed, 0, 'the record stays while it has a live child');
+  // The record file now describes one child, however many it spawned.
+  const bytes = fs.statSync(registryPath(parentId('pi', 'archive-run'))).size;
+  assert.ok(bytes < 1200, `the record is ${bytes} bytes`);
+});
+
+test('a child under the grace stays in the record, and so does one something still waits on', () => {
+  const recent = child('fake-recent', NOW - EXITED_CHILD_GRACE_MS / 2);
+  assert.equal(childVerdict(recent, childFacts(), NOW).prune, false);
+  assert.match(childVerdict(recent, childFacts(), NOW).reason, /under the 1 h/);
+  const settled = child('fake-settled', NOW - 2 * HOUR);
+  assert.equal(childVerdict(settled, childFacts(), NOW).prune, true);
+  assert.equal(childVerdict(settled, childFacts({ waits: true }), NOW).prune, false, 'a retirement or a request in flight keeps it');
+  assert.equal(childVerdict(settled, childFacts({ unread: true }), NOW).prune, false, 'an event no delivery reached keeps it');
+  assert.equal(childVerdict(settled, childFacts({ locked: true }), NOW).prune, false, 'a call holding its lock keeps it');
+  const running = child('fake-running');
+  assert.equal(childVerdict(running, childFacts(), NOW).prune, false, 'a live child never leaves');
+});
+
+test('a child on another machine waits for the drain that follows its exit', () => {
+  const exitedAt = NOW - 2 * HOUR;
+  const far = { ...child('fake-far', exitedAt), host: 'other-box' };
+  assert.equal(childVerdict(far, childFacts({ drainedAt: 0 }), NOW).prune, false, 'no drain since it exited');
+  assert.equal(childVerdict(far, childFacts({ drainedAt: exitedAt - HOUR }), NOW).prune, false, 'a drain from before its exit is not enough');
+  assert.equal(childVerdict(far, childFacts({ drainedAt: exitedAt + 60_000 }), NOW).prune, true, 'the drain after its exit collected what it wrote last');
+});
+
+test('a child whose lock a resume holds is not archived from under it', async () => {
+  scratch();
+  const id = parentId('pi', 'locked-run');
+  persist(record('locked-run', [child('fake-locked', NOW - 2 * HOUR)], NOW - 3 * HOUR));
+  await withChildLock('fake-locked', 'fake-locked', 'resume of fake-locked', async () => {
+    pruneState({ connected: new Set(), now: NOW });
+    assert.deepEqual(readParent(id)?.children.map((entry) => entry.id), ['fake-locked'], 'the record still names it while its lock is held');
+    assert.deepEqual(exitedIndex(id), []);
+  });
+  pruneState({ connected: new Set(), now: NOW });
+  assert.deepEqual(readParent(id)?.children, [], 'and the next pass archives it');
+  assert.deepEqual(exitedIndex(id).map((entry) => entry.id), ['fake-locked']);
+});
+
+test('an exited child with an unread outbox entry stays until a delivery reaches it', () => {
+  scratch();
+  const id = parentId('pi', 'unread-run');
+  persist(record('unread-run', [child('fake-unread', NOW - 2 * HOUR)], NOW - 3 * HOUR));
+  const outbox = Outbox.load(id);
+  outbox.offer({ childId: 'fake-unread', name: 'fake-unread', kind: 'pi', paneId: 'w1:fake-unread', event: 'exited', text: 'done', at: iso(NOW - 2 * HOUR) });
+  outbox.save(id);
+  pruneState({ connected: new Set(), now: NOW });
+  assert.deepEqual(readParent(id)?.children.map((entry) => entry.id), ['fake-unread']);
+  const reached = Outbox.load(id);
+  for (const entry of reached.pending()) reached.markRead(entry.receipt);
+  reached.save(id);
+  pruneState({ connected: new Set(), now: NOW });
+  assert.deepEqual(exitedIndex(id).map((entry) => entry.id), ['fake-unread'], 'once nothing unread names it, the archive takes it');
+});
+
+test('the child file rule reads an archived child as known, so its unread brief stays for the resume', () => {
+  scratch();
+  const id = parentId('pi', 'brief-run');
+  persist(record('brief-run', [], NOW - 3 * HOUR));
+  const exited = child('fake-briefed', NOW - 2 * HOUR);
+  write(promptPath('fake-briefed'), 'the task');
+  archiveChild(id, exited, { unreadBrief: true });
+  const facts = childFileFacts(listParents(), NOW).find((entry) => entry.file === promptPath('fake-briefed'))?.facts;
+  assert.equal(facts?.known, true);
+  assert.equal(facts?.unread, true);
+  assert.equal(childFileVerdict(facts!, NOW).prune, false, 'the brief an archived child never read waits for its resume');
+});
+
+test('an archive entry goes after its week, and the parent record goes after the week that follows', () => {
+  scratch();
+  const id = parentId('pi', 'old-run');
+  // The child exited before the record went quiet, so the pass has nothing to give up and leaves the record's own clock alone.
+  const old = { ...child('fake-old', NOW - 2 * HOUR), lastBusyAt: iso(NOW - 3 * HOUR), statusChangedAt: iso(NOW - 3 * HOUR) };
+  const archivedAt = iso(NOW - 8 * DAY);
+  fs.mkdirSync(exitedDir(id), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(archivedChildPath(id, 'fake-old'), `${JSON.stringify({ entry: { id: 'fake-old', name: 'fake-old', kind: 'pi', host: 'local', cwd: '/tmp', exitedAt: old.exitedAt, archivedAt }, child: old })}\n`);
+  fs.writeFileSync(exitedIndexPath(id), `${JSON.stringify({ entries: [{ id: 'fake-old', name: 'fake-old', kind: 'pi', host: 'local', cwd: '/tmp', exitedAt: old.exitedAt, archivedAt }] })}\n`);
+  fs.writeFileSync(registryPath(id), `${JSON.stringify(record('old-run', [], NOW - 30 * 60_000), null, 2)}\n`);
+  const quietHalfHour = parentFacts(readParent(id)!, new Set());
+  assert.equal(parentVerdict({ ...quietHalfHour, archived: false }, NOW).prune, false, 'with no archive, a record half an hour quiet is under the childless hour');
+  assert.equal(parentVerdict({ ...quietHalfHour, archived: true }, NOW).prune, false, 'and under the week while the archive holds a child');
+  fs.writeFileSync(registryPath(id), `${JSON.stringify({ ...record('old-run', [], NOW - 3 * HOUR) }, null, 2)}\n`);
+  const quietThreeHours = parentFacts(readParent(id)!, new Set());
+  assert.equal(parentVerdict({ ...quietThreeHours, archived: false }, NOW).prune, true, 'past the hour with nothing in its archive, it goes');
+  assert.equal(parentVerdict({ ...quietThreeHours, archived: true }, NOW).prune, false, 'while the archive holds a child, the week applies');
+  const dbg: string[] = [];
+  const summary = pruneState({ connected: new Set(), now: NOW, log: (line) => dbg.push(line) });
+  console.log('DBG', JSON.stringify(dbg), JSON.stringify(readParent(id)));
+  assert.deepEqual(exitedIndex(id), [], 'the week-old entry went');
+  assert.equal(summary.archived?.removed, 1);
+  assert.equal(readParent(id), undefined, 'and the record, a week and a month quiet with nothing in its archive, went too');
+});
+
+test('a dry run says what it would archive and moves nothing', () => {
+  scratch();
+  const id = parentId('pi', 'dry-run');
+  persist(record('dry-run', [child('fake-dry', NOW - 2 * HOUR)], NOW - 3 * HOUR));
+  const lines: string[] = [];
+  const summary = pruneState({ connected: new Set(), now: NOW, dryRun: true, log: (line) => lines.push(line) });
+  assert.deepEqual(readParent(id)?.children.map((entry) => entry.id), ['fake-dry']);
+  assert.deepEqual(exitedIndex(id), []);
+  assert.ok(summary.parents.total >= 1);
+  assert.ok(lines.some((line) => /archived, because it exited 2 h ago/.test(line)), lines.join('\n'));
+});
+
+test('the prune archives by the drain the daemon reads from its live links', () => {
+  scratch();
+  const id = parentId('pi', 'far-run');
+  const exitedAt = NOW - 2 * HOUR;
+  persist(record('far-run', [{ ...child('fake-far', exitedAt), host: 'other-box' }], NOW - 3 * HOUR));
+  pruneState({ connected: new Set(), now: NOW, drainedAt: () => 0 });
+  assert.deepEqual(readParent(id)?.children.map((entry) => entry.id), ['fake-far'], 'no drain since it exited, so it stays');
+  pruneState({ connected: new Set(), now: NOW, drainedAt: (host) => (host === 'other-box' ? exitedAt + 60_000 : 0) });
+  assert.deepEqual(exitedIndex(id).map((entry) => entry.id), ['fake-far']);
+});
+
+test('doctor counts the archived children and what the last prune archived', () => {
+  scratch();
+  const id = parentId('pi', 'doctor-run');
+  persist(record('doctor-run', [child('fake-doc', NOW - 2 * HOUR)], NOW - 3 * HOUR));
+  pruneState({ connected: new Set(), now: NOW });
+  const lines = describeState({ connected: new Set(), now: NOW });
+  assert.ok(lines.some((line) => /1 archived child/.test(line)), lines.join('\n'));
 });

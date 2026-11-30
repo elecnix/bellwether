@@ -14,6 +14,7 @@
 // A daemon that predates one answers nothing it knows, and the source refuses
 // the crossing by name with the release that brings it, as every far command
 // does.
+import type { MachineResolver } from './machine.ts';
 import { runRemoteBellwether } from './ssh.ts';
 import type { CrossFile, ParentRecord } from './types.ts';
 
@@ -67,26 +68,31 @@ function reply<T>(line: string, verb: string, host: string): T {
   throw new Error(`bellwether crossing-${verb} on machine ${host} printed no reply: ${line.trim() || '(nothing)'}`);
 }
 
-async function call<T>(host: string, verb: string, request: unknown, timeoutMs: number): Promise<T> {
-  const { resolveMachine } = await import('./machine.ts');
-  const profile = await resolveMachine(host);
+async function call<T>(host: string, verb: string, request: unknown, timeoutMs: number, resolve?: MachineResolver): Promise<T> {
+  const resolver = resolve ?? (await import('./machine.ts')).resolveMachine;
+  const profile = await resolver(host);
   const result = await runRemoteBellwether(profile.target, [`crossing-${verb}`], { input: JSON.stringify(request), timeoutMs });
   return reply<T>(result.stdout, verb, host);
 }
 
-/** The crossing's far side over SSH, with each call's bound. */
-export function crossingFar(options: { timeoutMs?: number } = {}): CrossingFar {
+/**
+ * The crossing's far side over SSH, with each call's bound. A test that runs
+ * two fake machines on one filesystem names them through `resolve`, as
+ * `moveEndpoints` takes one.
+ */
+export function crossingFar(options: { timeoutMs?: number; resolve?: MachineResolver } = {}): CrossingFar {
   const bound = options.timeoutMs ?? 120_000;
+  const resolve = options.resolve;
   return {
-    reach: (target, hosts, session) => call<CrossReachAnswer>(target, 'reach', { hosts, ...(session ? { session } : {}) }, bound),
-    copy: (target, list) => call<CrossCopyAnswer>(target, 'copy', list, bound),
-    take: (target, parentId) => call<CrossTakeAnswer>(target, 'take', { parentId }, bound),
+    reach: (target, hosts, session) => call<CrossReachAnswer>(target, 'reach', { hosts, ...(session ? { session } : {}) }, bound, resolve),
+    copy: (target, list) => call<CrossCopyAnswer>(target, 'copy', { list }, bound, resolve),
+    take: (target, parentId) => call<CrossTakeAnswer>(target, 'take', { parentId }, bound, resolve),
     tell: async (host, parentId, servedFrom, ids) => {
-      await call(host, 'tell', { parentId, servedFrom, ids }, bound);
+      await call(host, 'tell', { parentId, servedFrom, ids }, bound, resolve);
     },
-    state: (host, parentId) => call<CrossStateAnswer>(host, 'state', { parentId }, bound),
+    state: (host, parentId) => call<CrossStateAnswer>(host, 'state', { parentId }, bound, resolve),
     abandon: async (target, parentId) => {
-      await call(target, 'abandon', { parentId }, bound);
+      await call(target, 'abandon', { parentId }, bound, resolve);
     },
   };
 }

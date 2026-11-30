@@ -13,6 +13,8 @@ import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { PROMPT_NOTICE, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { childById, describeDecisions, mutateParent, readParent, updateChild } from '../core/registry.ts';
+import { resumableChild } from '../core/resume.ts';
+import { archivedByAgentName } from '../core/exited.ts';
 import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
 import { adoptPane } from '../core/adopt.ts';
@@ -506,7 +508,13 @@ function resolve(record: ReturnType<typeof readParent>, child: string): ChildRec
   if (direct) return direct;
   const named = record.children.filter((entry) => entry.agentName === child);
   if (named.length > 1) throw new Error(`"${child}" is the name ${named.map((entry) => entry.name).join(' and ')} each gave themselves. Name the child by the name you gave it, or by its pane.`);
-  return named[0];
+  if (named[0]) return named[0];
+  // An exited child the prune archived answers to the same id, name and pane, so a call that names it finds it there (issue #447).
+  const archived = resumableChild(record, child);
+  if (archived) return archived;
+  const own = archivedByAgentName(record.id, child);
+  if (own.length > 1) throw new Error(`"${child}" is the name ${own.map((entry) => entry.name).join(' and ')} each gave themselves. Name the child by the name you gave it, or by its pane.`);
+  return own[0] ? resumableChild(record, own[0].id) : undefined;
 }
 
 /**

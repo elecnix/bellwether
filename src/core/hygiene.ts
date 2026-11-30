@@ -11,12 +11,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { keepsBriefs } from './brief-history.ts';
+import { childLockHeld } from './child-lock.ts';
+import { archiveChild, archivedChildren, archivedExpired, exitedIndex, expireArchived, removeArchive } from './exited.ts';
 import { Outbox } from './outbox.ts';
-import { bellwetherHome, claudeSettingsDir, mcpDir, outboxDir, outboxPath, promptsDir, registryPath, relayChildPath, spoolDir, spoolPath } from './paths.ts';
+import { bellwetherHome, claudeSettingsDir, exitedDir, mcpDir, outboxDir, outboxPath, promptPath, promptsDir, registryPath, relayChildPath, relayHostsPath, spoolDir, spoolPath } from './paths.ts';
 import { listParents, saveParent } from './registry.ts';
-import { restartOrphaned, restartStalled, teleportOrphaned, teleportStalled } from './requests.ts';
-import { retirementGivenUp } from './retire.ts';
-import type { ParentRecord } from './types.ts';
+import { restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
+import { retirementGivenUp, retirementPending } from './retire.ts';
+import type { ChildRecord, ParentRecord } from './types.ts';
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -42,6 +44,49 @@ export const CHILDLESS_PARENT_IDLE_MS = HOUR_MS;
  * a relay record instead, so only an unclaimed file this old is an orphan.
  */
 export const ORPHAN_FILE_GRACE_MS = HOUR_MS;
+
+/**
+ * How long an exited child stays in its parent's record before the prune
+ * archives it (issue #447). The hour covers the event that carries the exit
+ * and the decisions left on the child, and the drain of the machine it ran on.
+ */
+export const EXITED_CHILD_GRACE_MS = HOUR_MS;
+
+/**
+ * The facts the child rule reads. A child with a request, a retirement, a
+ * held pane, an unread event or a far machine not yet drained is still
+ * something a session acts on, so the prune leaves it where it is.
+ */
+export interface ChildFacts {
+  /** When nothing on the child still waits on a session: no retirement, no request, no crossing, no pane it waits on. */
+  waits: boolean;
+  /** When this machine last drained the far machine the child ran on. Zero when there was none, or when the child ran here. */
+  drainedAt: number;
+  /** Whether the parent's outbox holds an entry about the child that no delivery reached. */
+  unread: boolean;
+  /** Whether a child lock is held, by a resume, a restart, a move or a retirement. */
+  locked: boolean;
+}
+
+/**
+ * The rule for a child in a parent record. A child that has not exited, that
+ * something still waits on, or that exited less than the grace ago stays. An
+ * exited child whose far machine has not been drained since it exited stays
+ * too, so the report it wrote last is collected before the link may close.
+ * Otherwise the prune archives it: its whole record moves under the parent's
+ * own directory, where a resume by name still finds it (issue #447).
+ */
+export function childVerdict(child: ChildRecord, facts: ChildFacts, now: number): Verdict {
+  if (!child.exitedAt) return { prune: false, reason: 'it is running' };
+  if (facts.locked) return { prune: false, reason: 'a call holds its lock' };
+  if (facts.waits) return { prune: false, reason: 'a retirement, a request or a crossing on it has not settled' };
+  if (facts.unread) return { prune: false, reason: 'the parent has an event about it that no delivery reached' };
+  const exited = Date.parse(child.exitedAt);
+  if (!Number.isFinite(exited) || now - exited < EXITED_CHILD_GRACE_MS) return { prune: false, reason: `it exited ${duration(now - exited)}, under the ${duration(EXITED_CHILD_GRACE_MS)} its record stays` };
+  const host = child.host ?? 'local';
+  if (host !== 'local' && facts.drainedAt < exited) return { prune: false, reason: `machine ${host} has not been drained since it exited, and may hold its last report` };
+  return { prune: true, reason: `it exited ${duration(now - exited)} ago, and nothing here waits on it` };
+}
 
 /** How often the daemon prunes while it runs. */
 export const PRUNE_EVERY_MS = HOUR_MS;
@@ -77,6 +122,8 @@ export interface ParentFacts {
   unread: number;
   /** Whether a child appended a report to the spool that the parent has not read. */
   spoolUnread: boolean;
+  /** Whether the parent's archive still holds a child in the week it keeps one (issue #447). */
+  archived?: boolean;
 }
 
 /** Each condition that makes a parent record live, with the reason it gives. */
@@ -108,9 +155,11 @@ function lastActivity(record: ParentRecord): number {
 export function parentVerdict(facts: ParentFacts, now: number): Verdict {
   const live = liveReason(facts);
   if (live) return { prune: false, reason: live };
-  const period = facts.record.children.length ? PARENT_WITH_CHILDREN_IDLE_MS : CHILDLESS_PARENT_IDLE_MS;
+  // A record whose children all moved to its archive had children, so it keeps the week a person's resume by name relies on (issue #447).
+  const hadChildren = facts.record.children.length > 0 || Boolean(facts.archived);
+  const period = hadChildren ? PARENT_WITH_CHILDREN_IDLE_MS : CHILDLESS_PARENT_IDLE_MS;
   const quiet = now - lastActivity(facts.record);
-  const kind = facts.record.children.length ? 'with exited children' : 'with no child';
+  const kind = hadChildren ? 'with exited children' : 'with no child';
   if (quiet < period) return { prune: false, reason: `quiet for ${duration(quiet)}, under the ${duration(period)} a record ${kind} keeps` };
   return { prune: true, reason: `quiet for ${duration(quiet)}, with nothing live or unread` };
 }
@@ -187,7 +236,43 @@ export function parentFacts(record: ParentRecord, connected: ReadonlySet<string>
     connected: connected.has(record.id),
     unread: Outbox.load(record.id).pending().length,
     spoolUnread: fileSize(spoolPath(record.id)) > (record.spoolOffset ?? 0),
+    archived: fs.existsSync(exitedDir(record.id)),
   };
+}
+
+/**
+ * Whether something on an exited child still waits on a session or a daemon:
+ * a retirement it asked for, a restart or a teleport it or its parent
+ * requested, a crossing under way, or a pane its session left for a resume
+ * (issues #419, #420). Such a child keeps its record, because the act that
+ * ends what waits finds the child there.
+ */
+export function waitsOnChild(child: ChildRecord, now: number): boolean {
+  if (retirementPending(child)) return true;
+  if (['requested', 'waiting', 'acted', 'in-doubt'].includes(restartPhase(child))) return true;
+  if (['requested', 'waiting', 'acted', 'in-doubt'].includes(teleportPhase(child))) return true;
+  if (child.moving && Date.parse(child.moving.until) > now) return true;
+  if (child.crossingFailed) return true;
+  return Boolean(child.awaitsResume);
+}
+
+/**
+ * What earlier daemons recorded about each far machine: when they last drained
+ * it, and why a connection stopped. The daemon's live connections answer from
+ * their own state; this is the fallback for a doctor or a CLI with no daemon.
+ */
+export function readRelayMemory(): Record<string, { lastDrainAt?: string }> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as unknown;
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, { lastDrainAt?: string }>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** When this machine last drained `host`, by what its daemon recorded. */
+export function lastDrained(host: string, memory: Record<string, { lastDrainAt?: string }>): number {
+  return Date.parse(memory[host]?.lastDrainAt ?? '') || 0;
 }
 
 /** Every child file under the home, as its directory, extension and child id. */
@@ -198,12 +283,23 @@ const CHILD_FILES = [
   { kind: 'mcp', dir: claudeSettingsDir, extension: '.json' },
 ] as const;
 
-/** The facts for each brief and MCP configuration under the home. */
-export function childFileFacts(parents: readonly ParentRecord[]): { kind: 'brief' | 'mcp'; file: string; facts: ChildFileFacts }[] {
+/**
+ * The facts for each brief and MCP configuration under the home. A child the
+ * parent archived is still known: its brief that nothing showed it read stays
+ * with its archive entry, for the resume that may still hand it over
+ * (issue #447).
+ */
+export function childFileFacts(parents: readonly ParentRecord[], now = Date.now()): { kind: 'brief' | 'mcp'; file: string; facts: ChildFileFacts }[] {
   const children = parents.flatMap((parent) => parent.children);
   const live = new Set(children.filter((child) => !child.exitedAt).map((child) => child.id));
   const known = new Set(children.map((child) => child.id));
   const unread = new Set(children.filter((child) => keepsBriefs(child)).map((child) => child.id));
+  for (const parent of parents) {
+    for (const entry of archivedChildren(parent.id, now)) {
+      known.add(entry.id);
+      if (entry.unreadBrief) unread.add(entry.id);
+    }
+  }
   const out: { kind: 'brief' | 'mcp'; file: string; facts: ChildFileFacts }[] = [];
   for (const { kind, dir, extension } of CHILD_FILES) {
     for (const name of names(dir(), extension)) {
@@ -228,6 +324,8 @@ export interface PruneSummary {
   /** Outbox and spool files removed with their parent, or found with no parent and nothing unread. */
   outboxes: { total: number; removed: number };
   spools: { total: number; removed: number };
+  /** Archived children removed once their week passed, and with the parent records that held them. A summary an older daemon wrote leaves this out. */
+  archived?: { removed: number };
   /** Requests the pass gave up because no session that could end one was connected (issue #338). */
   givenUp: number;
   rotated: string[];
@@ -261,7 +359,67 @@ export interface PruneOptions {
   now: number;
   /** List what would go and remove nothing. */
   dryRun?: boolean;
+  /**
+   * When this machine last drained the far machine a child ran on. The daemon
+   * answers from its live connections; a caller with none falls back to what
+   * earlier daemons kept on disk.
+   */
+  drainedAt?: (host: string) => number;
   log?: (message: string) => void;
+}
+
+/**
+ * A child record written before briefs were numbered names none, and its
+ * spawn's brief, when it is still on disk, counts as number 1 (see
+ * `briefsOf`). The archive records whether that brief went unread, because
+ * nothing else on the child outlives the record that would answer later.
+ */
+function withLegacyBrief(child: ChildRecord): ChildRecord {
+  if (child.briefs?.length) return child;
+  const legacy = promptPath(child.id);
+  return fs.existsSync(legacy) ? { ...child, briefs: [{ n: 1, file: legacy, at: child.startedAt }] } : child;
+}
+
+export interface ArchiveStep {
+  now: number;
+  dryRun: boolean;
+  /** When this machine last drained a far machine. */
+  drainedAt: (host: string) => number;
+}
+
+/**
+ * Move every exited child of one kept parent, whose grace has passed and that
+ * nothing waits on, out of the record and into the parent's archive in one
+ * step (issue #447). The child lock goes before the archive write, so a resume
+ * that starts a moment later either finds the child in the record or takes the
+ * lock on an archive entry it has not read yet, never both. Returns the lines
+ * for the prune log; the record is saved once, whatever it held.
+ */
+function archiveSettledChildren(record: ParentRecord, step: ArchiveStep): string[] {
+  const { now, dryRun } = step;
+  const unread = new Set(Outbox.load(record.id).pending().map((entry) => entry.childId));
+  const drains = new Map<string, number>();
+  const drainOf = (host: string): number => {
+    if (host === 'local') return 0;
+    let drained = drains.get(host);
+    if (drained === undefined) {
+      drained = step.drainedAt(host);
+      drains.set(host, drained);
+    }
+    return drained;
+  };
+  const leaving = record.children.flatMap((child) => {
+    const verdict = childVerdict(child, { waits: waitsOnChild(child, now), drainedAt: drainOf(child.host ?? 'local'), unread: unread.has(child.id), locked: childLockHeld(child.id, now) }, now);
+    return verdict.prune ? [{ child, reason: verdict.reason }] : [];
+  });
+  if (!leaving.length) return [];
+  const lines = leaving.map(({ child, reason }) => `prune: child ${child.name} (child ${child.id} of ${record.id}): archived, because ${reason}; a resume by name finds it for a week`);
+  if (dryRun) return lines;
+  const ids = new Set(leaving.map(({ child }) => child.id));
+  for (const { child } of leaving) archiveChild(record.id, child, { unreadBrief: keepsBriefs(withLegacyBrief(child)) });
+  record.children = record.children.filter((child) => !ids.has(child.id));
+  saveParent(record);
+  return lines;
 }
 
 /** Why the prune gives up a restart or a teleport whose service has gone (issue #338). */
@@ -318,8 +476,21 @@ export function pruneState(options: PruneOptions): PruneSummary {
   const { now, log = () => {} } = options;
   const act = (file: string): boolean => (options.dryRun ? fs.existsSync(file) : remove(file));
   const parents = listParents();
+  // The daemon's live connections answer for each machine it holds open; a doctor or a CLI reads what earlier daemons kept.
+  const memory = options.drainedAt ? undefined : readRelayMemory();
+  const drainedAt = options.drainedAt ?? ((host: string): number => lastDrained(host, memory ?? {}));
   const kept: ParentRecord[] = [];
   let parentsRemoved = 0;
+  let archivedRemoved = 0;
+  // The archive's week ends before a record's verdict reads it, so a record whose last archived child went is judged as the childless record it now is.
+  if (!options.dryRun) {
+    for (const record of parents) {
+      for (const id of expireArchived(record.id, now)) {
+        archivedRemoved += 1;
+        log(`prune: archived child ${id} of parent ${record.id}: it has been archived for a week`);
+      }
+    }
+  }
   let outboxesRemoved = 0;
   let spoolsRemoved = 0;
   let givenUp = 0;
@@ -336,15 +507,17 @@ export function pruneState(options: PruneOptions): PruneSummary {
     const verdict = parentVerdict(parentFacts(record, options.connected), now);
     if (!verdict.prune) {
       kept.push(record);
+      for (const line of archiveSettledChildren(record, { now, dryRun: Boolean(options.dryRun), drainedAt })) log(line);
       continue;
     }
     if (act(registryPath(record.id))) parentsRemoved += 1;
     if (act(outboxPath(record.id))) outboxesRemoved += 1;
     if (act(spoolPath(record.id))) spoolsRemoved += 1;
+    if (!options.dryRun) removeArchive(record.id);
     log(`prune: parent ${record.id}: ${verdict.reason}`);
   }
 
-  const files = childFileFacts(kept);
+  const files = childFileFacts(kept, now);
   let briefsRemoved = 0;
   let mcpRemoved = 0;
   for (const { kind, file, facts } of files) {
@@ -382,6 +555,7 @@ export function pruneState(options: PruneOptions): PruneSummary {
   const summary: PruneSummary = {
     at: new Date(now).toISOString(),
     parents: { total: parents.length, removed: parentsRemoved },
+    archived: { removed: archivedRemoved },
     briefs: { total: files.filter((entry) => entry.kind === 'brief').length, removed: briefsRemoved },
     mcpConfigs: { total: files.filter((entry) => entry.kind === 'mcp').length, removed: mcpRemoved },
     outboxes: { total: names(outboxDir(), '.json').length + (options.dryRun ? 0 : outboxesRemoved), removed: outboxesRemoved },
@@ -423,6 +597,7 @@ export function rotateLogs(now: number, maxBytes = LOG_MAX_BYTES): string[] {
 export function describeState(options: { connected: ReadonlySet<string>; now: number; connectedUnknown?: boolean }): string[] {
   const parents = listParents();
   const verdicts = parents.map((record) => parentVerdict(parentFacts(record, options.connected), options.now));
+  const archived = parents.reduce((count, record) => count + archivedChildren(record.id, options.now).length, 0);
   const stale = verdicts.filter((verdict) => verdict.prune).length;
   const files = childFileFacts(parents);
   const orphan = (kind: 'brief' | 'mcp'): string => {
@@ -432,7 +607,7 @@ export function describeState(options: { connected: ReadonlySet<string>; now: nu
   };
   const logs = ROTATED_LOGS.map((name) => ({ name, size: fileSize(path.join(bellwetherHome(), name)) })).filter((log) => log.size > 0);
   const lines = [
-    `info  state: ${parents.length} parent record${parents.length === 1 ? '' : 's'}, ${stale} stale${options.connectedUnknown && stale ? ' (no daemon listed its sessions, so a connected session counts as stale here, and the daemon keeps it)' : ''}; ${orphan('brief')} briefs, ${orphan('mcp')} MCP configurations; ${names(spoolDir(), '.jsonl').length} spool files`,
+    `info  state: ${parents.length} parent record${parents.length === 1 ? '' : 's'}, ${stale} stale${options.connectedUnknown && stale ? ' (no daemon listed its sessions, so a connected session counts as stale here, and the daemon keeps it)' : ''}; ${orphan('brief')} briefs, ${orphan('mcp')} MCP configurations; ${names(spoolDir(), '.jsonl').length} spool files${archived ? `; ${archived} archived child${archived === 1 ? '' : 'ren'}` : ''}`,
   ];
   if (logs.length) lines.push(`info  logs: ${logs.map((log) => `${log.name} ${Math.ceil(log.size / 1024)} KiB`).join(', ')}, each moved to <name>.1 past ${LOG_MAX_BYTES / 1024 / 1024} MiB`);
   const last = readLastPrune();
@@ -445,7 +620,7 @@ export function describeState(options: { connected: ReadonlySet<string>; now: nu
       [last.outboxes.removed, 'outbox files'],
       [last.spools.removed, 'spool files'],
     ].filter(([count]) => count) as [number, string][];
-    lines.push(`info  prune: last ran ${last.at}, removed ${removed.length ? removed.map(([count, what]) => `${count} ${what}`).join(', ') : 'nothing'}${last.givenUp ? `, gave up ${last.givenUp} request${last.givenUp === 1 ? '' : 's'}` : ''}${last.rotated.length ? `, rotated ${last.rotated.join(', ')}` : ''}`);
+    lines.push(`info  prune: last ran ${last.at}, removed ${removed.length || last.archived?.removed ? [...removed.map(([count, what]) => `${count} ${what}`), ...(last.archived?.removed ? [`${last.archived.removed} archived children`] : [])].join(', ') : 'nothing'}${last.givenUp ? `, gave up ${last.givenUp} request${last.givenUp === 1 ? '' : 's'}` : ''}${last.rotated.length ? `, rotated ${last.rotated.join(', ')}` : ''}`);
   }
   return lines;
 }

@@ -1070,7 +1070,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (lastPrune !== undefined && now() - lastPrune < pruneEveryMs) return;
     lastPrune = now();
     try {
-      pruneState({ connected: new Set(services.keys()), now: now(), log });
+      pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
     } catch (error) {
       log(`prune failed: ${(error as Error).message}`);
     }

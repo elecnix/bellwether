@@ -17,7 +17,8 @@ import { mutateParent, readParent, saveParent, emptyParent, upsertChild } from '
 import { readRelayRecord } from '../../src/core/relay-records.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import type { ChildRecord, CrossList, ParentRecord } from '../../src/core/types.ts';
+import type { ChildRecord, CrossFile, CrossList, ParentRecord } from '../../src/core/types.ts';
+import { archiveChild } from '../../src/core/exited.ts';
 
 process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-');
 const home = process.env['BELLWETHER_HOME'] as string;
@@ -344,4 +345,23 @@ test('the notice a moved session reads comes once, and names both machines', () 
     current.movedNoticeAt = '2026-11-29T01:05:00.000Z';
   });
   assert.equal(movedNotice(readParent(record.id) as ParentRecord), undefined, 'a second start says nothing');
+});
+
+test('the crossing carries the archive, so a resume by name still finds an exited child on the destination (issue #447)', async () => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-archive-');
+  writeSession();
+  const record = parentRecord();
+  const exited = child({ id: 'child-gone', name: 'gone', exitedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString() });
+  archiveChild(record.id, exited, { unreadBrief: false });
+  const far = fakeFar();
+  const target = fakeTarget();
+  await crossParent(deps(far, target), record.id, { machine: 'box', cwd: CWD });
+  const list = far.calls.lists[0] as CrossList;
+  const archived = list.files.filter((file) => file.role === 'archive').map((file) => path.basename(file.rel)).sort();
+  assert.deepEqual(archived, ['child-gone.json', 'index.json'], 'the entry and its index cross with the record');
+  const kept = list.files.find((file) => path.basename(file.rel) === 'child-gone.json') as CrossFile;
+  const data = Buffer.from(kept.data, 'base64');
+  assert.equal(kept.sha256, sha(data), 'the checksum covers the bytes that were rewritten');
+  const entry = JSON.parse(data.toString('utf8')) as { child: { host: string } };
+  assert.equal(entry.child.host, os.hostname(), "the archived record names this machine where it said local, as the record's children do");
 });

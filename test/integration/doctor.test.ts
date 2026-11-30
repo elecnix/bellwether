@@ -212,7 +212,7 @@ test('bellwether daemon in the foreground writes its entry point, version and bu
   assert.equal(lock.entry, DAEMON_ENTRY);
   assert.equal(lock.origin, originOf(DAEMON_ENTRY));
   assert.equal(lock.foreground, true);
-  // A child whose parent session is not connected: nothing watches it, and no exit will ever be recorded for it.
+  // A child whose parent session is not connected: nothing watches it, so this daemon records its exit only in a quiet pass (issue #428).
   const away = emptyParent('pi', 'S-away', '/work');
   away.children.push({
     id: 'c-away',
@@ -228,7 +228,7 @@ test('bellwether daemon in the foreground writes its entry point, version and bu
   saveParent(away);
   const result = await run(['doctor'], env);
   const versions = result.stdout.split('\n').find((line) => line.includes('versions:')) ?? '';
-  assert.match(result.stdout, new RegExp(`^ {2}${escape(away.id)}: 1 live of 1 children, updated \\S+, and its session is not connected, so nothing here records when they exit$`, 'm'), result.stdout);
+  assert.match(result.stdout, new RegExp(`^ {2}${escape(away.id)}: 1 live of 1 children, updated \\S+, and its session is not connected, so a child that exits is recorded only when the daemon starts or a session leaves$`, 'm'), result.stdout);
   assert.match(versions, new RegExp(`started by hand with bellwether daemon on ${escape(socket)}, from this install's entry point, ${escape(DAEMON_ENTRY)}`), result.stdout);
   assert.doesNotMatch(versions, /names no entry point|predates/);
 });

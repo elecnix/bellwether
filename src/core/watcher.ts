@@ -133,6 +133,21 @@ export function hookDialogClosed(prompt: ChildRecord['prompt'], previous: AgentS
  */
 export const START_CONFIRM_MS = 20_000;
 
+/**
+ * How long a record may predate the pane it names. A child written a moment
+ * ago has a pane that herdr may not list yet, and reading that as gone would
+ * record an exit for a child that just started.
+ */
+export const PANE_GRACE_MS = 15_000;
+
+/** A child a pass recorded as exited because this machine's herdr no longer lists its pane, for the daemon to log. */
+export interface MissingExit {
+  parentId: string;
+  childId: string;
+  name: string;
+  paneId: string;
+}
+
 export class Watcher {
   private readonly clientFor: ClientFor;
   private readonly parentId: string;
@@ -463,13 +478,15 @@ export class Watcher {
             continue;
           }
           // A child changing machines closed its old pane on purpose, and a
-          // restart closing it has yet to name the new one.
-          if (isMoving(child) || closingNow(child) || child.restartInDoubt) continue;
-          // An adoption whose far answer was lost is watched once that machine confirms it.
-          if (child.adoptInDoubt) continue;
-          // A record written a moment ago may predate its pane. Leave it be.
-          if (!child.paneId || Date.now() - Date.parse(child.startedAt) < 15_000 || live.has(child.paneId)) {
+          // restart closing it has yet to name the new one. An adoption whose
+          // far answer was lost is watched once that machine confirms it. A
+          // record written a moment ago may predate its pane.
+          if (leavingAlone(child, Date.now())) {
             if (child.paneId) addressable.push(child);
+            continue;
+          }
+          if (live.has(child.paneId)) {
+            addressable.push(child);
             continue;
           }
           this.markExited(child, undefined, undefined, 'missing');
@@ -508,10 +525,44 @@ export class Watcher {
    * Every pane id one herdr currently knows about. A failure throws, because
    * an empty answer would read as every child having exited.
    */
-  private async livePanes(client: HerdrClient, signal: AbortSignal): Promise<Set<string>> {
-    const result = await client.request('pane.list', {}, { signal });
-    const list = isRecord(result) && Array.isArray(result['panes']) ? (result['panes'] as Record<string, unknown>[]) : [];
-    return new Set(list.map((pane) => pane['pane_id']).filter((id): id is string => typeof id === 'string'));
+  private async livePanes(client: HerdrClient, signal?: AbortSignal): Promise<Set<string>> {
+    return herdrPanes(client, signal);
+  }
+
+  /**
+   * Record the exit of every live child of this parent whose pane this
+   * machine's herdr no longer lists, for a parent no session is connected for
+   * (issue #428). Nothing subscribes to such a parent's panes and no event can
+   * say a pane went away, so its record would read as a live child forever.
+   *
+   * The rules are the ones the reconcile pass above applies: a child changing
+   * machines, a restart closing its pane, an adoption whose far answer is lost,
+   * a record younger than the pane it names and a child awaiting its harness's
+   * return are left as they are. A child on another machine is that machine's
+   * daemon's to reconcile, since this machine's herdr knows nothing of a pane
+   * there.
+   *
+   * A caller takes one pane list and uses a watcher it never started, so this
+   * writes records and subscribes to nothing.
+   */
+  recordMissingExits(live: ReadonlySet<string>, seen: readonly ChildRecord[]): MissingExit[] {
+    const exits: MissingExit[] = [];
+    const now = this.now();
+    // The children as the caller read them before asking herdr, so a record a
+    // resume or a restart wrote after that read is left to that act: its pane
+    // is younger than the list this pass compares against.
+    const before = new Map(seen.map((child) => [child.id, runOf(child)]));
+    // The caller checks that no session is connected with no await before this
+    // read, so a session that greets meanwhile either finds the entry with its
+    // hello or is connected first and leaves this parent to its own watcher.
+    for (const child of readParent(this.parentId)?.children ?? []) {
+      const asked = before.get(child.id);
+      if (!asked || !sameRun(child, asked)) continue;
+      if (hostOf(child) !== LOCAL_HOST || child.exitedAt || leavingAlone(child, now) || live.has(child.paneId)) continue;
+      this.markExited(child, undefined, undefined, 'missing');
+      exits.push({ parentId: this.parentId, childId: child.id, name: child.name, paneId: child.paneId });
+    }
+    return exits;
   }
 
   /**
@@ -1937,13 +1988,36 @@ function watched(child: ChildRecord): boolean {
   return !child.exitedAt || Boolean(child.awaitsResume);
 }
 
+/**
+ * Every pane id one herdr currently knows about. A failure throws, because an
+ * empty answer would read as every child having exited.
+ */
+export async function herdrPanes(client: HerdrClient, signal?: AbortSignal): Promise<Set<string>> {
+  const result = await client.request('pane.list', {}, signal ? { signal } : {});
+  const list = isRecord(result) && Array.isArray(result['panes']) ? (result['panes'] as Record<string, unknown>[]) : [];
+  return new Set(list.map((pane) => pane['pane_id']).filter((id): id is string => typeof id === 'string'));
+}
+
+/**
+ * Whether a live child is left as it is whatever `pane.list` says, for a reason
+ * that is not an exit: it is changing machines, a restart is closing its pane,
+ * an adoption's far answer is lost, or its record is younger than the pane it
+ * names. The reconcile pass and `recordMissingExits` judge every record by this
+ * one table.
+ */
+function leavingAlone(child: ChildRecord, now: number): boolean {
+  if (isMoving(child) || closingNow(child) || child.restartInDoubt) return true;
+  if (child.adoptInDoubt) return true;
+  return !child.paneId || now - Date.parse(child.startedAt) < PANE_GRACE_MS;
+}
+
 /** The run of a child a question about its pane was asked about (issue #307). */
-function runOf(child: ChildRecord): { paneId: string | undefined; session: string | undefined; resumedAt: string | undefined } {
+export function runOf(child: ChildRecord): { paneId: string | undefined; session: string | undefined; resumedAt: string | undefined } {
   return { paneId: child.paneId, session: child.session?.value, resumedAt: child.resumedAt };
 }
 
 /** Whether the record still describes that run: the same pane, the same session, and no resume since. */
-function sameRun(child: ChildRecord, asked: ReturnType<typeof runOf>): boolean {
+export function sameRun(child: ChildRecord, asked: ReturnType<typeof runOf>): boolean {
   return child.paneId === asked.paneId && child.session?.value === asked.session && child.resumedAt === asked.resumedAt;
 }
 

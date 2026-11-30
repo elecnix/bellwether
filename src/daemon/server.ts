@@ -20,6 +20,7 @@ import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
 import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFactory } from './service.ts';
+import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -118,6 +119,11 @@ export interface DaemonOptions {
   retireOps?: RetireOps;
   /** The tools a session gets, by its hello. Default the feature table's tools for its identity; a test passes a newer table. */
   tools?: (parent: ParentHello) => ServedTool[];
+  /**
+   * This machine's herdr, as the quiet pass reads it (issue #428). A test
+   * points it at its fake socket. Default: the herdr of this machine.
+   */
+  herdr?: () => HerdrClient;
 }
 
 export interface Daemon {
@@ -231,6 +237,45 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const closedPromise = new Promise<void>((resolve) => {
     closeResolve = resolve;
   });
+
+  const herdrOfThisMachine = options.herdr ?? (() => new HerdrClient());
+  /** The quiet pass that runs now. A later call asks for one more pass after it. */
+  let quietRun: Promise<void> | undefined;
+  let quietAgain = false;
+  /**
+   * Record the exits of the children of every parent no session is connected
+   * for, whose pane this machine's herdr no longer lists (issue #428). It runs
+   * at this daemon's start and again each time a session's last connection
+   * closes, which are the two moments a watcher can stop without the record
+   * learning what became of its children. One pass runs at a time, so a burst
+   * of closes costs one `pane.list`, not one per session.
+   */
+  const reconcileQuiet = (): void => {
+    if (quietRun) {
+      quietAgain = true;
+      return;
+    }
+    quietRun = (async (): Promise<void> => {
+      try {
+        do {
+          quietAgain = false;
+          const exits = await reconcileQuietParents({
+            client: herdrOfThisMachine(),
+            connected: (parentId) => services.has(parentId),
+            log,
+            now,
+            retireOps,
+            retireFar: (host, ask) => links.retire(host, ask),
+          });
+          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: this machine's herdr no longer lists pane ${exit.paneId}`);
+        } while (quietAgain && !closed);
+      } catch (error) {
+        log(`could not record the exits of an unconnected session's children: ${(error as Error).message}`);
+      } finally {
+        quietRun = undefined;
+      }
+    })();
+  };
 
   /**
    * The observers connected now (issue #332), each with the machines it asked
@@ -733,6 +778,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         services.delete(parentId);
         subscribers.delete(parentId);
         leftDaemon(parentId);
+        // No watcher is left to record the children's exits, so the quiet pass takes over (issue #428).
+        reconcileQuiet();
       }
     }
   };
@@ -1973,6 +2020,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             services.delete(session.parentId);
             if (remaining) leftDaemon(session.parentId);
             subscribers.delete(session.parentId);
+            // A bye leaves the children with no watcher, so the quiet pass records their exits (issue #428).
+            reconcileQuiet();
           }
         }
         socket.end();
@@ -2047,6 +2096,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const stopLinkListening = links.onStatus(topologyChanged);
   // Every upgrade ends in a hand-over, so a new daemon checks every child's files once.
   repairTools();
+  // A child whose session is not connected has no watcher, so this daemon reads the panes once at its start (issue #428).
+  reconcileQuiet();
 
   return {
     socketPath: options.socketPath,

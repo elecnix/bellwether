@@ -178,7 +178,8 @@ export function observersDir(home = bellwetherHome()): string {
 }
 
 export function observerPath(name: string, home = bellwetherHome()): string {
-  return path.join(observersDir(home), `${slug(name)}.json`);
+  // An observer name is already a name a file can carry, so it is the file's name.
+  return path.join(observersDir(home), `${name}.json`);
 }
 
 /** Where the daemon records the last prune, for `doctor`. */

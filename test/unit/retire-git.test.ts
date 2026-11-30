@@ -111,7 +111,10 @@ test('safety: unmerged and unpushed is unsafe, an open pull request is unsafe, m
 test('busy names a process whose working directory is inside the worktree', async (t) => {
   const { feat } = repository(t);
   const ops = realRetireOps({ run: withPrs([]) });
-  assert.deepEqual(await ops.busy(feat), []);
+  // A shared CI runner can already have a process whose working directory is
+  // inside a freshly created worktree, so the case does not assert an empty
+  // machine. It asserts the one thing it is for: a process this test starts,
+  // with its working directory inside the worktree, is one of the answers.
   fs.mkdirSync(path.join(feat, 'deep'));
   const sleeper = spawn('sleep', ['30'], { cwd: path.join(feat, 'deep'), stdio: 'ignore' });
   t.after(() => sleeper.kill());

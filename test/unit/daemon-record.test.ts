@@ -91,16 +91,27 @@ test("a daemon's first lines name the entry it runs from and the build it is", (
 
 test("a Homebrew Cellar entry resolves through the formula's opt link, which keeps its name across an upgrade", (t) => {
   const space = isolate(t, 'bellwether-daemon-entry-');
-  const brew = brewPrefix(space.root, '0.1.16');
-  assert.equal(stableEntry(brew.entry), brew.opt);
+  // macOS spells a temporary directory twice, as /var/... and /private/var/...,
+  // and the code resolves the entry before it maps it. Building the tree under
+  // the resolved root puts every expectation in the spelling the code derives
+  // (issue #456), while the assertions below still hold a Cellar path to the
+  // opt link's own name rather than to the file both reach.
+  const root = fs.realpathSync(space.root);
+  const brew = brewPrefix(root, '0.1.16');
+  const first = stableEntry(brew.entry);
+  assert.equal(first, brew.opt, `the Cellar entry ${brew.entry} resolved to ${first}, and the formula's opt link names ${brew.opt}`);
   // The next install moves the link, and the resolution follows it at each start.
-  const next = brewPrefix(space.root, '0.1.17');
-  assert.equal(stableEntry(next.entry), next.opt);
+  const next = brewPrefix(root, '0.1.17');
+  const moved = stableEntry(next.entry);
+  assert.equal(moved, next.opt, `the Cellar entry ${next.entry} resolved to ${moved}, and the formula's opt link names ${next.opt}`);
   // The name is the one the last install had, and it now leads to the new version's file.
   assert.equal(next.opt, brew.opt);
   assert.equal(fs.realpathSync(next.opt), fs.realpathSync(next.entry));
   // The installed command, reached the way a person runs it, resolves to the same opt link.
-  assert.equal(stableEntry(path.join(space.root, 'bin', 'bellwether')), path.join(space.root, 'opt', 'bellwether', 'libexec', 'bin', 'bellwether'));
+  const command = path.join(root, 'bin', 'bellwether');
+  const viaLink = path.join(root, 'opt', 'bellwether', 'libexec', 'bin', 'bellwether');
+  const resolved = stableEntry(command);
+  assert.equal(resolved, viaLink, `the installed command ${command} resolved to ${resolved}, and the opt link names ${viaLink}`);
 });
 
 test("an install with no Cellar directory is named by its own bin link, and a link into another install is not followed", (t) => {

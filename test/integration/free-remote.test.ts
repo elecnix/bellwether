@@ -17,7 +17,9 @@ import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/mac
 import { spoolPath } from '../../src/core/paths.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
 import { emptyParent, listParents, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { RELAY_SCHEMA, listRelayRecords, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { authorityLines } from '../../src/core/authority.ts';
+import { claimantOf, decideClaim } from '../../src/core/pane-claims.ts';
 import { claudeProjectDir, sessionFrom } from '../../src/core/transcript.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
@@ -300,6 +302,32 @@ test('a freeing takes the party\'s record out of the freed session\'s own regist
   await farTurn(space, MIRROR_PANE, 2);
   await delay(400);
   assert.deepEqual(notices.filter((entry) => entry.childId === PARENT_ID), [], 'not one turn of the party reached the freed session as a child\'s');
+});
+
+test('a freeing takes the freed session\'s adoption claim on the party\'s pane out of the freeing machine\'s relay records (issue #397)', async (t) => {
+  const space = await room(t);
+  // The freed session, on the far machine, adopted the parent's own pane on this one, so its own registry there holds the parent as a child,
+  // and this machine keeps the claim that adoption left: its registry id there as parentId, and the adoption's child id.
+  const ownId = parentId('claude-code', SESSION);
+  const at = new Date(Date.now() - 120_000).toISOString();
+  inHome(space.childHome, () => {
+    saveParent(emptyParent('claude-code', SESSION, '/work', { paneId: PANE, host: 'child-box' }));
+    upsertChild(ownId, { id: FAR_ADOPTED_AS, name: 'the-parent', kind: 'claude', harness: 'claude-code', host: 'parent-box', paneId: 'w1:p1', origin: 'adopt', depth: 0, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at });
+  });
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: FAR_ADOPTED_AS, name: 'the-parent', kind: 'claude', parentId: ownId, cwd: '/work', registeredAt: at, adopted: true, paneId: 'w1:p1', session: 'the-parent' });
+  mutateParent(PARENT_ID, (kept) => {
+    kept.childId = FAR_ADOPTED_AS;
+  });
+  await farSession(t, space);
+  const before = claimantOf('w1:p1');
+  assert.equal(before?.where === 'away' ? before.record.parentId : undefined, ownId, 'before the freeing, the freed session holds the parent\'s pane through its claim here');
+
+  assert.match(await space.parent.tool('agent_free', { child: NAME, reason: 'it runs the far build now' }), /first-mate is free/);
+  assert.deepEqual(inHome(space.childHome, () => readParent(ownId)?.children.map((entry) => entry.id)), [], 'the mirror went on the freed session\'s machine');
+  assert.equal(readRelayRecord(FAR_ADOPTED_AS), undefined, 'the claim the freed session left on the parent\'s pane went with the freeing');
+  assert.equal(claimantOf('w1:p1'), undefined, 'nobody holds the parent\'s pane on this machine now');
+  assert.deepEqual(decideClaim({ parentId: 'claude-code-another', paneId: 'w1:p1', session: 'the-parent' }, claimantOf('w1:p1')), { kind: 'take' }, 'another parent may adopt the pane');
+  assert.deepEqual(authorityLines(listParents(), listRelayRecords()).filter((line) => line.includes('w1:p1') || line.includes(FAR_ADOPTED_AS)), [], 'doctor says nothing of the claim');
 });
 
 test('freeing a child on another machine writes its record there, and the relay link then carries only the pair\'s messages', async (t) => {

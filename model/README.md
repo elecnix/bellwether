@@ -31,6 +31,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
+| `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -51,6 +52,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `RouteUnambiguous` | One pane's reports go to one parent | Breaks: `FarAdopt`, `SessionChange`, `WatcherExit`, `ResumeCheck`, `ResumeStart`; **holds** in `ClaimsSettled` |
 | `NoPaneTwoParentsCurrent` | No pane is watched by two parents whose records match its session and aren't in doubt | Breaks in both configurations |
 | `PaneOneLiveChildCurrent` | The same, for live children | Breaks in both configurations |
+| `ClaimHasOwner` | Every claim in `relay` names a live child of the parent it names | **Holds** in `ClaimsFree`, 164,459 states; breaks in 45 states with `KeepsClaim` on |
 | `RestartLeavesTrace` | A restart that closes a pane and fails leaves a record | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `Crash` |
 | `RecordNamesPane` | A record points at a pane that exists | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `RelayLost`; **holds** for a restart on the parent's machine, and for a restart that keeps the pane it has |
 | `DoubtSettles` | A restart in doubt ends once the relay returns | **Holds** when the far daemon serves `relay-restart-again`; breaks when it does not |
@@ -77,12 +79,17 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ForeignWorktreeKept` | A retirement removes only a worktree the child's record says is its | **Holds** at 0bbca8e, 64 states; breaks `Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `OwnWorktreeRetired` | A worktree the child made and named is removed with it | **Holds** at 0bbca8e, 64 states; breaks `Make, RequestNamed, Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `MainKept` | The shared main checkout is never removed | **Holds** at 0bbca8e, 64 states, before and after: the removal already refused a main worktree, and #328 was the reply that told a person to remove one |
+| `SomeHome` | A child that started in the record waits in the record or in the archive, never in neither | **Holds** at 8b27f60, 144 generated and 46 distinct states |
+| `HeldNotArchived` | The lock a resume takes keeps the prune off a child the resume read from the record | **Holds** at 8b27f60, 144 states; breaks `ResumeStart, Archive` in `RetentionNoLock` |
+| `ArchivedIsSettled` | The prune archives only a child nothing waits on | **Holds** at 8b27f60, 144 states; breaks `WaitsOn, Archive` in `RetentionNoRestartCheck` |
 | `NoActingObserver` | No request that acts ever dispatches on a connection that observes | **Holds** at e30b9c7, 1,175 generated and 426 distinct states, one connection, one name, three changes and three record generations; breaks `Add, Attach, Act` when the role is read after the act |
 | `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at e30b9c7, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
 | `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
 | `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at e30b9c7, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
 
-Sixty-two configurations hold. Each one shows what a breach depends on:
+Sixty-three configurations hold. Each one shows what a breach depends on:
+
+- `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
@@ -122,6 +129,20 @@ The spec has one parent, one child and two machines. The record names the machin
 | `ToldOnce` | Breaks in 6 states, on `Ask, Expire`, with `TellBoth = TRUE` | **Holds**, 15 states | **One machine tells the parent.** The watcher of the parent's machine offers `teleportTell` once and clears it, so a restarted daemon does not repeat it. |
 
 Each of `DeferredTeleport-<Invariant>.cfg` runs one invariant against the design, and each `<Name>-<Invariant>.cfg` turns one wrong order on. `DeferredTeleport.cfg` runs all five together.
+
+### The archive of exited children, at this change
+
+A child left its parent's record only when the parent's record went, and a record that supervised a fleet held hundreds of them (issues [#447](https://github.com/elecnix/bellwether/issues/447) and [#448](https://github.com/elecnix/bellwether/issues/448)). `Retention.tla` came with the change that moves an exited child into the parent's archive, because where a child waits is what a resume and the prune both read, and each of them writes at a different moment.
+
+The spec has one child and one parent. `NoLock` is the code without the prune's `childLockHeld` read, and `NoRestartCheck` is the code without `waitsOnChild`.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `SomeHome` | Breaks when a resume drops the archive entry before it writes the record | **Holds**, 144 generated and 46 distinct states | **The record is written first.** A crash between the two writes leaves the child in both places, where every reader prefers the record and the entry expires, and never in neither. |
+| `HeldNotArchived` | Breaks `ResumeStart, Archive` with `NoLock = TRUE` | **Holds**, 144 states | **The prune reads the lock.** A resume that read the record holds the child lock, and the prune skips the child while that lock stands. |
+| `ArchivedIsSettled` | Breaks `WaitsOn, Archive` with `NoRestartCheck = TRUE` | **Holds**, 144 states | **The prune reads what waits.** A retirement, a restart, a teleport or a crossing that has not settled keeps the child in the record, where the act that ends it looks. |
+
+Each of `Retention-<Invariant>.cfg` runs one invariant against the change, and each `<Assumption>-<Invariant>.cfg` turns one guard off. `Retention.cfg` runs all three together.
 
 ### The parent crossing, before its code
 
@@ -205,6 +226,16 @@ Each configuration of this table ran again at 10c1e32. The code moved under two 
 | `SessionOnePane` | Breaks | **Holds**, 127,767 states under `VIEW NoGhosts` | `HandResumes` breaks it. No breach in 200 s with `CleanupFails` alone | **Not a code defect.** A person resumes the session by hand between the resume's check and its start. The code takes the session's lock, which a person's shell doesn't take. |
 
 `ClaimsNoHandResume-SessionOnePane.cfg` turned off `HandResumes` alone, at three ids. On 2026-11-27 it filled a 32 GB machine. `ClaimsSettled-SessionOnePane.cfg` replaces it.
+
+### The freeing's claim, at 826f8d7
+
+A freeing ends the parent's supervision of the child, and [#394](https://github.com/elecnix/bellwether/pull/395) took the freed session's own record of the parent out of that session's registry. The claim the freed session left on a pane of the machine that ran the freeing stayed, because no parent of it remained there to end the claim (issue [#397](https://github.com/elecnix/bellwether/issues/397)). That claim kept the pane's holder a parent that supervised nothing. Another parent's `agent_adopt` of the pane was refused by name until the session there ran again, and a `parent_report` from that session waited in the freed session's relay outbox, where no daemon collected it.
+
+`Claims.tla` gains `Free`: a session frees a child it holds, the mirror record that child's registry holds goes, and so does the claim named by the pair of the session's registry id and the dropped child id. `Frees` turns the step on, so each earlier configuration keeps the behaviours it had. `KeepsClaim` restores the code before this change, which drops the mirror and leaves the claim. `ClaimHasOwner` states the result: every claim in `relay` names a live child of the parent it names.
+
+| Invariant | `KeepsClaim` on | This design | Verdict |
+| --- | --- | --- | --- |
+| `ClaimHasOwner` | Breaks in 45 states on `FarAdopt`, `Next` | **Holds**, 164,459 states and 1,071,239 generated | **The claim goes with the row it names.** `relay-free` answers with the ids of the records it dropped on the freed session's machine, and `releaseClaims` matches both halves of each claim against them. A machine whose Bellwether predates the answer keeps its claims, which is `KeepsClaim`, and there is nothing else to ask it with. |
 
 ### Invariants whose wording changed
 

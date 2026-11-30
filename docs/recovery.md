@@ -216,7 +216,7 @@ A resume refuses that directory as well, and it reads the retirement's intent ra
 
 ## Pruning old parent records, briefs and logs
 
-Every session that says hello writes a parent record under `~/.bellwether/parents/`, and each spawn writes a brief and, for Claude Code, an MCP configuration. The daemon prunes these files a minute after it starts, then every hour. `parentVerdict` and `childFileVerdict` in `src/core/hygiene.ts` decide what goes.
+Every session that says hello writes a parent record under `~/.bellwether/parents/`, and each spawn writes a brief and, for Claude Code, an MCP configuration. The daemon prunes these files a minute after it starts, then every hour. `parentVerdict`, `childVerdict` and `childFileVerdict` in `src/core/hygiene.ts` decide what goes, and `src/core/exited.ts` keeps a record's archived children.
 
 The daemon keeps a parent record while any of these is true:
 
@@ -227,14 +227,18 @@ The daemon keeps a parent record while any of these is true:
 
 The prune gives up a request whose bound passed once its parent's session ended (issue #338). With no service behind it, that request kept the record from ever going stale and made doctor fail on every run. The prune writes the reason on the record, with a line in `retire.log` for a retirement, and logs the request with the bound nobody met. A crossing under way stays as it is, and so does a restart whose answer is in doubt, because the daemon that runs the crossing and the relay link that keeps the answer stay outside any session. Once the relay returns, the parent's daemon sends `relay-restart-again` for the same request. The daemon on that machine fills the record from the answer it kept, or from the panes its herdr lists when it stopped before keeping one ([#366](https://github.com/elecnix/bellwether/issues/366)).
 
-When none of them is true, the record goes with its outbox and spool, once it has been quiet for its period:
+A record does not hold an exited child for long. Once nothing waits on one, the prune moves it into the parent's archive: a file under `~/.bellwether/parents/<parent id>/exited/`, with a small index beside it. The child rule leaves a child in the record while it runs, while a retirement or a request is in flight on it, while it holds a pane its session left for a resume, while an event about it waits in the parent's outbox undelivered, while a call holds the lock on it, while it ran on another machine this machine has not drained since the exit, and for an hour after the exit. One write of a record then costs what one child costs, however many the session has spawned (issue [#447](https://github.com/elecnix/bellwether/issues/447)).
+
+The archive holds the child's whole record, not a summary, because a resume needs its briefs, route, reads and worktree claim. Each entry waits for a week counting from when the prune archived it, and a resume by name that finds the child there writes the record back under the same child id and then drops the entry. A session that crosses to another machine takes its archive along. After the week, the entry goes and a resume by name no longer finds the child. Its session transcript still holds its conversation.
+
+When none of the conditions above holds, a record goes with its outbox, spool and archive, once it has been quiet for its period:
 
 | Record | Period | Why |
 | --- | --- | --- |
-| never had a child | 1 hour | It stores only the session's identity, which the next hello writes again. |
-| had children, all exited | 7 days | A resumed session finds its children by it, and a person resumes an exited child by name. |
+| never had a child, and an empty archive | 1 hour | It stores only the session's identity, which the next hello writes again. |
+| with a child in its archive | 7 days | A resumed session finds its children by it, and a person resumes an archived child by name for as long as the entry stays. |
 
-Briefs and MCP configurations go once their child exits or a prune removes its record. A brief the child never read stays until its record goes, so a resume can still hand it over. A spawn writes these files a moment before it saves the record, so a file whose child is missing from every record gets an hour's grace. Files of a child that runs here for a parent on another machine stay until `bellwether relay-cleanup` removes them.
+Briefs and MCP configurations go once their child exits or a prune removes its record. A brief the child never read stays, and so does the record of a child in the archive, so a resume can still hand it over. A spawn writes these files a moment before it saves the record, so a file whose child is missing from every record gets an hour's grace. Files of a child that runs here for a parent on another machine stay until `bellwether relay-cleanup` removes them.
 
 Logs rotate at 1 MiB: `daemon.log`, `retire.log`, `move.log` and `restart.log` each move to `<name>.1`, replacing the older copy. Each fresh log starts with one line that names that file, so each log keeps at most 2 MiB.
 
@@ -243,10 +247,10 @@ A daemon a client starts writes its stderr to `~/.bellwether/daemon.log`, mode 0
 `bellwether doctor` shows the growth before it becomes a problem:
 
 ```
-  info  state: 65 parent records, 42 stale; 6 briefs, 6 MCP configurations; 3 spool files
+  info  state: 65 parent records, 42 stale; 6 briefs, 6 MCP configurations; 3 spool files; 9 archived children
   ok    outbox: nothing waits, in 3 outbox files, and 8 read entries
   info  logs: daemon.log 2 KiB, retire.log 1 KiB, each moved to <name>.1 past 1 MiB
-  info  prune: last ran 2026-11-27T09:00:00.000Z, removed 42 parent records, gave up 1 request
+  info  prune: last ran 2026-11-27T09:00:00.000Z, removed 42 parent records, 3 archived children, gave up 1 request
   info  request: retire of reassign-probe (child e0f465b4 of claude-code-e1cce4d7), acted since 2026-11-27T20:50:23.130Z, outlived its bound 2026-11-27T21:50:23.130Z. No session of that parent is connected, so nothing will ever end it: its owner was the watcher's retirement, which runs once herdr no longer lists pane w74:p30. The next prune gives it up.
 ```
 

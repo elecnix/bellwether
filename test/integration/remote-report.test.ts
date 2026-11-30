@@ -1130,3 +1130,16 @@ test('a child whose record names its machine by label, beside one that names it 
   assert.ok(!w.logs.some((line) => /runs on machine .*, not /.test(line)), w.logs.join('\n'));
   assert.deepEqual(waitingOn(w.childHome), [], 'each report was acknowledged, so none was refused there');
 });
+
+test('the link to a machine closes once its last child there exits and the machine is drained after the exit (issue #447)', async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-last');
+  childHolds(w, 'c-last');
+  const { links: relayLinks } = await parentDaemon(w);
+  await until(() => connected(relayLinks), 'the connection to child-box');
+
+  inHome(w.parentHome, () => upsertChild(PARENT_ID, { ...childRecord('c-last', 'child-box'), exitedAt: new Date().toISOString(), lastStatus: 'exited' as ChildRecord['lastStatus'] }));
+  relayLinks.sync();
+  await until(() => relayLinks.state('child-box') === undefined, 'the link to close after the drain that follows the exit', 20_000, () => relayLinks.state('child-box'));
+  assert.ok(w.logs.some((line) => /closed the connection to machine child-box, which runs no child/.test(line)), w.logs.join('\n'));
+});

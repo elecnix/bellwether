@@ -155,7 +155,7 @@ export type CrossStage = 'checked' | 'copied' | 'relayed' | 'stopped' | 'release
 export interface CrossFile {
   /** Where it lives under the source's Bellwether home, relative to that home. */
   rel: string;
-  role: 'spool' | 'outbox' | 'peer';
+  role: 'spool' | 'outbox' | 'peer' | 'archive';
   /** Its mode, so a peer book stays 0600 on the destination. */
   mode: number;
   data: string;

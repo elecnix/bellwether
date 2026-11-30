@@ -1,7 +1,7 @@
 ---- MODULE Claims ----
 \* Bellwether pane claims, adoption, the watcher and resume. Written at origin/main
 \* 2645cf4, and brought up to the fixes of issue #211 for items 6, 7 and 8 (#222,
-\* #230, #236, #237). Each step that changed names the pull request.
+\* #230, #236, #237). Each step that changed names the pull request. Free is #397.
 \* Invariants 1, 2, 6 (first half) and 8 of the fleet brief. The three id
 \* invariants read one hold by adoption since #286.
 \* One machine (the "pane machine") holds the panes. LocalParents run on it and
@@ -13,7 +13,9 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS FarParents, LocalParents, Panes, Sessions, MaxIds, NoSession,
   HandResumes,  \* TRUE: a person may start a session by hand while a resume of it is pending
   CleanupFails, \* TRUE: relay-cleanup at a far child's exit may fail, so its relay record outlives it
-  AnswersLost   \* TRUE: a relay-adopt answer may time out after the far daemon saved the claim
+  AnswersLost,  \* TRUE: a relay-adopt answer may time out after the far daemon saved the claim
+  Frees,        \* TRUE: a session may free a child it holds, or a child may free itself (free.ts)
+  KeepsClaim    \* TRUE: the freeing leaves the claim the freed session made on a pane (#397, the code before it)
 
 Parents == FarParents \cup LocalParents
 Keys3 == Parents \X Panes \X Sessions
@@ -220,6 +222,20 @@ Reconfirm(c) ==
           /\ relay' = Cleaned(c)
   /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
 
+\* freeUnderLock, free.ts (issue #262). A session frees a child it holds, or a child
+\* frees itself. The freed session's own registry held the party as a child of its
+\* own when it had adopted the party's pane, and the freeing drops that mirror
+\* record there (#394). The claim that session left on the party's pane has no
+\* parent to end it once the freeing is done, since the freed session keeps no
+\* record here, so the freeing removes it too (#397). KeepsClaim restores the
+\* code before #397: the mirror goes and the claim stays.
+Free(c) ==
+  /\ Frees
+  /\ c \in children
+  /\ children' = children \ {c}
+  /\ relay' = IF KeepsClaim THEN relay ELSE {r \in relay : ~(r.adopted /\ r.parent = c.parent /\ r.id = c.id)}
+  /\ UNCHANGED <<paneSession, pending, nextId, idsByPane, idsBySess, sessOfId>>
+
 \* markExited, watcher.ts. Taking the step late stands for a daemon that was down.
 WatcherExit(c) ==
   /\ c \in children
@@ -307,7 +323,7 @@ Next ==
   \/ \E p \in Parents, x \in Panes : LocalAdopt(p, x)
   \/ \E p \in Parents, x \in Panes, b \in (IF AnswersLost THEN BOOLEAN ELSE {FALSE}) : FarAdopt(p, x, b)
   \/ \E x \in Panes, s \in Sessions \cup {NoSession} : SessionChange(x, s)
-  \/ \E c \in children : WatcherLearn(c) \/ WatcherLeave(c) \/ WatcherExit(c) \/ ComeBack(c) \/ Settle(c) \/ Reconfirm(c)
+  \/ \E c \in children : WatcherLearn(c) \/ WatcherLeave(c) \/ WatcherExit(c) \/ ComeBack(c) \/ Settle(c) \/ Reconfirm(c) \/ Free(c)
   \/ \E r \in relay : CleanupRemote(r)
   \/ \E p \in Parents, s \in Sessions : ResumeCheck(p, s)
   \/ \E r \in pending, y \in Panes : ResumeStart(r, y)
@@ -368,6 +384,12 @@ RouteToWatcher == \A x \in Panes : \A r \in Claim(x) :
 \* 8c. In one hold by adoption, a re-adoption keeps the id the hold first gave the session. A
 \* start ends the hold, so a later hold may give that session another id (#286).
 IdStableBySession == \A c \in children : (c.live /\ c.adopted) => c.id \in idsBySess[<<c.parent, c.session>>]
+
+\* 9. Every claim in relay names a (parent, id) pair that children lists as live: the
+\* parent still holds a live child under the id the claim gave it. A claim whose
+\* session has left the pane is stale, and its parent still holds the child until
+\* its watcher's next step, which is FarClaimCurrent's one-step lag (#397).
+ClaimHasOwner == \A r \in relay : r.adopted => \E c \in children : c.parent = r.parent /\ c.id = r.id /\ c.live
 
 \* Extra (inv 1 in spirit): in one hold by adoption, an adopted child's id stands for one
 \* session. A child Bellwether started carries its id in its own adapter, so a /clear keeps the

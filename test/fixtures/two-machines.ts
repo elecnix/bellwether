@@ -107,7 +107,8 @@ export async function twoMachines(t: test.TestContext, respond: { here?: Respond
   assert.ok(!root.startsWith(LIVE_HOME));
   const here = await machine(t, root, 'here', 'w1', respond.here, hold.here);
   const box = await machine(t, root, 'box', 'w9', respond.box, hold.box);
-  const ssh = installFakeSsh(t, root, { box: { home: box.home, userHome: box.user } });
+  // The box's own daemon, which its CLI starts, reads herdr at the fake socket this case made for that machine.
+  const ssh = installFakeSsh(t, root, { box: { home: box.home, userHome: box.user, env: { HERDR_SOCKET_PATH: box.herdr.socketPath } } });
   const bin = path.join(root, 'harness-bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'claude'), FAKE_CLAUDE, { mode: 0o755 });

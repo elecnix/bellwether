@@ -19,7 +19,7 @@ import type { SessionReach } from './adopted-session.ts';
 import { adoptionClaim } from './adopt.ts';
 import { hostOf } from './machine.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
-import type { RelayFreeAsk } from './free.ts';
+import type { DroppedMirror, RelayFreeAsk } from './free.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
 import type { RouteSettings } from './harnesses/types.ts';
 import type { PlacedRoute, RouteConfig, RouteRequest } from './routes.ts';
@@ -72,7 +72,7 @@ export interface RemoteOps {
   /** Ask a started child's machine whether the child still holds its pane there (issue #298). Absent when the session holds no relay. */
   confirm?(host: string, ask: StartedAsk): Promise<StartedHold>;
   /** Ask a freed child's machine to write its record of the freeing (issue #262). Absent when the session holds no relay. */
-  free?(host: string, ask: RelayFreeAsk): Promise<void>;
+  free?(host: string, ask: RelayFreeAsk): Promise<readonly DroppedMirror[]>;
   /** Put a peer's message in a freed child's session on its machine, with the pair's token (issue #262). */
   peerMessage?(host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }): Promise<RelayMessageAnswer>;
   /** The machines whose connection this session holds open now, asked when a peer's address names no session here (issue #347). */
@@ -145,7 +145,7 @@ export interface RemoteReader {
   /** Ask whether a started child still holds its pane on its machine, over the same connection. */
   confirm?(host: string, ask: StartedAsk): Promise<StartedHold>;
   /** Record a freeing on the child's machine, over the same connection. */
-  free?(host: string, ask: RelayFreeAsk): Promise<void>;
+  free?(host: string, ask: RelayFreeAsk): Promise<readonly DroppedMirror[]>;
   /** A peer's message to a freed child there, over the same connection. */
   message?(host: string, parentId: string, childId: string, message: InboxMessage, options?: { peer?: { from: string; token: string } }): Promise<RelayMessageAnswer>;
   /** The machines whose connection is up now, asked when a peer address names no session here (issue #347). */

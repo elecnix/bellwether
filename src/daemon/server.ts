@@ -45,7 +45,7 @@ import { crossingFar } from '../core/parent-crossing-far.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import type { RosterChild } from '../core/roster.ts';
-import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
+import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
 import { updateChild } from '../core/registry.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
@@ -1077,7 +1077,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (lastPrune !== undefined && now() - lastPrune < pruneEveryMs) return;
     lastPrune = now();
     try {
-      pruneState({ connected: new Set(services.keys()), now: now(), log });
+      pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
     } catch (error) {
       log(`prune failed: ${(error as Error).message}`);
     }
@@ -1913,7 +1913,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           for (const self of ownRecordsOf(session, [request.childId], ownRecordIds(request.childId))) mutateParent(self.id, (kept) => { kept.childId = request.childId; kept.peerAddress = request.childId; });
           // The freed session's own record may hold the session that freed it as a child of its own, and that mirror would keep delivering the party's turns as a child's, here and in the retirement path that takes a child's name (issue #394). One session can carry an adoption's child id and a registry id, so the party is matched on every address its peer book uses, plus its harness session.
           const party: FreeingParty = { by: request.by, addresses: [...new Set([request.by, request.parentId, ...(request.byAddresses ?? [])])], ...(request.bySession ? { session: request.bySession } : {}) };
-          dropMirrors(session, [request.childId], party, (ownerId, mirrorId) => services.get(ownerId)?.forget?.(mirrorId), log, ownRecordIds(request.childId));
+          const dropped = dropMirrors(session, [request.childId], party, (ownerId, mirrorId) => services.get(ownerId)?.forget?.(mirrorId), log, ownRecordIds(request.childId));
           const briefs = record.brief ? [{ n: 1, file: record.brief, at: record.registeredAt }] : undefined;
           const asked = request.askedBy === 'child' ? { askedBy: 'child' as const } : {};
           addPeer({ address: record.childId, name: record.name }, { address: request.by, name: request.byName, token: request.token, since: request.at, relation: 'former-parent', registryId: request.parentId, ...asked }, { at: request.at, by: request.by, byName: request.byName, ...(request.reason ? { reason: request.reason } : {}), ...asked, name: record.name, kind: record.kind, ...(record.cwd ? { cwd: record.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(briefs ? { briefs } : {}) });
@@ -1924,10 +1924,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             kept.freed = { at: request.at, by: request.by, ...asked };
             delete kept.adopted;
           });
-          log(`relay-free: ${request.parentId} on another machine freed child ${request.childId}`);
+          log(`relay-free: ${request.parentId} on another machine freed child ${request.childId}${dropped.length ? `, and dropped ${dropped.length} mirror record${dropped.length === 1 ? '' : 's'} here` : ''}`);
           // The freed child's session, when connected here, loses the child's tools.
           pushTools();
-          reply({ type: 'result', id: request.id, text: 'freed' });
+          // The ids of the mirror records just dropped name the claims the freed session left on that machine (issue #397). A daemon that predates the field answers `freed` alone, as before.
+          const answer: RelayFreeAnswer = { freed: true, mirrors: dropped.map(({ ownerId, childId }) => ({ ownerId, childId })) };
+          reply({ type: 'result', id: request.id, text: request.mirrors ? JSON.stringify(answer) : 'freed' });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         }

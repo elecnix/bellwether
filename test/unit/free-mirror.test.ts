@@ -8,8 +8,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dropMirrors, namesParty, ownRecordsOf, type FreeingParty } from '../../src/core/free.ts';
+import { releaseClaims } from '../../src/core/pane-claims.ts';
 import { sameSessionSpelling } from '../../src/core/peers.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord, type RelayRecord } from '../../src/core/relay-records.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -67,4 +69,36 @@ test('the freed session\'s own registry is found by its session, its child id, o
   assert.deepEqual(ownRecordsOf('someone-else', [record.id]), [record], 'by the registry id a child record of it carries');
   assert.deepEqual(ownRecordsOf(undefined, [], [record.id]), [record], 'by the daemon connection, for a record with no reported session');
   assert.deepEqual(ownRecordsOf(undefined, []), [], 'and by nothing else');
+});
+
+/** A claim a session left on a pane of this machine, under the id an adoption gave it. */
+function claim(childId: string, parentId: string, paneId: string, adopted = true): RelayRecord {
+  return { schema: RELAY_SCHEMA, childId, name: `held-by-${parentId}`, kind: 'claude', parentId, cwd: '/work', registeredAt: AT, paneId, ...(adopted ? { adopted: true } : {}), session: 'held' };
+}
+
+test('a freeing releases the claims its freed session left here, on both halves of the id the mirror names (issue #397)', (t) => {
+  isolate(t, 'bellwether-release-claims-');
+  const owner = 'claude-code-the-freed-session';
+  const mirror = 'a0d0b7e0a0d0b7e0';
+  saveRelayRecord(claim(mirror, owner, 'w1:p1'));
+  // The same session adopted another pane under another adoption id, and the freeing names both mirrors.
+  saveRelayRecord(claim('b175a4d0b175a4d0', owner, 'w1:p2'));
+  // A started child of another parent, under a third id, stays, and so does another session's claim.
+  saveRelayRecord(claim('d0d0b7e0d0d0b7e0', 'claude-code-somebody-else', 'w1:p3', false));
+  saveRelayRecord(claim('c0d0b7e0c0d0b7e0', 'claude-code-somebody-else', 'w1:p4'));
+  const logged: string[] = [];
+  const removed = releaseClaims([{ ownerId: owner, childId: mirror }, { ownerId: owner, childId: 'b175a4d0b175a4d0' }], (line) => logged.push(line));
+  assert.deepEqual(removed.map((entry) => entry.paneId).sort(), ['w1:p1', 'w1:p2']);
+  assert.equal(readRelayRecord(mirror), undefined, 'the claim the mirror names went');
+  assert.equal(readRelayRecord('b175a4d0b175a4d0'), undefined, 'and so did the other pane the same session adopted');
+  assert.equal(readRelayRecord('c0d0b7e0c0d0b7e0')?.parentId, 'claude-code-somebody-else', 'another session\'s claim on another pane stays');
+  assert.equal(readRelayRecord('d0d0b7e0d0d0b7e0')?.adopted, undefined, 'a started child\'s record stays, whether or not its id is one the freeing dropped');
+  assert.equal(logged.length, 2, 'each removal says which pane it freed');
+});
+
+test('a freeing that learnt of no mirror releases nothing (issue #397)', (t) => {
+  isolate(t, 'bellwether-release-claims-none-');
+  saveRelayRecord(claim('a0d0b7e0a0d0b7e0', 'claude-code-the-freed-session', 'w1:p1'));
+  assert.deepEqual(releaseClaims([]), []);
+  assert.equal(readRelayRecord('a0d0b7e0a0d0b7e0')?.paneId, 'w1:p1', 'a daemon that predates the answer leaves the claim as it was');
 });

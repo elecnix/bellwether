@@ -90,3 +90,14 @@ export async function withChildLock<T>(key: string, label: string, purpose: stri
     }
   }
 }
+
+/**
+ * Whether a lock on `key` is held now, without taking it. The prune reads this
+ * before it archives an exited child, so a record never moves while a resume,
+ * a restart, a move or a retirement is working on it (issue #447).
+ */
+export function childLockHeld(key: string, at = Date.now()): boolean {
+  const held = readLock(childLockPath(key));
+  if (!held) return false;
+  return isAlive(held.pid) && at - held.at < CHILD_LOCK_MAX_AGE_MS;
+}

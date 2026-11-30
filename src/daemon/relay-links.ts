@@ -36,7 +36,7 @@ import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
 import { retireAnswerReceipt } from '../core/relay-records.ts';
 import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
-import type { RelayFreeAsk } from '../core/free.ts';
+import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 
 export interface RelayLinksOptions {
   /** Turns a child's herdr machine into its SSH target. Defaults to herdr's saved machines. */
@@ -271,6 +271,17 @@ export class RelayLinks {
   /** The state of every connection, for doctor and the log. */
   states(): RelayHostState[] {
     return [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] })).sort((a, b) => a.host.localeCompare(b.host));
+  }
+
+  /**
+   * When this machine last drained the far machine a child ran on, for the
+   * child rule: an exited child there stays in its record until the drain that
+   * follows its exit has collected the report it wrote last (issue #447).
+   */
+  drainedAt(host: string): number {
+    const direct = Date.parse(this.links.get(this.names.identity(host))?.state.lastDrainAt ?? '') || 0;
+    const known = Date.parse(this.memoryFor(this.names.identity(host), host).lastDrainAt ?? '') || 0;
+    return Math.max(direct, known);
   }
 
   /** Whether two spellings name one machine, as herdr's own names do (issue #396). */
@@ -545,13 +556,26 @@ export class RelayLinks {
 
   /**
    * Ask the daemon on a freed child's machine to write the child's record of
-   * the freeing there (issue #262). A daemon there that predates the request
-   * is refused by name, with the release that brings it, and nothing changes.
+   * the freeing there (issue #262), and to name the mirror records it dropped
+   * (issue #397). A daemon there that predates the request is refused by name,
+   * with the release that brings it, and nothing changes. A daemon that
+   * predates `mirrors` answers `freed` alone, and this machine learns of no
+   * mirror, so the claims the freed session left here stay as they were.
    */
-  async free(host: string, ask: RelayFreeAsk): Promise<void> {
+  async free(host: string, ask: RelayFreeAsk): Promise<readonly DroppedMirror[]> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine is freed here');
-    const text = await this.ask(host, 'relay-free', (id) => ({ type: 'relay-free', id, ...ask }));
-    if (text !== 'freed') throw new Error(`machine ${host} answered the freeing with ${JSON.stringify(text.slice(0, 120))}`);
+    const text = await this.ask(host, 'relay-free', (id) => ({ type: 'relay-free', id, ...ask, mirrors: true }));
+    if (text === 'freed') return [];
+    let answer: { freed?: unknown; mirrors?: unknown };
+    try {
+      answer = JSON.parse(text) as { freed?: unknown; mirrors?: unknown };
+    } catch {
+      throw new Error(`machine ${host} answered the freeing with ${JSON.stringify(text.slice(0, 120))}`);
+    }
+    if (answer.freed !== true) throw new Error(`machine ${host} answered the freeing with ${JSON.stringify(text.slice(0, 120))}`);
+    return Array.isArray(answer.mirrors)
+      ? answer.mirrors.filter((each): each is DroppedMirror => typeof (each as Partial<DroppedMirror>)?.ownerId === 'string' && typeof (each as Partial<DroppedMirror>)?.childId === 'string')
+      : [];
   }
 
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */

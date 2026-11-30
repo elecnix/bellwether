@@ -620,14 +620,6 @@ export class RelayLinks {
       }
       for (const child of parent.children) {
         const here = hostOf(child);
-        // Only a child that has not exited: the far machine reads this list as
-        // the children its parent still runs, so an exited child on it would keep
-        // that child's relay record forever (issue #436).
-        if (here !== LOCAL_HOST && !child.exitedAt) {
-          const list = want(here).byParent.get(parent.id) ?? [];
-          list.push(child.id);
-          want(here).byParent.set(parent.id, list);
-        }
         // A child that moved away left its old machine as an exited child leaves
         // its own: that machine is drained once more, for a report it left there.
         // Each machine it left counts, not only the last (issue #241): a quick
@@ -644,6 +636,19 @@ export class RelayLinks {
           if (host === LOCAL_HOST) continue;
           const entry = want(host);
           entry.parentIds.add(parent.id);
+          // A parent speaks for a machine only through a child record it holds on
+          // that machine: its list for a host it never wrote a record on could
+          // empty that machine's records the first time it connected from
+          // somewhere new (issue #439). The list goes even when empty, which
+          // reads as "none of my children run there", so a record for an exited
+          // child goes on proof rather than on the age. Only a child that has not
+          // exited belongs on it, since an exited id would keep that record
+          // forever (issue #436).
+          if (this.names.same(host, here)) {
+            const list = entry.byParent.get(parent.id) ?? [];
+            entry.byParent.set(parent.id, list);
+            if (left === undefined) list.push(child.id);
+          }
           const drained = Date.parse(this.links.get(entry.key)?.state.lastDrainAt ?? this.memoryFor(entry.key, entry.host).lastDrainAt ?? '') || 0;
           if (left === undefined) entry.children.push(child.id);
           else if (left >= drained) {

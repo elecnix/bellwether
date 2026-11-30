@@ -379,10 +379,15 @@ async function lockOnThisProcess(t: TestContext, home: string, extra: Record<str
   fs.writeFileSync(path.join(home, 'daemon.lock'), `${JSON.stringify({ pid: process.pid, startedAt: Date.now(), protocol: DAEMON_PROTOCOL, version: BELLWETHER_VERSION, socket, ...extra })}\n`);
 }
 
-/** A fake systemctl on PATH that prints the user units a case names, the way `systemctl --user show -p Id -p MainPID` prints them. */
+/**
+ * A fake systemctl on PATH that lists the user services a case names, and gives
+ * each one the main process the case gives it, the way `list-units` prints the
+ * units and `show` prints each one's `Id` and `MainPID`.
+ */
 function systemctlListing(bin: string, units: { id: string; mainPid: number }[]): void {
-  const text = units.map((unit) => `Id=${unit.id}\nMainPID=${unit.mainPid}\n`).join('\n');
-  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh\nprintf '%s' '${text}'\n`, { mode: 0o755 });
+  const named = units.map((unit) => `${unit.id} loaded active running a user service`).join('\n');
+  const shown = units.map((unit) => `Id=${unit.id}\nMainPID=${unit.mainPid}\n`).join('\n');
+  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh\ncase "$*" in\n  *list-units*) printf '%s\\n' '${named}' ;;\n  *) printf '%s' '${shown}' ;;\nesac\n`, { mode: 0o755 });
 }
 
 /** Today's line for a lock from 0.1.15 or later that records no starter, which a pid no unit runs must keep (issue #505). */

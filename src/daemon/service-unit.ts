@@ -47,20 +47,27 @@ export async function serviceJobOf(pid: number, options: { platform?: NodeJS.Pla
 }
 
 /**
- * The systemd user service whose main process is this pid. `systemctl show`
- * prints one block per loaded unit, and the block whose `MainPID` is the pid is
- * the unit that runs it. The unit's name needs to say nothing about Bellwether:
- * the pid the manager reports is the proof, and a unit an operator named
- * another way runs the daemon just the same.
+ * The systemd user service whose main process is this pid. The machine's user
+ * services are listed first, because `systemctl show` with no unit named prints
+ * nothing on some versions, and one `show` over every listed unit then gives
+ * each one's main process. The unit's name needs to say nothing about
+ * Bellwether: the pid the manager reports is the proof, and a unit an operator
+ * named another way runs the daemon just the same.
  */
 async function systemdJob(pid: number, exec: CommandRunner): Promise<ServiceJob | undefined> {
-  const listing = await exec('systemctl', ['--user', 'show', '-p', 'Id', '-p', 'MainPID']);
-  if (!listing) return undefined;
-  for (const block of listing.split(/\n[ \t]*\n/)) {
+  const listed = await exec('systemctl', ['--user', 'list-units', '--type=service', '--all', '--no-legend', '--plain', '--full', '--no-pager']);
+  if (!listed) return undefined;
+  const units = listed
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/)[0] ?? '')
+    .filter((unit) => unit.endsWith('.service'));
+  if (!units.length) return undefined;
+  const shown = await exec('systemctl', ['--user', 'show', ...units, '-p', 'Id', '-p', 'MainPID']);
+  if (!shown) return undefined;
+  for (const block of shown.split(/\n[ \t]*\n/)) {
     const unit = /^Id=(.+)$/m.exec(block)?.[1]?.trim();
     const main = Number.parseInt(/^MainPID=(\d+)$/m.exec(block)?.[1] ?? '', 10);
-    // A scope is not a service, and only a service has a main process that a spawn starts.
-    if (unit?.endsWith('.service') && main === pid) return { manager: 'systemd', name: unit };
+    if (unit && main === pid) return { manager: 'systemd', name: unit };
   }
   return undefined;
 }

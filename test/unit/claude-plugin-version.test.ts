@@ -119,9 +119,11 @@ test('doctor counts the sessions on an older adapter in one line, and lists each
 });
 
 test('doctor says the plugin matches the daemon, and says nothing of a plugin that is not installed', () => {
-  const current = [{ id: 'bellwether@elecnix-plugins', scope: 'user', version: '0.1.16', commit: COMMIT_A, installPath: '/p' }];
+  const current = [{ id: 'bellwether@elecnix-plugins', scope: 'user', version: '0.1.16', commit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', installPath: '/p' }];
   const same = describeUpgrade({ ...base, sessions: sessionsReply([{}]), claudePlugins: current }).lines.filter((line) => line.includes('claude plugin:'));
-  assert.deepEqual(same, ["ok    claude plugin: bellwether@elecnix-plugins 0.1.16 (user scope, commit 111111111111), the daemon's version"]);
+  assert.deepEqual(same, ["ok    claude plugin: bellwether@elecnix-plugins 0.1.16 (user scope, commit aaaaaaaaaaaa), the daemon's version"]);
   assert.equal(describeUpgrade({ ...base, sessions: sessionsReply([{}]) }).lines.filter((line) => line.includes('claude plugin:')).length, 0);
   assert.equal(describeUpgrade({ ...base, sessions: sessionsReply([{}]), claudePlugins: [] }).lines.filter((line) => line.includes('claude plugin:')).length, 0);
+  const other = describeUpgrade({ ...base, sessions: sessionsReply([{}]), claudePlugins: [{ ...current[0]!, commit: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }] }).lines.filter((line) => line.includes('claude plugin:'));
+  assert.deepEqual(other, ["info  claude plugin: bellwether@elecnix-plugins 0.1.16 (user scope, commit bbbbbbbbbbbb), the daemon's version on another build; a session it starts keeps the daemon until bellwether drain replaces it"]);
 });

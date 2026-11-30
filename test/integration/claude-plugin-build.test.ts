@@ -47,10 +47,10 @@ function lab(pluginVersion = '0.1.16'): Lab {
   return { root, home, config, env, server: path.join(install.root, 'bin', 'bellwether-mcp.js') };
 }
 
-async function until<T>(what: string, check: () => T | undefined, timeoutMs = 20_000): Promise<T> {
+async function until<T>(what: string, check: () => T | undefined | Promise<T | undefined>, timeoutMs = 20_000): Promise<T> {
   const started = Date.now();
   for (;;) {
-    const value = check();
+    const value = await check();
     if (value !== undefined) return value;
     if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${what}`);
     await delay(50);
@@ -66,16 +66,18 @@ test("a Claude Code plugin adapter names the commit its plugin record holds, and
   const room = lab();
   const child = spawn(process.execPath, [room.server], { env: room.env, stdio: ['pipe', 'pipe', 'pipe'] });
   try {
-    const listed = await until('the session to say hello', async () => (fs.existsSync(path.join(room.home, 'daemon.sock')) ? daemonSessions(path.join(room.home, 'daemon.sock')).catch(() => undefined) : undefined));
-    const [session] = (await until('the session in the daemon list', async () => {
-      const reply = await daemonSessions(path.join(room.home, 'daemon.sock')).catch(() => undefined);
-      return reply?.sessions.length ? reply : undefined;
-    })).sessions;
+    const reply = await until('the session in the daemon list', async () => {
+      if (!fs.existsSync(path.join(room.home, 'daemon.sock'))) return undefined;
+      const answer = await daemonSessions(path.join(room.home, 'daemon.sock')).catch(() => undefined);
+      return answer?.sessions.length ? answer : undefined;
+    });
+    assert.ok(reply, 'the daemon answered');
+    const [session] = reply.sessions;
     assert.ok(session, 'the channel connected to its daemon');
     assert.equal(session.harness, 'claude-code');
     assert.equal(session.build, COMMIT.slice(0, 12), 'the adapter reports the commit the plugin record names');
     // The daemon ran from the same copy, so both sides of the comparison name it.
-    assert.equal(listed.daemon.build, COMMIT.slice(0, 12));
+    assert.equal(reply.daemon.build, COMMIT.slice(0, 12));
 
     // Doctor, from this checkout, warns once about the plugin being older than the daemon it is asking.
     const plugins = path.join(room.config, 'plugins', 'installed_plugins.json');
@@ -85,7 +87,7 @@ test("a Claude Code plugin adapter names the commit its plugin record holds, and
     const doctor = spawnSync(process.execPath, [CLI, 'doctor'], { env: room.env, encoding: 'utf8', timeout: 60_000 });
     const warning = doctor.stdout.split('\n').filter((line) => line.startsWith('  warn  claude plugin:'));
     assert.equal(warning.length, 1, doctor.stdout);
-    assert.match(warning[0] as string, /bellwether@elecnix-plugins 0\.1\.8 \(user scope\) is older than the daemon, 0\.1\.16 \(commit 333333333333\)\. Run claude plugin marketplace update elecnix-plugins && claude plugin update bellwether@elecnix-plugins/);
+    assert.match(warning[0] as string, /bellwether@elecnix-plugins 0\.1\.8 \(user scope, commit 333333333333\) is older than the daemon, 0\.1\.16 \(commit 333333333333\)\. Run claude plugin marketplace update elecnix-plugins && claude plugin update bellwether@elecnix-plugins/);
   } finally {
     child.stdin?.end();
     child.kill('SIGKILL');

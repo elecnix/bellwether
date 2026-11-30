@@ -6,8 +6,9 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from '../core/version.ts';
+import { buildId, claudePluginsFile, readPluginInstalls, BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild, type PluginInstall } from '../core/version.ts';
 import { drainLeftover, drainNotice, readDrain, type DrainRecord } from '../core/daemon-record.ts';
+import { isBellwetherPlugin } from '../core/tool-source.ts';
 import { daemonSessions, startingMarker } from './client.ts';
 import { compareVersions, decideHandOver, type HandOverDecision } from './handover.ts';
 import { FEATURES, missingFrom, unknownTo, type DaemonOffer, type Feature } from './features.ts';
@@ -44,6 +45,13 @@ export interface UpgradeInput {
    * does name still runs (issue #131).
    */
   daemonParent?: { pid: number; command?: string };
+  /**
+   * The Bellwether plugins Claude Code has installed on this machine, with the
+   * version each records. Claude Code starts every session of a plugin from
+   * the copy it installed, so an older plugin keeps starting older adapters
+   * however many times its sessions restart (issue #449).
+   */
+  claudePlugins?: readonly PluginInstall[];
 }
 
 /**
@@ -165,6 +173,11 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
       input.sessions = { error: (error as Error).message };
     }
   }
+  // Claude Code's record of what it installed: an older plugin keeps starting
+  // older adapters, whatever its sessions do, and the record names the version
+  // and the command that updates it (issue #449).
+  const claudePlugins = readPluginInstalls(claudePluginsFile()).filter((plugin) => isBellwetherPlugin(plugin.id));
+  if (claudePlugins.length) input.claudePlugins = claudePlugins;
   return input;
 }
 
@@ -337,6 +350,78 @@ export function describeStarter(input: UpgradeInput, running: boolean): string |
   return info(`${head}. That session runs the install that started this daemon, ${entry}, so after bellwether drain its next call starts a daemon from it again. End or restart that session to move it to this install's code`);
 }
 
+/** What a caller can ask describeUpgrade to say more of. */
+export interface DescribeOptions {
+  /**
+   * List each session on an older adapter by name. Without it, doctor counts
+   * them in one line: ninety-four such lines told a person that something was
+   * old, and never that the installed plugin was the thing to update (#449).
+   */
+  sessionDetail?: boolean;
+}
+
+/** The command that updates one Claude Code plugin, and the marketplace list it comes from. */
+function pluginUpdateCommand(id: string): string {
+  const at = id.lastIndexOf('@');
+  return at > 0 ? `claude plugin marketplace update ${id.slice(at + 1)} && claude plugin update ${id}` : `claude plugin update ${id}`;
+}
+
+/**
+ * How each Bellwether plugin Claude Code installed stands against the running
+ * daemon: one warning naming both versions and the command that updates the
+ * plugin, or one line saying it matches (issue #449).
+ */
+export function describeClaudePlugins(plugins: readonly PluginInstall[], daemonVersion: string | undefined, daemonBuild: string | undefined): string[] {
+  if (!daemonVersion) return [];
+  const theirs = `${daemonVersion}${daemonBuild ? ` (commit ${daemonBuild})` : ''}`;
+  const lines: string[] = [];
+  for (const plugin of plugins) {
+    const where = [plugin.scope ? `${plugin.scope} scope` : '', plugin.commit ? `commit ${buildId({ commit: plugin.commit })}` : ''].filter(Boolean).join(', ');
+    const name = `${plugin.id} ${plugin.version ?? 'of unknown version'}${where ? ` (${where})` : ''}`;
+    const order = plugin.version ? compareVersions(plugin.version, daemonVersion) : undefined;
+    if (order === undefined) {
+      lines.push(info(`claude plugin: ${name}; the daemon is ${theirs}, and whether the plugin is older cannot be told`));
+    } else if (order < 0) {
+      lines.push(warn(`claude plugin: ${name} is older than the daemon, ${theirs}. Run ${pluginUpdateCommand(plugin.id)}. Claude Code starts every session of this plugin from the copy it installed, so each one keeps that code until it ends and starts again from the updated plugin.`));
+    } else if (order > 0) {
+      lines.push(info(`claude plugin: ${name} is newer than the daemon, ${theirs}; a session it starts hands the daemon over`));
+    } else if (plugin.commit && daemonBuild && buildId({ commit: plugin.commit }) !== daemonBuild) {
+      lines.push(info(`claude plugin: ${name}, the daemon's version on another build; a session it starts keeps the daemon until bellwether drain replaces it`));
+    } else {
+      lines.push(ok(`claude plugin: ${name}, the daemon's version`));
+    }
+  }
+  return lines;
+}
+
+/** One group of sessions on an older adapter the daemon still serves, for the count line. */
+interface OlderServed {
+  client: string;
+  protocol: number;
+  liveChildren: number;
+  unread: number;
+}
+
+/** The one line that stands for every session on an older adapter (issue #449). */
+function olderServedLine(groups: readonly OlderServed[], daemon: SessionsReply['daemon']): string {
+  const byAdapter = new Map<string, number>();
+  for (const group of groups) {
+    const key = `${group.client} on protocol ${group.protocol}`;
+    byAdapter.set(key, (byAdapter.get(key) ?? 0) + 1);
+  }
+  const adapters = [...byAdapter].map(([key, count]) => `${key} (${count})`).join(', ');
+  const children = groups.reduce((sum, group) => sum + group.liveChildren, 0);
+  const unread = groups.reduce((sum, group) => sum + group.unread, 0);
+  const minProtocol = Math.min(...groups.map((group) => group.protocol));
+  const oldest = minProtocol <= daemon.minClientProtocol ? ' They speak the oldest protocol the daemon serves, so only a protocol change that breaks them would refuse them.' : '';
+  const lacking = FEATURES.filter((feature) => feature.kind === 'tool' && feature.protocol > minProtocol);
+  const gains = lacking.length ? ` Their adapters do not offer ${namedFeatures(lacking)}; a session gains ${lacking.length === 1 ? 'it' : 'them'} when it next starts from a newer install.` : '';
+  const ending = children ? ` Ending them leaves ${plural(children, 'live child', 'live children')} without their parent until their sessions resume` : ' Ending them leaves no live child behind';
+  const waiting = unread ? `, and ${plural(unread, 'unread event')} ${unread === 1 ? 'waits' : 'wait'} for them` : '';
+  const count = plural(groups.length, 'session');
+  return info(`sessions: ${count} ${groups.length === 1 ? 'runs' : 'run'} an adapter older than the daemon, which still serves them: ${adapters}. Their tools run in the daemon's code; only the adapter stays on the older code until the session ends on its own.${ending}${waiting}.${oldest}${gains} bellwether doctor --debug lists each session.`);
+}
+
 /**
  * The doctor lines for an upgrade, and its state.
  *
@@ -348,7 +433,7 @@ export function describeStarter(input: UpgradeInput, running: boolean): string |
  * another commit keeps the upgrade from finishing, and so does one whose
  * commit cannot be compared: doctor names it instead of rounding it away.
  */
-export function describeUpgrade(input: UpgradeInput): UpgradeReport {
+export function describeUpgrade(input: UpgradeInput, options: DescribeOptions = {}): UpgradeReport {
   const lines: string[] = [];
   const leftovers: string[] = [];
   const olderSessions: string[] = [];
@@ -439,6 +524,7 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
   const otherBuild: string[] = [];
   const unknownBuild: string[] = [];
   const newerSessions: string[] = [];
+  const olderServed: OlderServed[] = [];
   if (input.sessions && 'error' in input.sessions) {
     lines.push(info(`sessions: the daemon did not list them (${input.sessions.error}); a daemon older than 0.1.5 cannot`));
     unknown.push('the daemon did not list its sessions, so which build each runs is unknown');
@@ -466,8 +552,9 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
         const oldest = minProtocol <= daemon.minClientProtocol ? ' It speaks the oldest protocol the daemon serves, so only a protocol change that breaks it would refuse it.' : '';
         const lacking = FEATURES.filter((feature) => feature.kind === 'tool' && feature.protocol > minProtocol);
         const gains = lacking.length ? ` Its adapter does not offer ${namedFeatures(lacking)}; the session gains ${lacking.length === 1 ? 'it' : 'them'} when it next starts from a newer install.` : '';
-        lines.push(info(`${who}: ${adapter}, older than the daemon, which still serves it. Its tools run in the daemon's code; only its adapter stays on the older code until the session ends on its own. ${children}${unread}.${oldest}${gains}`));
+        if (options.sessionDetail) lines.push(info(`${who}: ${adapter}, older than the daemon, which still serves it. Its tools run in the daemon's code; only its adapter stays on the older code until the session ends on its own. ${children}${unread}.${oldest}${gains}`));
         olderSessions.push(first.parentId);
+        olderServed.push({ client: first.client, protocol: minProtocol, liveChildren, unread: unreadCount });
       } else if (standing === 'other-build') {
         lines.push(info(`${who}: ${adapter}, where the daemon runs ${daemonVersion} ${namesCommit(daemon.build) ? `build ${daemon.build}` : 'with no commit named'}: another build of the same release, which it keeps until the session ends on its own. ${children}${unread}.`));
         otherBuild.push(first.parentId);
@@ -479,6 +566,7 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
         unknownBuild.push(first.parentId);
       }
     }
+    if (olderServed.length && !options.sessionDetail) lines.push(olderServedLine(olderServed, daemon));
     if (otherBuild.length) waits.add('A session keeps the adapter it started with until it ends, and a session a daemon started ends only when its parent stops or restarts it. When the daemon is the build to replace, run bellwether drain.');
     if (newerSessions.length) waits.add("A session started by hand from the newer adapter's install hands the daemon over, and so does bellwether relay-bridge < /dev/null from it.");
     if (otherBuild.length) pending.push(`${plural(otherBuild.length, 'session')} ${otherBuild.length === 1 ? 'runs' : 'run'} another build than the daemon's (${otherBuild.join(', ')})`);
@@ -487,6 +575,11 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
   } else if (running) {
     unknown.push('the daemon did not answer a request for its sessions');
   }
+
+  // Claude Code's installed plugin, compared once with the daemon, rather than
+  // once per session that runs it (issue #449).
+  const daemonBuildId = sessions && namesCommit(sessions.daemon.build) ? sessions.daemon.build : undefined;
+  if (input.claudePlugins?.length) lines.push(...describeClaudePlugins(input.claudePlugins, daemonVersion, daemonBuildId));
 
   if (leftovers.length) {
     pending.push(`${plural(leftovers.length, 'leftover')} from a stopped process`);

@@ -84,6 +84,12 @@ export function relayRecordVerdict(facts: RelayRecordFacts): RelayRecordVerdict 
   }
   if (facts.listed) {
     if (facts.listed.includes(record.childId)) return keep(`the registry of its parent still names it, as of ${facts.listedAt ?? 'its last connection'}`);
+    // A parent writes the child's record and registers it here before its next
+    // subscribe names it, so a list older than the record says nothing about
+    // this one. The comparison only ever keeps a record longer.
+    const registered = Date.parse(record.registeredAt);
+    const sent = facts.listedAt === undefined ? Number.NaN : Date.parse(facts.listedAt);
+    if (Number.isFinite(registered) && Number.isFinite(sent) && registered > sent) return keep(`its parent's list predates the record, which this machine registered at ${record.registeredAt}`);
     // The parent has spoken about its own registry, so a herdr agent that
     // matches this record is a stranger running in the same directory.
     return prune(`the registry of its parent no longer names it, as of ${facts.listedAt ?? 'its last connection'}`);

@@ -27,6 +27,15 @@ test('a parent that listed its children without this one is proof, whatever a he
   assert.match(verdict.reason, /no longer names it/);
 });
 
+test('a list older than the record says nothing about it, and a list newer than it decides', () => {
+  const written = record({ registeredAt: new Date(NOW - 1_000).toISOString() });
+  const older = relayRecordVerdict(facts({ record: written, listed: ['bbbb2222'], listedAt: new Date(NOW - 60_000).toISOString() }));
+  assert.equal(older.prune, false);
+  assert.match(older.reason, /list predates the record/);
+  const newer = relayRecordVerdict(facts({ record: written, listed: ['bbbb2222'], listedAt: new Date(NOW).toISOString() }));
+  assert.equal(newer.prune, true);
+});
+
 test('a parent that listed this child keeps its record', () => {
   const verdict = relayRecordVerdict(facts({ listed: ['aaaa1111'], listedAt: RECENT, runningHere: false }));
   assert.equal(verdict.prune, false);

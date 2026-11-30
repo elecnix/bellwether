@@ -229,6 +229,32 @@ test('a parent that reconnects after a prune keeps the live child its registry n
   assert.deepEqual(inHome(w.childHome, () => readRelayRecord('iiii9999')), JSON.parse(JSON.stringify(adopted)));
 });
 
+test('a list written before the record keeps it, a list that names it keeps it, and a later list that omits it prunes it', async (t) => {
+  const w = scratch(t, 'child');
+  w.herdr = await startFakeHerdr();
+  const started = new Date();
+  inHome(w.childHome, () => saveRelayParentList({ parentId: PARENT_ID, childIds: [], at: new Date(started.getTime() - 60_000).toISOString() }));
+  // The parent writes its record and registers the child here, and its next list
+  // that names the child has not arrived yet.
+  childHolds(w, relayRecord('jjjj0000', { cwd: '/work/one', registeredAt: started.toISOString() }));
+  const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
+  const pass = async () => {
+    const before = asked();
+    const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+    await until(() => asked() > before, 'the pass to read the agents');
+    await delay(150);
+    await daemon.close();
+  };
+  await pass();
+  assert.ok(inHome(w.childHome, () => readRelayRecord('jjjj0000')), 'a list older than the record says nothing about it');
+  inHome(w.childHome, () => saveRelayParentList({ parentId: PARENT_ID, childIds: ['jjjj0000'], at: new Date().toISOString() }));
+  await pass();
+  assert.ok(inHome(w.childHome, () => readRelayRecord('jjjj0000')), 'a list that names the child keeps its record');
+  inHome(w.childHome, () => saveRelayParentList({ parentId: PARENT_ID, childIds: [], at: new Date(Date.now() + 1_000).toISOString() }));
+  await pass();
+  assert.equal(inHome(w.childHome, () => readRelayRecord('jjjj0000')), undefined, 'a later list that omits the child prunes its record');
+});
+
 test('a freed record stays while its pair still holds the link, and goes past the bound once the link is gone', async (t) => {
   const w = scratch(t, 'child');
   w.herdr = await startFakeHerdr();

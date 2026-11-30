@@ -39,7 +39,7 @@
 // is the caller. For another target the actor waits for herdr to report idle
 // or done, with a bounded timeout, and refuses when the wait runs out.
 import { reachedModel } from './delivery.ts';
-import { acquired, requireAuthority } from './authority.ts';
+import { acquired, heldByAdoption, requireAuthority } from './authority.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,8 +62,9 @@ import { RESTART_DEFER_MS, restartAnswered, restartArmed, restartDisarmed, resta
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, routeSource, startHarness, startWithRetry, type NextLaunch } from './spawn.ts';
-import { BARE, launchLine, routeLabel, routeLaunch, routeSettings, type RouteChange } from './routes.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, routeSource, staleEnvNames, startHarness, startWithRetry, type NextLaunch } from './spawn.ts';
+import { quitHarness, type QuitResult } from './pane-reuse.ts';
+import { BARE, launchLine, routeLabel, routeLaunch, routeSettings, shellQuote, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, requireHarness, resolveTranscript } from './harnesses/index.ts';
@@ -145,6 +146,10 @@ export interface RestartHooks {
   deferTimeoutMs?: number;
   /** How long a restarted Claude Code pane may spend on its startup dialogs. Tests shorten it. */
   startupTimeoutMs?: number;
+  /** How long a harness gets to leave its pane when a restart keeps that pane. Tests shorten it. */
+  quitTimeoutMs?: number;
+  /** How long the shell gets to take the foreground back once the harness left. Tests shorten it. */
+  shellTimeoutMs?: number;
   /** How long a screen takes to redraw after a key. Tests shorten it. */
   redrawMs?: number;
   /** Aborted when the session's service stops. It ends a wait; an act that began runs to the end. */
@@ -187,6 +192,10 @@ export interface RestartOutcome {
   routeNote?: string;
   /** Whether herdr reported the session the restart asked for on the new pane. */
   sessionMatched: boolean;
+  /** Whether the harness started again in the pane it already had, keeping its tab (issue #420). */
+  samePane?: boolean;
+  /** Why a restart that did not keep the pane opened a new tab instead. */
+  newTabReason?: string;
   /** Set when the act waited for the target's turn to end. */
   waitedMs?: number;
   /** The machine the child runs on, when it is another one. */
@@ -491,75 +500,137 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   const oldPane = child.paneId;
   const oldTab = child.tabId;
   const workspaceId = child.workspaceId ?? store.parent.workspaceId;
-  // 1. Open the new tab while the old one still holds its workspace open
-  // (issue #185). Nothing has changed yet, so a failure here leaves the child
-  // running where it was.
+  // A child the parent adopted from a person keeps that standing, because the
+  // pane stays theirs (issue #419). Only a pane Bellwether opened may close.
+  const adopted = heldByAdoption(child);
+
+  // 1. Write the child's start files before anything changes, so a failure
+  // here leaves it running where it was.
   let files: ChildFiles;
-  let opened: ChildTab;
   try {
     files = await store.startFiles(child, launch.harnessModel);
-    // A child in a workspace Bellwether made for it goes back there, or to a
-    // new one under the same label once herdr has closed it.
-    const placement = await returnPlacement(client, child, workspaceId);
-    opened = await openRestartTab(client, placement, { cwd: child.cwd, label: child.name, env: { ...childEnv(store.parent, child, files.piExtension), ...files.env }, focus: false }, child.workspaceLabel || child.name);
   } catch (error) {
-    throw new RestartRefused(`the new tab for ${child.name} did not open, so the restart stopped before closing ${oldTab ? `tab ${oldTab}` : `pane ${oldPane || '(none)'}`} and nothing changed: ${(error as Error).message}`);
+    throw new RestartRefused(`${child.name} was not restarted: its start files could not be written, so nothing was closed or started: ${(error as Error).message}`);
   }
-  const newPane = opened.paneId as string;
-  const newTab = opened.tabId ?? newPane;
   const toolSource = files.toolSource;
+  const env = { ...childEnv(store.parent, child, files.piExtension), ...files.env };
 
-  // 2. The record marks the old pane as closing before herdr closes it, so the
-  // close is read as part of this restart, not as the child exiting. It keeps
-  // naming that pane, which exists until herdr closes it: a daemon that stops
-  // mid-close leaves a record that names a real pane (issue #211).
-  // From here the act runs to the end. Closing the caller's own tab makes its
-  // adapter say bye, which stops its service, so the act takes no signal.
+  // 2. The record marks the old pane as closing before any key goes out or
+  // herdr closes it, so the release or close is read as part of this restart,
+  // not as the child exiting. It keeps naming that pane, which exists until
+  // herdr closes it: a daemon that stops mid-act leaves a record that names a
+  // real pane (issue #211). From here the act runs to the end. Closing the
+  // caller's own tab makes its adapter say bye, which stops its service, so
+  // the act takes no signal.
   store.update((entry) => {
     reportPending(entry, false);
     // A pending self-restart, if any, is now this act's: it takes the act's bound.
     restartTaken(entry, oldPane);
-    closingPane(entry, { pane: oldPane, ...(oldTab ? { tab: oldTab } : {}), until: new Date(Date.now() + CLOSING_HOLD_MS).toISOString() });
+    if (oldPane) closingPane(entry, { pane: oldPane, ...(oldTab ? { tab: oldTab } : {}), until: new Date(Date.now() + CLOSING_HOLD_MS).toISOString() });
     holdEvents(entry, new Date(Date.now() + STARTUP_HOLD_MS).toISOString());
   });
-  // 3. Close what Bellwether started. herdr can close the tab and still answer
-  // an error, as a timeout does, so an error is checked against herdr's pane
-  // list before the restart decides what the close did (issue #211).
-  const closed = oldTab ? `tab ${oldTab}` : `pane ${oldPane}`;
-  let closeError: string | undefined;
-  try {
-    if (oldTab) await client.tabClose(oldTab);
-    else if (oldPane) await client.paneClose(oldPane);
-  } catch (error) {
-    closeError = (error as Error).message;
-    const listed = await stillListed(client, oldPane, oldTab);
-    if (listed !== false) {
-      await undoChildTab(client, opened);
-      store.update((entry) => {
-        paneClosed(entry);
-        releaseEvents(entry);
-      });
-      if (listed) throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr still lists pane ${oldPane}, so the restart stopped and nothing else changed: ${closeError}`);
-      // herdr answered neither the close nor the pane list. The record keeps
-      // naming the old pane, and the watcher's next pass reads whether it is gone.
-      hooks.log?.(`restart ${child.name}: closing ${closed} failed and herdr did not list its panes, so whether ${oldPane} is open is unknown: ${closeError}`);
-      logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: closeError, oldPaneState: 'unknown' });
-      throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr then did not list its panes, so Bellwether cannot tell whether pane ${oldPane} is still open. The restart stopped and closed the new tab. The record still names ${oldPane}, and the watcher reports the child exited if herdr no longer has it: ${closeError}`);
-    }
-    // herdr no longer lists the old pane: the close did its work, so the restart goes on.
-    hooks.log?.(`restart ${child.name}: herdr answered an error to closing ${closed} but no longer lists ${oldPane}, so the restart goes on: ${closeError}`);
-  }
+  const release = (): void => {
+    store.update((entry) => {
+      paneClosed(entry);
+      releaseEvents(entry);
+    });
+  };
 
-  // 4. Start the same harness on the same session in the new tab, under the
-  // same child id and with the same environment.
+  // 3. Keep the pane the child already has when its harness can leave it
+  // cleanly: the tab keeps its id, its place and its label (issue #420).
+  // Quitting is the only way there, so an adopted child whose pane cannot be
+  // quit is refused before anything changes, and a pane that leaves nothing
+  // usable behind gives way to a new tab below.
+  let quit: QuitResult | undefined;
+  if (oldPane) {
+    try {
+      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log });
+    } catch (error) {
+      release();
+      throw new RestartRefused(`${child.name} was not restarted: ${(error as Error).message}`);
+    }
+  }
+  if (quit?.ended === 'not-reusable' && adopted) {
+    release();
+    throw new RestartRefused(`${child.name} (child ${child.id}) was adopted, so Bellwether keeps its pane ${oldPane} and will not close it: ${quit.reason} Restart it once it is settled, or stop it and resume the session in a tab of its own.`);
+  }
+  const inPlace = quit?.ended === 'prompt';
+  const newTabReason = quit?.ended === 'pane-gone'
+    ? `pane ${oldPane} closed with the harness, so Bellwether started it in a new tab.`
+    : quit?.ended === 'no-prompt'
+      ? `pane ${oldPane} came back with something other than its shell in the foreground, so Bellwether left it open and started a new tab.`
+      : quit?.ended === 'not-reusable'
+        ? `Bellwether did not keep pane ${oldPane}: ${quit.reason}`
+        : undefined;
+
+  // 4. Without a pane to keep, open the new tab while the old one still holds
+  // its workspace open (issue #185), then close what Bellwether started. A pane
+  // that already left with its harness has nothing to close, and herdr can
+  // close a tab and still answer an error, as a timeout does, so an error is
+  // checked against herdr's pane list before the restart decides (issue #211).
+  let opened: ChildTab | undefined;
+  let closeError: string | undefined;
+  if (inPlace) {
+    hooks.log?.(`restart ${child.name}: kept pane ${oldPane} for the new harness`);
+  } else {
+    try {
+      // A child in a workspace Bellwether made for it goes back there, or to a
+      // new one under the same label once herdr has closed it.
+      const placement = await returnPlacement(client, child, workspaceId);
+      opened = await openRestartTab(client, placement, { cwd: child.cwd, label: child.name, env, focus: false }, child.workspaceLabel || child.name);
+    } catch (error) {
+      // The harness may already have left its pane, in which case the child is
+      // gone and the record says so. A pane that was not reusable is untouched.
+      if (quit?.ended === 'pane-gone' || quit?.ended === 'no-prompt') {
+        const failure: RestartFailure = { at: new Date().toISOString(), oldPane, ...(workspaceId ? { workspaceId } : {}), session: session.value, error: (error as Error).message, reopen: `agent_spawn and resume ${session.value}` };
+        store.update((entry) => markRestartFailed(entry, failure));
+        logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: (error as Error).message });
+        throw new RestartRefused(`${child.name} left pane ${oldPane} and the new tab did not open, so it is gone: ${(error as Error).message}. Bring it back with agent_spawn and resume ${session.value}.`);
+      }
+      release();
+      throw new RestartRefused(`the new tab for ${child.name} did not open, so the restart stopped before closing ${oldTab ? `tab ${oldTab}` : `pane ${oldPane || '(none)'}`} and nothing changed: ${(error as Error).message}`);
+    }
+    // A pane that went with its harness has nothing to close, and one whose
+    // shell handed the foreground to another program is not Bellwether's to
+    // close: that program may be a job the person started there.
+    if (quit?.ended !== 'pane-gone' && quit?.ended !== 'no-prompt') {
+      const closed = oldTab ? `tab ${oldTab}` : `pane ${oldPane}`;
+      try {
+        if (oldTab) await client.tabClose(oldTab);
+        else if (oldPane) await client.paneClose(oldPane);
+      } catch (error) {
+        closeError = (error as Error).message;
+        const listed = await stillListed(client, oldPane, oldTab);
+        if (listed !== false) {
+          await undoChildTab(client, opened);
+          release();
+          if (listed) throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr still lists pane ${oldPane}, so the restart stopped and nothing else changed: ${closeError}`);
+          // herdr answered neither the close nor the pane list. The record keeps
+          // naming the old pane, and the watcher's next pass reads whether it is gone.
+          hooks.log?.(`restart ${child.name}: closing ${closed} failed and herdr did not list its panes, so whether ${oldPane} is open is unknown: ${closeError}`);
+          logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: closeError, oldPaneState: 'unknown' });
+          throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr then did not list its panes, so Bellwether cannot tell whether pane ${oldPane} is still open. The restart stopped and closed the new tab. The record still names ${oldPane}, and the watcher reports the child exited if herdr no longer has it: ${closeError}`);
+        }
+        // herdr no longer lists the old pane: the close did its work, so the restart goes on.
+        hooks.log?.(`restart ${child.name}: herdr answered an error to closing ${closed} but no longer lists ${oldPane}, so the restart goes on: ${closeError}`);
+      }
+    }
+  }
+  const newPane = inPlace ? oldPane : (opened?.paneId as string);
+  const newTab = inPlace ? oldTab : (opened?.tabId ?? newPane);
+
+  // 5. Start the same harness on the same session, under the same child id.
+  // A kept pane gets the child's directory and variables on the typed line,
+  // since no tab carries them there. The line runs the program through `env`,
+  // so the shell's own function of the harness's name cannot take the start.
   let startup: StartupWatch | undefined;
   try {
-    // The record names the new pane before the harness starts, as a spawn does.
+    // The record names the pane before the harness starts, as a spawn does.
     store.update((entry) => {
-      paneOpened(entry, { paneId: newPane, tabId: opened.tabId }, false);
+      paneOpened(entry, { paneId: newPane, tabId: inPlace ? oldTab : opened?.tabId }, false);
       paneClosed(entry);
       toolsChosen(entry, toolSource);
-      tabLanded(entry, opened);
+      if (opened) tabLanded(entry, opened);
     });
     const dialogs = requireHarness(child.kind).startup;
     if (dialogs) {
@@ -571,7 +642,8 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart' });
     }
     const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider }, files, { resume });
-    await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs) } : {}) });
+    const place = inPlace ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
+    await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs) } : {}) });
     if (startup) {
       await startup.answer();
       store.decisions(startup.decisions);
@@ -579,13 +651,16 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     }
   } catch (error) {
     startup?.close();
-    await undoChildTab(client, opened);
+    // A kept pane is never closed: it belongs to the child's tab, or to the
+    // person who opened it (issue #419).
+    if (opened) await undoChildTab(client, opened);
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane, ...(workspaceId ? { workspaceId } : {}), session: session.value, error: message, reopen: `agent_spawn and resume ${session.value}` };
     store.update((entry) => markRestartFailed(entry, failure));
-    hooks.log?.(`restart ${child.name} failed after closing ${oldPane}: ${message}`);
-    logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: message });
-    throw new RestartRefused(`${child.name} did not come back: ${message}. Its old pane ${oldPane} is closed, so it is gone; bring it back with agent_spawn and resume ${session.value}.`);
+    hooks.log?.(`restart ${child.name} failed${inPlace ? ` in kept pane ${oldPane}` : ` after closing ${oldPane}`}: ${message}`);
+    logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: message, ...(inPlace ? { keptPane: true } : {}) });
+    const where = inPlace ? `Pane ${oldPane} is open at its shell, so` : `Its old pane ${oldPane} is closed, so it is gone;`;
+    throw new RestartRefused(`${child.name} did not come back: ${message}. ${where} bring it back with agent_spawn and resume ${session.value}.`);
   }
 
   // 5. Read the session herdr reports for the new pane, and record whether it
@@ -601,16 +676,20 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     // The watcher reads the session and the status on its next pass.
   }
   const matched = sameSessionValue(reported?.value, session.value);
+  // A restart that keeps an adopted child's own pane leaves it adopted, since
+  // the pane stays the person's. A tab Bellwether opened makes it one it
+  // started, as a resume does (issue #256).
+  const staysAdopted = inPlace && adopted;
   store.update((entry) => {
-    markRestarted(entry, { session: reported ?? { kind: session.kind, value: session.value }, ...(status ? { status } : {}), launch });
+    markRestarted(entry, { session: reported ?? { kind: session.kind, value: session.value }, ...(status ? { status } : {}), launch, staysAdopted });
     const transcript = requireHarness(entry.kind).conversation.locate(entry.session?.value, entry.cwd).path;
     if (transcript) transcriptFound(entry, { path: transcript });
   });
   hooks.reset?.(child.id);
-  hooks.log?.(`restart ${child.name}: closed ${oldPane}, opened ${newPane} on session ${session.value}, ${matched ? 'the session matched' : `herdr reported ${reported?.value ?? 'no session'}`}`);
-  logRestart({ outcome: 'restarted', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), session: session.value, sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
-  const landed = opened.workspaceId ?? workspaceId;
-  return { target: 'child', id: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: session.value, kind: child.kind, command: commandWords(child.kind, resume, launch), route: routeMove(child.route, launch), sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}) };
+  hooks.log?.(`restart ${child.name}: ${inPlace ? `kept pane ${oldPane}` : `closed ${oldPane}, opened ${newPane}`} on session ${session.value}, ${matched ? 'the session matched' : `herdr reported ${reported?.value ?? 'no session'}`}`);
+  logRestart({ outcome: 'restarted', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: session.value, sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
+  const landed = opened?.workspaceId ?? workspaceId;
+  return { target: 'child', id: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: session.value, kind: child.kind, command: commandWords(child.kind, resume, launch), route: routeMove(child.route, launch), sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /** Put on a record that a restart closed the child's pane and could not start it again. */
@@ -621,7 +700,7 @@ function markRestartFailed(entry: ChildRecord, failure: RestartFailure): void {
 }
 
 /** Put on a record that the child runs again on its session, after a restart on whichever machine it runs on. */
-function markRestarted(entry: ChildRecord, back: { session: ChildSession; status?: ChildRecord['lastStatus']; launch: NextLaunch; /** What a restart on another machine says it started, which overrides what this daemon could decide. */ settled?: NextLaunch; where?: Place }): void {
+function markRestarted(entry: ChildRecord, back: { session: ChildSession; status?: ChildRecord['lastStatus']; launch: NextLaunch; /** What a restart on another machine says it started, which overrides what this daemon could decide. */ settled?: NextLaunch; where?: Place; /** Set when the child keeps an adopted pane, so it stays one the parent did not start. */ staysAdopted?: boolean }): void {
   const at = new Date().toISOString();
   if (back.status && entry.lastStatus !== back.status) statusChanged(entry, at);
   busyAt(entry, at);
@@ -629,7 +708,7 @@ function markRestarted(entry: ChildRecord, back: { session: ChildSession; status
   applyLaunch(entry, back.settled ?? back.launch);
   // Every field of the run before goes. The new harness has yet to show herdr
   // it runs, and the watcher checks it once after its start window.
-  runStarts(entry, { ...back.where, session: back.session, ...(back.status ? { status: back.status } : {}), resumedAt: at, launchedAt: at });
+  runStarts(entry, { ...back.where, session: back.session, ...(back.status ? { status: back.status } : {}), resumedAt: at, ...(back.staysAdopted ? {} : { launchedAt: at }) });
   // A child brought back did not ask for this run to end its worktree.
   clearRetirement(entry);
 }
@@ -653,6 +732,8 @@ export interface RelayRestartChild {
   depth: number;
   maxDepth?: number;
   reads?: string[];
+  /** Whether the parent holds the child by adoption, so a kept pane stays one the person opened (issue #419). */
+  adopted?: boolean;
   session: { kind: string; value: string };
   /** The route the child runs on now, whose definition lives on that machine. */
   route?: ChildRoute;
@@ -778,6 +859,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       depth: child.depth,
       ...(child.maxDepth === undefined ? {} : { maxDepth: child.maxDepth }),
       ...(child.reads?.length ? { reads: child.reads } : {}),
+      ...(heldByAdoption(child) ? { adopted: true } : {}),
       session: { kind: session.kind, value: session.value },
       ...(child.route ? { route: child.route } : {}),
       ...(child.model ? { model: { provider: child.model.provider, id: child.model.id } } : {}),
@@ -889,7 +971,8 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
     if (record.workspaceId) tabLanded(entry, record);
     toolsChosen(entry, record.toolSource);
     // A remote child's transcript stays on its own machine's disk.
-    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined } });
+    const keptPane = record.paneId === child.paneId;
+    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined }, ...(keptPane && heldByAdoption(child) ? { staysAdopted: true } : {}) });
   });
   hooks.reset?.(child.id);
   hooks.log?.(`restart ${child.name} on machine ${host}: closed ${outcome.oldPane}, opened ${outcome.newPane} on session ${sessionValue}${how.learned ? ', learned from the answer kept there' : ''}`);
@@ -1063,7 +1146,6 @@ export interface FarRestartOptions {
 export async function restartForRelay(parentId: string, childId: string, wanted: RelayRestartChild, options: FarRestartOptions = {}): Promise<RelayRestartAnswer> {
   const relay = readRelayRecord(childId);
   if (!relay || relay.parentId !== parentId || relay.retiredAt) return { restarted: false, reason: `that machine holds no running child ${childId} for parent ${parentId}.` };
-  if (relay.adopted) return { restarted: false, reason: `${wanted.name} was adopted on that machine, not started by Bellwether, so agent_restart will not close pane ${wanted.paneId}: it closes only panes Bellwether started.` };
   const entry = harnessFor(wanted.kind);
   if (!entry) return { restarted: false, reason: `that machine's Bellwether knows no ${wanted.kind} harness, so it cannot start the child again.` };
   const cwd = wanted.cwd ?? relay.cwd;
@@ -1089,7 +1171,9 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     ...firstRun({ paneId: wanted.paneId, tabId: wanted.tabId || undefined, host: LOCAL_HOST, cwd: cwd || undefined, session: { kind: session.kind, value: session.value } }),
     // The parent's record of the child decided its workspace, so the far restart keeps it.
     ...firstPlacement({ at: relay.registeredAt, workspaceId: wanted.workspaceId, workspaceLabel: wanted.workspaceLabel, ownsWorkspace: wanted.ownsWorkspace }),
-    ...acquired('spawn'),
+    // An adopted child keeps that standing here too, so the act quits its
+    // harness and never closes the pane a person opened (issue #419).
+    ...acquired(wanted.adopted ? 'adopt' : 'spawn'),
     ...firstTurn({ at }),
     depth: wanted.depth,
     ...(wanted.maxDepth === undefined ? {} : { maxDepth: wanted.maxDepth }),
@@ -1337,41 +1421,75 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const args = plan.kind === 'claude' ? [PARENT_CHANNEL_ARG, ...plan.resume] : plan.resume;
   const reopen = `${plan.kind} ${args.join(' ')}`;
   const bringBack = `\`bellwether resume ${record.id}\`, or by hand with \`${reopen}\` in ${record.cwd}`;
-  // Open the new tab while the old pane still holds its workspace open (issue
-  // #185): herdr closes a workspace with its last pane, so a session alone in
-  // its workspace that closed first had nowhere left to open. Nothing has
-  // changed yet, so a failure here leaves the session running.
-  let opened: ChildTab;
-  try {
-    const workspaceLabel = workspaceNow ? await workspaceLabelOf(client, workspaceNow) : undefined;
-    opened = await openRestartTab(client, { mode: 'default', workspaceId: workspaceNow }, { cwd: live?.cwd ?? record.cwd, label, env: {}, focus: false }, workspaceLabel ?? label);
-  } catch (error) {
-    throw new RestartRefused(`the new tab for session ${record.id} did not open, so the restart stopped before closing ${oldPane ? `pane ${oldPane}` : 'anything'} and nothing changed: ${(error as Error).message}`);
-  }
-  const newPane = opened.paneId as string;
-  const newTab = opened.tabId ?? newPane;
-
-  // From here the act runs to the end. Closing the caller's own pane makes its
-  // adapter say bye, which stops its service, so the act takes no signal.
-  mutateParent(record.id, (parentRecord) => {
-    restartTaken(parentRecord, oldPane);
-  });
-  // herdr can close the pane and still answer an error, so an error is checked
-  // against herdr's pane list before the restart decides (issue #211).
-  let closeError: string | undefined;
+  // Keep the pane the session already has when its harness can leave it
+  // cleanly, so the tab keeps its id, its place and its label (issue #420).
+  let quit: QuitResult | undefined;
   if (live) {
+    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
+  }
+  const inPlace = quit?.ended === 'prompt';
+  const newTabReason = quit?.ended === 'pane-gone'
+    ? `pane ${oldPane} closed with the harness, so Bellwether started it in a new tab.`
+    : quit?.ended === 'no-prompt'
+      ? `pane ${oldPane} came back with something other than its shell in the foreground, so Bellwether left it open and started a new tab.`
+      : quit?.ended === 'not-reusable'
+        ? `Bellwether did not keep pane ${oldPane}: ${quit.reason}`
+        : undefined;
+
+  let opened: ChildTab | undefined;
+  let newPane: string;
+  let newTab: string | undefined;
+  let closeError: string | undefined;
+  if (inPlace) {
+    newPane = oldPane;
+    newTab = live?.tabId;
+    // From here the act runs to the end. Closing the caller's own pane makes
+    // its adapter say bye, which stops its service, so the act takes no signal.
+    mutateParent(record.id, (parentRecord) => {
+      restartTaken(parentRecord, oldPane);
+    });
+    // The pane's shell may sit in another directory, and the resume writes its
+    // session under the directory it runs in, so the line changes into the
+    // session's own first. herdr's agent.start then types the harness's name,
+    // which is the operator's own shell function as they start it by hand.
+    const here = live?.cwd;
+    if (record.cwd && (!here || path.resolve(here) !== path.resolve(record.cwd))) {
+      // TODO(api): herdr's agent.start takes no working directory, so a kept
+      // pane whose shell sits elsewhere needs one typed line to get there.
+      // A `cwd` field on agent.start would retire this keystroke.
+      await client.sendInput(oldPane, `cd ${shellQuote(record.cwd)}`, ['Enter']);
+    }
+  } else {
+    // Open the new tab while the old pane still holds its workspace open (issue
+    // #185): herdr closes a workspace with its last pane, so a session alone in
+    // its workspace that closed first had nowhere left to open.
     try {
-      await client.paneClose(live.paneId);
+      const workspaceLabel = workspaceNow ? await workspaceLabelOf(client, workspaceNow) : undefined;
+      opened = await openRestartTab(client, { mode: 'default', workspaceId: workspaceNow }, { cwd: live?.cwd ?? record.cwd, label, env: {}, focus: false }, workspaceLabel ?? label);
     } catch (error) {
-      closeError = (error as Error).message;
-      const listed = await stillListed(client, live.paneId, undefined);
-      if (listed !== false) {
-        await undoChildTab(client, opened);
-        if (listed) throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr still lists it, so the restart stopped and nothing else changed: ${closeError}`);
-        logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: closeError, oldPaneState: 'unknown' });
-        throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr then did not list its panes, so Bellwether cannot tell whether that pane is still open. The restart stopped and closed the new tab: ${closeError}`);
+      throw new RestartRefused(`the new tab for session ${record.id} did not open, so the restart stopped before closing ${oldPane ? `pane ${oldPane}` : 'anything'} and nothing changed: ${(error as Error).message}`);
+    }
+    newPane = opened.paneId as string;
+    newTab = opened.tabId ?? newPane;
+    mutateParent(record.id, (parentRecord) => {
+      restartTaken(parentRecord, oldPane);
+    });
+    // herdr can close the pane and still answer an error, so an error is
+    // checked against herdr's pane list before the restart decides (issue #211).
+    if (live && quit?.ended !== 'pane-gone') {
+      try {
+        await client.paneClose(live.paneId);
+      } catch (error) {
+        closeError = (error as Error).message;
+        const listed = await stillListed(client, live.paneId, undefined);
+        if (listed !== false) {
+          await undoChildTab(client, opened);
+          if (listed) throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr still lists it, so the restart stopped and nothing else changed: ${closeError}`);
+          logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: closeError, oldPaneState: 'unknown' });
+          throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr then did not list its panes, so Bellwether cannot tell whether that pane is still open. The restart stopped and closed the new tab: ${closeError}`);
+        }
+        hooks.log?.(`restart of session ${record.id}: herdr answered an error to closing ${live.paneId} but no longer lists it, so the restart goes on: ${closeError}`);
       }
-      hooks.log?.(`restart of session ${record.id}: herdr answered an error to closing ${live.paneId} but no longer lists it, so the restart goes on: ${closeError}`);
     }
   }
 
@@ -1387,7 +1505,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     }
   } catch (error) {
     startup?.close();
-    await undoChildTab(client, opened);
+    if (opened) await undoChildTab(client, opened);
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: record.session, error: message, reopen: bringBack };
     mutateParent(record.id, (parentRecord) => {
@@ -1395,9 +1513,9 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       parentRecord.restartFailed = failure;
       restartFailedEnds(parentRecord);
     });
-    hooks.log?.(`restart of session ${record.id} failed${oldPane ? ` after closing ${oldPane}` : ''}: ${message}`);
-    logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: message });
-    const closed = oldPane ? `Its old pane ${oldPane} is closed, so` : 'It had no pane, so';
+    hooks.log?.(`restart of session ${record.id} failed${inPlace ? ` in kept pane ${oldPane}` : oldPane ? ` after closing ${oldPane}` : ''}: ${message}`);
+    logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: message, ...(inPlace ? { keptPane: true } : {}) });
+    const closed = inPlace ? `Pane ${oldPane} is open at its shell, so` : oldPane ? `Its old pane ${oldPane} is closed, so` : 'It had no pane, so';
     throw new RestartRefused(`Restarting session ${record.id} failed: ${message}. ${closed} bring it back with ${bringBack}.`);
   }
 
@@ -1411,16 +1529,16 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const at = new Date().toISOString();
   mutateParent(record.id, (parentRecord) => {
     parentRecord.paneId = newPane;
-    const workspace = opened.workspaceId ?? workspaceNow;
+    const workspace = opened?.workspaceId ?? workspaceNow;
     if (workspace) parentRecord.workspaceId = workspace;
     parentRecord.label = label;
     restartAnswered(parentRecord, at);
     delete parentRecord.restartFailed;
   });
-  hooks.log?.(`restart session ${record.id}: ${oldPane ? `closed ${oldPane}, ` : ''}opened ${newPane} on ${plan.sessionValue}, ${matched ? 'the session matched' : 'herdr reported another session'}`);
-  logRestart({ outcome: 'restarted', target: 'parent', parent: record.id, oldPane, newPane, ...(newTab ? { newTab } : {}), session: record.session, sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
-  const landed = opened.workspaceId ?? workspaceNow;
-  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: record.session, kind: plan.kind, command: plan.resume.join(' '), sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}) };
+  hooks.log?.(`restart session ${record.id}: ${inPlace ? `kept pane ${oldPane}` : `${oldPane ? `closed ${oldPane}, ` : ''}opened ${newPane}`} on ${plan.sessionValue}, ${matched ? 'the session matched' : 'herdr reported another session'}`);
+  logRestart({ outcome: 'restarted', target: 'parent', parent: record.id, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: record.session, sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
+  const landed = opened?.workspaceId ?? workspaceNow;
+  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: record.session, kind: plan.kind, command: plan.resume.join(' '), sessionMatched: matched, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /** The wait a caller asked for, kept inside the daemon client's own timeout. */
@@ -1457,14 +1575,18 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
   if (resolved.kind === 'child') {
     if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined);
     const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}) });
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)} with ${outcome.command}.${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome.sessionMatched)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    const where = outcome.samePane ? `kept ${paneWords(outcome)} and started ${outcome.kind} there` : `closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)}`;
+    const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome.sessionMatched)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (changing) throw new RestartRefused(`via, model, key_file, provider and reads change how a child starts, and ${resolved.kind === 'parent' ? `session ${resolved.parent.id} is a parent session` : `pane ${resolved.pane.paneId} holds no child of a Bellwether registry`}. Drop them to restart it as it runs, or name a child.`);
   if (resolved.kind === 'parent') {
     if (resolved.self) return deferParentRestart(client, resolved.parent, caller, hooks);
     const outcome = await restartParent(client, resolved.parent.id, hooks, { wait: true, waitTimeoutMs });
-    const closed = outcome.oldPane ? `closed pane ${outcome.oldPane}, ` : '';
-    return `Restarted ${outcome.name}: ${closed}started ${outcome.kind} in ${paneWords(outcome)} with ${outcome.command}, on the same session. ${matchNote(outcome.sessionMatched)}${waitNote(outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    const where = outcome.samePane ? `kept ${paneWords(outcome)}` : `${outcome.oldPane ? `closed pane ${outcome.oldPane}, ` : ''}started ${outcome.kind} in ${paneWords(outcome)}`;
+    const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
+    const started = outcome.samePane ? ` and started ${outcome.kind} there` : '';
+    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why} ${matchNote(outcome.sessionMatched)}${waitNote(outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   const pane = resolved.pane;
   throw new RestartRefused(`${pane.name ?? pane.label ?? pane.agent ?? 'The agent'} in pane ${pane.paneId} is not a session any Bellwether registry holds, so agent_restart neither closes that pane nor starts a second copy of its session. Restart it from the session that owns it, or close it and reopen its session by hand.`);

@@ -34,8 +34,8 @@ Standings label the rows, and the acts a parent requests label the columns. A "y
 | Standing | message | restart | resume | move | teleport | retire | free |
 |---|---|---|---|---|---|---|---|
 | started | yes | yes | yes | yes | yes | yes | yes |
-| adopted | yes | no (1) | yes | no (2) | no (3) | no (4) | yes (5) |
-| claimed | yes | no (1) | yes | no (2) | no (3) | no (4) | yes (5) |
+| adopted | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) |
+| claimed | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) |
 | stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
 | unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
 | contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
@@ -44,7 +44,7 @@ Standings label the rows, and the acts a parent requests label the columns. A "y
 
 The reasons:
 
-1. A restart closes the old pane, and Bellwether closes only panes it started.
+1. A restart quits the harness in the child's own pane and starts the same session there, so it closes nothing a person opened ([#419](https://github.com/elecnix/bellwether/issues/419)). It waits for herdr to report the child idle or done with no dialog and an empty input box before any key goes out.
 
 2. A move closes the pane it leaves, and Bellwether closes only panes it started.
 
@@ -52,7 +52,7 @@ The reasons:
 
 4. Bellwether never removes the worktree of a child it did not start.
 
-5. A freeing leaves the pane open and the worktree where it is, so the rules that keep an adopted child from a restart or a move don't apply. Either side may ask for it, provided herdr has reported the session's harness id. The freeing writes the child id, which becomes the peer address, on the session's own record, and that record is what its daemon looks the address up in.
+5. A freeing leaves the pane open and the worktree where it is, so the rules that keep an adopted child from a move don't apply. Either side may ask for it, provided herdr has reported the session's harness id. The freeing writes the child id, which becomes the peer address, on the session's own record, and that record is what its daemon looks the address up in.
 
 6. Whether this parent or another holds the pane, the record doesn't say. The watcher queries that machine again, and the act waits for the answer.
 

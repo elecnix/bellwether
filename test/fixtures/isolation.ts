@@ -95,8 +95,10 @@ for (const key of ['CLINE_DATA_DIR', 'CLINE_DB_DATA_DIR', 'CLINE_MCP_SETTINGS_PA
 // routes writes its own file here, so none reads ~/.config/bellwether.
 process.env['BELLWETHER_ROUTES'] = path.join(ISOLATION_ROOT, 'routes.json');
 // The operator may run the suite from inside a Bellwether child. Its identity
-// must not leak into the cases or the processes they start.
-for (const key of ['BELLWETHER_PARENT', 'BELLWETHER_CHILD', 'BELLWETHER_CHILD_NAME', 'BELLWETHER_DEPTH', 'BELLWETHER_HARNESS', 'BELLWETHER_PI_EXTENSION']) delete process.env[key];
+// must not leak into the cases or the processes they start. The route travels
+// with that identity, and a case that leaves it in the environment starts its
+// children on a launcher the test's own routes file never defined.
+for (const key of ['BELLWETHER_PARENT', 'BELLWETHER_CHILD', 'BELLWETHER_CHILD_NAME', 'BELLWETHER_DEPTH', 'BELLWETHER_HARNESS', 'BELLWETHER_PI_EXTENSION', 'BELLWETHER_ROUTE', 'BELLWETHER_ROUTE_TIER', 'BELLWETHER_ROUTE_KEY_FILE']) delete process.env[key];
 
 /** The path a net call names, in any of its argument shapes. */
 function socketPath(args: unknown[]): string | undefined {

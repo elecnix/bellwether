@@ -39,6 +39,7 @@ export const fakeHarness: HarnessEntry = {
   },
   resume: { args: (session) => ['--resume-from', session.value] },
   classify: { status: 'herdr', dialogs: { from: 'screen', marker: 'detectModal' }, activity: 'transcript' },
+  quit: { keys: ['ctrl+d'] },
   movable: false,
 };
 

@@ -117,6 +117,9 @@ export const claude: HarnessEntry = {
     fromTranscript: (file) => ({ value: path.basename(file, '.jsonl'), kind: 'id' }),
   },
   startup: CLAUDE_STARTUP,
+  // Claude Code asks for two ctrl+d presses, and herdr sends them in one call
+  // so they arrive together.
+  quit: { keys: ['ctrl+d', 'ctrl+d'] },
   launchReads: true,
   // The child's settings file carries the hook, the read set and whatever a
   // route hands the harness, so a route's --settings folds into it rather than

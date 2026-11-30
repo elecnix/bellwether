@@ -33,11 +33,21 @@ The reply to such a resume gives the path of the file with the first brief. Any 
 
 ## Restarting an agent
 
-`agent_restart` restarts a session and keeps it. Its harness, session id and working directory stay the same, and the conversation continues in a new process. It takes an optional target, and with no target it restarts the session that called it. A target is a child's name, id or pane, or another session by its parent id, session id or pane. Either way the new tab opens first and the harness starts in it only after the old pane closes, so one process holds the session at a time and you have no old pane to close. A session alone in its herdr workspace keeps that workspace, because herdr closes a workspace with its last pane and the new tab is already in it. When herdr closes the workspace anyway, the session comes back in a new workspace under the old label.
+`agent_restart` restarts a session and keeps it. Its harness, session id and working directory stay the same, and the conversation continues in a new process. It takes an optional target, and with no target it restarts the session that called it. A target is a child's name, id or pane, or another session by its parent id, session id or pane.
 
-Children come back in a new tab under the same child id, so their history, receipts and retire state continue. Bellwether closes the child's tab first, but only a pane Bellwether started, and only once the child is idle or done. Before anything closes, the record releases the pane, so the close counts as part of the restart. Without that step, a watcher would read it as the child exiting on its own.
+A restart keeps the session's own pane when its harness can leave it cleanly, so the tab keeps its id and its place ([#420](https://github.com/elecnix/bellwether/issues/420)). It quits the harness with the keys that harness's entry names, which take effect only with an empty input box. It sends none of them while herdr reports the child working, while a dialog is on screen, or while somebody has typed into the input box. Faint text that the harness drew as a suggestion is not somebody's, so it quits like an empty box.
 
-Each new tab gets the same environment, label and directory, and the harness starts with `--resume` for Claude Code or `--session` for Pi. For a Claude Code child, the daemon writes the MCP configuration again and answers the spawn's startup dialogs as it does at spawn. Its record gains `restartedAt`.
+The record marks the pane as closing before any key goes out, so a watcher reads the harness leaving as part of the restart rather than as the child exiting. Bellwether then waits for herdr to release the agent, and for the pane's shell to take the foreground back. Bellwether holds its keys back for a harness whose entry doesn't say which keys quit it, and for a pane whose input box it can't read.
+
+A harness that leaves the pane to its shell starts the same session there again, with `--resume` for Claude Code or `--session` for Pi. Since no tab carries the environment, the line typed at that prompt begins with a `cd` into the child's working directory and runs the program through `env`. That sets the child's own variables and clears each Bellwether variable that an earlier child left in that shell. A key still arrives through a command substitution, so the line never shows one.
+
+The reply says whether the session kept its pane. A new tab follows when the pane closed with its harness, and also when its shell gave the foreground to a program, which Bellwether leaves open as it found it. It follows as well when nothing in that pane would quit.
+
+When a new tab does follow, it opens before the old pane closes, and the harness starts in it only after that close, so one process holds the session at a time and you have no old pane to close. Should herdr have closed the old pane already, its workspace going with it, the session opens a new workspace under the old label.
+
+Either way the child keeps its child id and gains `restartedAt`, so its history, receipts and retire state continue. A Claude Code child gets its MCP configuration written again, and Bellwether answers the startup dialogs as it does at spawn.
+
+Bellwether restarts a child a parent adopted, and it never closes a pane a person opened ([#419](https://github.com/elecnix/bellwether/issues/419)). When it can't quit that pane cleanly, Bellwether declines, gives the reason, and leaves the child where it ran. When it can, the restart runs in the pane, and the child keeps its adopted standing, so `agent_stop`, `agent_move` and a retirement go on treating the pane as one Bellwether did not start.
 
 One JSON line goes to `~/.bellwether/restart.log`. It records what it stopped and what it started. That line also records the new pane and whether herdr reported the session that the restart requested.
 

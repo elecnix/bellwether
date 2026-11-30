@@ -2,7 +2,7 @@
 // puts an agent in it with a session, and the list and snapshot methods report
 // what exists. A resume flag in the start arguments becomes the pane's session,
 // the way a harness reopens the session it was asked for.
-import type { RecordedRequest } from './fake-herdr.ts';
+import { launchWords, type RecordedRequest } from './fake-herdr.ts';
 import { paneReadAnswer } from './ghost-screens.ts';
 
 export interface FakePane {
@@ -26,6 +26,20 @@ export interface FakePane {
   typed?: string;
   /** What pane.read shows. */
   screen?: string;
+  /** Text somebody typed into the harness's input box and has not sent, which ctrl+d must not take. */
+  draft?: string;
+  /**
+   * Which process group has the pane: the harness, or the shell it left at its
+   * prompt. `pane.process_info` reports it, as a pane at a shell prompt means a
+   * start can use it.
+   */
+  foreground?: 'program' | 'shell';
+  /**
+   * What the pane shows once its harness leaves: the shell it ran in, nothing
+   * at all (its own shell was the harness), or a program that took the
+   * foreground from that shell.
+   */
+  quitLeaves?: 'shell' | 'close' | 'program';
 }
 
 /** Claude Code's development-channel confirmation, as a child paints it. */
@@ -40,6 +54,17 @@ export const CHANNEL_DIALOG = [
 ].join('\n');
 
 const READY = '╭──────────╮\n│ >        │\n╰──────────╯';
+
+/** What a pane shows once its harness left it: its shell's prompt, no input box. */
+export const SHELL_PROMPT = 'example-host:~$ ';
+
+/** The keys each harness needs to leave its own prompt, as its entry in src/core/harnesses declares them. */
+const QUIT_KEYS = new Map<string, number>([
+  ['claude', 2],
+  ['pi', 1],
+  ['omp', 1],
+  ['fake-agent', 1],
+]);
 
 export interface FakeWorld {
   /** The raw result for a request, an `{error}` object, or undefined. */
@@ -116,7 +141,7 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
   let next = 10;
   const agents = (): FakePane[] => [...panes.values()].filter((pane) => pane.agent);
   const add = (pane: Partial<FakePane> & { pane_id: string }): FakePane => {
-    const full: FakePane = { tab_id: `${workspace}:t-${pane.pane_id}`, workspace_id: workspace, terminal_id: `term-${pane.pane_id}`, agent_status: pane.agent ? 'idle' : 'unknown', ...pane };
+    const full: FakePane = { tab_id: `${workspace}:t-${pane.pane_id}`, workspace_id: workspace, terminal_id: `term-${pane.pane_id}`, agent_status: pane.agent ? 'idle' : 'unknown', foreground: 'program', ...pane };
     panes.set(full.pane_id, full);
     return full;
   };
@@ -130,6 +155,7 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
     const value = flag >= 0 ? String(args[flag + 1]) : `fresh-${pane.pane_id}`;
     pane.agent = kind;
     pane.args = args;
+    pane.foreground = 'program';
     pane.agent_session = { agent: pane.agent, kind: value.includes('/') ? 'path' : 'id', source: `herdr:${pane.agent}`, value };
     world.onStart?.(pane);
     // A Claude Code session loaded with the development channel opens on
@@ -141,6 +167,39 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
       pane.screen = READY;
       pane.agent_status = 'idle';
     }
+  };
+  /**
+   * A harness leaving its prompt, as herdr sees it: a shell that stays reports
+   * the agent released, and a pane whose shell was the harness's own closes.
+   * `ctrl+d` takes thinking text with it, so a box holding a draft keeps the
+   * harness where it is.
+   */
+  const leave = (world: FakeWorld, pane: FakePane): void => {
+    delete pane.agent;
+    delete pane.agent_session;
+    delete pane.args;
+    delete pane.name;
+    delete pane.draft;
+    pane.agent_status = 'unknown';
+    pane.foreground = 'shell';
+    pane.screen = SHELL_PROMPT;
+    if (pane.quitLeaves === 'close') {
+      panes.delete(pane.pane_id);
+      setTimeout(() => world.emit({ event: 'pane_closed', data: { pane_id: pane.pane_id } }), 20);
+      return;
+    }
+    if (pane.quitLeaves === 'program') {
+      pane.foreground = 'program';
+      pane.screen = 'building the example release…';
+    }
+    setTimeout(() => world.emit({ event: 'pane_agent_detected', data: { pane_id: pane.pane_id, released: true, workspace_id: pane.workspace_id } }), 20);
+  };
+  const quitKeys = (world: FakeWorld, pane: FakePane | undefined, keys: string[]): void => {
+    if (!pane?.agent || pane.draft) return;
+    const needed = QUIT_KEYS.get(pane.agent);
+    if (!needed) return;
+    if (keys.filter((key) => key === 'ctrl+d').length < needed) return;
+    leave(world, pane);
   };
   const shellFunctions = new Map<string, string[]>();
   return {
@@ -204,18 +263,20 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           const text = typeof params['text'] === 'string' ? params['text'] : '';
           const keys = Array.isArray(params['keys']) ? (params['keys'] as string[]) : [];
           if (pane.agent || !keys.includes('Enter')) return { type: 'ok' };
-          const words = shellWords(text);
-          const assignments: string[] = [];
-          while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] as string)) assignments.push(words.shift() as string);
+          // The line is a plain launch, or one that changes directory and runs
+          // the program through `env` in the pane a restart kept.
+          const launch = launchWords(text);
+          const words = launch.words;
+          if (!words.length) return { type: 'ok' };
           // Any harness the registry holds, including one a test defines, can follow `command`.
-          const bare = words[0] === 'command' && Boolean(words[1]);
-          const wrapped = !bare && shellFunctions.has(words[0] ?? '') && HARNESSES.has(words[0] ?? '');
-          const at = bare ? 1 : wrapped ? 0 : words.findIndex((word, index) => index > 0 && HARNESSES.has(word));
+          const wrapped = !launch.bare && shellFunctions.has(words[0] ?? '') && HARNESSES.has(words[0] ?? '');
+          const at = launch.bare || wrapped ? 0 : words.findIndex((word, index) => index > 0 && HARNESSES.has(word));
           if (at < 0) return { type: 'ok' };
           pane.typed = text;
-          pane.assignments = assignments;
-          pane.launcher = bare || wrapped ? undefined : words.slice(0, at);
-          if (bare) pane.name = undefined;
+          pane.assignments = launch.env;
+          pane.launcher = launch.bare || wrapped ? undefined : words.slice(0, at);
+          if (launch.bare) pane.name = undefined;
+          if (launch.cwd) pane.cwd = launch.cwd;
           const harness = words[at] as string;
           start(this, pane, harness, [...(wrapped ? (shellFunctions.get(harness) ?? []) : []), ...words.slice(at + 1)]);
           setTimeout(() => this.emit({ event: 'pane_agent_detected', data: { pane_id: pane.pane_id, agent: pane.agent, workspace_id: pane.workspace_id } }), 20);
@@ -239,7 +300,8 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           // judged as a job rather than read as "cannot tell" (issue #405).
           const pane = panes.get(String(params['pane_id']));
           if (!pane) return { error: { code: 'pane_not_found', message: 'no such pane' } };
-          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: 900_001, foreground_processes: [] } };
+          const shell = pane.foreground === 'shell';
+          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: shell ? 900_000 : 900_001, foreground_processes: [] } };
         }
         case 'agent.send_keys': {
           const pane = panes.get(String(params['target']));
@@ -248,6 +310,8 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           if (pane?.screen === CHANNEL_DIALOG && (keys.includes('Enter') || keys.includes('1'))) {
             pane.screen = READY;
             status(this, pane, 'idle');
+          } else {
+            quitKeys(this, pane, keys);
           }
           return { type: 'ok' };
         }

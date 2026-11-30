@@ -25,7 +25,7 @@ import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, 
 import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
-import { BARE, bareLaunch, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routeSettings, routesFor, sessionRoute, type FarRoute, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
+import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree } from './retire.ts';
 import type { ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
@@ -676,6 +676,30 @@ export function childEnv(parent: ParentRecord, child: ChildRecord, piExtension?:
   };
 }
 
+/**
+ * The variables a child's tab carries, and the ones a harness reads from its
+ * tab. A start that keeps an existing pane has no tab to set them, so it
+ * clears each one this child does not set: the shell there may have run an
+ * earlier child, and its own variables would name that one.
+ */
+export const CHILD_ENV_NAMES: readonly string[] = [
+  'BELLWETHER_PARENT',
+  'BELLWETHER_CHILD',
+  'BELLWETHER_CHILD_NAME',
+  'BELLWETHER_DEPTH',
+  'BELLWETHER_MAX_DEPTH',
+  'BELLWETHER_HARNESS',
+  PI_EXTENSION_ENV,
+  ROUTE_ENV,
+  ROUTE_TIER_ENV,
+  ROUTE_KEY_FILE_ENV,
+];
+
+/** The variables an in-place start clears, which this child does not set itself. */
+export function staleEnvNames(env: Record<string, string>): string[] {
+  return CHILD_ENV_NAMES.filter((name) => env[name] === undefined);
+}
+
 /** How a resumed or restarted child starts. */
 export interface NextLaunch {
   /** The route it starts on, or undefined for a bare start. */
@@ -768,6 +792,12 @@ export interface HarnessStart {
   fatal?: RegExp;
   /** How long to wait for that first status. Tests shorten it. */
   confirmMs?: number;
+  /**
+   * Set when the start keeps the pane it finds, at that pane's own shell
+   * prompt instead of a new tab: the child's directory and variables go on the
+   * typed line, since there is no tab to carry them (issue #420).
+   */
+  inPlace?: InPlaceStart;
 }
 
 /**
@@ -778,6 +808,9 @@ export interface HarnessStart {
  */
 export async function startHarness(client: HerdrClient, params: HarnessStart, signal?: AbortSignal): Promise<StartOutcome> {
   const launch = params.launch ?? bareLaunch(params.kind, params.args);
+  // An in-place start runs the program through `env`, which takes it from the
+  // path: the shell's own function of that name must not take the start.
+  const line = params.inPlace ? inPlaceLine(params.launch ?? { envFromFile: {}, argv: [params.kind, ...params.args] }, params.inPlace) : launchLine(launch);
   const through = params.launch ? `through ${launch.argv[0]}` : `as \`command ${params.kind}\``;
   const timeoutMs = params.timeoutMs ?? ROUTED_START_MS;
   const controller = new AbortController();
@@ -834,7 +867,7 @@ export async function startHarness(client: HerdrClient, params: HarnessStart, si
     // at the prompt of the pane this spawn just created. An agent.start that
     // executed the harness itself, with a launcher argv prefix and environment
     // read from files, would retire this input.
-    await client.sendInput(params.paneId, launchLine(launch), ['Enter'], signal);
+    await client.sendInput(params.paneId, line, ['Enter'], signal);
 
     // 1. Until herdr detects the harness, the pane's foreground says whether
     // it runs. herdr sends no event for a program that ends inside a pane

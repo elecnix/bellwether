@@ -446,6 +446,20 @@ export interface RouteLaunch {
 }
 
 /**
+ * Where a start runs when it keeps the pane it finds: the child's own
+ * directory, the variables its tab would have carried, and the ones an
+ * earlier run left in that shell.
+ */
+export interface InPlaceStart {
+  /** The directory the child runs in. Without one, the line stays where the shell is. */
+  cwd?: string;
+  /** The variables the child starts with, as its tab's environment would carry them. */
+  env: Record<string, string>;
+  /** The variables to clear, which this child does not set. */
+  unset: readonly string[];
+}
+
+/**
  * The launch for a child on a route: the launcher prefix, the tier, then the
  * harness and its own arguments, which the launcher hands on unchanged.
  */
@@ -485,6 +499,26 @@ export function shellQuote(word: string): string {
 export function launchLine(launch: RouteLaunch): string {
   const env = Object.entries(launch.envFromFile).map(([name, file]) => `${name}="$(cat ${shellQuote(file)})"`);
   return [...env, ...launch.argv.map(shellQuote)].join(' ');
+}
+
+/**
+ * The line typed at the prompt of a pane a restart keeps, where a new tab's
+ * environment is not there to be set. It changes into the child's directory
+ * first, since a harness files its session under the directory it runs in,
+ * then assigns the child's variables, then runs the program through `env`.
+ * `env` takes the program from the path rather than from the shell's
+ * functions, so a function of the harness's name cannot take the start, and
+ * `-u` clears each variable an earlier child in this shell left behind. A key
+ * still arrives through a command substitution, so the line names no value.
+ */
+export function inPlaceLine(launch: RouteLaunch, start: InPlaceStart): string {
+  const env = [
+    ...Object.entries(start.env).map(([name, value]) => `${name}=${shellQuote(value)}`),
+    ...Object.entries(launch.envFromFile).map(([name, file]) => `${name}="$(cat ${shellQuote(file)})"`),
+  ];
+  const unset = start.unset.flatMap((name) => ['-u', name]);
+  const cd = start.cwd ? [`cd ${shellQuote(start.cwd)}`, '&&'] : [];
+  return [...cd, ...env, 'env', ...unset, ...launch.argv.map(shellQuote)].join(' ');
 }
 
 /** The route a record carries, in the short form agent_list shows. */

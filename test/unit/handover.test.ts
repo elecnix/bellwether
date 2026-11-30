@@ -113,7 +113,7 @@ test('doctor calls an upgrade finished once every session runs the daemon build'
 });
 
 test('doctor names a session on an older adapter the daemon serves, and what it would lose by ending, and still calls the upgrade finished', () => {
-  const report = describeUpgrade({ installed, lock: liveLock, lockAlive: true, sockets: [{ name: 'daemon.sock', answers: true }], daemonSocket: 'daemon.sock', sessions: sessionsReply([{ client: '0.1.4', build: 'bbbbbbbbbbbb', protocol: 3, liveChildren: 2, unread: 1 }]) });
+  const report = describeUpgrade({ installed, lock: liveLock, lockAlive: true, sockets: [{ name: 'daemon.sock', answers: true }], daemonSocket: 'daemon.sock', sessions: sessionsReply([{ client: '0.1.4', build: 'bbbbbbbbbbbb', protocol: 3, liveChildren: 2, unread: 1 }]) }, { sessionDetail: true });
   assert.equal(report.state, 'finished');
   assert.deepEqual(report.olderSessions, ['pi-0']);
   const text = report.lines.join('\n');

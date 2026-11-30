@@ -328,7 +328,7 @@ async function observeCommand(flags: Flags): Promise<number> {
   }
 }
 
-async function doctor(): Promise<number> {
+async function doctor(options: { sessionDetail?: boolean } = {}): Promise<number> {
   let failures = 0;
   // The versions line in the upgrade report names this install's build, so the header does not repeat it.
   console.log(`bellwether home  ${bellwetherHome()}`);
@@ -336,7 +336,7 @@ async function doctor(): Promise<number> {
   const daemonLive = daemonIsLive(bellwetherHome());
   // The upgrade report: which code the daemon and each session run, and whether a hand-over has finished.
   const upgrade = await gatherUpgrade(bellwetherHome(), daemonSocket);
-  const upgradeReport = describeUpgrade(upgrade);
+  const upgradeReport = describeUpgrade(upgrade, options);
   for (const line of upgradeReport.lines) console.log(`  ${line}`);
   // An upgrade deleted the running daemon's install, so it serves from memory only (issue #309).
   if (upgradeReport.entryGone) failures += 1;
@@ -582,7 +582,7 @@ async function checkMoves(herdrSocket: string): Promise<void> {
   }
 }
 
-async function main(argv: string[]): Promise<number> {
+async function main(argv: string[], options: { sessionDetail?: boolean } = {}): Promise<number> {
   const [command = 'help', ...rest] = argv;
   const { positional, flags } = parseArgs(rest);
 
@@ -594,7 +594,7 @@ async function main(argv: string[]): Promise<number> {
 
   if (command === 'help' || command === '--help') {
     console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|resume|report|parents|ancestry|observer|observe|doctor|version> [--debug]');
-    console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does');
+    console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count');
     console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
     console.log('  drain  [--socket PATH]                   stop the running daemon once its calls finish, so the next session starts the installed one');
     console.log('  version                                  print the installed version and the commit it was built from (also --version), without asking the daemon');
@@ -622,7 +622,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  if (command === 'doctor') return doctor();
+  if (command === 'doctor') return doctor(options);
 
   if (command === 'daemon') {
     const socketPath = str(flags, 'socket') ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(bellwetherHome(), 'daemon.sock');
@@ -1241,7 +1241,7 @@ async function run(argv: string[]): Promise<number> {
   const debug = debugReason(argv);
   const args = argv.filter((word) => word !== '--debug');
   try {
-    return await main(args);
+    return await main(args, { sessionDetail: debug !== undefined });
   } catch (error) {
     const fault = error instanceof Error ? error : new Error(String(error));
     console.error(`bellwether ${args[0] ?? 'help'}: ${fault.message}`);

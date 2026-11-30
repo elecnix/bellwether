@@ -126,12 +126,13 @@ test('a newer install hands the daemon over while an older session stays connect
   assert.deepEqual([byClient['old-session']?.client, byClient['old-session']?.protocol, byClient['old-session']?.liveChildren], [OLD_VERSION, DAEMON_PROTOCOL - 1, 1]);
   assert.deepEqual([byClient['new-session']?.client, byClient['new-session']?.protocol], [BELLWETHER_VERSION, DAEMON_PROTOCOL]);
 
-  // Doctor: the older session is served by the daemon, so the upgrade is finished, and the session is named with what it would lose by ending.
+  // Doctor: the older session is served by the daemon, so the upgrade is finished, and one count line says what those sessions would lose by ending (issue #449).
   const coexisting = describeUpgrade(await gatherUpgrade(machine.home, machine.socket));
   assert.equal(coexisting.state, 'finished', coexisting.lines.join('\n'));
   assert.deepEqual(coexisting.leftovers, []);
   assert.equal(coexisting.olderSessions.length, 1);
-  assert.match(coexisting.lines.join('\n'), /Ending it leaves 1 live child without their parent until the session resumes/);
+  assert.match(coexisting.lines.join('\n'), /sessions: 1 session runs an adapter older than the daemon, which still serves them/);
+  assert.match(coexisting.lines.join('\n'), /Ending them leaves 1 live child without their parent until their sessions resume/);
 
   // The older session ends on its own: the machine has converged, with nothing stale behind.
   await oldSession.close();

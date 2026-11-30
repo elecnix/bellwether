@@ -9,6 +9,7 @@
 // commit it stands on.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 function readPackage(): { version: string; dir?: string } {
@@ -39,8 +40,95 @@ export interface BuildInfo {
   dirty?: boolean;
   /** When `npm run build` made it, for a built install. */
   builtAt?: string;
-  /** A built install carries build.json, and a checkout run from its sources asks git. */
-  source: 'build' | 'checkout' | 'unknown';
+  /** The Claude Code plugin this install was copied from, when one names it. */
+  plugin?: string;
+  /** A built install carries build.json, a checkout run from its sources asks git, and Claude Code's plugin cache asks the plugin record. */
+  source: 'build' | 'checkout' | 'plugin' | 'unknown';
+}
+
+/** One installed Claude Code plugin, as Claude Code's record describes it. */
+export interface PluginInstall {
+  /** The plugin id, such as bellwether@elecnix-plugins. */
+  id: string;
+  /** Where Claude Code keeps this copy. */
+  installPath: string;
+  version?: string;
+  /** The commit Claude Code recorded when it installed the plugin. */
+  commit?: string;
+  /** The settings scope the plugin is enabled in, such as user or project. */
+  scope?: string;
+}
+
+/** Where Claude Code records what it installed: under CLAUDE_CONFIG_DIR, or ~/.claude. */
+export function claudePluginsFile(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(env['CLAUDE_CONFIG_DIR'] ?? path.join(os.homedir(), '.claude'), 'plugins', 'installed_plugins.json');
+}
+
+/**
+ * Every plugin Claude Code's record names, one entry per installed copy. A
+ * missing or unreadable file reads as none, because it only adds a way to name
+ * a commit to the lookups that already fall back.
+ */
+export function readPluginInstalls(file: string = claudePluginsFile()): PluginInstall[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return [];
+  }
+  const plugins = record(parsed)?.['plugins'];
+  if (typeof plugins !== 'object' || plugins === null || Array.isArray(plugins)) return [];
+  const found: PluginInstall[] = [];
+  for (const [id, entries] of Object.entries(plugins)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const copy = record(entry);
+      const installPath = copy['installPath'];
+      if (typeof installPath !== 'string' || !installPath) continue;
+      const commit = copy['gitCommitSha'];
+      found.push({
+        id,
+        installPath,
+        ...(typeof copy['version'] === 'string' ? { version: copy['version'] } : {}),
+        ...(typeof commit === 'string' && /^[0-9a-f]{7,64}$/.test(commit) ? { commit } : {}),
+        ...(typeof copy['scope'] === 'string' ? { scope: copy['scope'] } : {}),
+      });
+    }
+  }
+  return found;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** The install directory above `root`: the nearest ancestor whose package.json names Bellwether. */
+function packageDirectoryAbove(root: string): string | undefined {
+  let dir = path.resolve(root);
+  for (let depth = 0; depth < 4; depth += 1) {
+    const manifest = path.join(dir, 'package.json');
+    try {
+      if ((JSON.parse(fs.readFileSync(manifest, 'utf8')) as { name?: string }).name === '@elecnix/bellwether') return dir;
+    } catch {
+      // No manifest here: keep walking up.
+    }
+    const above = path.dirname(dir);
+    if (above === dir) return undefined;
+    dir = above;
+  }
+  return undefined;
+}
+
+/** Whether two paths name one directory, following symlinks where they exist. */
+function sameDirectory(a: string, b: string): boolean {
+  const real = (dir: string): string => {
+    try {
+      return fs.realpathSync(dir);
+    } catch {
+      return path.resolve(dir);
+    }
+  };
+  return real(a) === real(b);
 }
 
 /** The file `npm run build` writes beside the compiled code. */
@@ -49,9 +137,11 @@ export const BUILD_FILE = 'build.json';
 /**
  * The build of the code in `root`, the directory that holds the core
  * directory: dist/ for a built install, src/ for the sources. A build.json
- * there wins. Without one, the git checkout around it names the commit.
+ * there wins. A Claude Code plugin cache copy has neither that file nor a git
+ * checkout, so Claude Code's own plugin record names its commit next. Without
+ * either, the git checkout around it names the commit.
  */
-export function readBuild(root: string = path.dirname(import.meta.dirname), git: (args: string[], cwd: string) => string = runGit): BuildInfo {
+export function readBuild(root: string = path.dirname(import.meta.dirname), git: (args: string[], cwd: string) => string = runGit, plugins: () => readonly PluginInstall[] = readPluginInstalls): BuildInfo {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(root, BUILD_FILE), 'utf8')) as Partial<BuildInfo>;
     return {
@@ -62,6 +152,10 @@ export function readBuild(root: string = path.dirname(import.meta.dirname), git:
     };
   } catch {
     // No build file: the sources of a checkout, or a build from before build files.
+  }
+  const packageDir = packageDirectoryAbove(root);
+  for (const plugin of plugins()) {
+    if (plugin.commit && packageDir && sameDirectory(plugin.installPath, packageDir)) return { source: 'plugin', commit: plugin.commit, plugin: plugin.id };
   }
   try {
     const commit = git(['rev-parse', 'HEAD'], root).trim();
@@ -91,6 +185,7 @@ export function describeBuild(version: string, build: BuildInfo): string {
   if (!build.commit) return `${version} (build unknown: no ${BUILD_FILE} and no git checkout)`;
   const changes = build.dirty ? ', with changes no commit holds' : '';
   if (build.source === 'build') return `${version} (commit ${buildId({ commit: build.commit })}${changes}, built ${build.builtAt ?? 'at an unknown time'})`;
+  if (build.source === 'plugin') return `${version} (commit ${buildId({ commit: build.commit })}${changes}, installed as the Claude Code plugin ${build.plugin ?? 'of unknown name'})`;
   return `${version} (commit ${buildId({ commit: build.commit })}${changes}, run from a checkout)`;
 }
 

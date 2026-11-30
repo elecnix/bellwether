@@ -158,7 +158,7 @@ The spec has one home, two formats, one or two daemons, two rows and a version c
 | `PairAtomic` | Breaks in 14 states, on `NewStart, Upgrade, MultiCrash`, with `RowsAtomic = FALSE` | **Holds**, 1,066 states | **The transaction is what keeps it.** Today the same order is reasoned about per act: the archive writes its entry and then its index, and a resume writes the record and then drops the entry. The store gives every such pair one commit. |
 | `RollbackCurrent` | Breaks in 42 states, on `NewStart, Upgrade, Drain, Downgrade`, with `ExportOnDrain = FALSE` | **Holds**, 1,066 states | **The export on a clean stop is what keeps it.** Without it a person who installs the previous release after a drain starts on the layout the upgrade copied, which has forgotten every change since. |
 
-Each of `Store-<Invariant>.cfg` runs one invariant against the design, and each `Store<Condition>-<Invariant>.cfg` turns one condition off. `Store.cfg` runs `TypeOK`, `PairAtomic` and `RollbackCurrent` together.
+`StoreOneDaemon-PairAtomic.cfg` runs one invariant against the design, and each `Store<Condition>-<Invariant>.cfg` turns one condition off, with `StoreNoSoleWriter`, `StoreNotRowsAtomic` and `StoreNoExportOnDrain` as the three. `Store.cfg` runs `TypeOK`, `PairAtomic` and `RollbackCurrent` together. The rows above speak for [pull request #476](https://github.com/elecnix/bellwether/pull/476), the design they were written with.
 
 ### The parent crossing, before its code
 

@@ -31,6 +31,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
+| `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -76,6 +77,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ForeignWorktreeKept` | A retirement removes only a worktree the child's record says is its | **Holds** at 0bbca8e, 64 states; breaks `Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `OwnWorktreeRetired` | A worktree the child made and named is removed with it | **Holds** at 0bbca8e, 64 states; breaks `Make, RequestNamed, Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `MainKept` | The shared main checkout is never removed | **Holds** at 0bbca8e, 64 states, before and after: the removal already refused a main worktree, and #328 was the reply that told a person to remove one |
+| `SomeHome` | A child that started in the record waits in the record or in the archive, never in neither | **Holds** at 8b27f60, 144 generated and 46 distinct states |
+| `HeldNotArchived` | The lock a resume takes keeps the prune off a child the resume read from the record | **Holds** at 8b27f60, 144 states; breaks `ResumeStart, Archive` in `RetentionNoLock` |
+| `ArchivedIsSettled` | The prune archives only a child nothing waits on | **Holds** at 8b27f60, 144 states; breaks `WaitsOn, Archive` in `RetentionNoRestartCheck` |
 | `NoActingObserver` | No request that acts ever dispatches on a connection that observes | **Holds** at e30b9c7, 1,175 generated and 426 distinct states, one connection, one name, three changes and three record generations; breaks `Add, Attach, Act` when the role is read after the act |
 | `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at e30b9c7, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
 | `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
@@ -120,6 +124,20 @@ The spec has one parent, one child and two machines. The record names the machin
 | `ToldOnce` | Breaks in 6 states, on `Ask, Expire`, with `TellBoth = TRUE` | **Holds**, 15 states | **One machine tells the parent.** The watcher of the parent's machine offers `teleportTell` once and clears it, so a restarted daemon does not repeat it. |
 
 Each of `DeferredTeleport-<Invariant>.cfg` runs one invariant against the design, and each `<Name>-<Invariant>.cfg` turns one wrong order on. `DeferredTeleport.cfg` runs all five together.
+
+### The archive of exited children, at this change
+
+A child left its parent's record only when the parent's record went, and a record that supervised a fleet held hundreds of them (issues [#447](https://github.com/elecnix/bellwether/issues/447) and [#448](https://github.com/elecnix/bellwether/issues/448)). `Retention.tla` came with the change that moves an exited child into the parent's archive, because where a child waits is what a resume and the prune both read, and each of them writes at a different moment.
+
+The spec has one child and one parent. `NoLock` is the code without the prune's `childLockHeld` read, and `NoRestartCheck` is the code without `waitsOnChild`.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `SomeHome` | Breaks when a resume drops the archive entry before it writes the record | **Holds**, 144 generated and 46 distinct states | **The record is written first.** A crash between the two writes leaves the child in both places, where every reader prefers the record and the entry expires, and never in neither. |
+| `HeldNotArchived` | Breaks `ResumeStart, Archive` with `NoLock = TRUE` | **Holds**, 144 states | **The prune reads the lock.** A resume that read the record holds the child lock, and the prune skips the child while that lock stands. |
+| `ArchivedIsSettled` | Breaks `WaitsOn, Archive` with `NoRestartCheck = TRUE` | **Holds**, 144 states | **The prune reads what waits.** A retirement, a restart, a teleport or a crossing that has not settled keeps the child in the record, where the act that ends it looks. |
+
+Each of `Retention-<Invariant>.cfg` runs one invariant against the change, and each `<Assumption>-<Invariant>.cfg` turns one guard off. `Retention.cfg` runs all three together.
 
 ### The parent crossing, before its code
 

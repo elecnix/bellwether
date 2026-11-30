@@ -109,6 +109,19 @@ export function relayOutboxDir(): string {
   return path.join(relayDir(), 'outbox');
 }
 
+/**
+ * What each parent's daemon last said about the children its registry holds
+ * here, one file per parent, so a relay record whose parent dropped its child
+ * can be told from one whose child still runs (issue #428).
+ */
+export function relayParentsDir(): string {
+  return path.join(relayDir(), 'parents');
+}
+
+export function relayParentPath(parentId: string): string {
+  return path.join(relayParentsDir(), `${slug(parentId)}.json`);
+}
+
 export function relayOutboxPath(receipt: string): string {
   return path.join(relayOutboxDir(), `${slug(receipt)}.json`);
 }

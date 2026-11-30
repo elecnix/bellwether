@@ -288,6 +288,20 @@ export interface RelaySubscribeRequest {
   type: 'relay-subscribe';
   protocol: number;
   parentIds: string[];
+  /**
+   * The child ids each parent's registry holds on this machine, sent so the
+   * machine that keeps a relay record can tell a child its parent dropped from
+   * one it still runs. A daemon from before this release leaves it out, and the
+   * records then go by their age (issue #428).
+   */
+  children?: { parentId: string; childIds: string[] }[];
+  /**
+   * Whether this subscribe asks for the waiting reports again, which is what
+   * every daemon before this release meant. A subscribe that only says which
+   * children the parent's registry holds says false, and the machine sends
+   * nothing it already handed over (issue #428).
+   */
+  drain?: boolean;
 }
 
 /**
@@ -1144,6 +1158,25 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+/**
+ * The child ids a parent's relay subscribe carries, one entry per parent. An
+ * entry whose parent or list is missing is dropped, so a peer that sends
+ * something else costs only the age rule that stands in for its list
+ * (issue #428).
+ */
+function relayChildren(value: unknown): { parentId: string; childIds: string[] }[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const lists: { parentId: string; childIds: string[] }[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const parentId = text(entry['parentId']);
+    if (!parentId) continue;
+    const childIds = Array.isArray(entry['childIds']) ? entry['childIds'].filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+    lists.push({ parentId, childIds });
+  }
+  return lists.length ? lists : undefined;
+}
+
 /** A delivery a far daemon hands a child's adapter: a sealed value, or a refusal. */
 function parseSecretDelivery(value: unknown): SecretDelivery {
   if (!isRecord(value)) throw new ProtocolError('invalid_secret', 'a secret delivery must be an object');
@@ -1251,7 +1284,8 @@ export function parseRequest(line: string): DaemonRequest {
       const protocol = value['protocol'];
       if (!acceptsClientProtocol(protocol)) throw new ProtocolError('protocol_mismatch', `the relay subscribe spoke protocol ${String(protocol)}`);
       const parentIds = Array.isArray(value['parentIds']) ? value['parentIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
-      return { type: 'relay-subscribe', protocol, parentIds };
+      const children = relayChildren(value['children']);
+      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}) };
     }
     case 'relay-ack': {
       const receipt = text(value['receipt']);

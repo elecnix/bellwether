@@ -99,6 +99,8 @@ interface Link {
   answered: boolean;
   /** The parents the last subscribe named. */
   parentIds: string[];
+  /** The child ids each of those parents' registries holds on this machine, which the subscribe names (issue #428). */
+  childrenByParent: { parentId: string; childIds: string[] }[];
   subscribed: boolean;
   /** When this daemon last asked the far end to send everything again. */
   drainAskedAt: number;
@@ -127,6 +129,8 @@ interface Wanted {
   parentIds: Set<string>;
   /** Children whose reports this daemon is still waiting for. */
   children: string[];
+  /** The child ids each parent's registry holds on that machine, as the parent last told this daemon (issue #428). */
+  byParent: Map<string, string[]>;
   /** The newest exit among them that came after the last drain. */
   exitedSinceDrain: number;
   /** Freed children there that a parent here still exchanges messages with (issue #262). They keep the link, and are no child it waits for. */
@@ -275,17 +279,25 @@ export class RelayLinks {
       const needed = want.children.length > 0 || (want.peers?.length ?? 0) > 0 || this.pinned(key);
       if (!needed) continue;
       const parentIds = [...want.parentIds].sort();
+      const childrenByParent = childLists(want.byParent);
       let link = this.links.get(key);
       if (!link) {
-        link = this.open(want.host, parentIds);
+        link = this.open(want.host, parentIds, childrenByParent);
         this.links.set(key, link);
       }
       link.state.children = want.children;
-      const changed = parentIds.join('\n') !== link.parentIds.join('\n');
+      const parentsChanged = parentIds.join('\n') !== link.parentIds.join('\n');
+      // The child list is part of what the far machine keeps, since it tells a record
+      // for a child its parent dropped from one it still runs (issue #428).
+      const childrenChanged = childListsKey(childrenByParent) !== childListsKey(link.childrenByParent);
       link.parentIds = parentIds;
+      link.childrenByParent = childrenByParent;
       if (!link.subscribed) continue;
       // A new parent, or a child that exited after the last drain: ask for everything that waits.
-      if (changed || want.exitedSinceDrain > link.drainAskedAt) this.subscribe(link);
+      if (parentsChanged || want.exitedSinceDrain > link.drainAskedAt) this.subscribe(link, true);
+      // A child list that changed alone sends the list and nothing else, so a
+      // request the far machine already took is never handed over twice.
+      else if (childrenChanged) this.subscribe(link, false);
     }
     for (const [key, link] of this.links) {
       const want = wanted.get(key);
@@ -557,7 +569,7 @@ export class RelayLinks {
 
   /** A link for a machine no child needs yet, for a read. */
   private ensure(host: string): Link {
-    const link = this.open(host, []);
+    const link = this.open(host, [], []);
     this.links.set(link.key, link);
     return link;
   }
@@ -593,7 +605,7 @@ export class RelayLinks {
       const key = this.names.identity(spelling);
       let entry = wanted.get(key);
       if (!entry) {
-        entry = { key, host: this.names.label(key) ?? spelling, parentIds: new Set<string>(), children: [], exitedSinceDrain: 0 };
+        entry = { key, host: this.names.label(key) ?? spelling, parentIds: new Set<string>(), children: [], byParent: new Map<string, string[]>(), exitedSinceDrain: 0 };
         wanted.set(key, entry);
       }
       return entry;
@@ -607,6 +619,12 @@ export class RelayLinks {
         entry.peers = [...(entry.peers ?? []), freed.id];
       }
       for (const child of parent.children) {
+        const here = hostOf(child);
+        if (here !== LOCAL_HOST) {
+          const list = want(here).byParent.get(parent.id) ?? [];
+          list.push(child.id);
+          want(here).byParent.set(parent.id, list);
+        }
         // A child that moved away left its old machine as an exited child leaves
         // its own: that machine is drained once more, for a report it left there.
         // Each machine it left counts, not only the last (issue #241): a quick
@@ -647,7 +665,7 @@ export class RelayLinks {
     return {};
   }
 
-  private open(host: string, parentIds: string[]): Link {
+  private open(host: string, parentIds: string[], childrenByParent: { parentId: string; childIds: string[] }[]): Link {
     const key = this.names.identity(host);
     const shown = this.names.label(key) ?? host;
     const remembered = this.memoryFor(key, shown);
@@ -658,6 +676,7 @@ export class RelayLinks {
       buffer: '',
       stderr: '',
       parentIds,
+      childrenByParent,
       subscribed: false,
       answered: false,
       drainAskedAt: 0,
@@ -700,7 +719,7 @@ export class RelayLinks {
         });
         child.on('error', (error) => this.lost(link, child, `ssh could not start: ${error.message}`));
         child.on('close', (code, signal) => this.lost(link, child, this.why(link, profile.target, code, signal)));
-        this.subscribe(link);
+        this.subscribe(link, true);
       })
       .catch((error: unknown) => this.lost(link, undefined, `machine ${link.host} could not be resolved: ${(error as Error).message}`));
   }
@@ -763,9 +782,10 @@ export class RelayLinks {
     link.timer.unref?.();
   }
 
-  private subscribe(link: Link): void {
-    link.drainAskedAt = this.now();
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: link.parentIds }));
+  private subscribe(link: Link, drain: boolean): void {
+    // Only a draining subscribe has asked for everything that waits.
+    if (drain) link.drainAskedAt = this.now();
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
   }
 
   private read(link: Link, child: ChildProcess, chunk: string): void {
@@ -1024,6 +1044,16 @@ function writeMemory(memory: Record<string, unknown>): void {
   } catch {
     // The state in memory still holds; a restart only forgets the last drain.
   }
+}
+
+/** The child ids each parent names on one machine, sorted so a second subscribe sends the same list as the first. */
+function childLists(byParent: Map<string, string[]>): { parentId: string; childIds: string[] }[] {
+  return [...byParent.entries()].map(([parentId, childIds]) => ({ parentId, childIds: [...childIds].sort() })).sort((a, b) => a.parentId.localeCompare(b.parentId));
+}
+
+/** One string for a whole child list, so a change is comparable in one step. */
+function childListsKey(lists: readonly { parentId: string; childIds: string[] }[]): string {
+  return lists.map((list) => `${list.parentId}:${list.childIds.join(',')}`).join('\n');
 }
 
 /** Which Bellwether a child machine's daemon runs, as its relay hello said, in a few words. */

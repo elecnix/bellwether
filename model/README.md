@@ -52,7 +52,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `NoPaneTwoParentsCurrent` | No pane is watched by two parents whose records match its session and aren't in doubt | Breaks in both configurations |
 | `PaneOneLiveChildCurrent` | The same, for live children | Breaks in both configurations |
 | `RestartLeavesTrace` | A restart that closes a pane and fails leaves a record | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `Crash` |
-| `RecordNamesPane` | A record points at a pane that exists | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `RelayLost`; **holds** for a restart on the parent's machine |
+| `RecordNamesPane` | A record points at a pane that exists | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `RelayLost`; **holds** for a restart on the parent's machine, and for a restart that keeps the pane it has |
 | `DoubtSettles` | A restart in doubt ends once the relay returns | **Holds** when the far daemon serves `relay-restart-again`; breaks when it does not |
 | `LiveWorktreeKept` | The daemon never removes a worktree a live child works in | Breaks: `ReapLock`, `ReapBusy`, `ReapRemove`, `ResumeLock`, `ResumeClear`, with or without the lock's age takeover |
 | `LiveWorkspaceKept` | The daemon never removes a workspace holding a live session | Breaks: `OwnerCloses`, `RelList`, `SpawnInto`, `RelClose`; **holds** when every opener takes the workspace turn, and when herdr removes an empty workspace |
@@ -81,11 +81,12 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
 | `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at e30b9c7, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
 
-Fifty-five configurations hold. Each one shows what a breach depends on:
+Sixty-two configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsSettled-RouteToWatcher.cfg`, `ClaimsSettled-RouteUnambiguous.cfg`, `ClaimsSettled-SessionOnePane.cfg`, `ClaimsSettled-IdStableBySession.cfg`, `ClaimsSettled-IdStableInPane.cfg` and `ClaimsSettled-OneSessionPerId.cfg` need none of the three outside conditions.
 - `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept.cfg` needs herdr to remove an empty workspace, and `LifecycleOneDaemon-LiveWorkspaceKept.cfg` needs every tab opener to take the workspace turn.
 - `LifecycleLocal-RecordNamesPane.cfg` holds for a restart on the parent's machine, and `Lifecycle-DoubtSettles.cfg` needs the far daemon to serve the question, which is what `LifecycleNoAsk-DoubtSettles.cfg` turns off.
+- `LifecycleReuse-RecordNamesPane.cfg` holds at 29aaad8, 5,280 states, for a restart that keeps the pane the child has ([#420](https://github.com/elecnix/bellwether/issues/420)). `LifecycleReuseMarksNew-RecordNamesPane.cfg` breaks in 3 states on `InPlace` when that act's record names a new tab it never started.
 - `DeliveryNoStrayNoResend-TakenMeansTurn.cfg` and `DeliveryNoStray-TakenMeansTurn.cfg` need a session that never reports a stray `working`, with one copy or two.
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Release-ShippedHasNote.cfg` and `Release-NoReleaseOverStaleNote.cfg` hold on the spec as written, and so do `Crossing-RecordNeverStranded.cfg`, `Crossing-CopyAccounted.cfg` and `Crossing-LeftPlaceRecorded.cfg`. `CrossingAlone-SessionOnePlace.cfg` turns off the two other starters, and what it holds says the crossing itself no longer runs one session twice.

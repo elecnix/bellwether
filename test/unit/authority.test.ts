@@ -38,7 +38,9 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
   started: { message: 'yes', restart: 'yes', resume: 'yes', move: 'yes', teleport: 'yes', retire: 'yes', free: 'yes' },
   adopted: {
     message: 'yes',
-    restart: /was adopted, not started by Bellwether, so agent_restart will not close pane w1:p2: it closes only panes Bellwether started\./,
+    // A restart quits the harness in the pane it has and never closes it
+    // (issue #419), so an adopted child may be restarted like one Bellwether started.
+    restart: 'yes',
     resume: 'yes',
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2: a move closes the pane it leaves, and Bellwether closes only panes it started\./,
     teleport: /worker is an adopted child\. .*issues\/219/,
@@ -48,7 +50,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
   },
   claimed: {
     message: 'yes',
-    restart: /was adopted, not started by Bellwether, so agent_restart will not close pane w1:p2/,
+    restart: 'yes',
     resume: 'yes',
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2/,
     teleport: /worker is an adopted child\. .*issues\/219/,
@@ -97,7 +99,7 @@ test("a claim whose machine has not confirmed it since the relay came back is un
 test('a stale record answers as the row of how its parent holds it', () => {
   const adoptedStale = { ...childOn('adopted'), farRecordLost: { at: AT, host: LOCAL_HOST, reason: 'gone' } };
   assert.equal(standingOf(adoptedStale), 'stale');
-  assert.match(refusal(adoptedStale, 'restart') ?? '', /was adopted, not started by Bellwether/);
+  assert.equal(refusal(adoptedStale, 'restart'), undefined, 'a stale adopted child answers as its adopted row does');
   assert.equal(refusal(adoptedStale, 'message'), undefined);
 });
 

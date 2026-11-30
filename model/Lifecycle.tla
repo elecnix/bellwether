@@ -12,7 +12,9 @@ CONSTANTS HerdrKeepsEmpty,   \* herdr leaves a workspace in place when its last 
           LockAgeTakeover,   \* a resume takes the child lock from a live reap past
                              \* CHILD_LOCK_MAX_AGE_MS (child-lock.ts:15), 5 min
           FarRestarts,       \* the restarted child may run on another machine (relay-restart)
-          AsksAgain          \* the daemon there serves relay-restart-again, so a doubt settles once the relay returns
+          AsksAgain,         \* the daemon there serves relay-restart-again, so a doubt settles once the relay returns
+          Reuse              \* "keeps": a restart quits the harness in the pane it has and starts the session there (#420);
+                             \* "records-new": the calibration, where that act's record names a new tab it never started
 
 VARIABLES
   \* -- restart of one child, restartInPlace (restart.ts:454-589) and the far path (:620-767) --
@@ -49,6 +51,19 @@ Init ==
 \* The local path writes the record itself. The far path writes nothing until the
 \* answer comes: the daemon there runs the same steps against its own registry.
 
+\* 0. A restart that keeps the pane the child already has (issue #420): the harness leaves
+\* that pane at its own prompt, and the same session starts in it again. Nothing in this
+\* model moves: the pane, the record and the session stay where they were, and only the
+\* process in the pane is new, which this spec does not model. A calibration records the
+\* new tab the act could have opened instead of the pane the session went back to, which
+\* leaves the record naming a pane no harness runs in.
+InPlace == /\ Reuse \in {"keeps", "records-new"}
+             /\ rstage = "idle"
+             /\ recPane' = (IF Reuse = "records-new" THEN "new" ELSE "old")
+             /\ newAlive' = (Reuse = "records-new")
+             /\ logged' = TRUE /\ rstage' = "done"
+             /\ UNCHANGED <<far, oldAlive, started, closing, failed, doubt, farKept, exitSeen>>
+           /\ UNCHANGED <<wVars, sVars>>
 \* 1. openRestartTab: the new tab opens first. A failure here changes nothing.
 OpenNew == rstage = "idle" /\ newAlive' = TRUE /\ rstage' = "opened"
            /\ UNCHANGED <<far, oldAlive, started, recPane, closing, failed, logged, doubt, farKept, exitSeen>>
@@ -125,7 +140,7 @@ ClosingExpires == /\ rstage = "done" /\ ~far /\ ~doubt /\ ~exitSeen
                     /\ UNCHANGED <<far, oldAlive, newAlive, started, recPane, failed, logged, doubt, farKept, rstage>>
   /\ UNCHANGED <<wVars, sVars>>
 
-Restart == OpenNew \/ LetGo \/ CloseOk \/ StartOk \/ StartFail \/ Crash \/ Learn \/ AskAgain \/ ClosingExpires
+Restart == OpenNew \/ InPlace \/ LetGo \/ CloseOk \/ StartOk \/ StartFail \/ Crash \/ Learn \/ AskAgain \/ ClosingExpires
            \/ \E a, b \in BOOLEAN : CloseErr(a, b) \/ RelayLost(a, b)
 
 \* ---------------- Reap against resume (invariant 7) ----------------

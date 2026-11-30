@@ -23,6 +23,9 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart, harnessStarts, type HarnessStartRequest } from '../fixtures/fake-herdr.ts';
+import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED } from '../fixtures/ghost-screens.ts';
+import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
+import { resumeChild } from '../../src/core/resume.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -163,6 +166,191 @@ function setStatus(rig: Rig, paneId: string, status: 'idle' | 'working' | 'block
   if (pane) pane.agent_status = status;
   rig.fake.send({ event: 'pane_agent_status_changed', data: { pane_id: paneId, agent_status: status } });
 }
+
+/** Put the worker's pane in the world with what its screen shows, and the shell or the harness in the foreground. */
+function liveWorkerAt(world: FakeWorld, extra: Partial<Parameters<FakeWorld['add']>[0]> = {}): void {
+  world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'idle', agent_session: SESSION_1, foreground: 'program', ...extra });
+}
+
+test('an adopted child restarts in the pane it already has, and its pane is never closed', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-adopted-kept');
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /Restarted worker \(child child-worker\): kept pane w1:p3 \(tab w1:t3\) and started claude there/);
+  assert.match(text, /--resume sess-1/);
+  assert.equal(calls(rig.fake, 'tab.create').length, 0, 'no new tab');
+  assert.equal(calls(rig.fake, 'tab.close').length, 0, 'the person\'s tab is never closed');
+  assert.equal(calls(rig.fake, 'pane.close').length, 0, 'the person\'s pane is never closed');
+  const starts = harnessStarts(rig.fake);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0]?.paneId, 'w1:p3', 'the same pane got the new harness');
+  const pane = rig.world.panes.get('w1:p3');
+  assert.equal(pane?.agent, 'claude', 'a harness runs there again');
+  assert.equal(pane?.agent_session?.value, 'sess-1');
+
+  const child = children(id)[0];
+  assert.equal(child?.paneId, 'w1:p3');
+  assert.equal(child?.tabId, 'w1:t3');
+  assert.equal(child?.origin, 'adopt', 'the child stays one the parent adopted');
+  assert.equal(child?.launchedAt, undefined, 'so every adopted policy still applies');
+  // The line carries the child's own directory and variables, and clears the
+  // ones an earlier child in that shell left behind.
+  assert.match(String(pane?.typed), /^cd \/work\/repo && BELLWETHER_PARENT=/);
+  assert.match(String(pane?.typed), /BELLWETHER_CHILD=child-worker/);
+  assert.match(String(pane?.typed), / -u BELLWETHER_ROUTE /);
+  assert.equal(pane?.cwd, '/work/repo', 'the harness runs in the child\'s directory');
+});
+
+test('an adopted child that is working, on a dialog, or holding a draft is refused before any key goes out', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-adopted-refused');
+  upsertChild(id, worker({ origin: 'adopt', lastStatus: 'working' }));
+  liveWorkerAt(rig.world, { agent_status: 'working', screen: CLAUDE_EMPTY });
+  const { tool } = context(id, rig);
+
+  await assert.rejects(tool('agent_restart', { target: 'worker', wait_seconds: 1 }), /still working after/);
+  assert.equal(calls(rig.fake, 'agent.send_keys').length, 0, 'a working child gets no key');
+
+  setStatus(rig, 'w1:p3', 'idle');
+  const onDialog = rig.world.panes.get('w1:p3');
+  assert.ok(onDialog);
+  onDialog.screen = PERMISSION_DIMMED;
+  await assert.rejects(tool('agent_restart', { target: 'worker' }), /worker is on a dialog in pane w1:p3, and quitting would leave the question unanswered: Bash command/);
+
+  onDialog.screen = CLAUDE_DRAFT;
+  await assert.rejects(tool('agent_restart', { target: 'worker' }), /worker's input box in pane w1:p3 holds text nobody sent, and quitting would throw it away/);
+  assert.equal(calls(rig.fake, 'agent.send_keys').length, 0, 'no key went out for either refusal');
+  assert.equal(rig.world.panes.get('w1:p3')?.agent, 'claude', 'the child still runs where it was');
+  assert.equal(children(id).length, 1);
+  assert.deepEqual(calls(rig.fake, 'tab.close'), []);
+  assert.equal(calls(rig.fake, 'tab.create').length, 0);
+});
+
+test('a spawned child restarts in its own pane, and its tab keeps its id', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-same-pane');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /kept pane w1:p3 \(tab w1:t3\) and started claude there/);
+  assert.equal(calls(rig.fake, 'tab.create').length, 0, 'no new tab');
+  assert.equal(calls(rig.fake, 'tab.close').length, 0, 'nothing was closed');
+  assert.equal(children(id)[0]?.tabId, 'w1:t3', 'the tab id stays');
+  assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the pane stays');
+  assert.equal(harnessStarts(rig.fake)[0]?.paneId, 'w1:p3');
+});
+
+test('a keystroke herdr answers with an error still keeps the pane when the harness left', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-keys-errored');
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  // herdr takes the keys and leaves the harness running, then answers an
+  // error, which is what a dropped answer to a 5 s request looks like.
+  const answer = rig.world.answer.bind(rig.world);
+  let keystrokes = 0;
+  rig.world.answer = (request) => {
+    const result = answer(request);
+    if (request.method !== 'agent.send_keys') return result;
+    keystrokes += 1;
+    // The first call is the restart's quit. The dialog answers after it are
+    // herdr's own, and they work.
+    return keystrokes === 1 ? { error: { code: 'timeout', message: 'herdr timed out on the keystroke' } } : result;
+  };
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /kept pane w1:p3 \(tab w1:t3\) and started claude there/);
+  assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-1');
+  assert.equal(calls(rig.fake, 'tab.close').length, 0);
+});
+
+test('a spawned child whose pane went away restarts in a new tab, and the reply says so', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-pane-gone');
+  upsertChild(id, worker());
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /closed pane w1:p3, started claude in pane w1:p\d+/);
+  assert.match(text, /pane w1:p3 closed with the harness, so Bellwether started it in a new tab\./);
+  assert.equal(calls(rig.fake, 'tab.close').length, 0, 'there is no tab to close');
+  assert.equal(calls(rig.fake, 'tab.create').length, 1);
+  assert.notEqual(children(id)[0]?.paneId, 'w1:p3');
+});
+
+test('a harness that leaves and hands its pane to another program gives way to a new tab, leaving that pane open', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-no-prompt');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitLeaves: 'program' });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /pane w1:p3 came back with something other than its shell in the foreground, so Bellwether left it open and started a new tab\./);
+  assert.equal(calls(rig.fake, 'tab.close').length, 0, 'a tab whose foreground is another program is not Bellwether\'s to close');
+  assert.equal(calls(rig.fake, 'pane.close').length, 0);
+  assert.equal(calls(rig.fake, 'tab.create').length, 1);
+  assert.equal(rig.world.panes.get('w1:p3')?.screen, 'building the example release…', 'the program that took the pane goes on running');
+});
+
+test('an adopted child whose pane closes with its harness comes back in a new tab, with nothing closed', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-adopted-closed');
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitLeaves: 'close' });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /pane w1:p3 closed with the harness, so Bellwether started it in a new tab\./);
+  assert.equal(calls(rig.fake, 'pane.close').length, 0);
+  assert.equal(calls(rig.fake, 'tab.close').length, 0);
+  const child = children(id)[0];
+  assert.notEqual(child?.paneId, 'w1:p3');
+  assert.ok(child?.launchedAt, 'a tab Bellwether opened makes it one it started');
+});
+
+test('a parent session restarts in the pane it already has, in its own directory', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const ops = emptyParent('claude-code', 'ops-kept', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
+  saveParent(ops);
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-kept' }, cwd: '/work/elsewhere', screen: CLAUDE_EMPTY });
+  const callerId = parent('restart-parent-kept');
+
+  const text = await context(callerId, rig).tool('agent_restart', { target: 'ops-kept' });
+  assert.match(text, /Restarted ops: kept pane w1:p7 \(tab w1:t7\) and started claude there with --resume ops-kept/);
+  assert.equal(calls(rig.fake, 'pane.close').length, 0, 'the session keeps its pane');
+  assert.equal(calls(rig.fake, 'tab.create').length, 0);
+  const cd = calls(rig.fake, 'pane.send_input').find((request) => String(request.params['text'] ?? '').startsWith('cd '));
+  assert.equal(cd?.params['text'], 'cd /work/ops', 'the shell changes into the session\'s own directory first');
+  assert.equal(readParent(registryId('claude-code', 'ops-kept'))?.paneId, 'w1:p7');
+});
+
+test('a resume starts in the pane a harness left at its shell, keeping that tab', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('resume-kept-pane');
+  const at = new Date().toISOString();
+  upsertChild(id, worker({ exitedAt: at, paneEnd: { pane: 'w1:p3', how: 'harness-ended', at }, awaitsResume: at }));
+  rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent_status: 'unknown', foreground: 'shell', screen: SHELL_PROMPT });
+
+  const parentRecord = readParent(id);
+  assert.ok(parentRecord);
+  const resumed = await resumeChild(rig.client, parentRecord, { child: parentRecord.children[0] as ChildRecord }, { prompt: undefined });
+  assert.equal(resumed.child.paneId, 'w1:p3');
+  assert.equal(resumed.child.tabId, 'w1:t3');
+  assert.equal(calls(rig.fake, 'tab.create').length, 0, 'no new tab');
+  assert.equal(harnessStarts(rig.fake)[0]?.paneId, 'w1:p3');
+  assert.match(String(rig.world.panes.get('w1:p3')?.typed), /^cd \/work\/repo && BELLWETHER_PARENT=.* BELLWETHER_CHILD=child-worker/);
+});
 
 test('a child restart closes its tab and starts it on the same session under the same child id', async (t) => {
   isolate(t, 'bellwether-restart-');
@@ -410,7 +598,9 @@ test('an adopted child, and a child on another machine with no relay to it, are 
   const adoptedId = parent('restart-adopted');
   upsertChild(adoptedId, worker({ origin: 'adopt' }));
   liveWorker(rig.world);
-  await assert.rejects(context(adoptedId, rig).tool('agent_restart', { target: 'worker' }), /worker \(child child-worker\) was adopted, not started by Bellwether, so agent_restart will not close pane w1:p3/);
+  // The pane is the person's, so Bellwether keeps it: a pane it cannot quit
+  // cleanly is a refusal, never a close (issue #419).
+  await assert.rejects(context(adoptedId, rig).tool('agent_restart', { target: 'worker' }), /worker \(child child-worker\) was adopted, so Bellwether keeps its pane w1:p3 and will not close it: Bellwether could not read worker's input box in pane w1:p3/);
 
   const remoteId = parent('restart-remote');
   upsertChild(remoteId, worker({ host: 'hawthorne' }));

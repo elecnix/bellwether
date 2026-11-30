@@ -326,6 +326,15 @@ export interface HarnessEntry {
   /** The startup dialogs a spawn answers for the person, which no API reaches. */
   startup?: StartupDialogSet;
   /**
+   * How the harness leaves its own prompt when somebody asks it to: the key
+   * presses herdr sends, which take effect only with an empty input box. A
+   * pair that must arrive together travels in one call, as Claude Code asks of
+   * its two ctrl+d presses. A restart sends these only to start the same
+   * session in the pane the harness already had, so a harness whose entry
+   * names no keys is restarted in a new tab instead (issue #420).
+   */
+  quit?: { keys: readonly string[] };
+  /**
    * Set when the harness's launch takes the child's read set, as Claude Code's
    * settings file does. A spawn or restart that names `reads` for a harness
    * without it is refused, because nothing would carry the paths.

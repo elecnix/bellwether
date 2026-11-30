@@ -126,6 +126,101 @@ function typedWords(line: string): string[] {
   return words;
 }
 
+/** A launch line taken apart: where it changes to, what it sets, and the program it runs. */
+export interface LaunchWords {
+  /** The words of the program and its arguments, after any prefix. */
+  words: string[];
+  /** The directory the line changes into first, when it does. */
+  cwd?: string;
+  /** The variables the line assigns before the program. */
+  env: string[];
+  /** The variables the line clears with `env -u`. */
+  unset: string[];
+  /**
+   * Whether the program started through `command` or `env`, which take it from
+   * the path, so no shell function of its name runs.
+   */
+  bare: boolean;
+}
+
+/**
+ * Split a line as a POSIX shell does for the forms a launch line uses: spaces,
+ * single quotes, double quotes kept as one word without the quotes, and
+ * backslashes. Command substitution is not run: `NAME="$(cat 'f')"` becomes
+ * `NAME=$(cat f)`, one word, which is what a shell hands the program.
+ */
+export function shellWordList(line: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  let started = false;
+  let quote: "'" | '"' | undefined;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index] as string;
+    if (quote) {
+      if (char === quote) quote = undefined;
+      else word += char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      started = true;
+    } else if (char === '\\' && index + 1 < line.length) {
+      index += 1;
+      word += line[index];
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) words.push(word);
+      word = '';
+      started = false;
+    } else {
+      word += char;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/**
+ * Take apart a line typed at a shell prompt: a `cd` into a directory, the
+ * variables assigned in front of the program, and the `env` step a start that
+ * keeps a pane uses. This is what the shell does with the line, as far as a
+ * test needs it.
+ */
+export function launchWords(line: string): LaunchWords {
+  const words = shellWordList(line);
+  const env: string[] = [];
+  const unset: string[] = [];
+  let cwd: string | undefined;
+  let index = 0;
+  if (words[0] === 'cd' && words[1]) {
+    cwd = words[1];
+    index = words[2] === '&&' ? 3 : 2;
+  }
+  for (; index < words.length; index += 1) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] as string)) break;
+    env.push(words[index] as string);
+  }
+  let bare = false;
+  if (words[index] === 'env') {
+    bare = true;
+    index += 1;
+    while (words[index] === '-u' && words[index + 1]) {
+      unset.push(words[index + 1] as string);
+      index += 2;
+    }
+    for (; index < words.length; index += 1) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] as string)) break;
+      env.push(words[index] as string);
+    }
+  }
+  if (words[index] === 'command' && words[index + 1]) {
+    bare = true;
+    index += 1;
+  }
+  return { words: words.slice(index), env, unset, bare, ...(cwd === undefined ? {} : { cwd }) };
+}
+
 /** The harness start a request makes, or undefined for any other request. */
 export function harnessStart(request: RecordedRequest): HarnessStartRequest | undefined {
   const paneId = String(request.params['pane_id'] ?? '');
@@ -136,9 +231,9 @@ export function harnessStart(request: RecordedRequest): HarnessStartRequest | un
   if (request.method !== 'pane.send_input') return undefined;
   const keys = Array.isArray(request.params['keys']) ? (request.params['keys'] as unknown[]) : [];
   if (!keys.includes('Enter') || typeof request.params['text'] !== 'string') return undefined;
-  const words = typedWords(request.params['text']);
-  if (words[0] !== 'command' || !words[1]) return undefined;
-  return { request, paneId, kind: words[1] as string, args: words.slice(2), via: 'typed' };
+  const launch = launchWords(request.params['text']);
+  if (!launch.bare || !launch.words[0]) return undefined;
+  return { request, paneId, kind: launch.words[0], args: launch.words.slice(1), via: 'typed' };
 }
 
 /** What herdr was asked to type into one pane with agent.prompt, in order. */

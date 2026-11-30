@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { describeRoutes, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routeSettings, routeSettingsArgs, routesPath, type RoutesFile } from '../../src/core/routes.ts';
+import { describeRoutes, inPlaceLine, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routeSettings, routeSettingsArgs, routesPath, type RoutesFile } from '../../src/core/routes.ts';
 
 const ROUTER = {
   launcher: ['example-router', '--yes'],
@@ -182,6 +182,27 @@ test('a key reaches the launcher from its file when the line runs, and the line 
   assert.equal(line, `EXAMPLE_ROUTER_KEY="$(cat ${file})" example-router --yes --model example-deep claude @/brief.md`);
   assert.doesNotMatch(line, /example-secret-value/);
   assert.doesNotMatch(JSON.stringify(resolved), /example-secret-value/);
+});
+
+test('a start that keeps a pane changes into the child\'s directory and clears what an earlier child left', (t) => {
+  const file = keyFile(t, 'example-secret-value');
+  const resolved = resolveRoute({ name: 'worker', kind: 'claude', via: 'example-router', keyFile: file }, routes());
+  const launch = routeLaunch(ROUTER, resolved.route!, 'claude', ['--resume', 'example-session']);
+  const line = inPlaceLine(launch, {
+    cwd: '/work/example repo',
+    env: { BELLWETHER_CHILD: 'child-worker', BELLWETHER_CHILD_NAME: "worker's" },
+    unset: ['BELLWETHER_ROUTE', 'BELLWETHER_PI_EXTENSION'],
+  });
+  assert.equal(
+    line,
+    `cd '/work/example repo' && BELLWETHER_CHILD=child-worker BELLWETHER_CHILD_NAME='worker'\\''s' EXAMPLE_ROUTER_KEY="$(cat ${file})" env -u BELLWETHER_ROUTE -u BELLWETHER_PI_EXTENSION example-router --yes --model example-deep claude --resume example-session`,
+  );
+  assert.doesNotMatch(line, /example-secret-value/, 'a key never reaches the line');
+});
+
+test('a start that keeps a pane without a directory stays where the shell is', () => {
+  const line = inPlaceLine({ envFromFile: {}, argv: ['claude', '--resume', 'example-session'] }, { env: {}, unset: ['BELLWETHER_ROUTE'] });
+  assert.equal(line, 'env -u BELLWETHER_ROUTE claude --resume example-session');
 });
 
 test('a route whose key is a flag passes the file path with it', (t) => {

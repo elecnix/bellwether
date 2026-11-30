@@ -60,6 +60,8 @@ export const pi: HarnessEntry = {
   // pi 1.6 prints `Error: No API key found for <provider>.` for a provider it
   // has no key for, then waits at its prompt without taking the brief.
   startupFatal: /^\s*Error: \S/,
+  // pi's own `app.exit` key, which quits it only when its editor is empty.
+  quit: { keys: ['ctrl+d'] },
   movable: true,
   // With no pair from the caller or the parent, the spawn passes pi's saved
   // default, so the child never lands on the first entry of enabledModels by accident (issue #189).

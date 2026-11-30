@@ -34,8 +34,8 @@
 //   standing     message  restart  resume  move    teleport  retire  free
 //   started      yes      yes      yes     yes     yes       yes     yes
 //                (a spawn, a resume, or an adopted child a resume relaunched)
-//   adopted      yes      no       yes     no      no        no      no
-//   claimed      yes      no       yes     no      no        no      no
+//   adopted      yes      yes      yes     no      no        no      no
+//   claimed      yes      yes      yes     no      no        no      no
 //   stale        as the child's holding row (started, adopted or claimed)
 //   unconfirmed  no       no       no      no      no        no      no
 //   contested    no       no       no      no      no        no      no
@@ -104,7 +104,6 @@ const VERB: Record<Act, string> = {
 };
 
 const notStarted = {
-  restart: (child: Facts) => `${who(child)} was adopted, not started by Bellwether, so agent_restart will not close pane ${child.paneId}: it closes only panes Bellwether started.`,
   move: (child: Facts) => `${who(child)} was adopted, not started by Bellwether, so agent_move will not close pane ${child.paneId}: a move closes the pane it leaves, and Bellwether closes only panes it started.`,
   teleport: (child: Facts, context: ActContext) =>
     `${child.name} is an adopted child. Bellwether did not start it, and its parent's record and the daemon that holds its pane can disagree about it, so a teleport would carry that disagreement to ${machine(context.target)}. Teleporting an adopted child waits on ${ADOPTED_TELEPORT_ISSUE}.`,
@@ -117,8 +116,11 @@ function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule
   return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free') };
 }
 
-// A freeing closes no pane and removes no worktree, so an adopted child may be freed like one Bellwether started.
-const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: notStarted.restart, resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit' };
+// A restart of an adopted child quits its harness in its own pane and starts
+// the session there, so it closes nothing a person opened (issue #419). A move
+// closes the pane it leaves and a retirement removes the worktree, so those
+// stay refused, as does a freeing's own pane, which it never closes.
+const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: 'permit', resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit' };
 
 /** The decision table. A cell that refuses gives its reason, so a refusal never reads as a bug. */
 export const DECISIONS = {

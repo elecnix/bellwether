@@ -19,7 +19,8 @@ import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpen
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { openReturnTab, returnPlacement, undoChildTab, type ChildTab } from './workspace.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, routeSource, startHarness, type RegisterRemote } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, routeSource, staleEnvNames, startHarness, type RegisterRemote } from './spawn.ts';
+import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { routeLaunch, routeSettings, type FarRoute } from './routes.ts';
 import { watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
@@ -266,6 +267,10 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   let tabId: string | undefined;
   let opened: ChildTab | undefined;
   let startup: StartupWatch | undefined;
+  // A pane the resume keeps belongs to the child already, so a failed resume
+  // has no tab of its own to undo there (issue #420).
+  let keptPane = false;
+  const undo = (): Promise<void> => (keptPane ? Promise.resolve() : undoChildTab(client, opened ?? { tabId: tabId ?? child.paneId }));
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
@@ -273,22 +278,42 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n);
     registered = there;
     toolsChosen(child, files.toolSource);
-    const placement = await returnPlacement(client, child, fallback, signal);
-    const tab = await openReturnTab(client, placement, { cwd: child.cwd, label: child.name, env: { ...childEnv(parent, child, files.piExtension), ...files.env }, focus: options.focus ?? false }, child.workspaceLabel || child.name, signal);
-    opened = tab;
-    tabId = tab.tabId ?? tab.paneId;
-    if (!tab.paneId) throw new Error('herdr created no pane for the resumed tab');
-    if (options.onTab) {
-      options.onTab({ paneId: tab.paneId, ...(tab.tabId ? { tabId: tab.tabId } : {}) });
-      // The hook wrote the crossing's mark to the record, and the writes below must keep it.
-      const marked = readParent(parent.id)?.children.find((entry) => entry.id === child.id)?.moving;
-      keepCrossing(child, marked);
-    }
-    runOpens(child, { paneId: tab.paneId, tabId: tab.tabId });
-    tabLanded(child, tab);
-    if (next) {
-      next.brief.paneId = tab.paneId;
-      briefAdded(child, knownBriefs, next.brief);
+    const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
+    // A child whose harness ended in a pane that still shows its shell comes
+    // back in that pane, so the tab keeps its id, its place and its label. The
+    // watcher recorded that end as `harness-ended`, and a pane it never saw end
+    // may be someone else's by now.
+    keptPane = existing !== undefined && existing.paneEnd?.how === 'harness-ended' && (await paneAtShell(client, existing.paneId, signal));
+    if (keptPane && existing) {
+      runOpens(child, { paneId: existing.paneId, tabId: existing.tabId });
+      tabId = existing.tabId ?? existing.paneId;
+      if (options.onTab) {
+        options.onTab({ paneId: existing.paneId, ...(existing.tabId ? { tabId: existing.tabId } : {}) });
+        const marked = readParent(parent.id)?.children.find((entry) => entry.id === child.id)?.moving;
+        keepCrossing(child, marked);
+      }
+      if (next) {
+        next.brief.paneId = existing.paneId;
+        briefAdded(child, knownBriefs, next.brief);
+      }
+    } else {
+      const placement = await returnPlacement(client, child, fallback, signal);
+      const tab = await openReturnTab(client, placement, { cwd: child.cwd, label: child.name, env, focus: options.focus ?? false }, child.workspaceLabel || child.name, signal);
+      opened = tab;
+      tabId = tab.tabId ?? tab.paneId;
+      if (!tab.paneId) throw new Error('herdr created no pane for the resumed tab');
+      if (options.onTab) {
+        options.onTab({ paneId: tab.paneId, ...(tab.tabId ? { tabId: tab.tabId } : {}) });
+        // The hook wrote the crossing's mark to the record, and the writes below must keep it.
+        const marked = readParent(parent.id)?.children.find((entry) => entry.id === child.id)?.moving;
+        keepCrossing(child, marked);
+      }
+      runOpens(child, { paneId: tab.paneId, tabId: tab.tabId });
+      tabLanded(child, tab);
+      if (next) {
+        next.brief.paneId = tab.paneId;
+        briefAdded(child, knownBriefs, next.brief);
+      }
     }
     // A resumed Claude Code child paints the same development-channel dialog
     // as a new one, so the watcher holds its events while the resume answers.
@@ -296,16 +321,17 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (dialogs) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume' });
+      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume' });
     }
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
     const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args });
-    await startHarness(client, { name: child.name, kind, paneId: tab.paneId, args: harnessArgs, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
+    const place = keptPane ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
+    await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
   } catch (error) {
     startup?.close();
-    await undoChildTab(client, opened);
+    await undo();
     releaseEvents(child);
     restore();
     throw error;
@@ -320,7 +346,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       recordDecisions(parent.id, child.id, startup.decisions);
     } catch (error) {
       startup.close();
-      await undoChildTab(client, opened ?? { tabId: tabId ?? child.paneId });
+      await undo();
       restore();
       throw error;
     }
@@ -348,7 +374,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       }
       if (options.notice !== undefined) notice = { delivery: handed.delivery, ...(handed.notTaken ? { notTaken: handed.notTaken } : {}) };
     } catch (error) {
-      await undoChildTab(client, opened ?? { tabId: tabId ?? child.paneId });
+      await undo();
       restore();
       throw error;
     }

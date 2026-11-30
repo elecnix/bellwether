@@ -36,6 +36,7 @@ import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
 import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade, herdrConnectionLines } from './daemon/upgrade-status.ts';
 import { describeState } from './core/hygiene.ts';
 import { quietParentNote } from './core/quiet-parent.ts';
+import { drainPath, recordDrain } from './core/daemon-record.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
 import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
@@ -637,7 +638,9 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const described = lock ? `${lock.version ?? 'from a release before 0.1.5'} on protocol ${lock.protocol} (pid ${lock.pid}), as its lock ${lockPath(lockHome)} records` : `on ${socketPath}, whose version is unknown because no lock sits beside it at ${lockPath(lockHome)}`;
-    console.log(`drained the daemon ${described}; the next session call starts the daemon from that session's install`);
+    // The next client starts this install's entry, not whichever install reconnects first (issue #427).
+    const drained = recordDrain(lockHome, socketPath);
+    console.log(`drained the daemon ${described}; the next client starts ${drained.entry}, as ${drainPath(lockHome)} records`);
     return 0;
   }
 

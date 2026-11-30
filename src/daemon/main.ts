@@ -3,11 +3,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { daemonEntry, daemonStartLines, writeDaemonLog } from '../core/daemon-record.ts';
 import { startDaemon } from './server.ts';
 import { STARTER_VARIABLE, takeStarter } from './starter.ts';
-
-const log = (message: string): void => console.error('[bellwether-daemon]', message);
 
 function flag(argv: string[], name: string): string | undefined {
   const index = argv.indexOf(name);
@@ -17,12 +15,18 @@ function flag(argv: string[], name: string): string | undefined {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const home = process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  // A daemon a client started keeps its stderr in the log beside its home, and
+  // its lines go by path, so a rotation never leaves them in the archive (#427).
+  const log = (message: string): void => writeDaemonLog(message, home);
   const socketPath = flag(argv, '--socket') ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(home, 'daemon.sock');
   // Whichever session starts the daemon lends it its working directory, and a
   // child's is the worktree the daemon may later remove. Work from the home,
   // so the daemon never counts as a process inside a worktree.
   fs.mkdirSync(home, { recursive: true });
   process.chdir(home);
+  // The entry point this daemon runs, named by the path that outlives the upgrade a replacement installs.
+  const entry = daemonEntry();
+  for (const line of daemonStartLines(entry)) log(line);
   const idleMs = Number.parseInt(process.env['BELLWETHER_DAEMON_IDLE_MS'] ?? '', 10);
   // The client that started this daemon left its own description here, so the
   // lock can name the session behind it (issue #131). It leaves the environment
@@ -34,7 +38,7 @@ async function main(): Promise<void> {
     home,
     log,
     // The lock says which copy of Bellwether this is: an installed package or a checkout.
-    entry: fileURLToPath(import.meta.url),
+    entry,
     ...(starter.starter ? { starter: starter.starter } : {}),
     ...(Number.isFinite(idleMs) ? { idleMs } : {}),
   });
@@ -49,6 +53,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: Error) => {
-  log(error.message);
+  const home = process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  writeDaemonLog(error.message, home);
   process.exit(1);
 });

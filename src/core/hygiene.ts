@@ -56,8 +56,12 @@ export const PRUNE_DELAY_MS = 60_000;
 /** The size at which an append-only log moves to `<name>.1`, replacing the older copy there. */
 export const LOG_MAX_BYTES = 1024 * 1024;
 
-/** The append-only logs under the home that `rotateLogs` caps. */
-export const ROTATED_LOGS = ['retire.log', 'move.log', 'restart.log'] as const;
+/**
+ * The append-only logs under the home that `rotateLogs` caps. `daemon.log`
+ * takes every daemon's stderr, and the daemon appends its own lines by path,
+ * so the lines after a rotation land in the file a person reads (issue #427).
+ */
+export const ROTATED_LOGS = ['daemon.log', 'retire.log', 'move.log', 'restart.log'] as const;
 
 export interface Verdict {
   prune: boolean;

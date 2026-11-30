@@ -3,7 +3,7 @@
 // starting another. A lock whose pid is gone is stale and is taken over.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { daemonEntry, stableEntry } from '../core/daemon-record.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { DAEMON_PROTOCOL } from './protocol.ts';
@@ -16,8 +16,10 @@ export interface LockRecord {
   version?: string;
   socket: string;
   /**
-   * The absolute path of the entry point the daemon runs, with symbolic links
-   * resolved. A lock from before 0.1.5 has none, and neither has a daemon a
+   * The absolute path of the entry point the daemon runs, by a name that
+   * outlives an upgrade: a Homebrew install through its formula's `opt/` link,
+   * and any other by the path the install's `bin/bellwether` link names
+   * (issue #427). A lock from before 0.1.5 has none, and neither has a daemon a
    * test starts inside its own process.
    */
   entry?: string;
@@ -97,7 +99,7 @@ export function originOf(entry: string): DaemonOrigin {
   }
 }
 
-/** An entry point as the lock records it: absolute, with symbolic links resolved. */
+/** An entry point resolved to the file it names, which is where a lock starts its checks. */
 export function canonicalEntry(entry: string): string {
   try {
     return fs.realpathSync(entry);
@@ -106,8 +108,12 @@ export function canonicalEntry(entry: string): string {
   }
 }
 
-/** This install's daemon entry point, canonical: main.ts from the sources, main.js from the build. */
-export const DAEMON_ENTRY = canonicalEntry(fileURLToPath(new URL(`./main${path.extname(import.meta.url)}`, import.meta.url)));
+/**
+ * This install's daemon entry point, by the path that survives an upgrade:
+ * main.ts from the sources, main.js from the build, through Homebrew's `opt/`
+ * link or the install's own `bin/bellwether` link (issue #427).
+ */
+export const DAEMON_ENTRY = daemonEntry();
 
 export function lockPath(home: string): string {
   return path.join(home, 'daemon.lock');
@@ -160,7 +166,7 @@ export function acquire(home: string, socketPath: string, pid = process.pid, ali
   const target = lockPath(home);
   const record: LockRecord = { pid, startedAt: Date.now(), protocol: DAEMON_PROTOCOL, version: BELLWETHER_VERSION, socket: socketPath, build: BELLWETHER_BUILD_ID };
   if (started.entry) {
-    record.entry = canonicalEntry(started.entry);
+    record.entry = stableEntry(canonicalEntry(started.entry));
     record.origin = originOf(record.entry);
   }
   if (started.foreground) record.foreground = true;

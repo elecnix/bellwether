@@ -64,6 +64,8 @@ names. The default variable is `BELLWETHER_OBSERVER_TOKEN`.
 | `child-freed` | A child left its parent and is a peer with an address now |
 | `session-connected` | A session said hello to the daemon |
 | `session-left` | A session's last connection closed |
+| `session-moved` | A session's record followed it to the pane herdr reports |
+| `session-ended` | herdr reports a session in no pane and no connection is open for it |
 | `machine-reachable` | A machine that runs one of this fleet's children answers the relay |
 | `machine-lost` | That machine stopped answering, and the link is reconnecting |
 
@@ -76,6 +78,11 @@ observer sees the whole tree without connecting to each machine.
 goes by, and the report can arrive after the session said hello. That name goes on
 the session's record. When the harness named it nothing, the record has no such
 field, so a reader that never looks for it reads the record as it did before.
+
+A session that herdr no longer lists, with no connection open for it, carries
+`ended` with the pane it last ran in, and a later hello clears it. A session the
+daemon followed to another pane gains `paneFollowed`, with the pane it left, the pane
+herdr reported and when.
 
 The stream provides names, ids, harness sessions, hosts, panes, and times. It
 does not provide brief text, messages, transcripts, or secret values.

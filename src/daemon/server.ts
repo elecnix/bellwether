@@ -15,12 +15,13 @@ import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, onRegistryWrite, readParent } from '../core/registry.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, type HerdrPane } from '../core/herdr-client.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
 import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFactory } from './service.ts';
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
+import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
@@ -39,7 +40,7 @@ import { nextStart } from '../core/next-start.ts';
 import { clearDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
-import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
+import type { CallerIdentity, OutboxEntry, ParentRecord } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
@@ -295,6 +296,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             log,
             now,
           });
+          // A session no connection watches keeps the pane its hello named, so the pass follows each record (issue #479).
+          await followPanes(listParents());
         } while (quietAgain && !closed);
       } catch (error) {
         log(`could not record the exits of an unconnected session's children: ${(error as Error).message}`);
@@ -302,6 +305,34 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         quietRun = undefined;
       }
     })();
+  };
+
+  /**
+   * Follow each session's own pane by the session id herdr reports (issue #479),
+   * on the herdr socket that session said hello from. A record that names no
+   * socket is left alone: another herdr server's panes would be its own. Two
+   * records on the same socket share one read, and an answer herdr did not give
+   * changes nothing.
+   */
+  const followPanes = async (records: readonly ParentRecord[]): Promise<void> => {
+    const reads = new Map<string, HerdrPane[] | undefined>();
+    for (const record of records) {
+      const socket = record.herdrSocket;
+      if (!socket || record.releasedAt) continue;
+      if (!reads.has(socket)) {
+        const client = options.herdr ? options.herdr() : new HerdrClient({ socketPath: socket });
+        reads.set(
+          socket,
+          await client.agentList().catch((error: unknown) => {
+            log(`could not read the agents herdr lists for session ${record.id}: ${(error as Error).message}`);
+            return undefined;
+          }),
+        );
+      }
+      const agents = reads.get(socket);
+      if (!agents) continue;
+      followParentPane(record.id, agents, { connected: [...attached.values()].some((entry) => entry.parentId === record.id), log, now });
+    }
   };
 
   /**
@@ -1626,6 +1657,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           socket.end();
           return;
         }
+        // A viewer reads the pane herdr reports for a session, not the one its
+        // hello named when its harness started (issue #479).
+        await followPanes(listParents());
         // A change that is still waiting lands before the snapshot, so the
         // observer sees it there rather than as a delta it already had.
         settleTopology();
@@ -2018,12 +2052,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         session = serviceFor(request.parent);
         // The pane a session says hello from is where it runs now, even after a resume by hand (issue #187).
+        // A session herdr moved keeps the old pane in its environment, so a hello that names the pane the
+        // record has already left keeps the pane herdr reported instead (issue #479).
         const hello = request.parent;
         mutateParent(session.parentId, (parentRecord) => {
-          if (hello.paneId) parentRecord.paneId = hello.paneId;
-          if (hello.paneId && hello.workspaceId) parentRecord.workspaceId = hello.workspaceId;
+          const stale = helloKeepsFollowed(parentRecord, hello);
+          if (hello.paneId && !stale) parentRecord.paneId = hello.paneId;
+          if (hello.paneId && hello.workspaceId && !stale) parentRecord.workspaceId = hello.workspaceId;
+          if (!stale) delete parentRecord.paneFollowed;
+          parentRecord.herdrSocket = hello.herdrSocket;
+          delete parentRecord.paneEnd;
           delete parentRecord.disconnectedAt;
         });
+        // The hello's pane is where the adapter started, not necessarily where herdr reports the session now.
+        void session.service.followPane?.();
         // A child a parent on another machine started holds the pane it says hello from while it stays connected (issue #244).
         if (hello.childId && hello.paneId) childSaidHello(socket, hello.childId, hello.paneId, { session: hello.session, herdrSocket: hello.herdrSocket });
         // A brew upgrade with no hand-over leaves the daemon running, so each child's hello checks its own files again.

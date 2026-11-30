@@ -86,6 +86,14 @@ export interface PaneEnd {
   reason?: string;
 }
 
+/** A parent record following its session from the pane it named to the one herdr reports (issue #479). */
+export interface PaneFollowed {
+  /** The pane the record named, when it named one. */
+  from?: string;
+  to: string;
+  at: string;
+}
+
 /**
  * A restart that closed the old pane and then failed to start the session
  * again, so the session is gone. It stays on the record until the session
@@ -1033,8 +1041,35 @@ export interface ParentRecord {
    */
   machineId?: string;
   cwd: string;
+  /**
+   * The pane herdr reports for this session, when one does. The daemon follows
+   * a session to the pane herdr lists for its session id (issue #479), because
+   * the adapter's hello names the pane herdr gave it in the environment when
+   * its harness started, and that pane can stop holding the session.
+   */
   paneId?: string;
   workspaceId?: string;
+  /**
+   * The last time the record followed its session to another pane, with the
+   * pane it left and the one herdr reported. A hello that still reports
+   * `from` keeps the pane herdr gave the session instead of writing the old
+   * one back. Cleared by a hello that reports a pane herdr still holds, and by
+   * a restart that opens a new one.
+   */
+  paneFollowed?: PaneFollowed;
+  /**
+   * The pane this session last ran in, and how herdr came to list no pane for
+   * it, when no connection is open for the session either. The pane stays in
+   * `paneId` as the last place the session ran. Cleared by the next hello and
+   * by a pane herdr reports again.
+   */
+  paneEnd?: PaneEnd;
+  /**
+   * The herdr socket this session said hello from, which answers for its
+   * panes. A record an older release wrote has none, and nothing follows a
+   * session whose socket the record does not name.
+   */
+  herdrSocket?: string;
   depth: number;
   /**
    * For the depth-0 session, the tree's ceiling, raised by max_depth on its

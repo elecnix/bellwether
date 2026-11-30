@@ -25,6 +25,7 @@ const OWNER = path.join('src', 'core', 'placement.ts');
 const NOT_MINE: Record<string, string> = {
   'src/core/restart.ts parentRecord': 'a parent record keeps the workspace its own session runs in',
   'src/daemon/server.ts parentRecord': 'a parent record keeps the workspace its own session runs in',
+  'src/core/parent-pane.ts parentRecord': 'a parent record follows its own session to the pane and workspace herdr reports (issue #479)',
 };
 
 const SCANNER = ownerScanner({ owner: OWNER, fields: PLACEMENT_FIELDS, notMine: NOT_MINE, literalTypes: ['ChildRecord'] });

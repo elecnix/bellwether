@@ -7,6 +7,7 @@ import { localMachineId } from '../core/machine-identity.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients } from '../core/machine.ts';
 import type { ChildRecord } from '../core/types.ts';
 import { askStartedHold, reclaimRemote, remoteOps } from '../core/remote.ts';
+import { followParentPane } from '../core/parent-pane.ts';
 import { armPendingRestarts, type RestartHooks } from '../core/restart.ts';
 import { recoverCrossings } from '../core/recover-crossing.ts';
 import { armPendingTeleports, armTeleportFor } from '../core/teleport.ts';
@@ -47,6 +48,12 @@ export interface ParentService {
   teleport?(childId: string): void;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
+  /**
+   * Read this session's pane back from its own herdr and write it on the record
+   * (issue #479). The daemon calls it after a hello, and the watcher when herdr
+   * reports an agent or a closed pane that belongs to no child.
+   */
+  followPane?(): Promise<void>;
   /** Report one pane's status changes, and stop when the returned function runs. */
   watchPane(paneId: string, handler: (status: string) => void): () => void;
   /**
@@ -96,12 +103,39 @@ export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps
 export function createHerdrService(parent: ParentHello, id: string, deps: ServiceDeps = {}): ParentService {
   const existing = readParent(id);
   const identity = { ...(parent.childId ? { childId: parent.childId } : {}), ...(parent.maxDepth === undefined || parent.depth === 0 ? {} : { maxDepth: parent.maxDepth }) };
-  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, depth: parent.depth, ...identity }));
+  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, herdrSocket: parent.herdrSocket, depth: parent.depth, ...identity }));
   // A record an older release wrote carries no machine id, and this hello proves the session runs here (issue #309).
   if (record.machineId === undefined) mutateParent(record.id, (parentRecord) => { parentRecord.machineId = localMachineId(); });
   // A session resumed under a new spawn carries the child id and ceiling that spawn gave it.
   if (existing && Object.entries(identity).some(([key, value]) => existing[key as keyof typeof identity] !== value)) saveParent(Object.assign(existing, identity));
   const client = new HerdrClient({ socketPath: parent.herdrSocket });
+  // A parent's own pane, followed by the session id herdr reports (issue #479).
+  // The passes that call it arrive in bursts, so one runs at a time and a later
+  // one asks for a single more pass once it ends.
+  let following: Promise<void> | undefined;
+  let followAgain = false;
+  const followPane = (): Promise<void> => {
+    if (following) {
+      followAgain = true;
+      return following;
+    }
+    const run = (async (): Promise<void> => {
+      try {
+        do {
+          followAgain = false;
+          const agents = await client.agentList().catch((error: unknown) => {
+            deps.log?.(`could not read the agents herdr lists for session ${record.id}: ${(error as Error).message}`);
+            return undefined;
+          });
+          if (agents) followParentPane(record.id, agents, { connected: true, ...(deps.log ? { log: deps.log } : {}) });
+        } while (followAgain);
+      } finally {
+        following = undefined;
+      }
+    })();
+    following = run;
+    return run;
+  };
   let handler: ((entries: OutboxEntry[]) => void) | undefined;
   // One client per herdr host, shared by the tools and the watcher, so a
   // machine's bridge is dialled per request and its profile looked up once.
@@ -111,7 +145,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // While this session's own restart waits for a quiet turn end, its events
   // stay unread in the outbox: each one would start another turn (issue #188).
   let holding = false;
-  const watcher = new Watcher({ client, clientFor, parentId: record.id, onEntries: (entries) => (holding ? undefined : handler?.(entries)), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
+  const watcher = new Watcher({ client, clientFor, parentId: record.id, onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
   // A remote child's reports and reads both go over the connection the daemon holds to its machine.
   // A restart the caller asked for runs after the tool answered, and stops
   // with the service. One act per target, so a second request joins the first.
@@ -213,6 +247,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     teleport: (childId) => {
       armTeleportFor(teleportDeps, record.id, childId, restart);
     },
+    followPane,
     forget: (childId) => {
       watcher.forget(childId);
     },

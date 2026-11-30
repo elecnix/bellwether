@@ -7,7 +7,7 @@ import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
-import { locateClaudeTranscript } from '../transcript.ts';
+import { lastTurnError, locateClaudeTranscript } from '../transcript.ts';
 import { BELLWETHER_VERSION } from '../version.ts';
 import { modelFlag } from './shared.ts';
 import type { AdapterFacts, HarnessEntry } from './types.ts';
@@ -110,7 +110,10 @@ export const claude: HarnessEntry = {
       reply: 'Its Bellwether server takes no message from this daemon, so agent_send types into its pane and the reply names why.',
     },
   },
-  conversation: { locate: locateClaudeTranscript },
+  // Claude Code writes a turn its provider could not take as a synthetic
+  // assistant message flagged `isApiErrorMessage`, which is where a refused
+  // credential shows up (#471).
+  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError },
   resume: {
     args: (session) => ['--resume', session.kind === 'path' ? path.basename(session.value, '.jsonl') : session.value],
     // Claude Code names the file after the session id.

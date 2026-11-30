@@ -206,9 +206,9 @@ An unread `blocked` or `stuck` event drops out once the child moves on, so a dia
 
 ### A turn that failed
 
-Sometimes no answer comes, and the turn ends on a provider error instead. A key can be missing or refused. A token can expire, and a provider can answer 5xx. pi writes that turn to its session file as an assistant message with `stopReason` of `error` and an `errorMessage`. Bellwether reads the failure from the transcript before the `idle` event goes out.
+Sometimes no answer comes, and the turn ends on a provider error instead. A key can be missing or refused. A token can expire, and a provider can answer 5xx. A harness writes that turn to its session file as an assistant message. pi sets `stopReason` to `error` with an `errorMessage`. Claude Code writes a synthetic message flagged `isApiErrorMessage`, with the provider's line as its content. Bellwether reads the failure from the transcript before the `idle` event goes out.
 
-The record keeps the failure as `turnFailed`, with the moment, the provider's own words, the provider and model, and whether the provider refused the credential. `agent_list` then shows `last turn failed` in the child's state column, or `last turn failed (auth)` for a refused credential. So a child whose every turn fails never reads as idle and well. A later turn that finished clears it, so the record always speaks of the newest turn.
+The record keeps the failure as `turnFailed`, with the moment, the provider's own words, the provider and model where the harness names them, and whether the provider refused the credential. `agent_list` then shows `last turn failed` in the child's state column, or `last turn failed (auth)` for a refused credential. So a child whose every turn fails never reads as idle and well. A later turn that finished clears it, so the record always speaks of the newest turn.
 
 The `idle` event for that turn leads with the failure instead of an answer, then quotes what the harness reported. It also tells the parent what to do. Start the child with the credential its provider reads, on the route whose launcher supplies it. Or give the child a provider and model whose key its shell holds. Bellwether reads the failure only for a child on this machine, because a child elsewhere keeps its transcript on that machine's disk.
 

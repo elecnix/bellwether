@@ -1199,7 +1199,7 @@ export class Watcher {
           continue;
         }
       }
-      // A pi turn that ended on a provider or authentication error leaves the
+      // A turn that ended on a provider or authentication error leaves the
       // record as a failure before the parent hears of the turn, so neither
       // agent_list nor the idle event calls such a child healthy (#401).
       const failure = event === 'idle' ? this.turnError(child) : undefined;
@@ -1520,7 +1520,7 @@ export class Watcher {
     const why = failure.auth
       ? `${provider}${model} did not accept its credential, so every turn it takes fails until the credential changes. ${fix}`
       : `${provider}${model} answered with an error, so the turn did not finish. It can try again on its next turn, and agent_restart starts it on the same session if the provider keeps failing.`;
-    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat pi reported: ${failure.message}`;
+    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
   }
 
   private async screenTail(child: ChildRecord, lines = 40): Promise<string> {

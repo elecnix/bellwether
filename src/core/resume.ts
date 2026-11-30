@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { briefsOf, nextBrief, type NextBrief } from './brief-history.ts';
+import { archivedRecord, findArchived, forgetArchived } from './exited.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { LOCAL_HOST } from './machine.ts';
@@ -145,6 +146,31 @@ export function findResumable(record: ParentRecord, target: string): ChildRecord
     const session = sessionOf(child);
     return session !== undefined && (session.value === target || path.basename(session.value, '.jsonl') === target || session.value.endsWith(`_${target}.jsonl`));
   });
+}
+
+/**
+ * The child a resume names, from the record or from the parent's archive. An
+ * exited child the prune archived is put back in the record first, under the
+ * same id, so the resume that follows finds it there and a start that fails
+ * leaves it where a record of an exited child belongs (issue #447). The
+ * caller holds the child lock, or takes it on the id this returns.
+ */
+export function resumableChild(record: ParentRecord, target: string): ChildRecord | undefined {
+  const live = findResumable(record, target);
+  if (live) return live;
+  const entry = findArchived(record.id, target);
+  if (!entry) return undefined;
+  const child = archivedRecord(record.id, entry.id);
+  if (!child) return undefined;
+  // The record takes the child first, and only then does the archive let its entry go: a
+  // crash between the two steps leaves the child in both places, where every reader
+  // prefers the record and the entry expires, and never in neither.
+  upsertChild(record.id, child);
+  forgetArchived(record.id, child.id);
+  const index = record.children.findIndex((each) => each.id === child.id);
+  if (index < 0) record.children.push(child);
+  else record.children[index] = child;
+  return child;
 }
 
 export async function resumeChild(client: HerdrClient, parent: ParentRecord, target: ResumeTarget, options: ResumeOptions = {}, signal?: AbortSignal): Promise<ResumeResult> {

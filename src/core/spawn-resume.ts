@@ -13,7 +13,7 @@ import { withSessionCause } from './herdr-integration.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { readParent, updateChild } from './registry.ts';
 import type { NextBrief } from './brief-history.ts';
-import { findResumable, holdsSession, resumeArgs, resumeChild, sessionOf, type HarnessSession, type ResumeOptions } from './resume.ts';
+import { holdsSession, resumableChild, resumeArgs, resumeChild, sessionOf, type HarnessSession, type ResumeOptions } from './resume.ts';
 import { herdrLink, nextLaunch } from './spawn.ts';
 import { agentKinds, harnessFor } from './harnesses/index.ts';
 import { BARE, routeLabel } from './routes.ts';
@@ -92,7 +92,7 @@ function paneLabel(pane: HerdrPane): string {
 export async function spawnResume(clientFor: (host: string) => Promise<HerdrClient>, parentId: string, request: SpawnResumeRequest, signal?: AbortSignal): Promise<SpawnResumeResult> {
   const first = readParent(parentId);
   if (!first) throw new Error(`No Bellwether registry for ${parentId}.`);
-  const known = findResumable(first, request.target);
+  const known = resumableChild(first, request.target);
   const host = known ? hostOf(known) : (request.host ?? LOCAL_HOST);
   const client = await clientFor(host);
   const key = known ? known.id : sessionLockKey(request.target);

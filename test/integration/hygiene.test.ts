@@ -14,6 +14,7 @@ import { readLastPrune } from '../../src/core/hygiene.ts';
 import { Outbox } from '../../src/core/outbox.ts';
 import { parentsDir, promptPath, registryPath } from '../../src/core/paths.ts';
 import { listParents, emptyParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { archivedRecord } from '../../src/core/exited.ts';
 import { requestLines, requestsInFlight } from '../../src/core/requests.ts';
 import { retirementInFlight, retirementPending } from '../../src/core/retire.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
@@ -154,10 +155,12 @@ test('a retirement request whose session has ended is given up by the next prune
     await client.close();
 
     // An hour on, its bound has passed and no session of that parent is connected.
+    // The pass gives the request up, and the archived child keeps what it gave up on (issue #447).
     clock += 2 * HOUR;
-    await until(() => readParent(id)?.children[0]?.retireOutcome === 'refused');
+    await until(() => archivedRecord(id, 'fake-retiring')?.retireOutcome === 'refused');
 
-    const after = readParent(id)?.children[0] as ChildRecord;
+    assert.deepEqual(readParent(id)?.children, [], 'the record holds no exited child after the pass');
+    const after = archivedRecord(id, 'fake-retiring') as ChildRecord;
     assert.equal(retirementPending(after), false, 'the pass gave the request up');
     assert.match(after.retireReason ?? '', /no session that could run it was connected/);
     assert.equal(retirementInFlight(after, 'fake-retiring (child fake-retiring of gone-session)'), undefined, 'doctor has no request to report');

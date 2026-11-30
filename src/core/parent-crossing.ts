@@ -33,7 +33,7 @@ import type { EndpointFor } from './move-endpoint.ts';
 import { pickTarget } from './move-plan.ts';
 import { leftBehindLines } from './move-leftovers.ts';
 import { processInfoOf } from './start-check.ts';
-import { bellwetherHome, outboxPath, parentId as parentIdOf, registryPath, spoolPath } from './paths.ts';
+import { bellwetherHome, exitedDir, outboxPath, parentId as parentIdOf, registryPath, spoolPath } from './paths.ts';
 import { peerBookPath } from './peers.ts';
 import { childMachines, crossingReply, parentCrossRefusals, piPairRefusal, reachTargets, tellByHost, unreachableRefusal } from './parent-crossing-plan.ts';
 import type { CrossingFar } from './parent-crossing-far.ts';
@@ -110,17 +110,35 @@ function sha256(data: Buffer): string {
 }
 
 /** One file of the list, read from this machine's Bellwether home. */
-function readFile(rel: string, role: CrossFile['role']): CrossFile {
+function readFile(rel: string, role: CrossFile['role'], rewrite?: (data: Buffer) => Buffer): CrossFile {
   const file = path.join(bellwetherHome(), rel);
-  let data = Buffer.alloc(0);
+  let data: Buffer = Buffer.alloc(0);
   let mode = 0o644;
   try {
-    data = fs.readFileSync(file);
+    data = rewrite ? rewrite(fs.readFileSync(file)) : fs.readFileSync(file);
     mode = fs.statSync(file).mode & 0o777;
   } catch {
     // A spool, an outbox or a peer book that does not exist yet crosses as nothing: the destination writes nothing.
   }
   return { rel, role, mode, data: data.toString('base64'), bytes: data.length, sha256: sha256(data) };
+}
+
+/**
+ * An archived child's file, with each host of this machine written as its name:
+ * on the destination `local` names that machine, not the machine the child ran
+ * on (issue #447).
+ */
+function archiveFile(rel: string, sourceHost: string): CrossFile {
+  return readFile(rel, 'archive', (data) => {
+    try {
+      const kept = JSON.parse(data.toString('utf8')) as { entry?: { host?: string }; child?: { host?: string } };
+      if (kept.entry?.host === LOCAL_HOST) kept.entry.host = sourceHost;
+      if (kept.child?.host === LOCAL_HOST) kept.child.host = sourceHost;
+      return Buffer.from(`${JSON.stringify(kept)}\n`);
+    } catch {
+      return data;
+    }
+  });
 }
 
 /**
@@ -136,6 +154,14 @@ export function readCrossList(record: ParentRecord, sourceHost: string): CrossLi
     const book = peerBookPath(freed.id);
     files.push(readFile(path.relative(bellwetherHome(), book), 'peer'));
   }
+  // The children the prune archived wait on the destination too, so a resume by name still finds them there.
+  let archived: string[];
+  try {
+    archived = fs.readdirSync(exitedDir(record.id));
+  } catch {
+    archived = [];
+  }
+  for (const name of archived.sort()) files.push(archiveFile(path.relative(bellwetherHome(), path.join(exitedDir(record.id), name)), sourceHost));
   // A child that runs on this machine crosses named as this machine, because
   // on the destination `local` means the destination, not here.
   const children = record.children.map((child) => {
@@ -407,7 +433,8 @@ export function writeCrossList(list: CrossList): { digest: string; bytes: number
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   let bytes = 0;
   for (const file of list.files) {
-    const target = path.join(dir, path.basename(file.rel));
+    // An archive file stages under a name of its own, so a child id can never overwrite a spool, an outbox or a peer book.
+    const target = path.join(dir, file.role === 'archive' ? `archive-${path.basename(file.rel)}` : path.basename(file.rel));
     const data = Buffer.from(file.data, 'base64');
     fs.writeFileSync(target, data, { mode: file.mode });
     const back = fs.readFileSync(target);
@@ -465,7 +492,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   delete record.parentCrossingFailed;
   // The staged files land where this machine's daemon reads them.
   for (const file of list.files) {
-    const target = file.role === 'spool' ? spoolPath(parentId) : file.role === 'outbox' ? outboxPath(parentId) : path.join(bellwetherHome(), 'peers', path.basename(file.rel));
+    const target = file.role === 'spool' ? spoolPath(parentId) : file.role === 'outbox' ? outboxPath(parentId) : file.role === 'archive' ? path.join(exitedDir(parentId), path.basename(file.rel)) : path.join(bellwetherHome(), 'peers', path.basename(file.rel));
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     fs.writeFileSync(target, Buffer.from(file.data, 'base64'), { mode: file.mode });
   }

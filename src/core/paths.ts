@@ -76,6 +76,23 @@ export function registryPath(id: string): string {
   return path.join(parentsDir(), `${slug(id)}.json`);
 }
 
+/**
+ * Where a parent's exited children wait for a resume by name: one file per
+ * child, and an index that a lookup reads before any file (issue #447). The
+ * directory sits under the parent's id, so it leaves with the parent record.
+ */
+export function exitedDir(parentId: string): string {
+  return path.join(parentsDir(), slug(parentId), 'exited');
+}
+
+export function archivedChildPath(parentId: string, childId: string): string {
+  return path.join(exitedDir(parentId), `${slug(childId)}.json`);
+}
+
+export function exitedIndexPath(parentId: string): string {
+  return path.join(exitedDir(parentId), 'index.json');
+}
+
 export function outboxPath(id: string): string {
   return path.join(outboxDir(), `${slug(id)}.json`);
 }

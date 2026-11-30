@@ -206,7 +206,7 @@ test("agent_list says how each child's newest brief arrived, and names the recor
 test('a child with no adapter gets its brief typed, and the spawn reports the turn that proves the harness submitted it (issue #459)', async (t) => {
   const space = await room(t);
   const reply = await space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'plain', prompt: BRIEF });
-  assert.match(reply, /herdr typed plain's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, and herdr reported a turn \d+(\.\d)? s later, which shows the harness submitted the brief\. The brief stays at /);
+  assert.match(reply, /herdr typed plain's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, and herdr reported a turn on it after the typing, which shows the harness submitted the brief\. The brief stays at /);
   const child = childNamed(space, 'plain');
   assert.ok(child);
   assert.deepEqual(prompted(space.fake, child.paneId), [BRIEF], 'the person watching the pane sees the brief itself');
@@ -240,7 +240,7 @@ test('a brief whose session connects after the bound is held on the record and t
     if (child) setTimeout(() => void bareSession(t, space, child, 'pi', 'pi-message', pushes), 700);
   };
   const reply = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'sleeper', prompt: BRIEF });
-  assert.match(reply, /sleeper's harness had not connected its Bellwether extension yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it \d+(\.\d)? s later\. Nothing was typed into its pane\./);
+  assert.match(reply, /sleeper's harness had not connected its Bellwether adapter yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it \d+(\.\d)? s later\. Nothing was typed into its pane\./);
   const child = childNamed(space, 'sleeper');
   assert.ok(child);
   assert.deepEqual(prompted(space.fake, child.paneId), [], 'the startup screen took no keystroke');
@@ -298,9 +298,10 @@ test('a resume whose session connects late holds the brief for it, and the sessi
   const space = await room(t, { sessionWaitMs: 300 });
   const first: { id: string; text: string; replay: boolean; at: number }[] = [];
   const second: { id: string; text: string; replay: boolean; at: number }[] = [];
+  let firstSession: DaemonClient | undefined;
   space.world.onStart = (pane) => {
     const child = childInPane(space, pane);
-    if (child) void bareSession(t, space, child, 'pi', 'pi-message', first);
+    if (child) void bareSession(t, space, child, 'pi', 'pi-message', first).then((client) => (firstSession = client));
   };
   await space.parent.tool('agent_spawn', { kind: 'pi', name: 'planner', prompt: BRIEF });
   const child = childNamed(space, 'planner');
@@ -308,8 +309,9 @@ test('a resume whose session connects late holds the brief for it, and the sessi
   assert.equal(first.length, 1, 'the first spawn typed nothing and delivered its brief to the session');
   assert.equal(child.briefs?.[0]?.delivery?.takenBy, 'turn');
 
-  // The harness exits, herdr forgets the pane, and the child's brief was read,
-  // so the resume hands over its own prompt alone.
+  // The harness exits, its session closes, herdr forgets the pane, and the
+  // child's brief was read, so the resume hands over its own prompt alone.
+  await firstSession?.close();
   space.world.panes.delete(child.paneId);
   updateChild(space.parentId, child.id, (entry) => {
     runEnds(entry, { at: new Date().toISOString() });
@@ -321,7 +323,7 @@ test('a resume whose session connects late holds the brief for it, and the sessi
   };
   const reply = await space.parent.tool('agent_spawn', { resume: 'planner', prompt: 'Continue.' });
   assert.match(reply, /planner resumed session/);
-  assert.match(reply, /planner's harness had not connected its Bellwether extension yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it/);
+  assert.match(reply, /planner's harness had not connected its Bellwether adapter yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it/);
   // One push: the new brief, which the hello replay offered. The brief the
   // previous session read is not offered again.
   assert.equal(second.length, 1, `one push, not a replay and a brief: ${JSON.stringify(second)}`);

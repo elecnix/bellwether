@@ -421,18 +421,21 @@ export class RelayLinks {
    * With `again`, it asks about a message whose first answer was lost: the
    * daemon there answers from its record and pushes it only if it never did.
    */
-  async message(host: string, parentId: string, childId: string, message: InboxMessage, options: { awaitSession?: boolean; again?: boolean; peer?: { from: string; token: string } } = {}): Promise<RelayMessageAnswer> {
+  async message(host: string, parentId: string, childId: string, message: InboxMessage, options: { awaitSession?: boolean; again?: boolean; peer?: { from: string; token: string }; hold?: boolean } = {}): Promise<RelayMessageAnswer> {
     if (host === LOCAL_HOST) throw new Error('a message to a child on this machine goes to its session here');
     const type = options.again ? 'relay-message-again' : 'relay-message';
     const awaitSession = options.awaitSession === true && !options.again;
+    // A held message waits on the record there, so that machine must not
+    // answer before the wait for its session runs out (issue #459).
+    const hold = awaitSession && options.hold === true;
     // A brief waits on that machine for the child's session to connect, so the answer may take that long too.
-    const text = await this.ask(host, type, (id) => ({ type, id, parentId, childId, message, ...(awaitSession ? { awaitSession: true } : {}), ...(options.peer ? { peer: options.peer } : {}) }), awaitSession ? this.readTimeoutMs + BRIEF_SESSION_WAIT_MS : undefined);
-    const answer = JSON.parse(text) as Partial<{ delivered: boolean; via: string; reason: string; unanswered: string; unheld: boolean }>;
+    const text = await this.ask(host, type, (id) => ({ type, id, parentId, childId, message, ...(awaitSession ? { awaitSession: true } : {}), ...(hold ? { hold: true } : {}), ...(options.peer ? { peer: options.peer } : {}) }), awaitSession ? this.readTimeoutMs + BRIEF_SESSION_WAIT_MS : undefined);
+    const answer = JSON.parse(text) as Partial<{ delivered: boolean; via: string; reason: string; unanswered: string; unheld: boolean; held: boolean }>;
     if (answer.delivered === true && typeof answer.via === 'string') return { delivered: true, via: answer.via, ...(typeof answer.unanswered === 'string' && answer.unanswered ? { unanswered: answer.unanswered } : {}) };
     const reason = typeof answer.reason === 'string' && answer.reason ? answer.reason : 'its session did not take the message';
     // A daemon there from before the flag says the same in its reason (issue #219).
     const unheld = answer.unheld === true || reason.startsWith('this machine holds no running child ');
-    return { delivered: false, reason, ...(unheld ? { unheld: true as const } : {}) };
+    return { delivered: false, reason, ...(unheld ? { unheld: true as const } : {}), ...(answer.held === true ? { held: true as const } : {}) };
   }
 
   /**
@@ -1193,7 +1196,7 @@ export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt'>, p
       farRecordHeld(parentId, child);
       return answer;
     }
-    if (!answer.unheld) return { delivered: false, reason: `machine ${host} answered: ${answer.reason}` };
+    if (!answer.unheld) return { delivered: false, reason: `machine ${host} answered: ${answer.reason}`, ...(answer.held ? { held: true as const } : {}) };
     // This registry and that machine disagree about the child (issue #219).
     // An adopted child's record there is a claim, which this daemon can make
     // again; a spawned child's needs the files only a spawn writes there.
@@ -1225,7 +1228,7 @@ export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt'>, p
     farRecordHeld(parentId, child);
     const note = `Machine ${host} had lost its record of child ${child.id}, so Bellwether claimed pane ${child.paneId} there again before sending.`;
     const again = await links.message(host, parentId, child.id, message, options);
-    return again.delivered ? { ...again, note } : { delivered: false, reason: `machine ${host} answered: ${again.reason}`, note };
+    return again.delivered ? { ...again, note } : { delivered: false, reason: `machine ${host} answered: ${again.reason}`, note, ...(again.held ? { held: true as const } : {}) };
   } catch (error) {
     // The request went out and its answer did not come back (issue #218). The
     // far daemon may have pushed the message to its session, so a typed copy

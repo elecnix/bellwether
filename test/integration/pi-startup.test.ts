@@ -15,7 +15,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { harnessStart, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const PANE = 'w1:p1';
@@ -39,6 +39,8 @@ class PiPane {
   }
 
   respond = (request: RecordedRequest): { result: unknown } | undefined => {
+    // At its prompt, pi takes the line herdr types, and herdr reports the turn.
+    if (takesTypedLine(request, () => this.setStatus('working'))) return { result: { type: 'agent_prompted' } };
     if (harnessStart(request)?.via === 'typed') {
       this.start(String(request.params['text']));
       return { result: { type: 'ok' } };

@@ -314,7 +314,9 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
         }
         case 'agent.prompt': {
           const pane = panes.get(String(params['target']));
-          if (pane?.agent && pane.takesTyping !== false && pane.agent_status !== 'blocked') {
+          // A program holds the pane and is not blocked, so a harness is there
+          // to take the line, even before herdr has detected which one.
+          if (pane && pane.foreground !== 'shell' && pane.takesTyping !== false && pane.agent_status !== 'blocked') {
             status(this, pane, 'working');
             const timer = setTimeout(() => {
               if (panes.get(pane.pane_id) === pane && pane.agent_status === 'working') status(this, pane, 'idle');

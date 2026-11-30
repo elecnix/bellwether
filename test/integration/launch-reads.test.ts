@@ -20,7 +20,7 @@ import { emptyParent, readParent, saveParent, updateChild } from '../../src/core
 import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { harnessStart, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { CHANNEL_ACCEPT_SELECTED, CLAUDE_PROMPT, DANGEROUS_RM_QUESTION, OUTSIDE_READ_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, UNKNOWN_STARTUP_QUESTION } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
@@ -134,6 +134,8 @@ class ClaudePane {
       for (const key of request.params['keys'] as string[]) this.press(key);
       return { result: { type: 'ok' } };
     }
+    // Claude Code at its prompt takes the line herdr types, and herdr reports the turn.
+    if (takesTypedLine(request, () => this.setStatus('working'))) return { result: { type: 'agent_prompted' } };
     return undefined;
   };
 

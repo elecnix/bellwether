@@ -14,7 +14,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
 import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
@@ -71,6 +71,8 @@ class ClaudePane {
       for (const key of request.params['keys'] as string[]) this.press(key);
       return { result: { type: 'ok' } };
     }
+    // Claude Code at its prompt takes the line herdr types, and herdr reports the turn.
+    if (takesTypedLine(request, () => this.setStatus('working'))) return { result: { type: 'agent_prompted' } };
     return undefined;
   };
 
@@ -169,9 +171,10 @@ test('a spawn that meets the trust and channel questions reaches the prompt and 
   try {
     const { child } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000 });
 
-    // The spawn returned with the child past both questions.
+    // The spawn returned with the child past both questions, and working on
+    // the brief herdr typed into its prompt.
     assert.equal(pane.screen, 'prompt');
-    assert.equal(child.lastStatus, 'idle');
+    assert.equal(child.lastStatus, 'working');
     // Down moved off "No, exit" first; Enter never went to it. The channel
     // question took its digit.
     assert.deepEqual(pane.keys.map(({ key }) => key), ['Down', 'Enter', '1']);
@@ -198,7 +201,7 @@ test('a channel question with five channels and the cursor on Exit is answered w
   try {
     const { child } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000 });
     assert.equal(pane.screen, 'prompt');
-    assert.equal(child.lastStatus, 'idle');
+    assert.equal(child.lastStatus, 'working');
     // One key, the digit of "I am using this for local development". No arrow
     // depended on where the cursor started, and no Enter went to "Exit".
     assert.deepEqual(pane.keys, [{ key: '1', on: 'channel-exit' }]);
@@ -213,7 +216,7 @@ test('under a shell prompt that starts with ❯, the channel question from issue
   try {
     const { child } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000 });
     assert.equal(pane.screen, 'prompt');
-    assert.equal(child.lastStatus, 'idle');
+    assert.equal(child.lastStatus, 'working');
     assert.deepEqual(pane.keys, [{ key: '1', on: 'channel' }]);
   } finally {
     await r.stop();

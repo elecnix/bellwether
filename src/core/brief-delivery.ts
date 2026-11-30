@@ -21,11 +21,21 @@
 // copy the session never answered does not go again either, because the
 // session may still take it.
 //
-// When the session path is not available, herdr types the brief into the pane
-// instead: a harness with no adapter, a session that never connects, or one
-// that does not take the message in time. A harness that exits while the
-// brief waits fails the start, quoting what it printed, and the record keeps
-// no message that looks delivered.
+// A brief belongs to the session path even before its session is connected
+// (issue #459). The daemon that would carry it keeps it for the session's next
+// hello, on this machine's record or on the far machine's relay record, and
+// the start waits within the same bound for the session to take that copy. A
+// pane still drawing its startup screen takes keystrokes for a banner or a
+// first-run question, so nothing is typed there. A session that never connects
+// fails the start, and the error names the wait and what Bellwether saw.
+//
+// A harness with no session path has nothing but the pane: herdr types the
+// brief there, and the start waits for a turn from herdr after the typing, in
+// place of the adapter's read receipt. A turn that does not come fails the
+// start, because a typed line the harness never submitted is exactly the loss
+// this guards. A harness that exits while the brief waits fails the start too,
+// quoting what it printed, and the record keeps no message that looks
+// delivered.
 //
 // The brief file stays on disk as the record a parent can read again.
 import type { HerdrClient } from './herdr-client.ts';
@@ -33,7 +43,7 @@ import { BLANK_SCREEN } from './screen.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, messageChild, type Inbox, type MessageOutcome } from './send.ts';
 import { HarnessStartFailed, processInfoOf, startupQuote } from './start-check.ts';
 import { readParent, updateChild } from './registry.ts';
-import { briefPushed, briefResent, briefSettled, briefState, deliveryState, messageResent, recordBriefDelivery } from './delivery.ts';
+import { briefPushed, briefResent, briefSettled, briefState, briefTypedSettled, deliveryState, messageResent, recordBriefDelivery } from './delivery.ts';
 import type { BriefDelivery, ChildBrief, ChildRecord } from './types.ts';
 
 export interface BriefInput {
@@ -167,6 +177,9 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
         if (ended) await gone;
         const info = processInfoOf(await herdr.request('pane.process_info', { pane_id: child.paneId }, { signal: input.signal }).catch(() => undefined));
         if (info && info.foregroundGroup === info.shellPid) throw await failed('before it took the brief');
+        // The typed copy's own window starts at the typing: a turn reported
+        // before the line lands is not a turn on it (issue #459).
+        turnAt = undefined;
       },
     });
   };
@@ -217,12 +230,62 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
       waiting.abort();
     }
   };
+  // A typed copy's one sign: herdr reported a turn after the typing. The
+  // window begins at beforeTyping, which cleared turnAt, so a status reported
+  // before the line landed does not count (issue #459).
+  const watchTurn = async (): Promise<string | undefined> => {
+    if (turnAt) return turnAt;
+    const waiting = new AbortController();
+    const stop = (): void => waiting.abort();
+    controller.signal.addEventListener('abort', stop, { once: true });
+    try {
+      const turn = new Promise<string>((resolve) => {
+        onTurn = () => resolve(turnAt!);
+      });
+      await Promise.race([turn, deadline(waitMs, waiting.signal), gone]);
+      return turnAt;
+    } finally {
+      onTurn = () => {};
+      controller.signal.removeEventListener('abort', stop);
+      waiting.abort();
+    }
+  };
+  // A typed brief whose harness showed no turn: the spawn fails as one whose
+  // session never takes its brief does (issue #459).
+  const typedNotTaken = (outcome: MessageOutcome): BriefNotTaken => {
+    const message = outcome.message;
+    if (message.undelivered) return new BriefNotTaken(`herdr did not type ${child.name}'s brief into its pane: ${message.undelivered.replace(/[.\s]+$/, '')}. The spawn failed and its pane is closed.`);
+    if (message.typedInDoubt) return new BriefNotTaken(`herdr may have typed ${child.name}'s brief into its pane, but ${message.typedInDoubt.replace(/[.\s]+$/, '')}, and no turn followed within ${seconds(waitMs)} s, so nothing proves the harness submitted it. The spawn failed and its pane is closed.`);
+    return new BriefNotTaken(`herdr typed ${child.name}'s brief into its pane as message ${message.id}, because ${(message.reason ?? 'the session path was not available').replace(/\.$/, '')}, but herdr reported no turn within ${seconds(waitMs)} s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed.`);
+  };
   const what = input.notice ? 'its teleport notice' : 'its brief';
   let notTaken: string | undefined;
   try {
     let outcome = await send();
     let delivery = briefPushed(outcome, new Date().toISOString());
-    if (outcome.message.path === 'session') {
+    if (outcome.message.path === 'keystrokes' && input.brief) {
+      // A typed copy has no adapter to send a read receipt, so herdr's turn
+      // after the typing is the only sign the harness submitted the line
+      // (issue #459). Without it the start fails, rather than report a brief
+      // nothing proves the model saw.
+      const turn = await watchTurn();
+      if (!turn) throw typedNotTaken(outcome);
+      delivery = briefTypedSettled(delivery, turn);
+    } else if (outcome.message.path === 'session' && outcome.message.held) {
+      // Held on the record for a session that had not connected. It is never
+      // typed and never sent twice: a second copy would enter the session
+      // alongside the copy its hello replay offers (issue #459).
+      const first = outcome.message;
+      turnAt = undefined;
+      const seen = await watch([first.id]);
+      const because = (first.held ?? '').replace(/[.\s]+$/, '');
+      if (!seen.read && !input.notice) throw new BriefNotTaken(`Bellwether held ${child.name}'s brief as message ${first.id}, because ${because}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s more, so the spawn failed and its pane is closed.`);
+      if (!seen.read) notTaken = `Bellwether held ${child.name}'s teleport notice as message ${first.id}, because ${because}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s more. Its session is offered the notice again when it next connects.`;
+      if (seen.read) {
+        delivery = briefSettled(delivery, seen.read, seen.turn);
+        if (!seen.turn && input.notice) notTaken = `${child.name}'s model read its teleport notice, but herdr reported no turn on it within ${seconds(waitMs)} s. It did not go again, because a second copy would enter its session twice.`;
+      }
+    } else if (outcome.message.path === 'session') {
       const first = outcome.message;
       let seen = await watch([first.id]);
       // A copy the session never answered may still enter it, so a second
@@ -299,7 +362,14 @@ export function deliveryNote(child: Pick<ChildRecord, 'name'>, brief: Pick<Child
   const kept = `The brief stays at ${brief.file}.`;
   if (delivery.path === 'session') {
     const settled = delivery.takenAt ?? delivery.readAt;
-    const lag = settled && delivery.receivedAt ? seconds(Math.max(0, Date.parse(settled) - Date.parse(delivery.receivedAt))) : undefined;
+    const lag = settled ? seconds(Math.max(0, Date.parse(settled) - Date.parse(delivery.receivedAt ?? delivery.at))) : undefined;
+    if (delivery.held) {
+      // It waited on the record for a session that had not connected, and was
+      // never typed (issue #459).
+      const readOnly = !delivery.takenBy && delivery.readAt ? `its model read it${lag ? ` ${lag} s later` : ''}, but herdr reported no turn on it within ${seconds(waitMs)} s; Bellwether did not send it again, because a second copy would enter its session twice` : undefined;
+      const sign = delivery.takenBy === 'turn' ? `its model read it and began a turn on it${lag ? ` ${lag} s later` : ''}` : (readOnly ?? 'Bellwether did not see its model take it');
+      return `${child.name}'s harness had not connected its Bellwether adapter yet, so Bellwether held its brief as message ${delivery.message}: its session took it when it connected, and ${sign}. Nothing was typed into its pane. ${kept}`;
+    }
     if (delivery.unanswered) return `${child.name}'s session was pushed its brief as message ${delivery.message}, but ${delivery.unanswered}, and its model read it and began a turn on it${lag ? ` ${lag} s later` : ''}; nothing was typed into its pane. ${kept}`;
     const readOnly = !delivery.takenBy && delivery.readAt ? `its model read it${lag && !delivery.readFrom ? ` ${lag} s later` : ''}, but herdr reported no turn on it within ${seconds(waitMs)} s; Bellwether did not send it again, because a second copy would enter its session twice` : undefined;
     const sign = delivery.takenBy === 'read' ? `its model read it${lag ? ` ${lag} s later` : ''}` : delivery.takenBy === 'turn' ? `its model ${delivery.readAt ? 'read it and ' : ''}began a turn on it${lag && !delivery.readFrom ? ` ${lag} s later` : ''}` : (readOnly ?? 'Bellwether did not see its model take it');
@@ -309,7 +379,10 @@ export function deliveryNote(child: Pick<ChildRecord, 'name'>, brief: Pick<Child
   }
   if (delivery.path === 'launch') return `${child.name} got its brief as the first prompt on its launch line, because ${delivery.reason}. ${kept}`;
   const resent = delivery.resentFrom ? `its model did not read it and begin a turn on it within ${seconds(waitMs)} s of its session receiving message ${delivery.resentFrom}, and then ` : '';
-  return `herdr typed ${child.name}'s brief into its pane as message ${delivery.message}, because ${resent}${(delivery.reason ?? '').replace(/\.$/, '')}. Bellwether cannot tell when its model read it. ${kept}`;
+  const typed = `herdr typed ${child.name}'s brief into its pane as message ${delivery.message}, because ${resent}${(delivery.reason ?? '').replace(/\.$/, '')}`;
+  // A typed brief is taken on herdr's turn after the typing (issue #459).
+  if (delivery.takenAt) return `${typed}, and herdr reported a turn on it after the typing, which shows the harness submitted the brief. ${kept}`;
+  return `${typed}. Bellwether cannot tell when its model read it. ${kept}`;
 }
 
 /**
@@ -331,11 +404,15 @@ export function describeBrief(child: Pick<ChildRecord, 'name' | 'briefs' | 'mess
     const lateRead = child.messages?.find((message) => (message.id === delivery.message || message.id === delivery.resentFrom) && message.readAt)?.readAt;
     const taken = state === 'taken' ? `taken: its model ${delivery.readAt ? 'read it and ' : ''}began a turn on it at ${delivery.takenAt}` : state === 'read' ? `read: its model read it at ${delivery.readAt ?? delivery.takenAt ?? lateRead}, and herdr reported no turn on it` : state === 'in doubt' ? `in doubt: its session never answered the push, because ${(delivery.unanswered ?? '').replace(/[.\s]+$/, '')}` : 'pushed: Bellwether did not see its model take it';
     const both = delivery.readFrom ? `, and the read receipt for message ${delivery.readFrom} arrived after this copy went out, so its session holds both` : '';
-    how = `into its session through its ${viaLabel(delivery.via)} as message ${delivery.message}${twice}${both}; ${taken}`;
+    const held = delivery.held ? `, held for its session because ${delivery.held.replace(/[.\s]+$/, '')}` : '';
+    // A held copy names no adapter: its session took it when it connected.
+    const through = delivery.held ? '' : ` through its ${viaLabel(delivery.via)}`;
+    how = `into its session${through} as message ${delivery.message}${twice}${both}${held}; ${taken}`;
   } else if (delivery.path === 'launch') {
     how = `as the first prompt on its launch line, because ${(delivery.reason ?? 'no reason was recorded').replace(/\.$/, '')}`;
   } else {
-    how = `typed into its pane as message ${delivery.message}, because ${(delivery.reason ?? 'no reason was recorded').replace(/\.$/, '')}; Bellwether cannot tell when its model read it`;
+    const submitted = delivery.takenAt && delivery.takenBy !== 'read' ? `; herdr reported a turn on it at ${delivery.takenAt}, which shows the harness submitted the brief` : '; Bellwether cannot tell when its model read it';
+    how = `typed into its pane as message ${delivery.message}, because ${(delivery.reason ?? 'no reason was recorded').replace(/\.$/, '')}${submitted}`;
   }
   return [`${head}, ${how}. The brief stays at ${brief.file}.`];
 }

@@ -17,7 +17,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import type { ParentRecord } from '../../src/core/types.ts';
-import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart, prompted } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, takesTypedLine, type FakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart, prompted } from '../fixtures/fake-herdr.ts';
 import { FAKE_KIND } from '../fixtures/fake-harness.ts';
 
 const brief = 'Publish the package.\n\nRun the gates first, then tag the release.\nTell the parent when it is done.';
@@ -34,7 +34,17 @@ async function room(options: FakeHerdrOptions = {}): Promise<Room> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-spawn-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
-  const herdr = await startFakeHerdr(options);
+  let herdr: FakeHerdr | undefined;
+  // A harness at its prompt takes the line herdr types, and herdr reports the
+  // turn. A start's typed brief settles only on that turn (issue #459).
+  const herdrNow = await startFakeHerdr({
+    ...options,
+    respond: (request) => {
+      if (takesTypedLine(request, (pane) => herdr?.send({ event: 'pane_agent_status_changed', data: { pane_id: pane ?? 'w1:p1', agent_status: 'working' } }))) return undefined;
+      return options.respond?.(request);
+    },
+  });
+  herdr = herdrNow;
   const parent = saveParent(emptyParent('pi', `spawn-${path.basename(home)}`, home, { workspaceId: 'w1' }));
   return {
     home,

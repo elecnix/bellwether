@@ -310,7 +310,9 @@ test("a start's brief on a far machine whose session connects late is held there
   // The guard that fails if the brief falls back to typing on the far machine.
   assert.deepEqual(typed(space.far), [], 'nothing typed into the far pane of a child that has a session path');
   assert.equal(channel.notifications.filter((entry) => entry.method === 'notifications/claude/channel').length, 1, 'the hello replay did not hand the session a second copy');
-  assert.match(messages().find((message) => message.id === outcome.delivery.message)?.held ?? '', /machine child-box answered/);
+  const carried = messages().find((message) => message.id === outcome.delivery.message);
+  assert.equal(carried?.path, 'session');
+  assert.ok(carried?.readAt, 'the read crossed back to the parent record');
 });
 
 test("a start's brief on a far machine whose session never connects fails the spawn by name, names that machine's wait, and types nothing (issue #459)", async (t) => {

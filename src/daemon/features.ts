@@ -51,7 +51,7 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 }
 
 /** The pull request that let a session report the name its own harness gave it. */
-const PR_SESSION_NAME = 0;
+const PR_SESSION_NAME = 421;
 
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;

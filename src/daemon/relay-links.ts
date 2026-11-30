@@ -26,7 +26,7 @@ import { farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import { endingOf } from '../core/link-ending.ts';
 import type { ChildRecord } from '../core/types.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer, nextStartOf } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_RELAY_PROTOCOL, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer, nextStartOf } from './protocol.ts';
 import { featureNamed } from './features.ts';
 import { BRIEF_SESSION_WAIT_MS, type InboxAnswer, type InboxOptions } from '../core/send.ts';
 import { ClaimRefused, FarPredates, type PaneClaim, type StartedAsk, type StartedHold } from '../core/pane-claims.ts';
@@ -65,6 +65,12 @@ export interface RelayLinksOptions {
    * with one connection (issue #396).
    */
   names?: MachineNames;
+  /**
+   * The daemon protocol this relay offers on each subscribe, and steps down
+   * from when a far daemon refuses a newer one (issue #414). Defaults to this
+   * install's own; a mixed-fleet drill passes the protocol its daemon claims.
+   */
+  protocol?: number;
 }
 
 /** What the daemon does with a report that arrived: take it, or refuse it for good. */
@@ -108,6 +114,14 @@ interface Link {
   heartbeat?: NodeJS.Timeout;
   /** Whether the far end answered the relay on this attempt, so a failure before it can say what to update. */
   answered: boolean;
+  /**
+   * The protocol this daemon offers on the next relay-subscribe here. A far
+   * daemon from before the negotiation refuses a newer one, so the offer steps
+   * down to what it serves and the pair is never asked twice (issue #414).
+   */
+  offer: number;
+  /** What the last subscribe asked for, so one sent again at a lower protocol repeats it (issue #414). */
+  drain: boolean;
   /** The parents the last subscribe named. */
   parentIds: string[];
   /** The child ids each of those parents' registries holds on this machine, which the subscribe names (issue #428). */
@@ -165,6 +179,8 @@ export class RelayLinks {
   private readonly pins = new Map<string, number>();
   /** The names herdr has given this daemon's machines, so every spelling of one compares as one machine (issue #396). */
   private readonly names: MachineNames;
+  /** The protocol this relay offers on a new link, before any far daemon steps it down (issue #414). */
+  private readonly offerProtocol: number;
   /** The machine names being looked up now, so one spelling is asked for once. */
   private readonly learning = new Map<string, Promise<string>>();
   /** The spellings herdr could not name, which are then dialed under the spelling itself. */
@@ -188,6 +204,7 @@ export class RelayLinks {
     this.heartbeatMs = options.heartbeatMs ?? 15_000;
     this.env = options.env ?? process.env;
     this.names = options.names ?? new MachineNames();
+    this.offerProtocol = options.protocol ?? DAEMON_PROTOCOL;
   }
 
   /** Start connecting to every host a child of this machine's parents runs on. */
@@ -698,6 +715,8 @@ export class RelayLinks {
       childrenByParent,
       subscribed: false,
       answered: false,
+      offer: this.offerProtocol,
+      drain: true,
       drainAskedAt: 0,
       closing: false,
       reads: new Map(),
@@ -818,7 +837,9 @@ export class RelayLinks {
   private subscribe(link: Link, drain: boolean): void {
     // Only a draining subscribe has asked for everything that waits.
     if (drain) link.drainAskedAt = this.now();
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
+    // A subscribe that an older daemon refuses is sent again at the lower protocol on the same connection (issue #414), so the next one repeats what this one asked for.
+    link.drain = drain;
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
   }
 
   private read(link: Link, child: ChildProcess, chunk: string): void {
@@ -863,7 +884,12 @@ export class RelayLinks {
   private dispatch(link: Link, child: ChildProcess, reply: DaemonReply): void {
     if (reply.type === 'relay-hello') {
       const was = link.state.status;
-      if (typeof reply.protocol === 'number') link.state.farProtocol = reply.protocol;
+      if (typeof reply.protocol === 'number') {
+        link.state.farProtocol = reply.protocol;
+        // The pair speaks the lower of the two protocols (issue #414). A far daemon from this fix accepts the
+        // newer offer and answers with its own, so say the choice once where an operator reads it.
+        if (reply.protocol < link.offer) this.log(`relay: machine ${link.host} serves up to protocol ${reply.protocol}, below this daemon's ${link.offer}; the pair speaks ${reply.protocol}`);
+      }
       link.subscribed = true;
       link.answered = true;
       this.startHeartbeat(link);
@@ -947,9 +973,30 @@ export class RelayLinks {
       return;
     }
     if (reply.type === 'error') {
-      // The far end refused the subscribe, a daemon from before the relay, most likely, and no request of this link can be answered without it. End the connection with its reason.
-      // The relay stays strict: it began at protocol 4, which is this daemon's own, so no older far daemon has one to speak down to.
-      link.farError = `the daemon on machine ${link.host} answered ${reply.code}: ${reply.message}${reply.code === 'protocol_mismatch' || reply.code === 'unknown_type' ? '. Update @elecnix/bellwether on that machine.' : ''}`;
+      // A far daemon from before this fix refuses a subscribe that states a protocol above its own, and
+      // names the range it serves. Step the offer down to that and subscribe again on the same connection:
+      // a refusal at the message is recoverable, where ending the socket is an outage (issue #414).
+      if (reply.code === 'protocol_mismatch' && !link.subscribed && typeof reply.protocol === 'number') {
+        const floor = Math.max(MIN_RELAY_PROTOCOL, reply.minProtocol ?? MIN_RELAY_PROTOCOL);
+        const down = Math.min(link.offer - 1, reply.protocol);
+        if (down >= floor) {
+          this.log(`relay: the daemon on machine ${link.host} refused protocol ${link.offer} and serves up to ${reply.protocol}; stepping this daemon's subscribe down from ${link.offer} to ${down}, so the pair speaks ${down}`);
+          link.offer = down;
+          this.subscribe(link, link.drain);
+          return;
+        }
+      }
+      // The far end refused the subscribe, and no request of this link can be answered without it. End the connection with its reason: a far daemon from before the relay answers unknown_type, and one with no protocol in common names the range it serves.
+      const far = reply.code === 'protocol_mismatch' && typeof reply.protocol === 'number' ? `, and it serves protocols ${reply.minProtocol ?? 'unknown'} to ${reply.protocol}, where this daemon's relay offers up to ${this.offerProtocol}` : '';
+      // Only a daemon that stated the range it serves lets this one say which side to update; one from before the field keeps the older advice.
+      const advice = reply.code === 'protocol_mismatch'
+        ? typeof reply.protocol === 'number'
+          ? `${far}. The two machines share no daemon protocol, so update whichever one runs the older release.`
+          : '. Update @elecnix/bellwether on that machine.'
+        : reply.code === 'unknown_type'
+          ? '. Update @elecnix/bellwether on that machine.'
+          : '';
+      link.farError = `the daemon on machine ${link.host} answered ${reply.code}: ${reply.message}${advice}`;
       child.kill('SIGTERM');
       return;
     }

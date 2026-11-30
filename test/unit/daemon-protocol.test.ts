@@ -3,7 +3,7 @@
 // reach a client connection.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DAEMON_PROTOCOL, parseRequest, ProtocolError } from '../../src/daemon/protocol.ts';
+import { DAEMON_PROTOCOL, MIN_RELAY_PROTOCOL, parseRequest, ProtocolError } from '../../src/daemon/protocol.ts';
 import type { HelloRequest } from '../../src/daemon/protocol.ts';
 
 const hello: HelloRequest = {
@@ -124,6 +124,23 @@ test('relay-restart parses with the child it restarts, and refuses one without a
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c' })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_restart');
   // The request id names the restart, so the far daemon keeps its answer for a parent whose connection ends (issue #211).
   assert.equal((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child, requestId: 'rs-example' })) as { requestId?: string }).requestId, 'rs-example');
+});
+
+test('a relay subscribe that offers a newer protocol than this daemon speaks still parses, so the pair can negotiate down (issue #414)', () => {
+  // A bump is additive: an upgraded machine must not split the fleet it dials.
+  const parsed = parseRequest(JSON.stringify({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL + 1, parentIds: ['p1'] }));
+  assert.deepEqual(parsed, { type: 'relay-subscribe', protocol: DAEMON_PROTOCOL + 1, parentIds: ['p1'] });
+});
+
+test('a relay subscribe below the relay floor is refused by name, and one at it parses (issue #414)', () => {
+  // The relay began at protocol 4, so nothing lower has one to speak.
+  assert.equal(MIN_RELAY_PROTOCOL, 4);
+  assert.throws(
+    () => parseRequest(JSON.stringify({ type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL - 1, parentIds: ['p1'] })),
+    (error: unknown) => error instanceof ProtocolError && error.code === 'protocol_mismatch' && /relay begins at protocol 4/.test(error.message),
+  );
+  const parsed = parseRequest(JSON.stringify({ type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL, parentIds: ['p1'] }));
+  assert.deepEqual(parsed, { type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL, parentIds: ['p1'] });
 });
 
 test("a relay acknowledgement keeps the parent daemon's answer for the child, and a refusal beside it (issue #227)", () => {

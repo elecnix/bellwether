@@ -194,6 +194,8 @@ test('doctor names, per relay machine, its daemon and what updating that machine
   const base = { host: 'far', status: 'connected' as const, since: 't', attempts: 0, children: [] };
   assert.equal(farPairing(base), '');
   assert.equal(farPairing({ ...base, farProtocol: 6, farVersion: '0.1.15' }), ', on protocol 6; nothing to gain by updating it');
-  assert.equal(farPairing({ ...base, farProtocol: 4, farVersion: '0.1.5' }), ', on protocol 4; updating that machine gains agent_watch (protocol 6, Bellwether 0.1.15), when convenient');
-  assert.equal(farPairing({ ...base, farProtocol: 3, farVersion: '0.1.4' }), ', on protocol 3; updating that machine gains agent_restart, agent_move, agent_request_depth, agent_grant_depth (protocol 4, Bellwether 0.1.5); secret_request, secret_grant, secret_recipient, secret_revoke, agent_free, peer_send (protocol 4, Bellwether 0.1.11); agent_teleport (protocol 4, Bellwether 0.1.10); agent_watch (protocol 6, Bellwether 0.1.15), when convenient');
+  assert.equal(farPairing({ ...base, farProtocol: 4, farVersion: '0.1.5' }), ", on protocol 4, below this daemon's 6, so the pair speaks 4; updating that machine gains agent_watch (protocol 6, Bellwether 0.1.15), when convenient");
+  assert.equal(farPairing({ ...base, farProtocol: 3, farVersion: '0.1.4' }), ", on protocol 3, below this daemon's 6, so the pair speaks 3; updating that machine gains agent_restart, agent_move, agent_request_depth, agent_grant_depth (protocol 4, Bellwether 0.1.5); secret_request, secret_grant, secret_recipient, secret_revoke, agent_free, peer_send (protocol 4, Bellwether 0.1.11); agent_teleport (protocol 4, Bellwether 0.1.10); agent_watch (protocol 6, Bellwether 0.1.15), when convenient");
+  // A machine ahead of this daemon agrees on this daemon's protocol, and says so (issue #414).
+  assert.equal(farPairing({ ...base, farProtocol: 7, farVersion: '0.1.17' }), ", on protocol 7, above this daemon's 6, so the pair speaks 6; nothing to gain by updating it");
 });

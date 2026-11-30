@@ -25,7 +25,10 @@ export interface RelayOutboxOptions {
 /** One parent daemon's connection, through a bridge, and the parents it collects for. */
 export interface RelaySubscriber {
   parentIds: Set<string>;
-  /** The protocol that daemon serves, as its relay-subscribe said, so a request it cannot read is refused rather than misread. */
+  /**
+   * The protocol the pair speaks, which is the lower of what its relay-subscribe stated and what this
+   * daemon serves (issue #414), so a request it cannot read is refused rather than misread.
+   */
   protocol: number;
   /**
    * Whether the subscribe asks for the waiting reports again. A subscribe that

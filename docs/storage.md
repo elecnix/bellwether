@@ -21,6 +21,7 @@ The table lists each call the daemon makes, with what it does. The backend serve
 | Registry | `parent(id)`, `parents()`, `allParents()` | one parent record, the live records, or every record including the tombstones a crossing leaves |
 | Registry | `saveParent(record)`, `mutateParent(id, change)`, `updateChild(parentId, childId, change)`, `upsertChild`, `removeChild` | a change to one record, applied to the record as it stands at the call |
 | Archive | `archiveChild(parentId, child)`, `archived(parentId)`, `findArchived(parentId, target)`, `forgetArchived(parentId, childId)`, `expireArchived(parentId, now)` | an exited child moved out of the record and into its parent's archive, with the entry and the index that names it |
+| Knowledge | `knowledge(key)`, `knowledgeEntries()`, `putKnowledge(entry)`, `updateKnowledge(key, change)`, `removeKnowledge(key)` | one agent's knowledge entry, keyed by harness and session, which no prune removes (issue [#501](https://github.com/elecnix/bellwether/issues/501)) |
 | Outbox | `outbox(parentId)`, `offerOutbox(parentId, entry)`, `markOutboxRead(parentId, receipt)`, `pruneOutbox(parentId, now)` | one pending entry per child, a newer state replacing an older unread one, and a read receipt kept beside it |
 | Reports | `appendReport(report)`, `reportsSince(parentId, id)`, `markReportsRead(parentId, id)` | a child's report kept once, in arrival order, and read forward from a cursor |
 | Relay | `relayRecord(childId)`, `saveRelayRecord`, `removeRelayRecord`, `relayParentList`, `saveRelayParentList`, `forwards()`, `saveForward`, `removeForward` | this machine's records for children of parents elsewhere, and the reports waiting for those parents |
@@ -64,6 +65,7 @@ Every process on a machine shares the home. Ownership splits along process lines
 | --- | --- | --- | --- | --- | --- |
 | Parent record, with its children | `parents/<parent id>.json` | the daemon, on every change to any child | every tool call and the topology flush | temp file, then rename (`saveParent`, `src/core/registry.ts:94`) | one CLI path (`src/cli.ts:135`), and a parent crossing (`src/core/parent-crossing.ts:498`) |
 | Archive of exited children | `parents/<parent id>/exited/<child id>.json` and `index.json` | the daemon's prune, hourly | resume by name, `resolve`, the child-file verdict | temp file, then rename, mode 0600 (`writeAtomic`, `src/core/exited.ts:70`) | none |
+| Knowledge entry | `knowledge/<digest>.json` | the daemon, when it first sees a session and when an agent writes a description | a search, and a resume that reads the card | temp file, then rename, mode 0600 (`putKnowledge`, `src/core/store/files/store.ts`) | none |
 | Outbox | `outbox/<parent id>.json` | the daemon, on every event offered and every receipt read | the parent's adapter, through the daemon | the daemon writes a temp file, then renames it over the whole file (`Outbox.save`, `src/core/outbox.ts:69`) | none |
 | Spool | `spool/<parent id>.jsonl` | the daemon | the watcher, on every pass (`tailSpool`, `src/core/watcher.ts:1602`) | one appended line | none |
 | Relay record, one per far child | `relay/children/<child id>.json` | the daemon, on each report pushed and receipt read | the far machine's relay, the claim lookup | temp file, then rename (`writePrivate`, `src/core/relay-records.ts:168`) | `bellwether relay-register` and `relay-cleanup`, which run as processes of their own (`src/cli.ts:933`, `:999`) |
@@ -174,6 +176,13 @@ CREATE TABLE children (                      -- one row per child, live or exite
 CREATE INDEX child_by_name ON children (parent_id, name);
 CREATE INDEX child_by_host_state ON children (host, state);   -- one pane, one live child
 CREATE INDEX child_by_pane ON children (host, pane_id);
+
+CREATE TABLE knowledge (                  -- what an agent leaves behind (issue #501)
+  key TEXT PRIMARY KEY,                   -- the harness kind and the session id
+  harness TEXT NOT NULL, session TEXT NOT NULL, host TEXT NOT NULL,
+  described_at TEXT, known_as_of TEXT,    -- the sort a search answers in
+  data TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE outbox (                        -- one row per event, instead of one file per parent
   parent_id TEXT NOT NULL REFERENCES parents(id) ON DELETE CASCADE,

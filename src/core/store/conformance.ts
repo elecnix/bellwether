@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import type { ArchivedChild } from '../archived-types.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { Store, SpoolCursor } from './interface.ts';
+import { newKnowledgeEntry, type KnowledgeEntry } from '../knowledge.ts';
 
 /** The promises of docs/storage.md, as the suite names them. */
 export type PromiseName = 'ordering' | 'atomicity' | 'visibility' | 'crash' | 'once' | 'no-stale-write' | 'groups' | 'lifecycle';
@@ -80,6 +81,13 @@ function event(childId: string, at: string, text = 'text'): Omit<OutboxEntry, 'r
 
 function report(parentId: string, receipt?: string, text = 'a report'): Omit<SpoolReport, 'at' | 'seq'> & { at?: string; seq?: number } {
   return { parentId, childId: 'c1', childName: 'child-c1', status: 'progress', text, seq: 1, ...(receipt ? { receipt } : {}) };
+}
+
+/** One entry, as the daemon writes it when it first learns a session. */
+export function knowledgeEntry(key = 'pi:session-1', extra: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
+  const [kind, session] = key.split(':') as [string, string];
+  const entry = newKnowledgeEntry({ kind, session, host: 'local', cwd: '/tmp/work' }, '2026-01-01T00:00:00.000Z');
+  return { ...entry, ...extra };
 }
 
 const EMPTY_CURSOR: SpoolCursor = { bytes: 0, units: 0 };
@@ -451,6 +459,71 @@ export const CONFORMANCE: StoreCase[] = [
       stop();
       store.saveParent(parentRecord('p2'));
       assert.equal(heard, 1, 'a listener that stopped hears nothing more');
+    },
+  },
+
+  // Knowledge
+  {
+    name: 'a knowledge entry round-trips, with its description and its lineage',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      const entry = knowledgeEntry();
+      entry.names.push('writer');
+      entry.lineage.push({ kind: 'spawned', address: 'parent-1', host: 'local', at: '2026-01-01T00:00:01.000Z' });
+      entry.description = { workedOn: 'the daemon', canAnswer: 'why a restart waits', wouldReread: 'src/core/restart.ts', doNotResume: 'for a release', text: 'the daemon. why a restart waits. src/core/restart.ts. for a release.', writtenAt: '2026-01-01T00:00:02.000Z', writtenBy: 'agent' };
+      store.putKnowledge(entry);
+      const read = store.knowledge('pi:session-1');
+      assert.equal(read?.description?.workedOn, 'the daemon');
+      assert.deepEqual(read?.lineage.map((relation) => relation.kind), ['spawned']);
+      assert.deepEqual(read?.names, ['writer']);
+      assert.equal(read?.key, 'pi:session-1', 'the key is what the file answers to, whatever its name');
+    },
+  },
+  {
+    name: 'a knowledge change applies to the entry as it stands, and a missing key answers nothing',
+    promise: 'no-stale-write',
+    run(harness) {
+      const store = harness.fresh();
+      assert.equal(store.knowledge('pi:missing'), undefined);
+      assert.equal(store.removeKnowledge('pi:missing'), false);
+      store.putKnowledge(knowledgeEntry());
+      const changed = store.updateKnowledge('pi:session-1', (entry) => {
+        entry.description = { workedOn: 'a', canAnswer: 'b', wouldReread: 'c', doNotResume: 'd', text: 'a. b. c. d.', writtenAt: '2026-01-02T00:00:00.000Z', writtenBy: 'agent' };
+      });
+      assert.equal(changed?.description?.workedOn, 'a');
+      assert.equal(store.updateKnowledge('pi:missing', () => undefined), undefined, 'a change to nothing writes nothing');
+      assert.equal(store.knowledgeEntries().length, 1, 'writing one entry twice leaves one');
+    },
+  },
+  {
+    name: 'an entry outlives the record, the archive and the prune that removed both',
+    promise: 'visibility',
+    run(harness) {
+      const store = harness.fresh();
+      store.saveParent(parentRecord('p1'));
+      store.upsertChild('p1', childRecord('c1'));
+      store.putKnowledge(knowledgeEntry('pi:session-c1'));
+      store.archiveChild('p1', childRecord('c1', { exitedAt: '2026-01-01T00:00:00.000Z' }), { unreadBrief: false });
+      store.removeChild('p1', 'c1');
+      store.expireArchived('p1', Date.parse('2026-03-01T00:00:00.000Z'));
+      store.removeParent('p1');
+      assert.equal(store.knowledge('pi:session-c1')?.key, 'pi:session-c1', 'the entry is still there after every record about the child has gone');
+      const second = harness.second();
+      assert.equal(second.knowledge('pi:session-c1')?.key, 'pi:session-c1', 'a second reader sees it too');
+    },
+  },
+  {
+    name: 'a knowledge entry a crash left half written is the before-state or the after-state',
+    promise: 'crash',
+    run(harness) {
+      const store = harness.fresh();
+      const crashing = harness.crashing(0);
+      assert.throws(() => crashing.putKnowledge(knowledgeEntry()));
+      const next = harness.reopen();
+      assert.equal(next.knowledge('pi:session-1'), undefined, 'the crash came before the rename, so no entry exists');
+      next.putKnowledge(knowledgeEntry());
+      assert.equal(harness.reopen().knowledge('pi:session-1')?.key, 'pi:session-1');
     },
   },
 

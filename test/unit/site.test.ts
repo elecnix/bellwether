@@ -31,6 +31,7 @@ test('the site has one HTML file per page, in reading order, and nothing else', 
     'docs/opencode.md',
     'docs/codex.md',
     'docs/kilo.md',
+    'docs/knowledge.md',
     'docs/upgrading.md',
     'docs/releasing.md',
   ]);

@@ -26,6 +26,8 @@ import {
   exitedDir,
   exitedIndexPath,
   hygienePath,
+  knowledgeDir,
+  knowledgePath,
   observerPath,
   observersDir,
   outboxDir,
@@ -50,6 +52,7 @@ import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
 import type { MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions } from '../interface.ts';
+import type { KnowledgeEntry } from '../../knowledge.ts';
 import { newReceipt } from '../ids.ts';
 import { onStoreChanged, storeChanged } from '../listeners.ts';
 import { archivedExpired, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale } from '../rules.ts';
@@ -202,6 +205,40 @@ export class FilesStore implements Store {
 
   hasArchive(parentId: string): boolean {
     return this.io.isDir(exitedDir(parentId, this.home));
+  }
+
+  // Knowledge: one file per entry, mode 0600, named by a digest of its key.
+
+  knowledge(key: string): KnowledgeEntry | undefined {
+    const entry = this.readJson<KnowledgeEntry>(knowledgePath(key, this.home));
+    return entry && entry.key === key ? entry : undefined;
+  }
+
+  knowledgeEntries(): KnowledgeEntry[] {
+    return this.io
+      .list(knowledgeDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .flatMap((file) => {
+        const entry = this.readJson<KnowledgeEntry>(path.join(knowledgeDir(this.home), file));
+        return entry && typeof entry.key === 'string' ? [entry] : [];
+      });
+  }
+
+  putKnowledge(entry: KnowledgeEntry): KnowledgeEntry {
+    entry.updatedAt = new Date().toISOString();
+    this.writePrivate(knowledgePath(entry.key, this.home), entry);
+    return entry;
+  }
+
+  updateKnowledge(key: string, change: (entry: KnowledgeEntry) => void): KnowledgeEntry | undefined {
+    const entry = this.knowledge(key);
+    if (!entry) return undefined;
+    change(entry);
+    return this.putKnowledge(entry);
+  }
+
+  removeKnowledge(key: string): boolean {
+    return this.io.remove(knowledgePath(key, this.home));
   }
 
   // Outbox

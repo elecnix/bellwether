@@ -34,6 +34,12 @@ export interface ConnectOptions {
   /** Start the daemon when nothing answers on the socket. Default true. */
   spawn?: boolean;
   timeoutMs?: number;
+  /**
+   * How long to wait for an older daemon to let go of its socket and its lock
+   * during a hand-over. Defaults to the product's 90 s, which a real daemon is
+   * given; a test sets it low so a hang fails fast instead of at the limit.
+   */
+  handoverTimeoutMs?: number;
   log?: (message: string) => void;
   /** The daemon entry point, overridable so a test can point at its own. */
   entry?: string;
@@ -182,6 +188,7 @@ export class DaemonClient {
     this.entry = options.entry;
     this.spawnAllowed = options.spawn !== false;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.handoverTimeoutMs = options.handoverTimeoutMs;
     this.identity = options.identity ?? { version: BELLWETHER_VERSION, protocol: DAEMON_PROTOCOL };
     // A test that presents another release's identity presents no build.
     this.build = options.identity ? undefined : BELLWETHER_BUILD_ID;
@@ -203,6 +210,8 @@ export class DaemonClient {
   private readonly entry: string | undefined;
   private readonly spawnAllowed: boolean;
   private readonly timeoutMs: number;
+  /** The hand-over wait this client passes on, or undefined for the product's default. */
+  private readonly handoverTimeoutMs: number | undefined;
 
   static async connect(parent: ParentHello, options: ConnectOptions = {}): Promise<DaemonClient> {
     const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
@@ -474,7 +483,7 @@ export class DaemonClient {
           const decision = older ? decideHandOver(daemon, this.identity) : { kind: 'keep' as const };
           if (decision.kind === 'replace' && this.spawnAllowed) {
             this.log(`handing over: ${decision.reason}`);
-            await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()), reason: decision.reason });
+            await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()), reason: decision.reason, ...this.handoverWait });
             offer = this.identity.protocol;
             continue;
           }
@@ -493,10 +502,15 @@ export class DaemonClient {
       if (decision.kind === 'keep' || !this.spawnAllowed) return hello;
       this.log(`handing over: ${decision.reason}`);
       this.abandon();
-      await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()), reason: decision.reason });
+      await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()), reason: decision.reason, ...this.handoverWait });
       offer = this.identity.protocol;
     }
     throw lastError ?? new Error(`the daemon on ${this.socketPath} was replaced ${ESTABLISH_ATTEMPTS} times while this client connected; another install keeps starting an older daemon`);
+  }
+
+  /** The hand-over timeout to pass on, or nothing for the product's own 90 s. */
+  private get handoverWait(): { timeoutMs?: number } {
+    return this.handoverTimeoutMs === undefined ? {} : { timeoutMs: this.handoverTimeoutMs };
   }
 
   /** Log a message the first time its key comes up on this client, and never again. */

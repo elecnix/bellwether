@@ -9,12 +9,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DaemonClient, drainDaemon, startDaemonProcess } from '../../src/daemon/client.ts';
-import { readLock } from '../../src/daemon/lock.ts';
+import { acquire, readLock, release } from '../../src/daemon/lock.ts';
 import { describeUpgrade, describeVersions, gatherUpgrade } from '../../src/daemon/upgrade-status.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
-import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
+import { canConnect, startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import type { CallerIdentity, OutboxEntry } from '../../src/core/types.ts';
 
 interface FakeService extends ParentService {
@@ -349,8 +349,14 @@ test('a request type the daemon cannot parse is refused with its own id, and the
   space.cleanup();
 });
 
-/** A daemon from an older release: it refuses a newer hello and closes on drain. */
-async function olderDaemon(socketPath: string, protocol: number): Promise<{ drained: () => boolean; close: () => Promise<void> }> {
+/**
+ * A daemon from an older release: it takes the lock while it listens, refuses
+ * a newer hello, and closes on drain. Its drain drops the lock and unlinks the
+ * socket before it reports the drain done, which is what a daemon of that
+ * release does, so a client that waits for both sees one moment (issue #438).
+ */
+async function olderDaemon(space: { home: string; socket: string }, protocol: number): Promise<{ drained: () => boolean; close: () => Promise<void> }> {
+  assert.equal(acquire(space.home, space.socket).kind, 'acquired');
   let drained = false;
   const open = new Set<net.Socket>();
   const server = net.createServer((socket) => {
@@ -364,14 +370,18 @@ async function olderDaemon(socketPath: string, protocol: number): Promise<{ drai
         buffer = buffer.slice(index + 1);
         if (request.type === 'hello') socket.write(`${JSON.stringify({ type: 'error', code: 'protocol_mismatch', message: 'the client spoke another protocol', protocol })}\n`);
         if (request.type === 'drain') {
+          // Both go before the reply, so the wait this reply ends never sees a
+          // lock that outlives the socket it belongs to.
+          release(space.home);
+          fs.rmSync(space.socket, { force: true });
           drained = true;
-          socket.end(`${JSON.stringify({ type: 'closed' })}\n`);
           server.close();
+          socket.end(`${JSON.stringify({ type: 'closed' })}\n`);
         }
       }
     });
   });
-  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  await new Promise<void>((resolve) => server.listen(space.socket, resolve));
   return {
     drained: () => drained,
     close: () =>
@@ -385,20 +395,38 @@ async function olderDaemon(socketPath: string, protocol: number): Promise<{ drai
 
 test('a client newer than the running daemon drains it and starts its own', async () => {
   const space = workspace();
-  const old = await olderDaemon(space.socket, DAEMON_PROTOCOL - 1);
-  // The replacement comes up in-process once the old one is gone; the entry the
-  // client would spawn does nothing, so no detached daemon outlives the case.
+  const old = await olderDaemon(space, DAEMON_PROTOCOL - 1);
+  // The replacement comes up in-process once the old one is gone, and the entry
+  // this client spawns writes this file before it exits. That file is the only
+  // signal that the client has finished waiting: a daemon that starts earlier
+  // is the one the wait then reports as the old daemon that never let go,
+  // because this case's daemon runs in the test process, and its pid lives as
+  // long as the run does (issue #438).
+  const handedOver = path.join(space.home, 'handed-over');
   const entry = path.join(space.home, 'noop.mjs');
-  fs.writeFileSync(entry, '');
+  fs.writeFileSync(entry, `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(handedOver)}, '');\n`);
   const fake = fakeFactory();
   let replacement: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let starting = false;
   const watcher = setInterval(() => {
-    if (old.drained() && !replacement && !fs.existsSync(space.socket)) {
-      void startDaemon({ socketPath: space.socket, factory: fake.factory }).then((started) => (replacement = started));
-    }
+    if (starting || replacement || !old.drained() || !fs.existsSync(handedOver)) return;
+    starting = true;
+    void (async () => {
+      try {
+        // A socket file can outlive the daemon that wrote it, so ask the socket.
+        if (await canConnect(space.socket)) return;
+        replacement = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+      } catch {
+        // The connect that waits on this socket reports the failure, with its own name.
+      } finally {
+        starting = false;
+      }
+    })();
   }, 10);
   try {
-    const client = await DaemonClient.connect(parent(), { home: space.home, entry });
+    // A few seconds of its own rather than the product's 90 s for a real
+    // daemon, so a hang here fails fast and reads as this case's defect.
+    const client = await DaemonClient.connect(parent(), { home: space.home, entry, handoverTimeoutMs: 5_000 });
     assert.equal(old.drained(), true, 'the older daemon was asked to drain');
     assert.equal(client.pid, replacement?.pid);
     await client.close();
@@ -412,7 +440,7 @@ test('a client newer than the running daemon drains it and starts its own', asyn
 
 test('a client the running daemon refuses leaves it alone and says what that daemon serves', async () => {
   const space = workspace();
-  const newer = await olderDaemon(space.socket, DAEMON_PROTOCOL + 1);
+  const newer = await olderDaemon(space, DAEMON_PROTOCOL + 1);
   try {
     await assert.rejects(DaemonClient.connect(parent(), { home: space.home, spawn: false }), new RegExp(`serves protocol ${DAEMON_PROTOCOL + 1}, and this session speaks protocols \\d+ to ${DAEMON_PROTOCOL}`));
     assert.equal(newer.drained(), false);

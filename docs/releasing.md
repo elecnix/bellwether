@@ -20,7 +20,9 @@ An agent cannot take this step. It reports the stage id and that URL, and stops 
 
 Each run reads where the release stands, then takes it one stage further:
 
-1. Once npm serves the version, the script bumps `Formula/bellwether.rb` in `elecnix/homebrew-tap`. It downloads the tarball and writes the new `url` and `sha256` on a `bellwether-<version>` branch through the GitHub API. Then it opens the pull request and merges it once the tap's CI passes. The script leaves a formula alone when the formula already points at the version, or when the version is older than npm's `latest`.
+1. Once npm serves the version, the script pushes the tag `v<version>` at the release commit, the commit that set the version. A rerun of the same release finds its tag already there, and passes. A tag at another commit stops the run and prints both shas, because nothing rewrites a tag.
+
+   Then the script bumps `Formula/bellwether.rb` in `elecnix/homebrew-tap`. It downloads the tarball and writes the new `url` and `sha256` on a `bellwether-<version>` branch through the GitHub API. Then it opens the pull request and merges it once the tap's CI passes. The script leaves a formula alone when the formula already points at the version, or when the version is older than npm's `latest`. A failed tag push stops the run before the formula moves, so a rerun repeats both.
 
    Next, it reads [the documentation site](https://elecnix.github.io/bellwether/) until the byline on its first page shows the version. The `pages` workflow deploys the site from `main`, which carries the version since the release pull request merged. It reads the page every 30 seconds for up to 15 minutes, because a deploy takes about two minutes and GitHub Pages lets a CDN serve a cached copy for ten more.
 

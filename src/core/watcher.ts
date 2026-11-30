@@ -36,6 +36,7 @@ import { AuthorityConflict, acquiredBy, adoptionSettled, claimSettled, claimUnco
 import { removeRelayRecord } from './relay-records.ts';
 import { ClaimHeldElsewhere } from './remote.ts';
 import { releaseWorkspace } from './workspace.ts';
+import { endingOf } from './link-ending.ts';
 import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
 import { agentNamed } from './placement.ts';
 import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
@@ -1462,7 +1463,10 @@ export class Watcher {
     if (state?.status === 'connected') return '';
     if (!state) return ` Bellwether holds no connection to machine ${host}, so it is not hearing from it.`;
     const heard = state.lastConnectedAt ? `last connected at ${state.lastConnectedAt}` : 'never connected';
-    return ` Bellwether is not hearing from machine ${host}: it is ${state.status} (${heard})${state.lastError ? `, and the last attempt failed with ${state.lastError}` : ''}. A report the child made waits there and arrives once the connection returns.`;
+    const ending = endingOf(state);
+    // A connection that stopped is not a failed attempt, and a machine that drained reads as one that works (issue #432).
+    const why = ending ? (ending.stopped ? `, and the connection ${ending.text}` : `, and the last attempt failed with ${ending.text}`) : '';
+    return ` Bellwether is not hearing from machine ${host}: it is ${state.status} (${heard})${why}. A report the child made waits there and arrives once the connection returns.`;
   }
 
   /**

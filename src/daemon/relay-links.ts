@@ -24,6 +24,7 @@ import { listParents, updateChild } from '../core/registry.ts';
 import { adoptionClaim } from '../core/adopt.ts';
 import { farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
+import { endingOf } from '../core/link-ending.ts';
 import type { ChildRecord } from '../core/types.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer, nextStartOf } from './protocol.ts';
 import { featureNamed } from './features.ts';
@@ -80,6 +81,16 @@ interface PendingRead {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
+}
+
+/** How one connection ended, in the terms the relay record keeps. */
+interface Ended {
+  /**
+   * Why the newest connection ended, in one of two kinds: a failure to keep
+   * as an error, or a close that was meant, which is a stop (issue #432).
+   */
+  readonly kind: 'error' | 'stop';
+  readonly reason: string;
 }
 
 interface Link {
@@ -725,18 +736,26 @@ export class RelayLinks {
         child.stderr.on('data', (chunk: Buffer) => {
           link.stderr = `${link.stderr}${chunk.toString('utf8')}`.slice(-2_000);
         });
-        child.on('error', (error) => this.lost(link, child, `ssh could not start: ${error.message}`));
+        child.on('error', (error) => this.lost(link, child, { kind: 'error', reason: `ssh could not start: ${error.message}` }));
         child.on('close', (code, signal) => this.lost(link, child, this.why(link, profile.target, code, signal)));
         this.subscribe(link, true);
       })
-      .catch((error: unknown) => this.lost(link, undefined, `machine ${link.host} could not be resolved: ${(error as Error).message}`));
+      .catch((error: unknown) => this.lost(link, undefined, { kind: 'error', reason: `machine ${link.host} could not be resolved: ${(error as Error).message}` }));
   }
 
-  private why(link: Link, target: string, code: number | null, signal: NodeJS.Signals | null): string {
+  /**
+   * How a connection ended, from what ssh reported and the far end printed. A
+   * bridge that leaves with status 0 and printed nothing left on its own,
+   * because the far daemon closed the connection, as a drain does: that is a
+   * stop, not a failure (issue #432). Everything else is a failure: a non-zero
+   * exit, a signal, a refused connection or a failed handshake.
+   */
+  private why(link: Link, target: string, code: number | null, signal: NodeJS.Signals | null): Ended {
     // A Node program that throws prints its stack after the error line, so the far end's own error line leads, never the last frames.
     const detail = link.farError ?? farErrorLine(link.stderr);
     const advice = link.farError || code === 255 || code === null ? undefined : releaseAdvice(link.host, { code, stdout: '', stderr: link.stderr, command: ['relay-bridge'] });
-    return `ssh ${target} ${code === null ? `ended on ${signal ?? 'a signal'}` : `exited with ${code}`}${detail ? `: ${detail}` : ''}${advice ? ` ${advice}` : ''}`;
+    if (code === 0 && !detail) return { kind: 'stop', reason: `the far daemon closed the connection, and ssh ${target} exited with 0` };
+    return { kind: 'error', reason: `ssh ${target} ${code === null ? `ended on ${signal ?? 'a signal'}` : `exited with ${code}`}${detail ? `: ${detail}` : ''}${advice ? ` ${advice}` : ''}` };
   }
 
   /**
@@ -762,27 +781,33 @@ export class RelayLinks {
   }
 
   /** A connection ended or never started: say so, and try again after the backoff. */
-  private lost(link: Link, child: ChildProcess | undefined, reason: string): void {
+  private lost(link: Link, child: ChildProcess | undefined, ended: Ended): void {
     if (child && link.process !== child) return;
     link.process = undefined;
     link.subscribed = false;
     this.stopHeartbeat(link);
     for (const read of link.reads.values()) {
       clearTimeout(read.timer);
-      read.reject(new RelayAnswerLost(`the connection to machine ${link.host} ended: ${reason}`));
+      read.reject(new RelayAnswerLost(`the connection to machine ${link.host} ended: ${ended.reason}`));
     }
     link.reads.clear();
     if (link.closing || this.stopped) return;
     const was = link.state.status;
     link.state.attempts += 1;
-    link.state.lastError = reason;
+    // The two endings get a field each, so a stop is never read as a fault and a fault never hides behind a stop.
+    if (ended.kind === 'error') link.state.lastError = ended.reason;
+    else {
+      delete link.state.lastError;
+      link.state.lastStoppedAt = this.iso();
+      link.state.lastStopReason = ended.reason;
+    }
     if (was !== 'reconnecting') {
       link.state.status = 'reconnecting';
       link.state.since = this.iso();
     }
     const delay = Math.min(this.maxDelayMs, this.initialDelayMs * 2 ** Math.min(link.state.attempts - 1, 20));
     link.state.nextAttemptAt = new Date(this.now() + delay).toISOString();
-    this.log(`relay: ${was === 'connected' ? 'lost' : 'could not reach'} machine ${link.host}, retry in ${Math.max(1, Math.round(delay / 1000))} s: ${reason}`);
+    this.log(`relay: ${was === 'connected' ? 'lost' : 'could not reach'} machine ${link.host}, retry in ${Math.max(1, Math.round(delay / 1000))} s: ${ended.reason}`);
     this.remember(link);
     this.statusChanged();
     for (const waiter of [...link.waiters]) waiter();
@@ -844,6 +869,8 @@ export class RelayLinks {
       this.startHeartbeat(link);
       link.state.attempts = 0;
       link.state.lastConnectedAt = this.iso();
+      // The far end answered, so no failure is the newest thing this link knows, and the record must not go on naming one.
+      delete link.state.lastError;
       delete link.state.nextAttemptAt;
       // An older daemon there names neither, and then neither is kept from an earlier connection.
       if (reply.version) link.state.farVersion = reply.version;
@@ -997,8 +1024,8 @@ export class RelayLinks {
   }
 
   private remember(link: Link): void {
-    const { lastDrainAt, lastConnectedAt, lastError, target } = link.state;
-    this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastError ? { lastError } : {}) };
+    const { lastDrainAt, lastConnectedAt, lastError, lastStoppedAt, lastStopReason, target } = link.state;
+    this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastError ? { lastError } : {}), ...(lastStoppedAt ? { lastStoppedAt } : {}), ...(lastStopReason ? { lastStopReason } : {}) };
     writeMemory(this.memory);
   }
 
@@ -1017,7 +1044,9 @@ export function predates(state: Pick<RelayHostState, 'host' | 'farVersion' | 'fa
 
 /** One sentence that says a host cannot be reached, and what is known about why. */
 export function unreachable(state: RelayHostState): string {
-  const parts = [`machine ${state.host} is unreachable: ${state.lastError ?? 'no connection has been made yet'}`];
+  const ending = endingOf(state);
+  const why = ending ? (ending.stopped ? `the connection ${ending.text}` : ending.text) : 'no connection has been made yet';
+  const parts = [`machine ${state.host} is unreachable: ${why}`];
   parts.push(`Bellwether is ${state.status === 'reconnecting' ? `reconnecting${state.nextAttemptAt ? `, next attempt at ${state.nextAttemptAt}` : ''}` : 'still connecting'}`);
   parts.push(state.lastConnectedAt ? `last connected at ${state.lastConnectedAt}` : 'never connected');
   return `${parts.join('; ')}.`;
@@ -1029,7 +1058,11 @@ export interface RelayMemory {
   target?: string;
   lastDrainAt?: string;
   lastConnectedAt?: string;
+  /** Why the newest connection failed, when it failed rather than stopped. */
   lastError?: string;
+  /** When the newest connection stopped, rather than failed, and why. */
+  lastStoppedAt?: string;
+  lastStopReason?: string;
 }
 
 /** What earlier daemons on this machine learnt about each remote host. */

@@ -208,14 +208,14 @@ Backoff runs from 1 second to 5 minutes when the parent's daemon retries a conne
 
 The parent's daemon also sends a heartbeat line every 15 seconds, and `bellwether relay-bridge` exits after three intervals of silence, so a dead network link ends on the child's machine too.
 
-A machine is in one of three states: `connecting`, `connected` or `reconnecting`. Alongside that state, the daemon keeps the error from its last failed attempt and the time of its last connection. It also keeps the last drain. That is the most recent time the parent had every report waiting on that machine.
+Relay connections sit in one of three states: `connecting`, `connected` or `reconnecting`. Beside that state, the daemon keeps how its newest attempt ended, the time of its last connection and the last drain. The ending has two fields. `lastError` names a real failure: a non-zero exit, a refused connection or a failed handshake. `lastStoppedAt` records a deliberate close, with its reason. That happens when a far daemon drains for an upgrade: then it closes the connection, and the bridge there leaves with status 0. The last drain is the most recent time the parent had every report waiting on that machine.
 
-- `bellwether doctor` prints that state for each machine. It counts a machine it can't reach as a failure.
+- `bellwether doctor` prints that state for each machine. The line for a deliberate close is `info`, with the time it stopped, because the machine answers again on its own. Where an attempt failed, the line is a failure, with its error.
 - Each connection, loss and drain gets a line in the daemon log.
 - `agent_list` marks a child as not heard from while its machine is unreachable.
 - For such a child, the inactivity notice adds that the parent isn't hearing from that machine, and that a report may wait there.
 
-After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. Across a daemon restart, the last drain of each machine stays in `~/.bellwether/relay/hosts.json`.
+After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. Across a daemon restart, the last drain of each machine, and the ending of its newest attempt, stay in `~/.bellwether/relay/hosts.json`.
 
 A machine a build ahead still talks to the other one. When this machine sends a request the daemon on the other one does not serve, that daemon replies `unknown_type` with the type it could not read and, from 0.1.16, the request's own id, so this daemon gives that one request its refusal. A parent whose list of what that machine serves lacks the request refuses it before it leaves this machine, and quotes the build on the other one. Either way the refusal gives the release that brings the request, and the connection stays up, so one missing feature leaves the rest of the relay working. A connection ends only when a daemon from before the relay refuses the subscription itself: the error then quotes `relay-subscribe`, and the fix is to update Bellwether on that machine.
 

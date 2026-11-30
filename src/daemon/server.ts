@@ -308,7 +308,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   let topologyScheduled = false;
   const currentTopologyInput = (): TopologyInput => ({
     parents: listParents(),
-    links: links.states().map((state) => ({ host: state.host, status: state.status, since: state.since, ...(state.lastError ? { lastError: state.lastError } : {}) })),
+    links: links.states().map((state) => ({ host: state.host, status: state.status, since: state.since, ...(state.lastError ? { lastError: state.lastError } : {}), ...(state.lastStoppedAt ? { lastStoppedAt: state.lastStoppedAt } : {}), ...(state.lastStopReason ? { lastStopReason: state.lastStopReason } : {}) })),
     sessions: [...attached.values()].map((entry) => ({ parentId: entry.parentId, connectedAt: entry.connectedAt })),
     now,
   });

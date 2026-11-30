@@ -8,7 +8,7 @@ import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import type { RelayRestartAnswer, RelayRestartChild } from '../core/restart.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
-import type { SecretDelivery } from '../core/secrets.ts';
+import type { ForwardedAsk, SecretDelivery, SecretHop, SecretLeg } from '../core/secrets.ts';
 import { isSealed } from '../core/sealed.ts';
 
 export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
@@ -577,6 +577,15 @@ export interface RelaySecretRequest {
   delivery: SecretDelivery;
 }
 
+/** From a guardian's daemon on another machine: take an answer down a route a forward built. */
+export interface RelaySecretChainRequest {
+  type: 'relay-secret-chain';
+  id: string;
+  route: SecretLeg[];
+  delivery?: SecretDelivery;
+  revoke?: { request: string; name: string; reason: string };
+}
+
 /** From a parent's daemon on another machine: tell the child's adapter here to drop a value. */
 export interface RelaySecretRevokeRequest {
   type: 'relay-secret-revoke';
@@ -588,7 +597,7 @@ export interface RelaySecretRevokeRequest {
   reason: string;
 }
 
-export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest;
+export type DaemonRequest = HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | RelaySecretChainRequest;
 
 export interface HelloReply {
   type: 'hello';
@@ -850,6 +859,8 @@ export interface RelayReport {
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value (issue #321). */
   secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string };
+  /** Set on an entry that asks the guardian's daemon to record a request a session below it forwarded. */
+  secretForward?: ForwardedAsk;
   /**
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
@@ -897,11 +908,48 @@ function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
+    ...(isRecord(value['secretForward']) ? { secretForward: parseForwardedAsk(value['secretForward']) } : {}),
   };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A request a guardian below one forwarded, as one relay line carries it. */
+function parseForwardedAsk(value: unknown): ForwardedAsk | undefined {
+  if (!isRecord(value)) return undefined;
+  const request = text(value['request']);
+  const name = text(value['name']);
+  const purpose = text(value['purpose']);
+  const kid = text(value['kid']);
+  const expiresAt = text(value['expiresAt']);
+  const originExpiresAt = text(value['originExpiresAt']) || expiresAt;
+  const publicKey = value['publicKey'];
+  const chainOrigin = isRecord(value['chainOrigin']) ? value['chainOrigin'] : undefined;
+  const originParent = chainOrigin ? text(chainOrigin['parentId']) : '';
+  const originChild = chainOrigin ? text(chainOrigin['childId']) : '';
+  const originName = chainOrigin ? text(chainOrigin['childName']) : '';
+  if (!request || !name || !kid || !expiresAt || !isRecord(publicKey) || !originParent || !originChild || !originName) return undefined;
+  const legs = Array.isArray(value['route']) ? value['route'].filter(isRecord) : [];
+  const route: SecretLeg[] = [];
+  for (const leg of legs) {
+    const parentId = text(leg['parentId']);
+    const childId = text(leg['childId']);
+    const host = text(leg['host']);
+    if (!parentId || !childId || !host) return undefined;
+    route.push({ parentId, childId, host });
+  }
+  const hops = Array.isArray(value['chain']) ? value['chain'].filter(isRecord) : [];
+  const chain = hops.flatMap((hop) => {
+    const by = text(hop['by']);
+    const byName = text(hop['byName']);
+    const to = text(hop['to']);
+    const at = text(hop['at']);
+    return by && byName && to && at ? [{ by, byName, to, at }] : [];
+  });
+  const hopsLeft = typeof value['hopsLeft'] === 'number' && Number.isFinite(value['hopsLeft']) ? value['hopsLeft'] : 0;
+  return { request, name, purpose, kid, publicKey, expiresAt, originExpiresAt, route, chain, hopsLeft: Math.max(0, Math.floor(hopsLeft)), chainOrigin: { parentId: originParent, childId: originChild, childName: originName } };
 }
 
 function text(value: unknown): string {
@@ -917,9 +965,21 @@ function parseSecretDelivery(value: unknown): SecretDelivery {
   if (!request || !name || !kid) throw new ProtocolError('invalid_secret', 'a secret delivery needs a request, a name and a kid');
   const until = text(value['until']);
   const reason = text(value['reason']);
-  if (value['decline'] === true) return { request, name, kid, decline: true, ...(reason ? { reason } : {}) };
+  const by = text(value['by']);
+  const byName = text(value['byName']);
+  const viaChild = text(value['viaChild']);
+  const hops = Array.isArray(value['chain']) ? value['chain'].filter(isRecord) : [];
+  const chain = hops.flatMap((hop) => {
+    const sender = text(hop['by']);
+    const senderName = text(hop['byName']);
+    const to = text(hop['to']);
+    const at = text(hop['at']);
+    return sender && senderName && to && at ? [{ by: sender, byName: senderName, to, at }] : [];
+  });
+  const crossed = { ...(by ? { by } : {}), ...(byName ? { byName } : {}), ...(viaChild ? { viaChild } : {}), ...(chain.length ? { chain } : {}) } as Partial<SecretDelivery> & { chain?: SecretHop[] };
+  if (value['decline'] === true) return { request, name, kid, decline: true, ...(reason ? { reason } : {}), ...crossed };
   if (!isSealed(value['sealed'])) throw new ProtocolError('invalid_secret', 'a secret delivery carries a sealed value in the RSA-OAEP-256+A256GCM format');
-  return { request, name, kid, sealed: value['sealed'], ...(until ? { until } : {}) };
+  return { request, name, kid, sealed: value['sealed'], ...(until ? { until } : {}), ...crossed };
 }
 
 /** Parse one request line, or throw a ProtocolError that names the fault. */
@@ -1089,6 +1149,24 @@ export function parseRequest(line: string): DaemonRequest {
       const delivery = parseSecretDelivery(value['delivery']);
       if (!id || !parentId || !childId) throw new ProtocolError('invalid_secret', 'a relay secret needs an id, a parent id and a child id');
       return { type: 'relay-secret', id, parentId, childId, delivery };
+    }
+    case 'relay-secret-chain': {
+      const id = text(value['id']);
+      const routeValue = value['route'];
+      if (!id || !Array.isArray(routeValue) || !routeValue.length) throw new ProtocolError('invalid_secret', 'a relay secret chain needs an id and a route with at least one leg');
+      const route: SecretLeg[] = routeValue.map((leg) => {
+        if (!isRecord(leg)) throw new ProtocolError('invalid_secret', 'a relay secret chain leg must be an object');
+        const parentId = text(leg['parentId']);
+        const childId = text(leg['childId']);
+        const host = text(leg['host']);
+        if (!parentId || !childId || !host) throw new ProtocolError('invalid_secret', 'a relay secret chain leg needs a parent id, a child id and a host');
+        return { parentId, childId, host };
+      });
+      const delivery = value['delivery'] === undefined ? undefined : parseSecretDelivery(value['delivery']);
+      const revokeValue = value['revoke'];
+      const revoke = isRecord(revokeValue) && text(revokeValue['request']) && text(revokeValue['name']) ? { request: text(revokeValue['request']), name: text(revokeValue['name']), reason: text(revokeValue['reason']) || 'revoked by the parent' } : undefined;
+      if (!delivery && !revoke) throw new ProtocolError('invalid_secret', 'a relay secret chain needs a delivery or a revoke');
+      return { type: 'relay-secret-chain', id, route, ...(delivery ? { delivery } : {}), ...(revoke ? { revoke } : {}) };
     }
     case 'relay-secret-revoke': {
       const id = text(value['id']);

@@ -45,7 +45,7 @@ function transport(answer: { dropped: boolean; reason?: string } | Error): Secre
     },
     answerKey: () => 'ok',
     answerDropped: () => false,
-  } as SecretTransport;
+  } as unknown as SecretTransport;
 }
 
 const grant = (): NonNullable<ChildRecord['secrets']>['grants'][number] => readParent(PARENT)?.children[0]?.secrets?.grants[0] as never;

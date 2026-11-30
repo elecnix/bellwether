@@ -14,6 +14,10 @@ secret_grant child=bench request=sr_7Kq2mX source=env
 
 Bellwether writes a request with its name, its purpose, the child's public key, the key's id and the request's expiry. Its grant records the sealed ciphertext, its ceiling and the path where the child's adapter wrote the value. Only names, keys, ciphertext and paths go into the record.
 
+Bellwether stores a forwarded request on the record of the session that forwarded it.
+
+That record lists each hop: who forwarded it, when, and to whom. A grant there adds the guardian that answered and the receipt's path.
+
 The private key stays in memory inside the adapter process. Opening the grant happens once, and the adapter then writes the plaintext to `~/.bellwether/secrets/<child id>/<NAME>` with mode 0600. Before the session hears the path, the key goes away. A command reads the file:
 
 ```sh
@@ -34,9 +38,25 @@ Each request gets its own RSA-OAEP-3072 key pair from the child's adapter. The p
 
 `secret_grant` seals one value to the key of one request. A request takes one answer or one refusal. Only the child's own adapter receives the grant, over the connection where that child id said hello.
 
+## Sending a request one level up
+
+A child asks the parent that started it. That parent may not hold the value, and its own parent may.
+
+`secret_grant` with `forward true` sends the request one level up, where the guardian can grant it or decline it. That guardian may also send it on.
+
+At every hop the request keeps the recipient key that the child made. A grant seals the value to that key, so only the child's adapter can open it, on the child's machine. A guardian between the child and the one that granted sees the name, the purpose, the child's name and a ciphertext it cannot open. Bellwether never passes the value to it.
+
+A hop cannot rename the value or the purpose. Nor can it move the request's deadline later than the child's first one. A guardian that grants may shorten the value's life, never extend it. Bellwether permits three forwards, and refuses a fourth with the limit and the deadline in the message.
+
+Every hop goes on the request: who forwarded it, when, to whom, and how many hops remain.
+
+When a guardian declines, the record gives its name and its reason, and the child reads both. `agent_list` and `bellwether doctor` print the chain.
+
+`secret_revoke` follows the grant, not the hop. At the level that granted, it takes the delete down the chain to the child's file. At the child's own parent, it deletes the file and tells the granting level, which closes its record too.
+
 ## Revocation and expiry
 
-`secret_revoke` removes the ciphertext from the record and tells the child's adapter to delete the file. The grant closes only when that machine confirms the delete. A relay that is down, or an adapter with no connection, leaves the grant open and the record says why: `bellwether doctor` prints a `fail` line with the path, and a second `secret_revoke`, or the child's next connection, repeats the delete. Fifteen minutes is the default ceiling for a grant, and the caller may name up to a day. At that minute the adapter deletes the file even after the daemon stops.
+`secret_revoke` removes the ciphertext from the record and tells the child's adapter to delete the file. The grant closes only when that machine confirms the delete. A relay that is down, or an adapter with no connection, leaves the grant open and the record says why: `bellwether doctor` prints a `fail` line with the path, and a second `secret_revoke`, or the child's next connection, repeats the delete. Fifteen minutes is the default ceiling for a grant, and the caller may name up to a day. A grant on a forwarded request ends at the request's own deadline at the latest. At that minute the adapter deletes the file even after the daemon stops.
 
 ## Granting from the parent's environment
 
@@ -80,3 +100,7 @@ Sealing keeps a value out of models, records, logs and long-lived files. It reli
 An adopted session gets neither secret tool. Its adapter never learned a child id, so Bellwether offers it nothing to ask with. A parent cannot seal a value to it either. Its turns still report, and `agent_send` reaches it as before. Bellwether never answers a dialog in an adopted child's pane, so any startup question there remains yours.
 
 Bellwether does not mask output. A command that prints the file's contents puts the value into that command's output. Grant to a child that keeps command output out of its conversation, and revoke the grant when the work ends.
+
+An intermediate guardian reads the value's name, its purpose, the child's name and the ciphertext, because it needs the name and purpose to decide whether to grant or decline.
+
+The child's own parent also reads the path where the child's adapter wrote the value. Bellwether keeps the value itself out of those records.

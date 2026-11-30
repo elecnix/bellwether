@@ -37,6 +37,53 @@ export const SECRET_GRANT_DEFAULT_MIN = 15;
 /** The longest a grant may live, in minutes. */
 export const SECRET_GRANT_MAX_MIN = 24 * 60;
 
+/** The most times one request may be forwarded up the chain of guardians. */
+export const SECRET_MAX_FORWARD_HOPS = 3;
+
+/** One leg of the way down from a guardian to the child that asked. */
+export interface SecretLeg {
+  /** The registry that holds the child at this leg. */
+  parentId: string;
+  childId: string;
+  /** The machine that child runs on. */
+  host: string;
+}
+
+/** One guardian that forwarded a request, and the guardian it went to. */
+export interface SecretHop {
+  /** The forwarding session, by the child id its own spawn gave it. */
+  by: string;
+  /** The name that session goes by, when its parent's record or its own relay record holds one. */
+  byName: string;
+  /** The guardian it went to, by that session's registry id. */
+  to: string;
+  at: string;
+}
+
+/**
+ * What a guardian's daemon sends one level up. It carries the child's original
+ * recipient key, so a grant anywhere on the chain seals to the child only.
+ */
+export interface ForwardedAsk {
+  request: string;
+  name: string;
+  purpose: string;
+  kid: string;
+  publicKey: JsonWebKey;
+  /** The request's deadline at this hop: never later than the first one. */
+  expiresAt: string;
+  /** The first request's expiry, carried up the chain so no hop can pass it. */
+  originExpiresAt: string;
+  /** The way down from the forwarding session's registry to the child that asked. */
+  route: SecretLeg[];
+  /** Every hop so far, oldest first. */
+  chain: SecretHop[];
+  /** How many more times this request may be forwarded. */
+  hopsLeft: number;
+  /** The child that asked, for the event and for every record on the chain. */
+  chainOrigin: { parentId: string; childId: string; childName: string };
+}
+
 /** A request of the child's, or one the parent opened to seal a value to. */
 export interface SecretRequest {
   id: string;
@@ -44,8 +91,12 @@ export interface SecretRequest {
   name: string;
   /** Why the child needs it, in one line. */
   purpose: string;
-  /** Who opened it: the child with `secret_request`, or the parent with `secret_recipient` or `secret_grant`. */
-  requestedBy: 'child' | 'parent';
+  /**
+   * Who opened it: the child with `secret_request`, the parent with
+   * `secret_recipient` or `secret_grant`, or a guardian that forwarded it up
+   * the chain.
+   */
+  requestedBy: 'child' | 'parent' | 'forwarded';
   /** The id of the key the answer is sealed to. */
   kid: string;
   /** The public half of that key. A record holds no private member. */
@@ -54,12 +105,26 @@ export interface SecretRequest {
   recipientLabel?: string;
   madeAt: string;
   expiresAt: string;
-  state: 'open' | 'granted' | 'declined' | 'revoked' | 'expired';
+  state: 'open' | 'forwarded' | 'granted' | 'declined' | 'revoked' | 'expired';
   decidedAt?: string;
   /** Who answered: `env`, `sealed`, or the name the parent's adapter gave. */
   decidedBy?: string;
   /** Why a request was declined or revoked. */
   refusal?: string;
+  /** The child that asked, once a guardian above the direct parent holds the request. */
+  chainOrigin?: { parentId: string; childId: string; childName: string };
+  /** The way from the record that holds this request down to the child that asked. */
+  route?: SecretLeg[];
+  /** Every guardian that forwarded this request, oldest first. */
+  chain?: SecretHop[];
+  /** How many more times this request may be forwarded. */
+  hopsLeft?: number;
+  /** The first request's expiry, kept on every copy so no hop can widen it. */
+  originExpiresAt?: string;
+  /** The guardian that answered, when an answer crossed down from above. */
+  answeredBy?: { id: string; name: string; at: string };
+  /** The guardian that declined, when a refusal crossed down from above. */
+  refusedBy?: { id: string; name: string; at: string };
 }
 
 /** One sealed value sent for one request. */
@@ -96,6 +161,15 @@ export interface SecretGrant {
   revokeRequestedAt?: string;
   /** Why the child's machine has not confirmed the revocation. */
   revokeFailed?: string;
+  /** The registry of the guardian that answered a forwarded request. */
+  grantedBy?: string;
+  /** The name that guardian goes by, for the child and for doctor. */
+  grantedByName?: string;
+  /**
+   * The child id of the forwarding session under the guardian that answered,
+   * whose relay record carries this child's receipt back up the chain.
+   */
+  viaChild?: string;
 }
 
 /** Everything a child's record keeps about secrets. */
@@ -192,7 +266,7 @@ export function purposeRefusal(purpose: string): string | undefined {
 export function childRequestRefusal(child: ChildRecord, name: string, now: number): string | undefined {
   const live = liveGrant(child, name, new Date(now));
   if (live) return `${name} is already granted to this child until ${live.until}, under request ${live.request}. Use the grant you have, or ask your parent to revoke it first.`;
-  const open = openRequests(child, new Date(now)).find((entry) => entry.name === name);
+  const open = secretLedger(child).requests.find((entry) => (entry.state === 'open' || entry.state === 'forwarded') && entry.name === name && Date.parse(entry.expiresAt) > now);
   if (open) return `${name} is already requested, as ${open.id}, and your parent has until ${open.expiresAt} to answer. Wait for that answer rather than asking again.`;
   return undefined;
 }
@@ -202,6 +276,7 @@ export function childRequestRefusal(child: ChildRecord, name: string, now: numbe
  * Every refusal here is checked before anything is written.
  */
 export function grantRefusal(child: ChildRecord, request: SecretRequest, kid: string, now: number): string | undefined {
+  if (request.state === 'forwarded') return `request ${request.id} was forwarded to ${request.chain?.at(-1)?.to ?? 'a guardian above you'}. Only that guardian or a higher one can answer it now, so this level cannot grant it.`;
   if (request.state === 'granted') return `request ${request.id} already has a grant. A request takes one answer; ask the parent to revoke it before another.`;
   if (request.state === 'declined') return `request ${request.id} was declined, so it takes no grant.`;
   if (request.state === 'revoked') return `request ${request.id} was revoked, so it takes no grant.`;
@@ -247,6 +322,144 @@ export function addRequest(parentId: string, childId: string, input: {
     ledger.requests.push(request);
   });
   return request;
+}
+
+/**
+ * Why a guardian cannot forward a request, or undefined when it can. A hop
+ * cannot rename the value, give it a later deadline, or pass the hop limit.
+ */
+export function forwardRefusal(request: SecretRequest, now: number): string | undefined {
+  if (request.state === 'forwarded') return `request ${request.id} was already forwarded to ${request.chain?.at(-1)?.to ?? 'a guardian above you'}. Only that guardian or a higher one can answer it now.`;
+  if (request.state !== 'open') return `request ${request.id} is ${request.state}, so it cannot be forwarded.`;
+  if (Date.parse(request.expiresAt) <= now) return `request ${request.id} expired at ${request.expiresAt}, so it cannot be forwarded.`;
+  const left = request.hopsLeft ?? SECRET_MAX_FORWARD_HOPS;
+  if (left <= 0) return `request ${request.id} reached the chain's limit of ${SECRET_MAX_FORWARD_HOPS} hops at ${request.expiresAt}, so it cannot go higher. Grant it here, or decline it so the child learns why.`;
+  return undefined;
+}
+
+/**
+ * Write a request one level up, on the record of the session that forwarded
+ * it. It keeps the child's name, purpose, recipient key and expiry, so a grant
+ * at this level or above seals to the child alone. A second copy of the same
+ * request returns the one already here, so a retried relay changes nothing.
+ */
+export function addForwardedRequest(parentId: string, childId: string, ask: ForwardedAsk, now = Date.now()): SecretRequest {
+  const existing = secretLedger(childOf(parentId, childId) ?? { secrets: undefined }).requests.find((entry) => entry.id === ask.request);
+  if (existing) return existing;
+  if (!ask.name || nameRefusal(ask.name)) throw new Error(nameRefusal(ask.name) ?? 'a forwarded request needs a name');
+  if (Date.parse(ask.expiresAt) <= now) throw new Error(`request ${ask.request} expired at ${ask.expiresAt}, so it cannot be forwarded.`);
+  if (Date.parse(ask.expiresAt) > Date.parse(ask.originExpiresAt)) throw new Error(`the request's deadline cannot move from ${ask.originExpiresAt} to a later ${ask.expiresAt}. A guardian may shorten a request, never widen it.`);
+  const request: SecretRequest = {
+    id: ask.request,
+    name: ask.name,
+    purpose: ask.purpose.replace(/\s+/g, ' ').trim(),
+    requestedBy: 'forwarded',
+    kid: ask.kid,
+    publicKey: { kty: 'RSA', n: ask.publicKey.n, e: ask.publicKey.e },
+    recipientLabel: `${ask.chainOrigin.childName}, request ${ask.request}`,
+    madeAt: new Date(now).toISOString(),
+    expiresAt: ask.expiresAt,
+    originExpiresAt: ask.originExpiresAt,
+    state: 'open',
+    chainOrigin: { ...ask.chainOrigin },
+    route: ask.route.map((leg) => ({ ...leg })),
+    chain: ask.chain.map((hop) => ({ ...hop })),
+    hopsLeft: Math.max(0, Math.min(ask.hopsLeft, SECRET_MAX_FORWARD_HOPS)),
+  };
+  write(parentId, childId, (ledger) => {
+    ledger.requests.push(request);
+  });
+  return request;
+}
+
+/**
+ * Mark a request as gone one level up, with the hop that carried it. Its
+ * expiry does not move, and its name does not change.
+ */
+export function markForwarded(parentId: string, childId: string, requestId: string, hop: SecretHop, route: SecretLeg[], chainOrigin: { parentId: string; childId: string; childName: string }, now = Date.now()): SecretRequest | undefined {
+  return write(parentId, childId, (ledger) => {
+    const request = ledger.requests.find((entry) => entry.id === requestId);
+    // An answer that crossed down while the forward was being sent wins: it
+    // already wrote a terminal state, and a hop must not reopen the request.
+    if (!request || request.state !== 'open') return;
+    request.state = 'forwarded';
+    request.decidedAt = new Date(now).toISOString();
+    request.decidedBy = hop.byName;
+    request.chain = [...(request.chain ?? []), { ...hop }];
+    request.hopsLeft = Math.max(0, Math.min(request.hopsLeft ?? SECRET_MAX_FORWARD_HOPS, SECRET_MAX_FORWARD_HOPS) - 1);
+    request.route = route.map((leg) => ({ ...leg }));
+    request.chainOrigin = { ...chainOrigin };
+    request.originExpiresAt = request.originExpiresAt ?? request.expiresAt;
+  })?.requests.find((entry) => entry.id === requestId);
+}
+
+/**
+ * Record on a lower copy that a guardian above answered it. The copy keeps the
+ * guardian's name, the answer and the whole chain, without any ciphertext.
+ */
+export function markForwardedAnswered(parentId: string, childId: string, requestId: string, answer: {
+  state: 'granted' | 'declined' | 'revoked';
+  by: string;
+  name: string;
+  at: number;
+  reason?: string;
+  chain?: SecretHop[];
+}): SecretRequest | undefined {
+  return write(parentId, childId, (ledger) => {
+    const request = ledger.requests.find((entry) => entry.id === requestId);
+    if (!request) return;
+    request.state = answer.state;
+    request.decidedAt = new Date(answer.at).toISOString();
+    request.decidedBy = answer.name;
+    if (answer.chain) request.chain = answer.chain.map((hop) => ({ ...hop }));
+    if (answer.state === 'granted') request.answeredBy = { id: answer.by, name: answer.name, at: request.decidedAt };
+    else {
+      request.refusedBy = { id: answer.by, name: answer.name, at: request.decidedAt };
+      if (answer.reason) request.refusal = answer.reason;
+    }
+  })?.requests.find((entry) => entry.id === requestId);
+}
+
+/**
+ * Record a sealed grant that a guardian above sent down. The ciphertext stays
+ * here only until the child's adapter opens it, so a reconnect is handed it
+ * once. The grant names the guardian that answered, so doctor and the child
+ * can say which level granted it.
+ */
+export function recordForwardedGrant(parentId: string, childId: string, input: {
+  request: SecretRequest;
+  kid: string;
+  sealed: SealedValue;
+  until: number;
+  by: string;
+  byName: string;
+  viaChild: string;
+  chain: SecretHop[];
+}, at: number): SecretGrant {
+  const grant: SecretGrant = {
+    request: input.request.id,
+    name: input.request.name,
+    kid: input.kid,
+    source: 'forwarded',
+    sealed: input.sealed,
+    grantedAt: new Date(at).toISOString(),
+    until: new Date(input.until).toISOString(),
+    grantedBy: input.by,
+    grantedByName: input.byName,
+    viaChild: input.viaChild,
+  };
+  write(parentId, childId, (ledger) => {
+    ledger.grants.push(grant);
+    const request = ledger.requests.find((entry) => entry.id === input.request.id);
+    if (request) {
+      request.state = 'granted';
+      request.decidedAt = grant.grantedAt;
+      request.decidedBy = input.byName;
+      request.answeredBy = { id: input.by, name: input.byName, at: grant.grantedAt };
+      request.chain = input.chain.map((hop) => ({ ...hop }));
+    }
+  });
+  return grant;
 }
 
 /** Record the public key a child's adapter answered a parent's request with. */
@@ -295,8 +508,8 @@ export function recordGrant(parentId: string, childId: string, input: {
   return grant;
 }
 
-/** Record that a parent declined a request, with its reason. */
-export function declineRequest(parentId: string, childId: string, requestId: string, reason: string, by: string, at: number): SecretRequest | undefined {
+/** Record that a parent declined a request, with its reason and, above the direct parent, the guardian that did. */
+export function declineRequest(parentId: string, childId: string, requestId: string, reason: string, by: string, at: number, refusedBy?: { id: string; name: string }): SecretRequest | undefined {
   return write(parentId, childId, (ledger) => {
     const request = ledger.requests.find((entry) => entry.id === requestId);
     if (!request) return;
@@ -304,6 +517,7 @@ export function declineRequest(parentId: string, childId: string, requestId: str
     request.decidedAt = new Date(at).toISOString();
     request.decidedBy = by;
     request.refusal = reason;
+    if (refusedBy) request.refusedBy = { ...refusedBy, at: request.decidedAt };
   })?.requests.find((entry) => entry.id === requestId);
 }
 
@@ -407,12 +621,12 @@ export function pendingGrants(child: Pick<ChildRecord, 'secrets'>, at = new Date
 export function sweepSecrets(parentId: string, childId: string, at: number): boolean {
   const child = childOf(parentId, childId);
   if (!child) return false;
-  const expired = secretLedger(child).requests.some((entry) => entry.state === 'open' && Date.parse(entry.expiresAt) <= at);
+  const expired = secretLedger(child).requests.some((entry) => (entry.state === 'open' || entry.state === 'forwarded') && Date.parse(entry.expiresAt) <= at);
   const ended = secretLedger(child).grants.some((grant) => grant.sealed !== undefined && Date.parse(grant.until) <= at);
   if (!expired && !ended) return false;
   write(parentId, childId, (ledger) => {
     for (const request of ledger.requests) {
-      if (request.state === 'open' && Date.parse(request.expiresAt) <= at) {
+      if ((request.state === 'open' || request.state === 'forwarded') && Date.parse(request.expiresAt) <= at) {
         request.state = 'expired';
         request.decidedAt = new Date(at).toISOString();
       }
@@ -430,18 +644,25 @@ export function describeSecrets(child: ChildRecord, at = new Date()): string[] {
   for (const request of openRequests(child, at)) {
     lines.push(`${child.name}: secret request ${request.id} for ${request.name} is open until ${request.expiresAt}: ${request.purpose}`);
   }
+  for (const request of secretLedger(child).requests) {
+    if (request.state !== 'forwarded' || Date.parse(request.expiresAt) <= at.getTime()) continue;
+    const last = request.chain?.at(-1);
+    const left = request.hopsLeft ?? 0;
+    lines.push(`${child.name}: secret request ${request.id} for ${request.name} was forwarded${last ? ` by ${last.byName} to ${last.to}` : ''} at ${last?.at ?? request.decidedAt}, and waits there until ${request.expiresAt}; ${left} hop${left === 1 ? '' : 's'} left`);
+  }
   for (const grant of secretLedger(child).grants) {
+    const by = grant.grantedBy ? ` granted by ${grant.grantedByName ?? grant.grantedBy}` : '';
     if (grant.revokeRequestedAt && !grant.revokedAt) {
       lines.push(`fail  ${child.name}: the value for ${grant.name}${grant.path ? ` at ${grant.path}` : ''} could not be deleted: ${grant.revokeFailed ?? 'the child\'s machine has not confirmed it'}; the grant stays open until its adapter confirms, and secret_revoke asks again`);
       continue;
     }
     if (grant.revokedAt) {
-      lines.push(`${child.name}: the grant for ${grant.name} was revoked at ${grant.revokedAt}: ${grant.reason ?? 'no reason given'}`);
+      lines.push(`${child.name}: the grant for ${grant.name}${by} was revoked at ${grant.revokedAt}: ${grant.reason ?? 'no reason given'}`);
       continue;
     }
     if (Date.parse(grant.until) <= at.getTime()) continue;
     const where = grant.path ? `, at ${grant.path}` : grant.openedAt ? '' : ', not opened yet';
-    lines.push(`${child.name}: ${grant.name} is granted until ${grant.until}${where}`);
+    lines.push(`${child.name}: ${grant.name} is granted until ${grant.until}${where}${by}`);
   }
   return lines;
 }
@@ -466,7 +687,7 @@ function write(parentId: string, childId: string, change: (ledger: SecretLedger,
 
 /** Keep the ledger small: the newest 20 of each, and never a live one. */
 export function pruneLedger(ledger: SecretLedger, at = Date.now()): SecretLedger {
-  const live = (request: SecretRequest): boolean => request.state === 'open' && Date.parse(request.expiresAt) > at;
+  const live = (request: SecretRequest): boolean => (request.state === 'open' || request.state === 'forwarded') && Date.parse(request.expiresAt) > at;
   const needed = (grant: SecretGrant): boolean => grant.sealed !== undefined && !grant.revokedAt && Date.parse(grant.until) > at;
   const requests = ledger.requests.filter((entry, index) => live(entry) || index >= ledger.requests.length - 20);
   const grants = ledger.grants.filter((entry, index) => needed(entry) || index >= ledger.grants.length - 20);
@@ -479,6 +700,26 @@ export function requestEvent(child: Pick<ChildRecord, 'name'>, request: SecretRe
     `${child.name} asks for the secret ${request.name}: ${request.purpose}`,
     `Request ${request.id}, open until ${request.expiresAt}. Answer with secret_grant child ${child.name} request ${request.id} source env, or decline with secret_grant child ${child.name} request ${request.id} decline true.`,
   ].join('\n');
+}
+
+/**
+ * The event a guardian reads for a request that a session below it forwarded.
+ * It names the child that asked, the session that forwarded, and the limits
+ * the guardian may not pass.
+ */
+export function forwardedRequestEvent(child: Pick<ChildRecord, 'name'>, request: SecretRequest): string {
+  const origin = request.chainOrigin?.childName ?? request.recipientLabel?.split(',')[0] ?? 'a child below you';
+  const left = request.hopsLeft ?? 0;
+  return [
+    `${origin} asks for the secret ${request.name}: ${request.purpose}`,
+    `${child.name} forwarded it to you, and request ${request.id} is open here until ${request.expiresAt}. The value is sealed to ${origin}'s key ${request.kid}, so only that child can open it; you see ciphertext. ${left} hop${left === 1 ? '' : 's'} left, and the name and deadline cannot change.`,
+    `Answer with secret_grant child ${child.name} request ${request.id} source env, forward it with secret_grant child ${child.name} request ${request.id} forward true, or decline with secret_grant child ${child.name} request ${request.id} decline true.`,
+  ].join('\n');
+}
+
+/** The ceiling a grant gets from a guardian, never past the request it answers. */
+export function grantUntilWithin(now: number, minutes: number | undefined, request: SecretRequest): number {
+  return Math.min(grantUntil(now, minutes), Date.parse(request.expiresAt));
 }
 
 /** What a daemon asks a child's adapter for, when a parent wants to seal a value to it. */
@@ -501,6 +742,14 @@ export interface SecretDelivery {
   decline?: boolean;
   /** Why the parent refused, or why a grant was revoked. */
   reason?: string;
+  /** The registry of the guardian that answered, when a forwarded request crossed down. */
+  by?: string;
+  /** The name that guardian goes by, so the child can say which level answered. */
+  byName?: string;
+  /** The child id of the forwarding session under the guardian, whose relay record carries the receipt back. */
+  viaChild?: string;
+  /** Every hop the request crossed, oldest first, so each record can name the whole chain. */
+  chain?: SecretHop[];
 }
 
 /** The transport a daemon needs to reach a child's adapter, on this machine or another. */
@@ -519,4 +768,12 @@ export interface SecretTransport {
   answerKey(caller: { childId?: string; paneId?: string }, answer: { nonce: string; kid: string; publicKey: JsonWebKey }): string;
   /** Take a child adapter's report of a delete it performed, and say whether a caller waited for it. */
   answerDropped(caller: { childId?: string; paneId?: string }, answer: { request: string; outcome: 'dropped' | 'failed'; reason?: string }): boolean;
+  /** Ask the guardian above a forwarding session to take the request. */
+  forward(up: { parentId: string; childId: string }, ask: ForwardedAsk): Promise<{ forwarded: boolean; reason?: string }>;
+  /** Hand an answer down a route a forward built, to the child that asked. The top is the child record the request sits on. */
+  deliverRoute(route: readonly SecretLeg[], delivery: SecretDelivery, top: { childId: string; host: string }): Promise<{ delivered: boolean; reason?: string }>;
+  /** Ask for a value's deletion along a route a forward built. */
+  revokeRoute(route: readonly SecretLeg[], request: string, name: string, reason: string, top: { childId: string; host: string }): Promise<{ dropped: boolean; reason?: string }>;
+  /** Tell the level that granted a forwarded request what the child's adapter did, or that a lower level closed it. */
+  learnUp(by: string, childId: string, notice: { secretTaken?: { request: string; kid?: string; path?: string; failed?: string }; secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string } }): void;
 }

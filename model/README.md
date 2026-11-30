@@ -24,6 +24,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy and the hello replay |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
+| `Sealed.tla` | A secret request up a chain of guardians: the grant at any level, the forwards, the narrowing rule, the hop limit and the expiry ceiling |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -57,6 +58,11 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `RecordNeverStranded` | A record that no act is working on always has a pane, an exit, a mark or `crossingFailed` | Breaks: a crossing up to `CLaunchFail`, then `RB1`, `RB2`, `Stop` |
 | `CopyAccounted` | A crossing either keeps each file it writes on the destination or names it in a mark | Breaks: `CStart`, `CImport`, `Stop` |
 | `LeftPlaceRecorded` | A finished crossing records the place it left | **Holds**, 239 states |
+| `NoIntermediateValue` | The plain value reaches only the child's adapter, never a guardian above it | **Holds**, 128 states. `Sealed-Leak.cfg` enables `GuardianReads` and breaks it at 24 states, so the check is not vacuous |
+| `ChainBounded` | A request takes at most `MaxHops` forwards | **Holds**, 128 states |
+| `WithinDeadline` | No hop moves the request's deadline past the child's own | **Holds**, 128 states |
+| `OneAnswer` | A request takes one answer in all | **Holds**, 128 states |
+| `EventuallyAnswered` (property) | Every chain ends in a grant, a decline or an expiry | **Holds** with weak fairness on `Expire` |
 
 Sixteen configurations hold. Each one shows what a breach depends on:
 
@@ -140,6 +146,7 @@ Each invariant keeps its meaning. `EntersOnce` now counts a brief's copies toget
 - **Workspace.** `RelList` and `RelClose` share one turn with every `SpawnInto` in the same daemon (#225). `SpawnInto` opens a new workspace when herdr has none. `UnturnedOpeners` allows an opener that skips the turn.
 - **Delivery.** `AckTimeout` no longer types (#217, #221): the copy waits for the hello replay. `ModelTakes` split into `Enter`, `Read` and `ModelTurn`, because a read can arrive with no turn (#176, #246). `Record` needs a read and a turn since that copy's push began (#216). A second copy goes out only when the first copy got its answer and its read never came (#248). New: `Replay`, `Deadline`, `ReadOnly` and `NotTaken` (`BriefNotTaken`). When a copy's session is missing, herdr types it.
 - **Release.** `FinishRelease` became `MergeRelease`, `Stage` and `Approve`. `Stage` is check 2 over the pull requests the release commit contains (#223). Both checks refuse a note under a published version unless that version's release commit contains its pull requests (#260).
+- **Sealed.** All new: a request starts with the child's direct parent and each guardian may `Grant`, `Forward` one level up, `Decline` or `Expire`. `Shorten` lets a guardian lower the deadline. `GuardianReads` is the mistake the checker rules out, and only a `Leaky` configuration enables it. `NoIntermediateValue` says the plain value reaches only the child's adapter, `ChainBounded` says a chain takes at most `MaxHops` forwards, `WithinDeadline` says no hop moves the deadline later, `OneAnswer` says a request takes one answer, and `EventuallyAnswered` says the chain ends.
 - **Crossing.** All new: the carry from the lock to the commit (`CStart` to `CCommit`), the rollback (`RB1` to `RB4`, `RBFail`), a daemon that stops and starts (`Stop`, `Start`), the next daemon's recovery (`RBegin` to `RFail`), herdr reporting a harness (`Detect`), the watcher's exit and another starter (`OtherResume`). A self-teleport (#251, #252) records its request and runs the same carry once its turn ends, so it leaves the step list unchanged.
 
 `Claims.tla` stays as it was. The pull requests in the list either changed it already (#222, #230, #236, #237, #259) or do not change what it models. The departures list (#261) and the relay drain from a departure host (#239) change which machine a report comes from, not who claims a pane. The daemon lock's `sshAgent` (#254) only appears in reports, and no decision reads it.

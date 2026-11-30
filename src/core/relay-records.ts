@@ -11,7 +11,7 @@ import path from 'node:path';
 import { relayChildPath, relayChildrenDir, relayOutboxDir, relayOutboxPath } from './paths.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
-import type { SecretDelivery } from './secrets.ts';
+import type { ForwardedAsk, SecretDelivery } from './secrets.ts';
 import type { ReportStatus, ReportVia } from './types.ts';
 
 export const RELAY_SCHEMA = 1;
@@ -135,6 +135,12 @@ export interface ForwardEntry {
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value, and why not (issue #321). */
   secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string };
+  /**
+   * Set on an entry that asks the parent's daemon to record a request a session
+   * below it forwarded, so the guardian there can grant, forward or decline it
+   *. The name, purpose, key and deadline travel, and no value.
+   */
+  secretForward?: ForwardedAsk;
 }
 
 /** A receipt that names one report, so a retried forward is accepted once. */

@@ -161,6 +161,14 @@ export class SecretAdapter {
     const ttl = typeof args['ttl_minutes'] === 'number' ? (args['ttl_minutes'] as number) : undefined;
     if (ttl !== undefined && (ttl < 1 || ttl > SECRET_GRANT_MAX_MIN)) throw new Error(`ttl_minutes must be between 1 and ${SECRET_GRANT_MAX_MIN}.`);
 
+    // A guardian that cannot answer sends the request one level up. The
+    // daemon keeps the child's key and deadline; this process sends neither a
+    // name nor a value, so nothing here can widen the request.
+    if (args['forward'] === true) {
+      if (!requestId && !name) throw new Error(`${SECRET_GRANT_TOOL} needs request, or name, to know which request to forward.`);
+      return this.client.tool('secret_forward', { child, ...(requestId ? { request: requestId } : {}), ...(name ? { name } : {}) });
+    }
+
     if (args['decline'] === true) {
       // A refusal may name the request, or the value the child asked for.
       const found = requestId ? { request: requestId } : await this.find(child, name);
@@ -233,7 +241,7 @@ export class SecretAdapter {
     if (!this.childId) return;
     if (delivery.decline) {
       await this.client.tool('secret_taken', { request: delivery.request, failed: 'the parent declined it' }).catch(() => {});
-      await this.say(`Your parent declined request ${delivery.request} for ${delivery.name}${delivery.reason ? `: ${delivery.reason}` : '.'} You can ask again with a different purpose only if the work still needs it.`);
+      await this.say(`${delivery.byName ?? 'Your parent'} declined request ${delivery.request} for ${delivery.name}${delivery.reason ? `: ${delivery.reason}` : '.'} You can ask again with a different purpose only if the work still needs it.`);
       return;
     }
     const held = this.keys.get(delivery.kid);
@@ -279,7 +287,7 @@ export class SecretAdapter {
     this.hold(delivery.request, { path: file, until });
     await this.client.tool('secret_taken', { request: delivery.request, kid: delivery.kid, path: file }).catch(() => {});
     await this.say(
-      `Bellwether: your parent granted ${delivery.name}, under request ${delivery.request}. The value is in ${file}, readable only by you, and it is deleted at ${new Date(until).toISOString()}. Read it from a command as $(cat ${file}); never paste it into this conversation, where it would be recorded.`,
+      `Bellwether: ${delivery.byName ?? 'your parent'} granted ${delivery.name}, under request ${delivery.request}. The value is in ${file}, readable only by you, and it is deleted at ${new Date(until).toISOString()}. Read it from a command as $(cat ${file}); never paste it into this conversation, where it would be recorded.`,
     );
   }
 

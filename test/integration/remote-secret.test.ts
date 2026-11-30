@@ -11,6 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { bellwetherHome, secretFilePath } from '../../src/core/paths.ts';
 import { RELAY_SCHEMA, listForwards, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { formatRequest } from '../../src/daemon/protocol.ts';
@@ -164,4 +165,44 @@ test('a freed child\'s former parent gets no key, hands over no grant, revokes n
   const hold = JSON.parse(confirmed.text ?? '{}') as { state?: string; reason?: string };
   assert.equal(hold.state, 'unheld');
   assert.match(hold.reason ?? '', /was freed by/);
+});
+
+test('a chain answer reaches a child through the machine that holds its parent registry', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-chain-secret-');
+  const fake = await startFakeHerdr({ respond: () => ({ result: {} }) });
+  t.after(() => fake.stop());
+  const parentId = 'pi-the-middle';
+  saveParent(emptyParent('pi', 'the-middle', root, { paneId: 'w1:p0' }));
+  const at = new Date().toISOString();
+  upsertChild(parentId, { id: CHILD_ID, name: 'bench', kind: 'pi', harness: 'pi', paneId: 'w1:p1', host: 'local', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 2 });
+  const socketPath = path.join(home, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false });
+  const child = await DaemonClient.connect({ harness: 'pi', session: 'session-far', cwd: root, host: os.hostname(), paneId: 'w1:p1', depth: 2, herdrSocket: fake.socketPath, childId: CHILD_ID, reportsTo: parentId, accepts: ['message', 'tools'] }, { socketPath, home, spawn: false });
+  const said: string[] = [];
+  const secrets = new SecretAdapter({ client: child, childId: CHILD_ID, home, tell: (text) => void said.push(text), log: () => {} });
+  secrets.start();
+  t.after(async () => {
+    secrets.stop();
+    await child.close();
+    await daemon.close();
+  });
+
+  const asked = await secrets.run('secret_request', { name: NAME, purpose: 'run the bench' });
+  const request = /request (sr_[A-Za-z0-9_-]+)/.exec(asked)?.[1];
+  assert.ok(request, asked);
+  const held = readParent(parentId)?.children.find((entry) => entry.id === CHILD_ID)?.secrets?.requests[0];
+  assert.ok(held);
+  const sealed = await sealValue(held.publicKey, VALUE);
+  const handed = await ask(socketPath, {
+    type: 'relay-secret-chain',
+    route: [{ parentId, childId: CHILD_ID, host: 'local' }],
+    delivery: { request: request, name: NAME, kid: held.kid, sealed, until: new Date(Date.now() + 300_000).toISOString(), by: 'pi-guardian', byName: 'the guardian', viaChild: 'child-middle', chain: [{ by: 'child-middle', byName: 'middle', to: 'pi-guardian', at }] },
+  });
+  assert.equal(handed.text, JSON.stringify({ delivered: true }), handed.error);
+  const file = secretFilePath(CHILD_ID, NAME);
+  await until('the child to hear the path', () => said.find((text) => text.includes(file)));
+  assert.equal(fs.readFileSync(file, 'utf8'), VALUE);
+  const mirror = readParent(parentId)?.children.find((entry) => entry.id === CHILD_ID)?.secrets?.grants[0];
+  assert.equal(mirror?.grantedBy, 'pi-guardian');
+  assert.equal(mirror?.viaChild, 'child-middle');
 });

@@ -34,7 +34,7 @@ import { RelayAnswerLost } from '../core/relay-answer.ts';
 import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
 import { retireAnswerReceipt } from '../core/relay-records.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from '../core/restart.ts';
-import type { SecretDelivery } from '../core/secrets.ts';
+import type { SecretDelivery, SecretLeg } from '../core/secrets.ts';
 import type { RelayFreeAsk } from '../core/free.ts';
 
 export interface RelayLinksOptions {
@@ -69,7 +69,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-retire' | 'relay-free' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-secret-chain';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -344,6 +344,24 @@ export class RelayLinks {
   }
 
   /**
+   * Take an answer, or a revocation, down a route a forward built. Each
+   * machine on the way takes the leg its own registry holds and
+   * passes the rest on, so the ciphertext reaches only the machine that runs
+   * the child that asked. A daemon there that predates the request is refused
+   * by name, with the release that brings it.
+   */
+  async secretChain(host: string, route: readonly SecretLeg[], action: { delivery?: SecretDelivery; revoke?: { request: string; name: string; reason: string } }): Promise<{ delivered?: boolean; dropped?: boolean; reason?: string }> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine takes it here');
+    const text = await this.ask(host, 'relay-secret-chain', (id) => ({ type: 'relay-secret-chain', id, route: [...route], ...action }));
+    const answer = JSON.parse(text) as Partial<{ delivered: boolean; dropped: boolean; reason: string }>;
+    return {
+      ...(answer.delivered === true ? { delivered: true } : {}),
+      ...(answer.dropped === true ? { dropped: true } : {}),
+      ...(typeof answer.reason === 'string' && answer.reason ? { reason: answer.reason } : {}),
+    };
+  }
+
+  /**
    * Ask the daemon on a child's machine to restart that child there, over the
    * open connection (issue #190). That daemon closes the child's pane, opens a
    * new tab and resumes the same session, and answers with the new pane. A
@@ -416,7 +434,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-secret-chain' ? 'a forwarded secret' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });

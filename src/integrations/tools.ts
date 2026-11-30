@@ -40,7 +40,7 @@ import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '
 import { runEnds } from '../core/incarnation.ts';
 import { transcriptFound } from '../core/turn.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
-import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
+import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_FORWARD_CALL, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretForward, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
 import { describeSecrets } from '../core/secrets.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 
@@ -287,7 +287,7 @@ export const parentTools: ToolDefinition[] = [
 export const secretParentTools: ToolDefinition[] = [
   {
     name: SECRET_GRANT_TOOL,
-    description: 'Answer a child\'s secret request by sealing a value to the key the child made for it. With source "env", this session\'s own environment supplies the value: the adapter reads it, seals it, and the daemon hands the ciphertext to the child. Pass sealed with a kid instead when you hold a ciphertext already sealed to that key, as a card answer is. The value never enters this conversation, the child record, a log or the transcript: the child\'s adapter opens it and writes it to a private file on its machine, and the child is told the path. A parent can also grant without a request, naming the child and the value. Decline with decline true and a reason.',
+    description: 'Answer a child\'s secret request by sealing a value to the key the child made for it. With source "env", this session\'s own environment supplies the value: the adapter reads it, seals it, and the daemon hands the ciphertext to the child. Pass sealed with a kid instead when you hold a ciphertext already sealed to that key, as a card answer is. The value never enters this conversation, the child record, a log or the transcript: the child\'s adapter opens it and writes it to a private file on its machine, and the child is told the path. A parent can also grant without a request, naming the child and the value. When a session below you forwarded a request from the child that needs the value, pass forward true to send it one level up instead: the child\'s name, purpose, key and deadline travel unchanged, and a grant at any level seals to that child alone. Decline with decline true and a reason.',
     schema: {
       type: 'object',
       properties: {
@@ -299,6 +299,7 @@ export const secretParentTools: ToolDefinition[] = [
         kid: { type: 'string', description: 'The id of the key sealed was sealed to, which the request recorded.' },
         ttl_minutes: { type: 'number', description: 'How long the child may use the value: 1 to 1440 minutes, 15 by default. The child\'s adapter deletes the file at the end.' },
         decline: { type: 'boolean', description: 'Refuse the request instead of granting it.' },
+        forward: { type: 'boolean', description: 'Send the request one level up, to this session\'s own parent, when this session cannot grant it. The child\'s name, purpose, key and deadline travel unchanged, and every level sees a ciphertext it cannot open. A request may not be renamed, given a later deadline, or forwarded more than three times.' },
         reason: { type: 'string', description: 'Why you declined or revoked, in one line, which the child reads.' },
       },
       required: ['child'],
@@ -647,13 +648,14 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     return notePromptForCaller(caller, { open: args['open'] === true, title: optionalString(args['title']), kind: optionalString(args['kind']), source });
   }
 
-  // A secret's six calls. The value itself is never among the arguments a
+  // A secret's seven calls. The value itself is never among the arguments a
   // parent's model wrote: the adapter seals it, and only ciphertext arrives.
   if (name === SECRET_REQUEST_TOOL) return secretRequest(ctx, args, caller);
   if (name === 'secret_open') return secretOpen(ctx, args);
   if (name === 'secret_find') return secretFind(ctx, args);
-  if (name === 'secret_seal') return secretSeal(ctx, args);
-  if (name === 'secret_decline') return secretSeal(ctx, { ...args, decline: true });
+  if (name === 'secret_seal') return secretSeal(ctx, args, caller);
+  if (name === 'secret_decline') return secretSeal(ctx, { ...args, decline: true }, caller);
+  if (name === SECRET_FORWARD_CALL) return secretForward(ctx, args, caller);
   if (name === SECRET_REVOKE_TOOL) return secretRevoke(ctx, args, caller);
   if (name === SECRET_KEY_NOTICE) return secretKey(ctx, args, caller);
   if (name === SECRET_TAKEN_NOTICE) return secretTaken(ctx, args, caller);

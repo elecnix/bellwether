@@ -212,6 +212,19 @@ const BASE: readonly Feature[] = [
   ...brought('notice', 4, '0.1.11', {
     secret_dropped: 'The child\'s adapter reports that it deleted a revoked value, or why it could not, so the parent\'s record closes the grant only on a confirmed delete.',
   }, [PR_REVOKE]),
+  // A guardian sends a request one level up. A daemon that predates the call
+  // answers unknown_tool, and the adapter's tool says what went wrong.
+  ...brought('notice', 4, '0.1.11', {
+    secret_forward: 'A guardian\'s adapter sends a child\'s request one level up. The request keeps the child\'s recipient key, name, purpose and deadline.',
+  }),
+  // A daemon that predates the request answers unknown_type, and the forward names the release that brings it.
+  ...brought('request', 4, '0.1.11', {
+    'relay-secret-chain': 'A guardian takes an answer or a revocation down the route a forward built, one machine at a time, to the child that asked.',
+  }),
+  ...brought('argument', 4, '0.1.11', {
+    'secret_grant.forward': 'A guardian sends a child\'s secret request one level up instead of answering it.',
+    'relay-report.secretForward': 'A forwarded request crosses from the machine that forwarded it to the guardian\'s daemon, with the child\'s key and no value.',
+  }, [PR_SECRETS]),
   // A far daemon that predates them answers unknown_type, and the parent refuses the grant by name, changing nothing.
   ...brought('request', 4, '0.1.11', {
     'relay-secret-open': 'The daemon on a child\'s machine answers a key request from the parent\'s daemon with the key that the child\'s adapter made.',

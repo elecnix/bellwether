@@ -14,13 +14,15 @@
 import { keyId, isSealed, checkPublicKey } from './sealed.ts';
 import { readParent } from './registry.ts';
 import { heldByAdoption } from './authority.ts';
-import { childOfCaller, writeReport } from './report.ts';
+import { childOfCaller, localParentOf, writeReport } from './report.ts';
+import { readRelayRecord } from './relay-records.ts';
 import { freedEntry, freedNotice } from './free.ts';
-import { LOCAL_HOST } from './machine.ts';
+import { LOCAL_HOST, hostOf } from './machine.ts';
 import {
-  addRequest, childRequestRefusal, confirmRevoke, declineRequest, findRequest, grantRefusal, grantTtlRefusal, grantUntil, liveGrant, markDelivered, markOpened, nameRefusal,
-  newSecretRequestId, openRequests, pendingGrants, purposeRefusal, recordGrant, requestEvent, requestRevoke, revokeGrant, secretLedger, sweepSecrets, ttlRefusal,
-  type SecretDelivery, type SecretRequest, type SecretTransport,
+  SECRET_MAX_FORWARD_HOPS, addForwardedRequest, addRequest, childRequestRefusal, confirmRevoke, declineRequest, findRequest, forwardRefusal, forwardedRequestEvent,
+  grantRefusal, grantTtlRefusal, grantUntil, grantUntilWithin, liveGrant, markDelivered, markForwarded, markForwardedAnswered, markOpened, nameRefusal,
+  newSecretRequestId, openRequests, pendingGrants, purposeRefusal, recordForwardedGrant, recordGrant, requestEvent, requestRevoke, revokeGrant, secretLedger, sweepSecrets, ttlRefusal,
+  type ForwardedAsk, type SecretDelivery, type SecretHop, type SecretLeg, type SecretRequest, type SecretTransport,
 } from './secrets.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
 
@@ -39,8 +41,11 @@ export const SECRET_TAKEN_NOTICE = 'secret_taken';
 /** The call a child's adapter makes once it deleted a revoked value, or could not. */
 export const SECRET_DROPPED_NOTICE = 'secret_dropped';
 
+/** The call an adapter makes to send a child's request one level up, to its own parent. */
+export const SECRET_FORWARD_CALL = 'secret_forward';
+
 /** Every call this module answers, so the daemon's tool gate knows them. */
-export const SECRET_CALL_NAMES = [SECRET_REQUEST_TOOL, SECRET_KEY_NOTICE, SECRET_TAKEN_NOTICE, SECRET_DROPPED_NOTICE, 'secret_open', 'secret_find', 'secret_seal', 'secret_decline'] as const;
+export const SECRET_CALL_NAMES = [SECRET_REQUEST_TOOL, SECRET_KEY_NOTICE, SECRET_TAKEN_NOTICE, SECRET_DROPPED_NOTICE, 'secret_open', 'secret_find', 'secret_seal', 'secret_decline', SECRET_FORWARD_CALL] as const;
 
 /** What a parent's adapter needs to seal a value, and what it may show a person. */
 export interface RecipientAnswer {
@@ -183,8 +188,64 @@ function answerFor(request: SecretRequest): RecipientAnswer {
   return { request: request.id, name: request.name, kid: request.kid, publicKey: request.publicKey, expiresAt: request.expiresAt };
 }
 
+/**
+ * Send a child's request one level up, to the session that is this session's
+ * own parent. The request keeps the child's name, purpose, recipient key and
+ * expiry, so a guardian above can seal to the child alone. A guardian that
+ * forwards changes nothing else: one request still takes one answer.
+ */
+export async function secretForward(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
+  const parent = readParent(ctx.parentId);
+  if (!parent) throw new Error(`No Bellwether registry for ${ctx.parentId}.`);
+  const requestId = typeof args['request'] === 'string' ? args['request'].trim() : '';
+  const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
+  const child = args['child'] ? namedChild(parent, String(args['child'])) : parent.children.find((entry) => findRequest(entry, requestId ? { request: requestId } : { name })) ?? undefined;
+  if (!child) throw new Error(`${SECRET_FORWARD_CALL} needs child, or a request that one of this session's children holds.`);
+  const request = findRequest(child, requestId ? { request: requestId } : { name });
+  if (!request) throw new Error(`${child.name} has no secret request ${requestId || name}.`);
+  const refusal = forwardRefusal(request, Date.now());
+  if (refusal) throw new Error(refusal);
+  const transport = ctx.secretTransport;
+  if (!transport) throw new Error('this daemon cannot reach a session above it, so the request cannot be forwarded. Nothing was changed.');
+  if (!caller.childId) throw new Error('only a session that is itself a child of another session can forward a request up the chain. This session is the top of its tree, so it must grant the request or decline it.');
+
+  const named = caller.reportsTo ? readParent(caller.reportsTo) : undefined;
+  const ownRecord = named?.children.find((entry) => entry.id === caller.childId);
+  const own = named && ownRecord ? { parent: named, child: ownRecord } : caller.reportsTo ? undefined : localParentOf(caller.childId);
+  const relay = own ? undefined : readRelayRecord(caller.childId);
+  if (!own && !relay) throw new Error(`this session (child ${caller.childId}) has no parent on this machine and no relay record for one on another machine, so it is the top of the tree. Grant the request or decline it; there is no guardian above.`);
+  const up = own ? { parentId: own.parent.id, childId: own.child.id } : { parentId: relay!.parentId, childId: relay!.childId };
+  const byName = own?.child.name ?? relay?.name ?? caller.childId;
+  const now = Date.now();
+  const hop: SecretHop = { by: caller.childId, byName, to: up.parentId, at: new Date(now).toISOString() };
+  const chainOrigin = request.chainOrigin ?? { parentId: parent.id, childId: child.id, childName: child.name };
+  const route: SecretLeg[] = [{ parentId: parent.id, childId: child.id, host: hostOfChild(child) }, ...(request.route ?? [])];
+  const chain = [...(request.chain ?? []), hop];
+  const hopsLeft = Math.max(0, Math.min(request.hopsLeft ?? SECRET_MAX_FORWARD_HOPS, SECRET_MAX_FORWARD_HOPS) - 1);
+  const ask: ForwardedAsk = {
+    request: request.id,
+    name: request.name,
+    purpose: request.purpose,
+    kid: request.kid,
+    publicKey: request.publicKey,
+    expiresAt: request.expiresAt,
+    originExpiresAt: request.originExpiresAt ?? request.expiresAt,
+    route,
+    chain,
+    hopsLeft,
+    chainOrigin,
+  };
+  const answer = await transport.forward(up, ask);
+  if (!answer.forwarded) throw new Error(`the request could not be forwarded: ${answer.reason ?? 'the guardian above could not be told'}. Nothing was changed.`);
+  markForwarded(parent.id, child.id, request.id, hop, route, chainOrigin, now);
+  return [
+    `Forwarded ${chainOrigin.childName}'s request ${request.id} for ${request.name} to ${up.parentId}, as ${byName}.`,
+    `It keeps ${chainOrigin.childName}'s key ${request.kid} and its deadline ${request.expiresAt}, with ${hopsLeft} hop${hopsLeft === 1 ? '' : 's'} left. ${hopsLeft === 0 ? 'That was the last hop, so the guardian there must grant it or decline it.' : 'That session now has the request and must act on it.'}`,
+  ].join('\n');
+}
+
 /** The parent hands a sealed value, or a refusal, for one request. */
-export async function secretSeal(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>): Promise<string> {
+export async function secretSeal(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity = {}): Promise<string> {
   const parent = readParent(ctx.parentId);
   if (!parent) throw new Error(`No Bellwether registry for ${ctx.parentId}.`);
   const requestId = typeof args['request'] === 'string' ? args['request'].trim() : '';
@@ -198,14 +259,18 @@ export async function secretSeal(ctx: { parentId: string; secretTransport?: Secr
   const transport = ctx.secretTransport;
   if (!transport) throw new Error('this daemon cannot reach a child\'s adapter, so nothing can be delivered. Nothing was recorded.');
   const by = typeof args['source'] === 'string' && args['source'] ? args['source'] : 'sealed';
+  const guardian = guardianNameOf(caller, parent);
+  const route = request.route;
+  const crossed = route ? { by: parent.id, byName: guardian, viaChild: child.id, ...(request.chain ? { chain: request.chain } : {}) } : {};
 
   if (args['decline'] === true) {
     const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? args['reason'].trim() : 'your parent declined it';
     const refused = request.state === 'open' ? undefined : `request ${request.id} was already ${request.state}, so there is nothing to decline.`;
     if (refused) throw new Error(refused);
-    declineRequest(parent.id, child.id, request.id, reason, by, now);
-    const answer = await transport.deliver(hostOfChild(child), parent.id, child.id, { request: request.id, name: request.name, kid: request.kid, decline: true, reason });
-    return `Declined ${child.name}'s request ${request.id} for ${request.name}: ${reason}.${answer.delivered ? ' The child was told.' : ` The child's adapter is not connected, so it will read the refusal when it reconnects: ${answer.reason}`}`;
+    declineRequest(parent.id, child.id, request.id, reason, by, now, route ? { id: parent.id, name: guardian } : undefined);
+    const delivery: SecretDelivery = { request: request.id, name: request.name, kid: request.kid, decline: true, reason, ...crossed };
+    const answer = route ? await transport.deliverRoute(route, delivery, { childId: child.id, host: hostOfChild(child) }) : await transport.deliver(hostOfChild(child), parent.id, child.id, delivery);
+    return `Declined ${child.name}'s request ${request.id} for ${request.name}: ${reason}.${route ? ` ${guardian} declined it, and the child learns which guardian did.` : ''}${answer.delivered ? ' The child was told.' : ` The child's adapter is not connected, so it will read the refusal when it reconnects: ${answer.reason}`}`;
   }
 
   const kid = typeof args['kid'] === 'string' ? args['kid'].trim() : '';
@@ -215,15 +280,19 @@ export async function secretSeal(ctx: { parentId: string; secretTransport?: Secr
   if (ttlProblem) throw new Error(ttlProblem);
   const refused = grantRefusal(child, request, kid, now);
   if (refused) throw new Error(refused);
-  const until = grantUntil(now, typeof args['ttl_minutes'] === 'number' ? (args['ttl_minutes'] as number) : undefined);
-  const grant = recordGrant(parent.id, child.id, { request, kid, sealed: args['sealed'], source: by, until, by, at: now });
-  const answer = await transport.deliver(hostOfChild(child), parent.id, child.id, { request: request.id, name: request.name, kid, sealed: grant.sealed, until: grant.until });
+  const minutes = typeof args['ttl_minutes'] === 'number' ? (args['ttl_minutes'] as number) : undefined;
+  const until = route ? grantUntilWithin(now, minutes, request) : grantUntil(now, minutes);
+  const grant = route
+    ? recordForwardedGrant(parent.id, child.id, { request, kid, sealed: args['sealed'], until, by: parent.id, byName: guardian, viaChild: child.id, chain: request.chain ?? [] }, now)
+    : recordGrant(parent.id, child.id, { request, kid, sealed: args['sealed'], source: by, until, by, at: now });
+  const delivery: SecretDelivery = { request: request.id, name: request.name, kid, sealed: grant.sealed, until: grant.until, ...crossed };
+  const answer = route ? await transport.deliverRoute(route, delivery, { childId: child.id, host: hostOfChild(child) }) : await transport.deliver(hostOfChild(child), parent.id, child.id, delivery);
   if (answer.delivered) markDelivered(parent.id, child.id, request.id, now);
   return [
-    `Granted ${child.name} ${request.name}, sealed to key ${kid}, under request ${request.id} until ${grant.until}.`,
+    `Granted ${child.name} ${request.name}${route ? ` for ${request.chainOrigin?.childName ?? 'the child below'}` : ''}, sealed to key ${kid}, under request ${request.id} until ${grant.until}.${route ? ` ${guardian} is the guardian that answered, and every record on the chain names it.` : ''}`,
     answer.delivered
-      ? 'The ciphertext went to its adapter, which opens it with the key it made for this request and writes the value to a file on its machine. The value is not on this record, in this conversation or in any log.'
-      : `The ciphertext is on the child's record until it can be delivered, because ${answer.reason ?? 'its adapter is not connected'}. A later connection is handed it once.`,
+      ? 'The ciphertext went to the child\'s adapter, which opens it with the key it made for this request and writes the value to a file on its machine. The value is not on this record, in this conversation or in any log.'
+      : `The ciphertext is on this record until it can be delivered, because ${answer.reason ?? 'its adapter is not connected'}. A later connection is handed it once.`,
   ].join('\n');
 }
 
@@ -232,7 +301,9 @@ export async function secretSeal(ctx: { parentId: string; secretTransport?: Secr
  * value the child never opened leaves no file anywhere, so that case ends
  * here. A value the adapter wrote must be deleted on its own machine, and this
  * waits for that machine to say so: a revoke that never landed leaves the
- * grant open and the record names why (issue #321).
+ * grant open and the record names why (issue #321). A grant a guardian above
+ * this level made is a mirror, so the revoke deletes the file here and tells
+ * that guardian, which closes its own record.
  */
 export async function secretRevoke(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
   const parent = readParent(ctx.parentId);
@@ -249,6 +320,61 @@ export async function secretRevoke(ctx: { parentId: string; secretTransport?: Se
   const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? args['reason'].trim() : `revoked by ${whoAsked(caller)}`;
   const now = Date.now();
   const transport = ctx.secretTransport;
+
+  // This level holds a mirror of a grant made above it. It can delete the
+  // child's file, and it tells that guardian, which closes the record it kept.
+  if (grant.grantedBy && grant.grantedBy !== parent.id) {
+    const guardian = grant.grantedByName ?? grant.grantedBy;
+    const tell = (notice: { request: string; outcome: 'dropped' | 'failed'; reason?: string }): void => {
+      if (transport && grant.viaChild) transport.learnUp(grant.grantedBy!, grant.viaChild, { secretDropped: notice });
+    };
+    if (!grant.openedAt) {
+      revokeGrant(parent.id, child.id, request.id, reason, now);
+      tell({ request: request.id, outcome: 'dropped' });
+      return `Revoked ${child.name}'s grant for ${request.name} under request ${request.id}: ${reason}. No machine wrote a file for it, and ${guardian} is told so its record closes.`;
+    }
+    if (!transport) {
+      requestRevoke(parent.id, child.id, request.id, reason, "this daemon cannot reach the child's adapter", now);
+      return `Revocation of ${request.name} for ${child.name} could not be delivered: this daemon cannot reach the child's adapter. The grant at ${guardian} stays open, and secret_revoke asks again when a link exists.`;
+    }
+    let answer: { dropped: boolean; reason?: string };
+    try {
+      answer = await transport.revoke(hostOfChild(child), parent.id, child.id, request.id, request.name, reason);
+    } catch (error) {
+      answer = { dropped: false, reason: (error as Error).message };
+    }
+    if (!answer.dropped) {
+      const failure = answer.reason ?? "the child's adapter did not confirm the delete";
+      requestRevoke(parent.id, child.id, request.id, reason, failure, now);
+      tell({ request: request.id, outcome: 'failed', reason: failure });
+      return `Revocation of ${request.name} for ${child.name} did not reach its machine: ${failure}. The grant at ${guardian} stays open and the record says why.`;
+    }
+    confirmRevoke(parent.id, child.id, request.id, now);
+    tell({ request: request.id, outcome: 'dropped' });
+    return `Revoked ${child.name}'s grant for ${request.name} under request ${request.id}: ${reason}. The value's file is deleted, and ${guardian} is told so its record closes.`;
+  }
+
+  // The guardian that answered a forwarded request owns its record, and the
+  // route takes the delete down to the child that asked.
+  if (request.route) {
+    if (!transport) {
+      requestRevoke(parent.id, child.id, request.id, reason, "this daemon cannot reach the machine below", now);
+      return `Revocation of ${request.name} for ${child.name} could not be delivered: this daemon cannot reach the machine below. The grant stays open, and secret_revoke asks again when a link exists.`;
+    }
+    let answer: { dropped: boolean; reason?: string };
+    try {
+      answer = await transport.revokeRoute(request.route, request.id, request.name, reason, { childId: child.id, host: hostOfChild(child) });
+    } catch (error) {
+      answer = { dropped: false, reason: (error as Error).message };
+    }
+    if (!answer.dropped) {
+      const failure = answer.reason ?? "the child's adapter did not confirm the delete";
+      requestRevoke(parent.id, child.id, request.id, reason, failure, now);
+      return `Revocation of ${request.name} for ${child.name} did not reach its machine: ${failure}. The grant stays open and the record says why; secret_revoke asks again, and the child's next connection repeats the delete.`;
+    }
+    confirmRevoke(parent.id, child.id, request.id, now);
+    return `Revoked ${child.name}'s grant for ${request.name} under request ${request.id}: ${reason}. The ciphertext is gone from the record, and the child's file is deleted down the chain.`;
+  }
 
   // Nothing the child can read: no adapter ever opened this grant, or its
   // open failed. There is no file to delete, so the record closes it here, and
@@ -283,6 +409,22 @@ function whoAsked(caller: CallerIdentity): string {
   return caller.childId ? `child ${caller.childId}` : 'the parent session';
 }
 
+/**
+ * The name the session that answered a forwarded request goes by: its own
+ * name as a child below its parent, when a record here or on another machine
+ * holds one, and its session id for a root.
+ */
+function guardianNameOf(caller: CallerIdentity, parent: ParentRecord): string {
+  if (caller.childId) {
+    const named = caller.reportsTo ? readParent(caller.reportsTo) : undefined;
+    const own = named?.children.some((entry) => entry.id === caller.childId) ? { child: named!.children.find((entry) => entry.id === caller.childId)! } : localParentOf(caller.childId);
+    if (own?.child.name) return own.child.name;
+    const relay = readRelayRecord(caller.childId);
+    if (relay?.name) return relay.name;
+  }
+  return caller.session ?? parent.session ?? parent.id;
+}
+
 /** A child's adapter answers the key request a daemon pushed to it. */
 export function secretKey(ctx: { secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity): string {
   const nonce = typeof args['nonce'] === 'string' ? args['nonce'] : '';
@@ -296,14 +438,20 @@ export function secretKey(ctx: { secretTransport?: SecretTransport }, args: Reco
 }
 
 /** A child's adapter reports what it did with a grant. */
-export function secretTaken(ctx: { parentId: string }, args: Record<string, unknown>, caller: CallerIdentity): string {
+export function secretTaken(ctx: { parentId: string; secretTransport?: SecretTransport }, args: Record<string, unknown>, caller: CallerIdentity): string {
   const found = callerChild(caller);
   if (!found) return 'This daemon holds no registry for that child on this machine; the machine that holds its record keeps the outcome.';
   const requestId = typeof args['request'] === 'string' ? args['request'].trim() : '';
   if (!requestId) throw new Error('secret_taken needs request.');
   const failed = typeof args['failed'] === 'string' && args['failed'].trim() ? args['failed'].trim() : undefined;
   const path = typeof args['path'] === 'string' && args['path'].trim() ? args['path'].trim() : undefined;
-  markOpened(found.parent.id, found.child.id, requestId, { ...(failed ? { failed } : {}), ...(path ? { path } : {}), ...(typeof args['kid'] === 'string' && args['kid'] ? { kid: args['kid'] as string } : {}) }, Date.now());
+  const kid = typeof args['kid'] === 'string' && args['kid'] ? (args['kid'] as string) : undefined;
+  const grant = markOpened(found.parent.id, found.child.id, requestId, { ...(failed ? { failed } : {}), ...(path ? { path } : {}), ...(kid ? { kid } : {}) }, Date.now());
+  // A grant a guardian above this level made keeps its record up there, so the
+  // receipt crosses back along the chain the forward built.
+  if (grant?.grantedBy && grant.grantedBy !== found.parent.id && grant.viaChild) {
+    ctx.secretTransport?.learnUp(grant.grantedBy, grant.viaChild, { secretTaken: { request: requestId, ...(kid ? { kid } : {}), ...(path ? { path } : {}), ...(failed ? { failed } : {}) } });
+  }
   return failed ? `Recorded that request ${requestId} could not be opened: ${failed}` : `Recorded that request ${requestId} was opened${path ? ` at ${path}` : ''}.`;
 }
 
@@ -321,12 +469,18 @@ export function secretDropped(ctx: { parentId: string; secretTransport?: SecretT
   if (ctx.secretTransport?.answerDropped(caller, { request, outcome, ...(reason ? { reason } : {}) }) === true) return 'The waiting revocation takes that answer.';
   const found = callerChild(caller);
   if (!found) return 'This daemon holds no registry for that child on this machine; the machine that keeps its record writes the outcome.';
+  const grant = secretLedger(found.child).grants.find((entry) => entry.request === request);
   if (outcome === 'dropped') {
-    confirmRevoke(found.parent.id, found.child.id, request, Date.now());
+    const closed = confirmRevoke(found.parent.id, found.child.id, request, Date.now());
+    if (closed?.grantedBy && closed.grantedBy !== found.parent.id && closed.viaChild) {
+      ctx.secretTransport?.learnUp(closed.grantedBy, closed.viaChild, { secretDropped: { request, outcome: 'dropped' } });
+    }
     return `Recorded that the value for request ${request} is deleted.`;
   }
-  const grant = secretLedger(found.child).grants.find((entry) => entry.request === request);
   requestRevoke(found.parent.id, found.child.id, request, grant?.reason ?? 'revoked by the parent', reason ?? 'the adapter could not delete the file', Date.now());
+  if (grant?.grantedBy && grant.grantedBy !== found.parent.id && grant.viaChild) {
+    ctx.secretTransport?.learnUp(grant.grantedBy, grant.viaChild, { secretDropped: { request, outcome: 'failed', ...(reason ? { reason } : {}) } });
+  }
   return `Recorded that request ${request}'s file could not be deleted: ${reason ?? 'no reason given'}`;
 }
 
@@ -338,7 +492,7 @@ export function secretDropped(ctx: { parentId: string; secretTransport?: SecretT
  */
 export function grantsToReplay(child: ChildRecord): SecretDelivery[] {
   return pendingGrants(child).flatMap((grant) => (
-    grant.sealed ? [{ request: grant.request, name: grant.name, kid: grant.kid, sealed: grant.sealed, until: grant.until }] : []
+    grant.sealed ? [{ request: grant.request, name: grant.name, kid: grant.kid, sealed: grant.sealed, until: grant.until, ...(grant.grantedBy ? { by: grant.grantedBy } : {}), ...(grant.grantedByName ? { byName: grant.grantedByName } : {}), ...(grant.viaChild ? { viaChild: grant.viaChild } : {}) }] : []
   ));
 }
 
@@ -389,6 +543,34 @@ export function acceptSecretRequestFromAfar(parentId: string, childId: string, h
     text: requestEvent(child, request),
   });
   return { answer: `The parent was told: request ${request.id} for ${request.name}, open until ${request.expiresAt}.` };
+}
+
+/**
+ * A request a session here forwarded one level up, which arrived through this
+ * machine's relay outbox. The daemon that holds the forwarding session's
+ * record writes the request on it and wakes the guardian. Nothing about the
+ * value crosses: only the child's name, purpose, key and expiry.
+ */
+export function acceptSecretForward(parentId: string, childId: string, ask: ForwardedAsk): { answer?: string; refused?: string } {
+  const parent = readParent(parentId);
+  const child = parent?.children.find((entry) => entry.id === childId);
+  if (!parent || !child) return { refused: `this machine holds no child ${childId} of parent ${parentId}` };
+  if (secretLedger(child).requests.some((entry) => entry.id === ask.request)) return { answer: `The request ${ask.request} was already recorded.` };
+  try {
+    const request = addForwardedRequest(parent.id, child.id, ask);
+    writeReport({
+      parentId: parent.id,
+      parentPaneId: parent.paneId,
+      childId: child.id,
+      childName: child.name,
+      paneId: child.paneId,
+      status: 'needs-input',
+      text: forwardedRequestEvent(child, request),
+    });
+    return { answer: `The parent was told: request ${request.id} for ${request.name}, forwarded by ${child.name}, open until ${request.expiresAt}.` };
+  } catch (error) {
+    return { refused: (error as Error).message };
+  }
 }
 
 /** What a child's adapter did with a grant, reported from the machine it runs on. */

@@ -45,8 +45,8 @@ import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, sessionAddress, verifyPeer } from '../core/peers.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, freeSelfFromParent, freeingRefusal, type FreeHooks } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
-import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
-import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
+import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretForward, acceptSecretRequestFromAfar, grantsToReplay, learnSecretTaken } from '../core/secret-actions.ts';
+import { SECRET_TTL_MAX, SECRET_TTL_MIN, addForwardedRequest, confirmRevoke, findRequest, forwardedRequestEvent, grantUntil, grantUntilWithin, liveGrant, markDelivered, markForwardedAnswered, nameRefusal, newSecretRequestId, purposeRefusal, recordForwardedGrant, requestRevoke, revokeGrant, secretLedger, sweepSecrets, ttlRefusal, type ForwardedAsk, type SecretDelivery, type SecretLeg, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
 
 /**
@@ -257,9 +257,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * peer address this way after the parent's registry lets it go.
    */
   const effectiveCaller = (caller: CallerIdentity, hello: ParentHello | undefined): CallerIdentity => {
-    if (!hello || caller.childId) return caller;
+    if (!hello) return caller;
+    // The hello names the session, which a root has no child record to learn it from.
+    const named: CallerIdentity = { ...caller, ...(caller.session ? {} : { session: hello.session }), ...(caller.reportsTo ? {} : hello.reportsTo ? { reportsTo: hello.reportsTo } : {}) };
+    if (named.childId) return named;
     const childId = adoptedParentOf(hello)?.childId ?? readParent(parentIdOf(hello))?.childId;
-    return childId ? { ...caller, childId } : caller;
+    return childId ? { ...named, childId } : named;
   };
 
   /** The live connections of one child's session, newest last. */
@@ -715,6 +718,201 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       socket.write(formatReply({ type: 'secret-revoke', request, name, reason }));
     });
 
+  /**
+   * Record on the record a route names what an answer from above did. The last
+   * leg is the child that asked, so it keeps the ciphertext until its adapter
+   * opens it, and names the guardian that answered. A leg above it only keeps
+   * the answer and the chain.
+   */
+  const recordRouteAnswer = (leg: SecretLeg, delivery: SecretDelivery, origin: boolean): void => {
+    const parent = readParent(leg.parentId);
+    const child = parent?.children.find((entry) => entry.id === leg.childId);
+    if (!parent || !child) return;
+    const request = findRequest(child, { request: delivery.request });
+    if (!request) return;
+    const at = now();
+    const by = delivery.by ?? leg.parentId;
+    const byName = delivery.byName ?? by;
+    if (delivery.decline) {
+      markForwardedAnswered(leg.parentId, leg.childId, delivery.request, { state: 'declined', by, name: byName, at, ...(delivery.reason ? { reason: delivery.reason } : {}), ...(delivery.chain ? { chain: delivery.chain } : {}) });
+      return;
+    }
+    if (!origin || !delivery.sealed) {
+      markForwardedAnswered(leg.parentId, leg.childId, delivery.request, { state: 'granted', by, name: byName, at, ...(delivery.chain ? { chain: delivery.chain } : {}) });
+      return;
+    }
+    recordForwardedGrant(leg.parentId, leg.childId, {
+      request,
+      kid: delivery.kid,
+      sealed: delivery.sealed,
+      until: delivery.until ? Date.parse(delivery.until) : grantUntilWithin(at, undefined, request),
+      by,
+      byName,
+      viaChild: delivery.viaChild ?? leg.childId,
+      chain: delivery.chain ?? request.chain ?? [],
+    }, at);
+  };
+
+  /**
+   * Hand an answer down a route a forward built. The one machine that holds a
+   * leg's registry takes it, and either reaches the child's adapter or passes
+   * the rest of the route to the next machine, until the child that asked.
+   */
+  const deliverAlongRoute = async (route: readonly SecretLeg[], delivery: SecretDelivery, top?: { childId: string; host: string }): Promise<{ delivered: boolean; reason?: string }> => {
+    // The granting daemon's child is the session that forwarded the request. A
+    // route starts below it, so the answer first goes to that child's machine.
+    if (top && top.host !== LOCAL_HOST) {
+      if (!links.secretChain) return { delivered: false, reason: `the relay to machine ${top.host} does not carry a forwarded grant` };
+      try {
+        const answer = await links.secretChain(top.host, route, { delivery });
+        return { delivered: answer.delivered === true, ...(answer.reason ? { reason: answer.reason } : {}) };
+      } catch (error) {
+        return { delivered: false, reason: (error as Error).message };
+      }
+    }
+    const leg = route[0];
+    if (!leg) return { delivered: false, reason: 'the forward route is empty' };
+    const rest = route.slice(1);
+    const parent = readParent(leg.parentId);
+    const child = parent?.children.find((entry) => entry.id === leg.childId);
+    if (parent && child) {
+      recordRouteAnswer(leg, delivery, rest.length === 0);
+      const host = child.host ?? LOCAL_HOST;
+      if (rest.length === 0) {
+        if (host === LOCAL_HOST) return deliverHere(child.id, delivery);
+        if (!links.secretDeliver) return { delivered: false, reason: `the relay to machine ${host} does not carry a sealed grant` };
+        try {
+          return await links.secretDeliver(host, leg.parentId, child.id, delivery);
+        } catch (error) {
+          return { delivered: false, reason: (error as Error).message };
+        }
+      }
+      if (host === LOCAL_HOST) return deliverAlongRoute(rest, delivery);
+      if (!links.secretChain) return { delivered: false, reason: `the relay to machine ${host} does not carry a forwarded grant` };
+      try {
+        const answer = await links.secretChain(host, rest, { delivery });
+        return { delivered: answer.delivered === true, ...(answer.reason ? { reason: answer.reason } : {}) };
+      } catch (error) {
+        return { delivered: false, reason: (error as Error).message };
+      }
+    }
+    // This machine holds the child's relay record rather than a registry, so
+    // this is the last leg and the adapter connects here.
+    const record = readRelayRecord(leg.childId);
+    if (record && record.parentId === leg.parentId) {
+      const answer = deliverHere(leg.childId, delivery);
+      if (answer.delivered) {
+        updateRelayRecord(leg.childId, (kept) => {
+          kept.secretGrants = [...(kept.secretGrants ?? []).filter((entry) => entry.request !== delivery.request), delivery];
+        });
+      }
+      return answer;
+    }
+    return { delivered: false, reason: `this machine holds no parent ${leg.parentId} with child ${leg.childId}` };
+  };
+
+  /**
+   * Take a revocation down a route a forward built. The child's adapter is the
+   * only one that can delete the file, and the answer comes back up the same
+   * way so the guardian that granted closes its record only on a real delete.
+   */
+  const revokeAlongRoute = async (route: readonly SecretLeg[], request: string, name: string, reason: string, top?: { childId: string; host: string }): Promise<{ dropped: boolean; reason?: string }> => {
+    if (top && top.host !== LOCAL_HOST) {
+      if (!links.secretChain) return { dropped: false, reason: `the relay to machine ${top.host} does not carry a forwarded revocation` };
+      try {
+        const answer = await links.secretChain(top.host, route, { revoke: { request, name, reason } });
+        return { dropped: answer.dropped === true, ...(answer.reason ? { reason: answer.reason } : {}) };
+      } catch (error) {
+        return { dropped: false, reason: (error as Error).message };
+      }
+    }
+    const leg = route[0];
+    if (!leg) return { dropped: false, reason: 'the forward route is empty' };
+    const rest = route.slice(1);
+    const parent = readParent(leg.parentId);
+    const child = parent?.children.find((entry) => entry.id === leg.childId);
+    if (parent && child) {
+      const host = child.host ?? LOCAL_HOST;
+      if (rest.length === 0) {
+        const answer = host === LOCAL_HOST
+          ? await revokeHere(child.id, request, name, reason)
+          : await (async (): Promise<{ dropped: boolean; reason?: string }> => {
+            if (!links.secretRevoke) return { dropped: false, reason: `the relay to machine ${host} does not carry a revocation` };
+            try {
+              return await links.secretRevoke(host, leg.parentId, child.id, request, name, reason);
+            } catch (error) {
+              return { dropped: false, reason: (error as Error).message };
+            }
+          })();
+        if (answer.dropped) confirmRevoke(leg.parentId, leg.childId, request, now());
+        else requestRevoke(leg.parentId, leg.childId, request, reason, answer.reason ?? "the child's adapter did not confirm the delete", now());
+        return answer;
+      }
+      const held = findRequest(child, { request });
+      if (held && held.state !== 'revoked') markForwardedAnswered(leg.parentId, leg.childId, request, { state: 'revoked', by: leg.parentId, name: leg.parentId, at: now(), reason });
+      if (host === LOCAL_HOST) return revokeAlongRoute(rest, request, name, reason);
+      if (!links.secretChain) return { dropped: false, reason: `the relay to machine ${host} does not carry a forwarded revocation` };
+      try {
+        const answer = await links.secretChain(host, rest, { revoke: { request, name, reason } });
+        return { dropped: answer.dropped === true, ...(answer.reason ? { reason: answer.reason } : {}) };
+      } catch (error) {
+        return { dropped: false, reason: (error as Error).message };
+      }
+    }
+    const record = readRelayRecord(leg.childId);
+    if (record && record.parentId === leg.parentId) return revokeHere(leg.childId, request, name, reason);
+    return { dropped: false, reason: `this machine holds no parent ${leg.parentId} with child ${leg.childId}` };
+  };
+
+  /**
+   * Ask the guardian above a forwarding session to take a request: write it on
+   * that session's record here when this machine holds it, or leave it in the
+   * relay outbox of that session's machine for the guardian's daemon to pull.
+   */
+  const forwardRequest = async (up: { parentId: string; childId: string }, ask: ForwardedAsk): Promise<{ forwarded: boolean; reason?: string }> => {
+    const parent = readParent(up.parentId);
+    const child = parent?.children.find((entry) => entry.id === up.childId);
+    if (parent && child) {
+      if (secretLedger(child).requests.some((entry) => entry.id === ask.request)) return { forwarded: true };
+      try {
+        const request = addForwardedRequest(parent.id, child.id, ask);
+        writeReport({ parentId: parent.id, parentPaneId: parent.paneId, childId: child.id, childName: child.name, paneId: child.paneId, status: 'needs-input', text: forwardedRequestEvent(child, request) });
+        return { forwarded: true };
+      } catch (error) {
+        return { forwarded: false, reason: (error as Error).message };
+      }
+    }
+    const record = readRelayRecord(up.childId);
+    if (!record || record.parentId !== up.parentId) return { forwarded: false, reason: `this machine holds no record of child ${up.childId} of parent ${up.parentId}` };
+    try {
+      await outbox.secretForward(record, ask);
+      return { forwarded: true };
+    } catch (error) {
+      return { forwarded: false, reason: (error as Error).message };
+    }
+  };
+
+  /** Tell the level that granted a forwarded request what the child's adapter did, or that a lower level closed it. */
+  const learnUpToGuardian = (by: string, childId: string, notice: { secretTaken?: { request: string; kid?: string; path?: string; failed?: string }; secretDropped?: { request: string; outcome: 'dropped' | 'failed'; reason?: string } }): void => {
+    const parent = readParent(by);
+    const child = parent?.children.find((entry) => entry.id === childId);
+    if (parent && child) {
+      if (notice.secretTaken) learnSecretTaken(by, childId, notice.secretTaken, now());
+      if (notice.secretDropped) {
+        if (notice.secretDropped.outcome === 'dropped') confirmRevoke(by, childId, notice.secretDropped.request, now());
+        else {
+          const grant = secretLedger(child).grants.find((entry) => entry.request === notice.secretDropped!.request);
+          requestRevoke(by, childId, notice.secretDropped.request, grant?.reason ?? 'revoked by the parent', notice.secretDropped.reason ?? 'the adapter could not delete the file', now());
+        }
+      }
+      return;
+    }
+    const record = readRelayRecord(childId);
+    if (!record || record.parentId !== by) return;
+    if (notice.secretTaken) outbox.secretTaken(record, notice.secretTaken);
+    if (notice.secretDropped) outbox.secretDropped(record, notice.secretDropped);
+  };
+
   const secretTransport: SecretTransport = {
     async askKey(host, parentId, childId, ask) {
       if (host === LOCAL_HOST) return askKeyHere(childId, ask);
@@ -748,6 +946,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (caller.childId && caller.childId !== wait.childId) return false;
       wait.settle(answer.outcome === 'dropped' ? { dropped: true } : { dropped: false, reason: answer.reason ?? 'the adapter could not delete the file' });
       return true;
+    },
+    forward(up, ask) {
+      return forwardRequest(up, ask);
+    },
+    deliverRoute(route, delivery, top) {
+      return deliverAlongRoute(route, delivery, top);
+    },
+    revokeRoute(route, request, name, reason, top) {
+      return revokeAlongRoute(route, request, name, reason, top);
+    },
+    learnUp(by, childId, notice) {
+      learnUpToGuardian(by, childId, notice);
     },
   };
 
@@ -1237,6 +1447,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return { answer: outcome.answer };
     }
+    if (report.secretForward) {
+      // Not a report: a session on that machine forwarded a request from a child below it, and this daemon holds its record.
+      const outcome = acceptSecretForward(route.parent.id, route.child.id, report.secretForward);
+      if (outcome.refused) return { refused: outcome.refused };
+      log(`secret request ${report.secretForward.request} forwarded by child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
+      return { answer: outcome.answer };
+    }
     if (report.secretDropped) {
       // Not a report: whether the child's adapter deleted a revoked value (issue #321).
       if (report.secretDropped.outcome === 'dropped') {
@@ -1535,6 +1752,32 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, text: JSON.stringify(key) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'relay-secret-chain') {
+        // A guardian's daemon takes an answer, or a revocation, down a route a
+        // forward built. Each machine takes the leg its own
+        // registry holds and passes the rest on.
+        const last = request.route.at(-1)!;
+        const freed = freeingRefusal({ childId: last.childId }, request.revoke ? 'a revocation' : 'a sealed grant');
+        const refusal = request.revoke ? { dropped: false, reason: freed } : { delivered: false, reason: freed };
+        if (freed) {
+          log(`relay-secret-chain ${request.revoke?.request ?? request.delivery?.request} for child ${last.childId}: refused: ${freed}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(refusal) });
+          return;
+        }
+        if (request.delivery) {
+          const answer = await deliverAlongRoute(request.route, request.delivery);
+          log(`relay-secret-chain ${request.delivery.request} for child ${last.childId}: ${answer.delivered ? 'handed on' : answer.reason}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+          return;
+        }
+        if (request.revoke) {
+          const answer = await revokeAlongRoute(request.route, request.revoke.request, request.revoke.name, request.revoke.reason);
+          log(`relay-secret-chain revoke ${request.revoke.request} for child ${last.childId}: ${answer.dropped ? 'deleted' : answer.reason}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+          return;
         }
         return;
       }

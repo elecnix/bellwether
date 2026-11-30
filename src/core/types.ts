@@ -1016,6 +1016,10 @@ export interface SpoolReport {
 export interface CallerIdentity {
   paneId?: string;
   childId?: string;
+  /** The calling session's harness session id, for a name a root can be told by. */
+  session?: string;
+  /** The parent id the session's environment names, which tells it where to forward a request. */
+  reportsTo?: string;
   /** The provider and model the calling session runs on, when its harness says. */
   model?: ModelPair;
 }

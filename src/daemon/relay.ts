@@ -11,6 +11,7 @@ import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
 import type { ReportStatus, ReportVia } from '../core/types.ts';
+import type { ForwardedAsk } from '../core/secrets.ts';
 import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport } from './protocol.ts';
 
 export interface RelayOutboxOptions {
@@ -189,6 +190,36 @@ export class RelayOutbox {
       return `The parent runs on another machine, and its daemon is not connected to this one now. The request is ${saved}, and it is sent when that daemon connects. Do not ask again.`;
     }
     return `Asked the parent on another machine for ${ask.name}, as request ${ask.request}. The answer crosses back when it comes; do not ask again.`;
+  }
+
+  /**
+   * A session on this machine forwarded a request one level up, and this daemon
+   * holds no registry for that session: its record belongs to a guardian on
+   * another machine. The request waits here as a report does, with the child's
+   * name, purpose, key and deadline, and no value.
+   */
+  async secretForward(record: RelayRecord, ask: ForwardedAsk): Promise<string> {
+    const entry: ForwardEntry = {
+      receipt: newReportReceipt(),
+      childId: record.childId,
+      parentId: record.parentId,
+      status: 'needs-input',
+      text: `${ask.chainOrigin.childName} asks for the secret ${ask.name}: ${ask.purpose}. ${record.name} forwarded it to you. If this daemon predates a request that travels up the chain, upgrade Bellwether here, then let the guardian grant it or decline it.`,
+      at: new Date(this.now()).toISOString(),
+      secretForward: ask,
+    };
+    const tooLong = overLong(entry);
+    if (tooLong) throw new Error(`secret_forward ${tooLong} Nothing was sent. Give a shorter purpose.`);
+    saveForward(entry);
+    this.settleRecord(entry.childId, false);
+    const saved = `saved as ${entry.receipt} in ${relayOutboxPath(entry.receipt)}`;
+    const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
+    for (const listener of listeners) listener.send(toReport(entry));
+    if (!listeners.length) {
+      this.log(`relay: kept the forwarded secret request ${entry.receipt} of child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
+      return `The guardian above runs on another machine, and its daemon is not connected to this one now. The forwarded request is ${saved}, and it is sent when that daemon connects. Do not forward it again.`;
+    }
+    return `Forwarded ${ask.chainOrigin.childName}'s request ${ask.request} for ${ask.name} to the guardian on another machine. It waits there for that guardian's answer, and no value crossed.`;
   }
 
   /**
@@ -487,7 +518,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretForward ? { secretForward: entry.secretForward } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */

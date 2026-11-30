@@ -178,7 +178,7 @@ Every git-URL install in [#57](https://github.com/elecnix/bellwether/issues/57) 
 
 ## If it goes wrong
 
-`bellwether drain` stops the running daemon once its calls finish, whatever its version, and writes `~/.bellwether/drained.json` with the entry point, version and build the machine should run. Each open session then reconnects, and the next client starts that entry whichever install it came from, so a session on an older install cannot bring the old daemon back. A client from a newer install writes its own entry to the record and starts that one. The record goes once a daemon answers. A record whose entry no longer exists starts nothing and names the path, so run `bellwether drain` from the install that should run, then `bellwether relay-bridge < /dev/null` from it.
+`bellwether drain` stops the running daemon once its calls finish, whatever its version, and writes `~/.bellwether/drained.json` with the entry point, version and build the machine should run. Each open session then reconnects, and the next client starts that entry whichever install it came from, so a session on an older install cannot bring the old daemon back. A client from a newer install writes its own entry to the record and starts that one. A daemon removes the record for its own socket when it starts, and `bellwether doctor` names a record whose entry is not the one the running daemon started from. A record whose entry no longer exists starts nothing and names the path, so run `bellwether drain` from the install that should run, then `bellwether relay-bridge < /dev/null` from it.
 
 Use drain when doctor shows a daemon that won't hand over, or to choose between two copies of the same release, such as a checkout and a package.
 

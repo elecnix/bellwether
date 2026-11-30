@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { LOG_MAX_BYTES, rotateLogs } from '../../src/core/hygiene.ts';
 import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from '../../src/core/version.ts';
-import { clearDrain, daemonEntry, daemonLogPath, daemonStartLines, drainNotice, drainPath, missingDrainEntry, openDaemonLog, readDrain, recordDrain, stableEntry, startEntry, writeDaemonLog, writeDrain } from '../../src/core/daemon-record.ts';
+import { clearDrain, daemonEntry, daemonLogPath, daemonStartLines, drainLeftover, drainNotice, drainPath, missingDrainEntry, openDaemonLog, readDrain, recordDrain, stableEntry, startEntry, writeDaemonLog, writeDrain } from '../../src/core/daemon-record.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const NOW = Date.parse('2026-11-30T06:00:00.000Z');
@@ -180,4 +180,27 @@ test('the record is cleared for its own socket, and a record for another socket 
   assert.equal(readDrain(space.home), undefined);
   assert.equal(drainNotice(record).missing, false);
   assert.match(drainNotice(record).text, /^The next start runs .*daemon\/main\.ts/);
+});
+
+// Issue #431: a record an honoured start left behind, told apart from one the
+// running daemon does run.
+test('a record the running daemon does not run is named, and one it runs says nothing', (t) => {
+  const space = isolate(t, 'bellwether-drain-leftover-');
+  const socket = path.join(space.home, 'daemon.sock');
+  const mine = daemonEntry();
+  const other = path.join(space.root, 'other', 'dist', 'daemon', 'main.js');
+  write(other, '');
+  const record = { at: new Date(NOW).toISOString(), version: BELLWETHER_VERSION, entry: other, socket };
+  // A record naming the entry the daemon started from is not a leftover.
+  assert.equal(drainLeftover(record, other), undefined);
+  // A daemon whose lock names no entry point says nothing either.
+  assert.equal(drainLeftover(record, undefined), undefined);
+  const leftover = drainLeftover(record, mine) ?? '';
+  assert.match(leftover, new RegExp(`^a drain record from ${record.at} names ${other.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), leftover);
+  assert.match(leftover, new RegExp(`the running daemon started from ${mine.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), leftover);
+  assert.match(leftover, /so the record does not speak for it; the next start after this daemon stops runs the code the record names/, leftover);
+  assert.match(leftover, /Run bellwether drain to record this install's entry, and the daemon that starts next removes the record/, leftover);
+  // A record whose entry is gone no longer promises a start.
+  const gone = drainLeftover({ ...record, entry: path.join(space.root, 'gone', 'daemon', 'main.js') }, mine) ?? '';
+  assert.match(gone, /that file no longer exists, so the next start after this daemon stops starts nothing/, gone);
 });

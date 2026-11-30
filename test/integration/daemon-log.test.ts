@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DaemonClient, ensureDaemon } from '../../src/daemon/client.ts';
+import { DaemonClient, ensureDaemon, startDaemonProcess } from '../../src/daemon/client.ts';
 import { DAEMON_ENTRY, readLock } from '../../src/daemon/lock.ts';
+import { canConnect } from '../../src/daemon/server.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { daemonLogPath, drainPath, readDrain, writeDrain } from '../../src/core/daemon-record.ts';
@@ -217,6 +218,67 @@ test('a record whose entry is gone starts nothing, and doctor names the path and
   assert.match(report.stdout, /upgrade: in progress, because the entry the last drain recorded is gone/);
   // The checkout has no built extension, so packaging fails too: what this case reads is that the missing entry fails the run.
   assert.notEqual(report.status, 0, report.stdout);
+});
+
+/** Wait until something answers on a socket, as a client's start does. */
+async function listening(socketPath: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await canConnect(socketPath))) {
+    if (Date.now() > deadline) throw new Error(`no daemon listened on ${socketPath}`);
+    await delay(50);
+  }
+}
+
+/** Start a daemon from an entry, the way a client's start does, without any client path of its own. */
+function spawnDaemon(machine: Space): void {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', DAEMON_ENTRY, '--socket', machine.socket], {
+    detached: true,
+    stdio: 'ignore',
+    cwd: machine.home,
+    env: { ...process.env, BELLWETHER_HOME: machine.home },
+  });
+  child.unref();
+}
+
+// Issue #431: a client whose start lost the socket race to another client's
+// daemon never reached its own clearDrain, so the record a drain left named an
+// entry after the machine already ran one. The daemon is the one process that
+// sees a record honoured, so it removes the record for its own socket.
+test('a daemon removes the drain record for its own socket when it starts, so a start that loses the race leaves none behind', async (t) => {
+  const machine = space(t);
+  // A drain left the entry the next client starts, and that entry is this install's.
+  writeDrain({ at: new Date().toISOString(), version: BELLWETHER_VERSION, entry: DAEMON_ENTRY, socket: path.resolve(machine.socket) }, machine.home);
+  // Another client's daemon answers first, which is the race daemon.log showed where one daemon wrote that another already listens.
+  spawnDaemon(machine);
+  await listening(machine.socket);
+  assert.equal(readDrain(machine.home), undefined, 'the daemon that answered removed the record, before any client cleared anything');
+  // A start that arrives once a daemon answers takes the marker and finds the socket live, so it reaches no clearDrain of its own.
+  await startDaemonProcess(machine.home, machine.socket);
+  assert.equal(readDrain(machine.home), undefined, 'the start that lost the race leaves no record behind');
+  assert.equal(readLock(machine.home)?.entry, DAEMON_ENTRY);
+  assert.equal(daemonsUnder(machine.root).length, 1, 'the losing start found the daemon answering rather than spawning a second one');
+});
+
+// Issue #431: doctor reported a drain record only while no daemon ran, so a
+// record naming an entry the running daemon does not run read as nothing at all.
+test('doctor names a drain record the running daemon does not run', async (t) => {
+  const machine = space(t);
+  await ensureDaemon(machine.home, machine.socket);
+  assert.equal(readLock(machine.home)?.entry, DAEMON_ENTRY);
+  // A start that lost the socket race left a record naming another install while this daemon answers.
+  const other = path.join(machine.root, 'other-install', 'dist', 'daemon', 'main.js');
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(other, '');
+  const at = '2026-11-30T06:31:44.413Z';
+  writeDrain({ at, version: BELLWETHER_VERSION, entry: other, socket: path.resolve(machine.socket) }, machine.home);
+  const env = await doctorEnv(t, machine);
+  const report = await run(['doctor'], env);
+  const line = report.stdout.split('\n').find((entry) => entry.includes('drain:')) ?? '';
+  assert.match(line, /^ {2}warn {2}drain: /, report.stdout);
+  assert.ok(line.includes(at), line);
+  assert.ok(line.includes(other), line);
+  assert.ok(line.includes(DAEMON_ENTRY), line);
+  assert.match(report.stdout, /upgrade: in progress, because the drain record names an entry the running daemon does not run/, report.stdout);
 });
 
 test('doctor lists daemon.log among the logs it caps, once a daemon has written it', async (t) => {

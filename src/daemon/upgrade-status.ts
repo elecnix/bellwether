@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from '../core/version.ts';
-import { drainNotice, readDrain, type DrainRecord } from '../core/daemon-record.ts';
+import { drainLeftover, drainNotice, readDrain, type DrainRecord } from '../core/daemon-record.ts';
 import { daemonSessions, startingMarker } from './client.ts';
 import { compareVersions, decideHandOver, type HandOverDecision } from './handover.ts';
 import { FEATURES, missingFrom, unknownTo, type DaemonOffer, type Feature } from './features.ts';
@@ -367,6 +367,15 @@ export function describeUpgrade(input: UpgradeInput): UpgradeReport {
   lines.push(versions.line);
   const starter = describeStarter(input, running);
   if (starter) lines.push(starter);
+  // A record a drain left that the running daemon does not run is a leftover of
+  // a start that lost its socket race, so doctor names it while a daemon
+  // answers rather than reading it as nothing (issue #431).
+  const leftoverDrain = running && input.drained ? drainLeftover(input.drained, input.lock?.entry) : undefined;
+  if (leftoverDrain) {
+    lines.push(warn(`drain: ${leftoverDrain}`));
+    pending.push('the drain record names an entry the running daemon does not run');
+    waits.add('Run bellwether drain, and the daemon that starts next removes the record it finds.');
+  }
   if (versions.entryGone) {
     pending.push("the running daemon's entry point is gone");
     waits.add('A hand-over starts the next daemon from this install.');

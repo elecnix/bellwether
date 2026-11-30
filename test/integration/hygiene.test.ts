@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DaemonClient } from '../../src/daemon/client.ts';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { readLastPrune } from '../../src/core/hygiene.ts';
 import { Outbox } from '../../src/core/outbox.ts';
@@ -59,12 +60,22 @@ function records(): string[] {
   }
 }
 
+/**
+ * A herdr nothing answers on, as on a machine that runs none. The quiet pass
+ * records nothing from a pane list it cannot read, which keeps this case's
+ * fake panes away from a live herdr's answer: the clock here jumps hours past
+ * the grace, so a live list would call its fake live child a missing pane.
+ */
+function noHerdr(root: string): HerdrClient {
+  return new HerdrClient({ socketPath: path.join(root, 'no-herdr.sock') });
+}
+
 test('after twenty sessions end, the daemon prunes their records, and the live ones stay untouched', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-hygiene-'));
   const previousHome = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = root;
   let clock = Date.now();
-  const daemon = await startDaemon({ socketPath: path.join(root, 'daemon.sock'), home: root, factory: recordingFactory, idleCheckMs: 10, idleMs: 60 * DAY, pruneEveryMs: 1, pruneDelayMs: 0, now: () => clock });
+  const daemon = await startDaemon({ socketPath: path.join(root, 'daemon.sock'), home: root, factory: recordingFactory, idleCheckMs: 10, idleMs: 60 * DAY, pruneEveryMs: 1, pruneDelayMs: 0, now: () => clock, herdr: () => noHerdr(root) });
   try {
     // Twenty sessions come and go. Five of them spawned a child that exited.
     const ended: string[] = [];

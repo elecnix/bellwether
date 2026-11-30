@@ -124,6 +124,13 @@ interface Link {
   parentIds: string[];
   /** The child ids each of those parents' registries holds on this machine, which the subscribe names (issue #428). */
   childrenByParent: { parentId: string; childIds: string[] }[];
+  /**
+   * What the last subscribe actually put on the wire, which is not what this
+   * link holds whenever the far end has not taken one yet: a change made while
+   * the connection was still connecting went out with no subscribe at all, and
+   * the link that is asked to reconcile at its hello must send it (issue #465).
+   */
+  sent: { parentIds: string[]; childrenByParent: { parentId: string; childIds: string[] }[] };
   subscribed: boolean;
   /** When this daemon last asked the far end to send everything again. */
   drainAskedAt: number;
@@ -323,10 +330,10 @@ export class RelayLinks {
         this.links.set(key, link);
       }
       link.state.children = want.children;
-      const parentsChanged = parentIds.join('\n') !== link.parentIds.join('\n');
+      const parentsChanged = parentIds.join('\n') !== link.sent.parentIds.join('\n');
       // The child list is part of what the far machine keeps, since it tells a record
       // for a child its parent dropped from one it still runs (issue #428).
-      const childrenChanged = childListsKey(childrenByParent) !== childListsKey(link.childrenByParent);
+      const childrenChanged = childListsKey(childrenByParent) !== childListsKey(link.sent.childrenByParent);
       link.parentIds = parentIds;
       link.childrenByParent = childrenByParent;
       if (!link.subscribed) continue;
@@ -748,6 +755,7 @@ export class RelayLinks {
       stderr: '',
       parentIds,
       childrenByParent,
+      sent: { parentIds: [], childrenByParent: [] },
       subscribed: false,
       answered: false,
       offer: this.offerProtocol,
@@ -878,6 +886,8 @@ export class RelayLinks {
     // A subscribe that an older daemon refuses is sent again at the lower protocol on the same connection (issue #414), so the next one repeats what this one asked for.
     link.drain = drain;
     this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
+    // The lists this connection now holds are the ones this request names, and only those.
+    link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
   }
 
   private read(link: Link, child: ChildProcess, chunk: string): void {
@@ -962,6 +972,11 @@ export class RelayLinks {
       if (before !== JSON.stringify(link.state)) this.statusChanged();
       for (const waiter of [...link.waiters]) waiter();
       for (const handler of this.connectedHandlers) handler(link.host, was !== 'connected');
+      // The link can take a subscribe now, and what it holds may have changed while
+      // it could not: a child list that a daemon read before this hello is the list
+      // the far machine keeps, so the difference goes out here rather than never
+      // (issue #465).
+      this.sync();
       return;
     }
     if (reply.type === 'relay-report') {

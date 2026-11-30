@@ -36,7 +36,40 @@ interface World {
   /** The herdr the child's machine runs, which the detached daemon there reads through its environment. */
   herdr?: FakeHerdr;
   logs: string[];
+  /** When each stage between a call and a file on the other machine reached its mark (issue #465). */
+  timeline: Timeline;
   closers: (() => Promise<void> | void)[];
+}
+
+interface Mark {
+  at: number;
+  what: string;
+}
+
+/**
+ * When each stage of a wait reached its mark, so a bound that runs out names
+ * the stage that spent it rather than the last file the case polled (#465).
+ */
+class Timeline {
+  readonly startedAt = Date.now();
+  private readonly marks: Mark[] = [];
+  private last?: string;
+
+  mark(what: string, at = Date.now()): void {
+    this.marks.push({ at: Math.max(0, at - this.startedAt), what });
+  }
+
+  /** Record what a poll saw, once per change, so 800 polls print as the handful of states they found. */
+  observed(what: () => string): void {
+    const now = what();
+    if (now === this.last) return;
+    this.last = now;
+    this.mark(`saw ${now}`);
+  }
+
+  lines(): string[] {
+    return this.marks.map(({ at, what }) => `${String(Math.round(at)).padStart(7)} ms  ${what}`);
+  }
 }
 
 function scratch(t: test.TestContext, here: 'parent' | 'child' = 'parent'): World {
@@ -46,7 +79,7 @@ function scratch(t: test.TestContext, here: 'parent' | 'child' = 'parent'): Worl
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
   for (const home of [parentHome, childHome]) fs.mkdirSync(home, { recursive: true });
-  const world: World = { root, parentHome, childHome, logs: [], closers: [] };
+  const world: World = { root, parentHome, childHome, logs: [], timeline: new Timeline(), closers: [] };
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   const local = here === 'parent' ? parentHome : childHome;
   process.env['BELLWETHER_HOME'] = local;
@@ -99,13 +132,21 @@ function relayRecord(id: string, extra: Partial<RelayRecord> = {}): RelayRecord 
 
 const machines = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
 
+/** A log sink that keeps the line for the case's assertions and marks when it arrived. */
+function logTo(w: World): (line: string) => void {
+  return (line) => {
+    w.timeline.mark(`log: ${line}`);
+    w.logs.push(line);
+  };
+}
+
 function links(w: World): RelayLinks {
-  return new RelayLinks({ resolve: machines, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, log: (line) => w.logs.push(line) });
+  return new RelayLinks({ resolve: machines, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, log: logTo(w) });
 }
 
 /** The parent's daemon, which dials the other machine and sends it the children its registry holds there. */
 async function parentDaemon(w: World, relayLinks: RelayLinks): Promise<Daemon> {
-  const daemon = await startDaemon({ socketPath: path.join(w.parentHome, 'daemon.sock'), home: w.parentHome, factory: () => stubService(), links: relayLinks, log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.parentHome, 'daemon.sock'), home: w.parentHome, factory: () => stubService(), links: relayLinks, log: logTo(w) });
   w.closers.push(() => daemon.close());
   return daemon;
 }
@@ -121,12 +162,46 @@ function stubService() {
   };
 }
 
-async function until(check: () => boolean, what: string, timeoutMs = 20_000): Promise<void> {
+async function until(check: () => boolean, what: string, timeoutMs = 20_000, where?: World, observe?: () => string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  let polls = 0;
   while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    polls += 1;
+    if (where && observe) where.timeline.observed(observe);
+    if (Date.now() > deadline) {
+      where?.timeline.mark(`gave up after ${polls} polls`);
+      throw new Error(`timed out waiting for ${what}${where ? `\n${relayDetail(where)}` : ''}`);
+    }
     await delay(25);
   }
+  where?.timeline.mark(`${what}: done after ${polls} polls`);
+}
+
+/**
+ * What the marks, the fake ssh and the other machine's daemon say about a wait
+ * that ran out, so a failure names the stage that spent its bound (issue #465).
+ */
+function relayDetail(w: World): string {
+  const lines = [...w.timeline.lines()];
+  const events = w.ssh?.events() ?? [];
+  if (events.length) {
+    lines.push('  ssh:');
+    let lastPid = -1;
+    for (const event of events) {
+      if (event.pid !== lastPid) {
+        lastPid = event.pid;
+        lines.push(`    pid ${event.pid} to ${event.target ?? '?'} from ${String(event.at - w.timeline.startedAt).padStart(7)} ms`);
+      }
+      const types = event.types?.length ? ` ${event.types.join(',')}` : '';
+      lines.push(`      ${String(event.at - w.timeline.startedAt).padStart(7)} ms  ${event.event}${types}${event.code !== undefined ? ` code ${event.code}` : ''}`);
+    }
+  }
+  const log = path.join(w.childHome, 'daemon.log');
+  if (fs.existsSync(log)) {
+    const tail = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).slice(-20);
+    lines.push(`  the other machine's daemon log, last ${tail.length} lines:`, ...tail.map((line) => `    ${line}`));
+  }
+  return lines.join('\n');
 }
 
 function doctorOnChild(w: World): Promise<string> {
@@ -150,17 +225,52 @@ test('a parent that drops a child proves it, one subscribe later, and the other 
   childHolds(w, liveRecord);
   const relayLinks = links(w);
   await parentDaemon(w, relayLinks);
+  w.timeline.mark('the parent daemon started');
+  // What each poll found on the other machine and on the link, so a bound that runs out shows the state it waited in.
+  const seen = () => `far list ${JSON.stringify(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds))}, record aaaa1111 ${inHome(w.childHome, () => readRelayRecord('aaaa1111')) ? 'here' : 'gone'}, link ${relayLinks.state(MACHINE)?.status ?? 'none'}`;
   // The subscribe carries the child ids, which the other machine keeps per parent.
-  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID) !== undefined), 'the other machine to keep the list its parent sent');
+  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID) !== undefined), 'the other machine to keep the list its parent sent', 20_000, w, seen);
   assert.deepEqual(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds.slice().sort()), ['aaaa1111', 'bbbb2222']);
   // The parent drops one child and keeps the other, which keeps the link open.
   parentHolds(w, [kept]);
   relayLinks.sync();
-  await until(() => inHome(w.childHome, () => readRelayRecord('aaaa1111') === undefined), 'the record of the child its parent dropped to go');
-  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds.length === 1), 'the shorter list to arrive');
+  w.timeline.mark(`sync() returned with the link ${relayLinks.state(MACHINE)?.status ?? 'none'}`);
+  await until(() => inHome(w.childHome, () => readRelayRecord('aaaa1111') === undefined), 'the record of the child its parent dropped to go', 20_000, w, seen);
+  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds.length === 1), 'the shorter list to arrive', 20_000, w, seen);
   // The live record comes through whole, with the message it still owes that parent.
   assert.deepEqual(inHome(w.childHome, () => readRelayRecord('bbbb2222')), liveRecord);
   assert.equal(fs.existsSync(relayChildPath('aaaa1111')), false);
+});
+
+test('a child list that changes while the link is still connecting reaches the other machine once the link answers (issue #465)', async (t) => {
+  const w = scratch(t);
+  w.herdr = await startFakeHerdr();
+  w.ssh = installFakeSsh(t, w.root, { [MACHINE]: { home: w.childHome, userHome: path.dirname(w.childHome), env: { HERDR_SOCKET_PATH: w.herdr.socketPath } } });
+  const dropped = child('cccc1111', '/work/one');
+  const kept = child('dddd2222', '/work/one');
+  parentHolds(w, [dropped, kept]);
+  childHolds(w, relayRecord('cccc1111'));
+  childHolds(w, relayRecord('dddd2222'));
+  // Hold what the other machine answers, so the parent is still connecting after
+  // its subscribe reached the far daemon. A machine under load opens that window
+  // on its own, and the case holds it open on purpose so the stage is not a race.
+  const release = w.ssh.holdReplies();
+  t.after(() => release());
+  const relayLinks = links(w);
+  await parentDaemon(w, relayLinks);
+  const seen = () => `far list ${JSON.stringify(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds))}, record cccc1111 ${inHome(w.childHome, () => readRelayRecord('cccc1111')) ? 'here' : 'gone'}, link ${relayLinks.state(MACHINE)?.status ?? 'none'}`;
+  // The far daemon took the subscribe and saved the list, and the parent has read no answer yet.
+  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID) !== undefined), 'the other machine to keep the list its parent sent', 20_000, w, seen);
+  assert.equal(relayLinks.state(MACHINE)?.status, 'connecting', 'the parent is still connecting, so its subscribe went out before it could read the hello');
+  // The parent drops one child while the answer is still on its way.
+  parentHolds(w, [kept]);
+  relayLinks.sync();
+  w.timeline.mark(`sync() ran with the link still ${relayLinks.state(MACHINE)?.status ?? 'none'}`);
+  release();
+  w.timeline.mark('the far machine\'s answers were released');
+  await until(() => inHome(w.childHome, () => readRelayRecord('cccc1111') === undefined), 'the record of the child its parent dropped to go', 20_000, w, seen);
+  assert.deepEqual(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds), ['dddd2222']);
+  assert.ok(inHome(w.childHome, () => readRelayRecord('dddd2222')), 'the child its parent still runs keeps its record');
 });
 
 test('a list names only the live children, so the far machine keeps the live record and prunes the exited one', async (t) => {
@@ -201,7 +311,7 @@ test('a parent that never saw the machine sends no list, so its record stays', a
   // No list exists for this parent, because its registry holds no record here.
   childHolds(w, relayRecord('qqqq3333', { parentId: 'claude-code-a-stranger', cwd: '/work/one' }));
   const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
-  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => daemon.close());
   await until(() => asked() > 0, 'the pass to read the agents');
   await delay(200);
@@ -216,7 +326,7 @@ test('a machine with no link prunes nothing inside the bound, and its records fa
   childHolds(w, relayRecord('rrrr4444', { cwd: '/work/one' }));
   childHolds(w, relayRecord('ssss5555', { cwd: '/work/one', registeredAt: long, lastForwardedAt: long }));
   const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
-  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => daemon.close());
   await until(() => asked() > 0, 'the pass to read the agents');
   await until(() => inHome(w.childHome, () => readRelayRecord('ssss5555') === undefined), 'the record past the bound to go');
@@ -229,7 +339,7 @@ test('a subscribe from a daemon that predates the field sends no list, so it pro
   w.herdr = await startFakeHerdr();
   childHolds(w, relayRecord('tttt6666', { cwd: '/work/one' }));
   const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
-  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => daemon.close());
   await until(() => asked() > 0, 'the first pass to read the agents');
   // An older daemon sends the subscribe without `children`, and the daemon here must not read that as proof.
@@ -255,7 +365,7 @@ test('a parent that never spoke keeps a record an agent there matches, and loses
   childHolds(w, relayRecord('cccc3333', { cwd: '/work/gone', registeredAt: long, lastForwardedAt: long }));
   childHolds(w, relayRecord('dddd4444', { cwd: '/work/one', registeredAt: long, lastForwardedAt: long }));
   // The child's machine's own daemon, which runs the pass at its start.
-  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => daemon.close());
   await until(() => inHome(w.childHome, () => readRelayRecord('cccc3333') === undefined), 'the stale record to go');
   assert.ok(inHome(w.childHome, () => readRelayRecord('dddd4444')), 'an agent there matches this record, so it stays');
@@ -266,7 +376,7 @@ test('a record with a report it never handed over keeps its place, and doctor na
   w.herdr = await startFakeHerdr();
   const long = new Date(Date.now() - 40 * 24 * 60 * 60_000).toISOString();
   childHolds(w, relayRecord('eeee5555', { cwd: '/work/gone', registeredAt: long, lastForwardedAt: long, unforwarded: 2 }));
-  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => daemon.close());
   await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID) === undefined && fs.existsSync(path.join(w.childHome, 'relay', 'children'))), 'the pass to run');
   await delay(200);
@@ -292,7 +402,7 @@ test('a parent that reconnects after a prune keeps the live child its registry n
   });
   const long = new Date(Date.now() - 40 * 24 * 60 * 60_000).toISOString();
   childHolds(w, relayRecord('gggg7777', { cwd: '/work/gone', registeredAt: long, lastForwardedAt: long }));
-  const first = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const first = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   await until(() => inHome(w.childHome, () => readRelayRecord('gggg7777') === undefined), 'the stale record to go');
   await first.close();
 
@@ -305,7 +415,7 @@ test('a parent that reconnects after a prune keeps the live child its registry n
 
   const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
   const before = asked();
-  const again = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const again = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => again.close());
   await until(() => asked() > before, 'the next pass to read the agents');
   await delay(200);
@@ -326,7 +436,7 @@ test('a list written before the record keeps it, a list that names it keeps it, 
   const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
   const pass = async () => {
     const before = asked();
-    const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+    const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
     await until(() => asked() > before, 'the pass to read the agents');
     await delay(150);
     await daemon.close();
@@ -347,7 +457,7 @@ test('a freed record stays while its pair still holds the link, and goes past th
   const long = new Date(Date.now() - 40 * 24 * 60 * 60_000).toISOString();
   const freed = relayRecord('ffff6666', { cwd: '/work/gone', registeredAt: long, lastForwardedAt: long, freed: { at: long, by: PARENT_ID } });
   childHolds(w, freed);
-  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => daemon.close());
   // No parent's daemon has subscribed here, so the pair holds no link: the age removes it.
   await until(() => inHome(w.childHome, () => readRelayRecord('ffff6666') === undefined), 'the freed record with no link to go');
@@ -355,7 +465,7 @@ test('a freed record stays while its pair still holds the link, and goes past th
   childHolds(w, recent);
   // A second pass runs at the start of a second daemon, and the record stays inside the bound.
   await daemon.close();
-  const again = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  const again = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: logTo(w) });
   w.closers.push(() => again.close());
   await delay(300);
   assert.ok(inHome(w.childHome, () => readRelayRecord('99998888')), 'a freed record inside the bound stays');

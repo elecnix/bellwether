@@ -1,171 +1,183 @@
 ---- MODULE Store ----
-\* How a machine's Bellwether home is written, and how an upgrade or a rollback
-\* meets what another release left (docs/storage.md). Written before the store
-\* it proposes, because the layout of the home is a mutation and the windows it
-\* opens are the ones a person cannot see.
+\* How a machine's Bellwether home is stored, through the interface the daemon
+\* talks to, and how a backend is chosen and switched (docs/storage.md).
 \*
-\* Today every piece of state is a JSON file replaced whole: a parent record and
-\* its children in one file, the outbox in another, an exited child's archive
-\* beside it. A rename makes one file whole or not at all, and nothing makes two
-\* files agree. One status change on a record that held 358 children rewrote
-\* 1.4 MB (issue #448), and a crash between a parent record and its archive
-\* entry leaves the child in one place and not the other.
+\* The daemon keeps state and each backend keeps the same state, so the daemon
+\* talks to one declared interface and nothing else. Two backends answer it: the
+\* JSON files this fleet runs now, and one SQLite database per home. A home
+\* records its choice in store.json, and a daemon that meets a backend it does
+\* not know refuses to serve it. A switch copies the records into the target,
+\* verifies the copy, and only then writes the selection.
 \*
-\* The store this spec states is one SQLite database under the home, a child to
-\* a row, and a transaction around each change, so several rows move together
-\* or not at all. Three conditions carry it, and a configuration turns each off
-\* alone:
-\*   SoleWriter     a daemon that finds another one alive on the home waits
-\*   RowsAtomic     one transaction carries every row of one change
-\*   ExportOnDrain  a clean stop writes the JSON layout a release that predates
-\*                  the store reads, so installing that release afterwards
-\*                  starts on what the home holds now
+\* Four conditions carry the design, and a configuration turns each off alone:
+\*   SoleWriter     one daemon serves a home at a time
+\*   RowsAtomic     one call that changes several rows changes them together
+\*   SwitchCopies   a switch happens only after the target holds the records
+\*   RefuseUnknown  a daemon refuses a backend or interface version it lacks
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS SoleWriter, RowsAtomic, ExportOnDrain,
-          Rows,       \* the rows a store holds, such as a parent record and its archive index
+CONSTANTS SoleWriter, RowsAtomic, SwitchCopies, RefuseUnknown,
           MaxVersion
 
-VARIABLES format,     \* "json" for a release that predates the store, "sqlite" once the store is made
+VARIABLES selected,   \* the backend store.json names: "files", "sqlite", or an unknown choice
+          serving,    \* the backend the daemon serves now: "none" between daemons, or the unknown choice
           daemons,    \* how many daemons hold this home now
-          durable,    \* the store's version, whatever the format
-          row,        \* [Rows -> version of that row's copy in the store]
-          torn,       \* a change whose rows a crash left disagreeing, which only a file store can leave
-          snapshot,   \* [Rows -> version of the row in the JSON layout a rollback starts on]
-          snapVersion,\* the version the snapshot as a whole shows
-          lastDrain,  \* the store's version when its daemon last stopped cleanly
-          downgraded  \* a person has gone back to the release that predates the store
+          durable,    \* the version of the last committed call
+          committed,  \* the versions committed so far
+          seenFiles,  \* the versions present in the file backend
+          seenSql,    \* the versions present in the SQLite backend
+          torn        \* a call whose rows a crash left disagreeing, which only a non-atomic backend can leave
 
-vars == <<format, daemons, durable, row, torn, snapshot, snapVersion, lastDrain, downgraded>>
+vars == <<selected, serving, daemons, durable, committed, seenFiles, seenSql, torn>>
 
 Init ==
-  /\ format = "json"
+  /\ selected = "files"
+  /\ serving = "none"
   /\ daemons = 0
   /\ durable = 0
-  /\ row = [r \in Rows |-> 0]
+  /\ committed = {}
+  /\ seenFiles = {}
+  /\ seenSql = {}
   /\ torn = FALSE
-  /\ snapshot = [r \in Rows |-> 0]
-  /\ snapVersion = 0
-  /\ lastDrain = 0
-  /\ downgraded = FALSE
 
-\* A daemon from the release that made the store finds the home and no daemon
-\* in it, which the lock file and the daemon.starting marker keep. It starts a
-\* store on its first change, at `Upgrade`.
-NewStart ==
-  /\ daemons = 0
-  /\ daemons' = 1
-  /\ UNCHANGED <<format, durable, row, torn, snapshot, snapVersion, lastDrain, downgraded>>
-
-\* A daemon from the release before the store. With SoleWriter it waits until
-\* no other daemon holds the home; without it, it opens the home beside one,
-\* which is what the lock file and the daemon.starting marker keep from
-\* happening.
-OldStart ==
+\* A daemon starts and reads the selection. A known backend is served. An
+\* unknown one is refused, and the daemon writes nothing: with RefuseUnknown
+\* the daemon does not start at all. With SoleWriter it waits for another
+\* daemon to leave, which is what the lock file and the daemon.starting marker
+\* keep.
+Start ==
   /\ (SoleWriter => daemons = 0)
   /\ daemons' = daemons + 1
-  /\ UNCHANGED <<format, durable, row, torn, snapshot, snapVersion, lastDrain, downgraded>>
+  /\ serving' = (IF selected \in {"files", "sqlite"} THEN selected ELSE "none")
+  /\ UNCHANGED <<selected, durable, committed, seenFiles, seenSql, torn>>
 
-\* The new daemon makes the store out of what the JSON layout holds, in one
-\* transaction. An older release has no reader for a SQLite file, so a daemon
-\* of an older release that finds one does not open the home: it says which
-\* release can. That refusal is why this step has no condition to turn off.
-Upgrade ==
-  /\ daemons > 0
-  /\ format = "json"
-  /\ format' = "sqlite"
-  /\ durable' = durable + 1
-  /\ UNCHANGED <<daemons, row, torn, snapshot, snapVersion, lastDrain, downgraded>>
+\* The same start on a daemon that does not refuse the unknown choice: it
+\* serves a backend no release has, and any call it takes writes nowhere.
+StartUnknown ==
+  /\ ~RefuseUnknown
+  /\ selected = "unknown"
+  /\ (SoleWriter => daemons = 0)
+  /\ daemons' = daemons + 1
+  /\ serving' = "unknown"
+  /\ UNCHANGED <<selected, durable, committed, seenFiles, seenSql, torn>>
 
-\* One change, one row, committed. It takes a version of its own, which is how
-\* the store orders two changes that arrived together. A change waits for the
-\* store: the JSON home a release before the store wrote is copied at `Upgrade`.
+\* One committed call, to the backend being served.
 Write ==
-  /\ format = "sqlite"
   /\ daemons > 0
+  /\ serving \in {"files", "sqlite"}
   /\ durable < MaxVersion
-  /\ \E r \in Rows : row' = [row EXCEPT ![r] = durable + 1]
   /\ durable' = durable + 1
-  /\ UNCHANGED <<format, daemons, torn, snapshot, snapVersion, lastDrain, downgraded>>
+  /\ committed' = committed \cup {durable + 1}
+  /\ IF serving = "files"
+     THEN seenFiles' = seenFiles \cup {durable + 1} /\ UNCHANGED seenSql
+     ELSE seenSql' = seenSql \cup {durable + 1} /\ UNCHANGED seenFiles
+  /\ UNCHANGED <<selected, serving, daemons, torn>>
 
-\* Two rows move together, as a spawn writes a parent record and its child's
-\* entry, or a prune writes an archive entry and its index.
+\* A call on a daemon that serves the unknown choice: it commits and lands in
+\* no backend.
+WriteUnknown ==
+  /\ daemons > 0
+  /\ serving = "unknown"
+  /\ durable < MaxVersion
+  /\ durable' = durable + 1
+  /\ committed' = committed \cup {durable + 1}
+  /\ UNCHANGED <<selected, serving, seenFiles, seenSql, torn>>
+
+\* One call that changes several rows, committed together.
 Multi ==
-  /\ format = "sqlite"
   /\ daemons > 0
+  /\ serving \in {"files", "sqlite"}
   /\ durable < MaxVersion
-  /\ \E r1, r2 \in Rows :
-       /\ r1 # r2
-       /\ row' = [row EXCEPT ![r1] = durable + 1, ![r2] = durable + 1]
   /\ durable' = durable + 1
-  /\ UNCHANGED <<format, daemons, torn, snapshot, snapVersion, lastDrain, downgraded>>
+  /\ committed' = committed \cup {durable + 1}
+  /\ IF serving = "files"
+     THEN seenFiles' = seenFiles \cup {durable + 1} /\ UNCHANGED seenSql
+     ELSE seenSql' = seenSql \cup {durable + 1} /\ UNCHANGED seenFiles
+  /\ UNCHANGED <<selected, serving, daemons, torn>>
 
-\* The same change on a home written one file after another, with a crash in
-\* the middle: one row shows the change and the other does not.
+\* The same call with a crash between its rows, which a backend without one
+\* transaction can leave.
 MultiCrash ==
   /\ ~RowsAtomic
-  /\ format = "sqlite"
   /\ daemons > 0
+  /\ serving \in {"files", "sqlite"}
   /\ durable < MaxVersion
-  /\ \E r1, r2 \in Rows :
-       /\ r1 # r2
-       /\ row' = [row EXCEPT ![r1] = durable + 1]
-       /\ torn' = TRUE
-  /\ durable' = durable + 1
-  /\ UNCHANGED <<format, daemons, snapshot, snapVersion, lastDrain, downgraded>>
+  /\ torn' = TRUE
+  /\ durable' = durable
+  /\ UNCHANGED <<selected, serving, daemons, committed, seenFiles, seenSql>>
 
-\* A daemon stops without draining: the lock file names a pid no longer alive,
-\* and the next daemon takes it. With RowsAtomic the home shows every committed
-\* change, or none of a change.
-Crash ==
+\* The daemon stops, and the home waits for the next one.
+Stop ==
   /\ daemons > 0
   /\ daemons' = daemons - 1
-  /\ UNCHANGED <<format, durable, row, torn, snapshot, snapVersion, lastDrain, downgraded>>
+  /\ serving' = "none"
+  /\ UNCHANGED <<selected, durable, committed, seenFiles, seenSql, torn>>
 
-\* A clean stop. With ExportOnDrain it writes the JSON layout, and that layout
-\* shows what the store holds now. Without it the JSON on disk stays as the
-\* upgrade copied it, and installing the older release afterwards starts on a
-\* home that has forgotten every change since.
-Drain ==
-  /\ daemons > 0
-  /\ daemons' = daemons - 1
-  /\ lastDrain' = durable
-  /\ IF ExportOnDrain
-     THEN snapshot' = row /\ snapVersion' = durable
-     ELSE UNCHANGED <<snapshot, snapVersion>>
-  /\ UNCHANGED <<format, durable, row, torn, downgraded>>
-
-\* A person goes back to the older release, which installs its own code and
-\* runs `bellwether drain` from the newer one. What the older daemon reads is
-\* the JSON layout, which is the snapshot.
-Downgrade ==
-  /\ ~downgraded
+\* With no daemon running, the migration copies the selected backend's records
+\* into the other one, in one transaction there, and leaves the source as it
+\* was.
+Copy ==
   /\ daemons = 0
-  /\ downgraded' = TRUE
-  /\ UNCHANGED <<format, daemons, durable, row, torn, snapshot, snapVersion, lastDrain>>
+  /\ selected = "files"
+  /\ seenSql' = seenFiles
+  /\ UNCHANGED <<selected, serving, daemons, durable, committed, seenFiles, torn>>
 
-Next == NewStart \/ OldStart \/ Upgrade \/ Write \/ Multi \/ MultiCrash \/ Crash \/ Drain \/ Downgrade
+CopyToFiles ==
+  /\ daemons = 0
+  /\ selected = "sqlite"
+  /\ seenFiles' = seenSql
+  /\ UNCHANGED <<selected, serving, daemons, durable, committed, seenSql, torn>>
+
+\* A newer release writes a selection this one lacks, or an older one meets a
+\* store.json from a release ahead of it.
+SelectUnknown ==
+  /\ daemons = 0
+  /\ selected' = "unknown"
+  /\ UNCHANGED <<serving, daemons, durable, committed, seenFiles, seenSql, torn>>
+
+\* The operator writes the selection for the other backend. With SwitchCopies
+\* the target already holds the records; without it the selection can name a
+\* backend that has never seen them.
+SwitchToSqlite ==
+  /\ daemons = 0
+  /\ selected = "files"
+  /\ (SwitchCopies => seenSql = seenFiles)
+  /\ selected' = "sqlite"
+  /\ UNCHANGED <<serving, daemons, durable, committed, seenFiles, seenSql, torn>>
+
+SwitchToFiles ==
+  /\ daemons = 0
+  /\ selected = "sqlite"
+  /\ (SwitchCopies => seenFiles = seenSql)
+  /\ selected' = "files"
+  /\ UNCHANGED <<serving, daemons, durable, committed, seenFiles, seenSql, torn>>
+
+Next == Start \/ StartUnknown \/ SelectUnknown \/ Write \/ WriteUnknown \/ Multi
+        \/ MultiCrash \/ Stop \/ Copy \/ CopyToFiles \/ SwitchToSqlite \/ SwitchToFiles
 
 Spec == Init /\ [][Next]_vars
 
-\* One home, one daemon writing it.
+\* One home, one daemon serving it.
 OneWriter == daemons <= 1
 
-\* The rows of one change agree: a crash leaves them all moved or none moved.
+\* A call that changes several rows leaves them all changed or none.
 PairAtomic == ~torn
 
-\* A rollback starts on what the home held when its daemon last stopped cleanly.
-RollbackCurrent == downgraded => snapVersion = lastDrain
+\* The backend being served contains every committed call.
+NoLostCommit == serving \in {"files", "sqlite"} =>
+                  committed \subseteq (IF serving = "files" THEN seenFiles ELSE seenSql)
+
+\* A daemon serves only a backend it knows.
+SelectionKnown == serving # "unknown"
 
 TypeOK ==
-  /\ format \in {"json", "sqlite"}
+  /\ selected \in {"files", "sqlite", "unknown"}
+  /\ serving \in {"none", "files", "sqlite", "unknown"}
   /\ daemons \in (0 .. 2)
   /\ durable \in (0 .. MaxVersion)
-  /\ row \in [Rows -> (0 .. MaxVersion)]
+  /\ committed \subseteq (0 .. MaxVersion)
+  /\ seenFiles \subseteq (0 .. MaxVersion)
+  /\ seenSql \subseteq (0 .. MaxVersion)
   /\ torn \in BOOLEAN
-  /\ snapshot \in [Rows -> (0 .. MaxVersion)]
-  /\ snapVersion \in (0 .. MaxVersion)
-  /\ lastDrain \in (0 .. MaxVersion)
-  /\ downgraded \in BOOLEAN
 
 ====

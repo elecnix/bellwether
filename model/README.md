@@ -32,7 +32,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
-| `Store.tla` | How the home is written ([docs/storage.md](../docs/storage.md)): the JSON layout a release before the store leaves, the store made on first start, a change that is one row or several, a crash in the middle, the clean stop that exports the JSON layout, and a rollback |
+| `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -86,11 +86,12 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at e30b9c7, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
 | `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
 | `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at e30b9c7, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
-| `OneWriter` | One home has at most one daemon writing it | **Holds**, 1,066 generated and 348 distinct states; breaks `NewStart, OldStart` when a daemon starts beside another |
-| `PairAtomic` | The rows of one change agree after a crash | **Holds**, 1,066 states; breaks `NewStart, Upgrade, MultiCrash` when a change writes its rows one after another |
-| `RollbackCurrent` | A rollback starts on what the home held at its last clean stop | **Holds**, 1,066 states; breaks `NewStart, Upgrade, Drain, Downgrade` when a clean stop writes no JSON layout |
+| `OneWriter` | One home has at most one daemon serving it | **Holds**, 246 generated and 110 distinct states; breaks `Start, Start` when a daemon starts beside another |
+| `PairAtomic` | The rows of one call agree after a crash | **Holds**, 246 states; breaks `Start, MultiCrash` when a call writes its rows one after another |
+| `NoLostCommit` | The backend being served contains every committed call | **Holds**, 246 states; breaks `Start, Write, Stop, SwitchToSqlite, Start` when a switch writes the selection without copying first |
+| `SelectionKnown` | A daemon serves only a backend it knows | **Holds**, 246 states; breaks `SelectUnknown, StartUnknown` when a daemon serves a selection it lacks |
 
-Sixty-six configurations hold. Each one shows what a breach depends on:
+Sixty-nine configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
 
 - `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
@@ -148,17 +149,18 @@ Each of `Retention-<Invariant>.cfg` runs one invariant against the change, and e
 
 ### The store, before its code
 
-[#448](https://github.com/elecnix/bellwether/issues/448) and [#446](https://github.com/elecnix/bellwether/issues/446) measured a home whose unit of a write is a whole JSON file: one child's status change rewrote 1.4 MB in 20.42 ms, and every write rebuilt the fleet topology twice. [docs/storage.md](../docs/storage.md) proposes one SQLite database per home, the daemon as its only writer, a child to a row, and a transaction around each change. `Store.tla` came before the code, because the layout of the home is a mutation and the upgrade and rollback windows are what a person cannot see.
+[#448](https://github.com/elecnix/bellwether/issues/448) and [#446](https://github.com/elecnix/bellwether/issues/446) measured a home whose unit of a write is a whole JSON file: one child's status change rewrote 1.4 MB in 20.42 ms, and every write rebuilt the fleet topology twice. [docs/storage.md](../docs/storage.md) declares a storage interface the daemon talks to, with the JSON files and one SQLite database per home as two backends behind it. Nicolas approved the interface on 2026-11-30. `Store.tla` came before the code, because the selection of a backend and the switch between two of them are mutations, and the window a crash opens during a switch is what a person cannot see.
 
-The spec has one home, two formats, one or two daemons, two rows and a version counter. Three conditions are each a constant that a configuration turns off alone: the daemon waits for another daemon on its home, a change writes its rows in one transaction, and a clean stop writes the JSON layout a release before the store reads.
+The spec has one home, two backends behind the interface, a selection in `store.json`, one daemon or two, and a version counter. Four conditions are each a constant that a configuration turns off alone: one daemon serves a home, a call writes its rows together, a switch copies before it writes the selection, and a daemon refuses a selection it lacks.
 
 | Invariant | Calibration | This design | Verdict |
 | --- | --- | --- | --- |
-| `OneWriter` | Breaks in 5 generated states, on `NewStart, OldStart`, with `SoleWriter = FALSE` | **Holds**, 1,066 states | **The lock and the start marker are what keep it.** A second daemon on one home writes state the first reads and overwrites, and neither can tell. The store does not replace that arrangement; it is opened only by the daemon that holds the lock. |
-| `PairAtomic` | Breaks in 14 states, on `NewStart, Upgrade, MultiCrash`, with `RowsAtomic = FALSE` | **Holds**, 1,066 states | **The transaction is what keeps it.** Today the same order is reasoned about per act: the archive writes its entry and then its index, and a resume writes the record and then drops the entry. The store gives every such pair one commit. |
-| `RollbackCurrent` | Breaks in 42 states, on `NewStart, Upgrade, Drain, Downgrade`, with `ExportOnDrain = FALSE` | **Holds**, 1,066 states | **The export on a clean stop is what keeps it.** Without it a person who installs the previous release after a drain starts on the layout the upgrade copied, which has forgotten every change since. |
+| `OneWriter` | Breaks in 6 generated states, on `Start, Start`, with `SoleWriter = FALSE` | **Holds**, 246 states | **The lock and the start marker are what keep it.** A second daemon on one home writes state the first reads and overwrites, and neither can tell. The interface does not replace that arrangement; the daemon that holds the lock is the one that opens the backend. |
+| `PairAtomic` | Breaks in 8 states, on `Start, MultiCrash`, with `RowsAtomic = FALSE` | **Holds**, 246 states | **The transaction is what keeps it.** Backend 1 reasons about each two-file act by hand, as the archive and a resume do today. Backend 2 gives every such pair one commit. |
+| `NoLostCommit` | Breaks in 45 states, on `Start, Write, Stop, SwitchToSqlite, Start`, with `SwitchCopies = FALSE` | **Holds**, 246 states | **The verified copy is what keeps it.** A selection written before the target holds the records starts a daemon on a backend that has never seen them, and every change since the copy is gone. |
+| `SelectionKnown` | Breaks in 10 states, on `SelectUnknown, StartUnknown`, with `RefuseUnknown = FALSE` | **Holds**, 246 states | **The refusal is what keeps it.** A daemon that serves a backend no release implements takes calls and stores them nowhere. |
 
-`StoreOneDaemon-PairAtomic.cfg` runs one invariant against the design, and each `Store<Condition>-<Invariant>.cfg` turns one condition off, with `StoreNoSoleWriter`, `StoreNotRowsAtomic` and `StoreNoExportOnDrain` as the three. `Store.cfg` runs `TypeOK`, `PairAtomic` and `RollbackCurrent` together. The rows above speak for [pull request #476](https://github.com/elecnix/bellwether/pull/476), the design they were written with.
+`StoreOneDaemon-PairAtomic.cfg` runs one invariant against the design, and each `Store<Condition>-<Invariant>.cfg` turns one condition off, with `StoreNoSoleWriter`, `StoreNotRowsAtomic`, `StoreNoSwitchCopy` and `StoreServesUnknown` as the four. `Store.cfg` runs `TypeOK`, `PairAtomic`, `NoLostCommit` and `SelectionKnown` together. The rows above speak for [pull request #476](https://github.com/elecnix/bellwether/pull/476), the design they were written with.
 
 ### The parent crossing, before its code
 

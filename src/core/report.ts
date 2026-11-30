@@ -1,11 +1,11 @@
 // parent_report: a child appends one JSON line to its parent's spool file.
 // A file keeps the child and the parent independent: either process can die
 // and the report still waits for the other one.
-import fs from 'node:fs';
-import path from 'node:path';
 import { LOCAL_HOST } from './machine.ts';
-import { mcpDir, registryPath, relayChildPath, spoolPath } from './paths.ts';
+import path from 'node:path';
+import { mcpDir, registryPath, relayChildPath } from './paths.ts';
 import { listParents, readParent, updateChild } from './registry.ts';
+import { store } from './store/index.ts';
 import { MODAL_LINE_LIMIT } from './modal.ts';
 import { readRelayRecord, type RelayRecord } from './relay-records.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, ReportVia, SpoolReport } from './types.ts';
@@ -33,14 +33,9 @@ export function depthFromEnv(): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-/** Append one report to the parent's spool, creating the directory if needed. */
+/** Append one report to the parent's spool, creating it if needed. A report that carries a receipt applies once. */
 export function writeReport(report: Omit<SpoolReport, 'at' | 'seq'> & { at?: string; seq?: number }): SpoolReport {
-  const target = spoolPath(report.parentId);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const seq = report.seq ?? Date.now();
-  const entry: SpoolReport = { ...report, at: report.at ?? new Date().toISOString(), seq };
-  fs.appendFileSync(target, `${JSON.stringify(entry)}\n`);
-  return entry;
+  return store().appendReport(report).report;
 }
 
 /**
@@ -154,22 +149,7 @@ export function localParentOf(childId: string): { parent: ParentRecord; child: C
 
 /** Whether the parent's spool already holds a report with this receipt. */
 export function spoolHasReceipt(parentId: string, receipt: string): boolean {
-  let content: string;
-  try {
-    content = fs.readFileSync(spoolPath(parentId), 'utf8');
-  } catch {
-    return false;
-  }
-  const needle = JSON.stringify(receipt);
-  for (const line of content.split('\n')) {
-    if (!line.includes(needle)) continue;
-    try {
-      if ((JSON.parse(line) as SpoolReport).receipt === receipt) return true;
-    } catch {
-      // An unreadable line holds no receipt.
-    }
-  }
-  return false;
+  return store().hasReport(parentId, receipt);
 }
 
 /**

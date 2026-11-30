@@ -14,6 +14,7 @@ import type { HerdrClient, HerdrEvent, Subscription } from './herdr-client.ts';
 import { DEFAULT_LIMITS, advance, limitsFor, markReported, seedFor, seqHere, type ClassifierState, type SettleLimits } from './classifier.ts';
 import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { Outbox } from './outbox.ts';
+import { store } from './store/index.ts';
 import { describeDecisions, mutateParent, readParent, recordDecisions, takeUntoldDecisions, updateChild } from './registry.ts';
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
@@ -25,9 +26,7 @@ import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
 import { reportViaLine } from './report.ts';
-import { spoolPath } from './paths.ts';
 import { sameSession } from './pane-fate.ts';
-import { readPosition } from './spool-position.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
 import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, RelayHostState, ReportVia, SpoolReport } from './types.ts';
@@ -263,8 +262,7 @@ export class Watcher {
     // replays old reports nor drops one written while the parent was down. A
     // record from before issue #477 names only its units, and the spool gives
     // the bytes behind them.
-    const resuming = readParent(this.parentId);
-    const position = resuming ? readPosition(spoolPath(this.parentId), resuming) : { bytes: 0, units: 0 };
+    const position = store().reportCursor(this.parentId);
     this.spoolOffset = position.units;
     this.spoolBytes = position.bytes;
     this.controller = new AbortController();
@@ -1611,7 +1609,7 @@ export class Watcher {
   /** Settle the entries a newer child state made stale, against the registry as it is now. */
   private settleStale(): void {
     const children = readParent(this.parentId)?.children ?? [];
-    if (this.outbox.settleSuperseded(children).length) this.outbox.save(this.parentId);
+    this.outbox.settleSuperseded(children);
   }
 
   /**
@@ -1629,31 +1627,14 @@ export class Watcher {
 
   /** Read parent_report lines the children appended to the spool. */
   private tailSpool(): void {
-    const file = spoolPath(this.parentId);
-    let content: Buffer;
-    try {
-      content = fs.readFileSync(file);
-    } catch {
-      return;
-    }
     // The position is a byte count, so it meets the size the prune reads off disk whatever the text holds (issue #477).
-    if (content.length <= this.spoolBytes) return;
-    const fresh = content.subarray(this.spoolBytes).toString('utf8');
-    this.spoolBytes = content.length;
-    this.spoolOffset += fresh.length;
-    mutateParent(this.parentId, (record) => {
-      record.spoolOffset = this.spoolOffset;
-      record.spoolRead = { bytes: this.spoolBytes, units: this.spoolOffset };
-    });
-    for (const line of fresh.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const report = JSON.parse(line) as SpoolReport;
-        this.acceptReport(report);
-      } catch {
-        this.log('ignored an unreadable spool line');
-      }
-    }
+    const read = store().reportsSince(this.parentId, { bytes: this.spoolBytes, units: this.spoolOffset });
+    if (!read) return;
+    this.spoolBytes = read.cursor.bytes;
+    this.spoolOffset = read.cursor.units;
+    store().markReportsRead(this.parentId, read.cursor);
+    for (let ignored = 0; ignored < read.ignored; ignored += 1) this.log('ignored an unreadable spool line');
+    for (const report of read.reports) this.acceptReport(report);
   }
 
   private acceptReport(report: SpoolReport): void {

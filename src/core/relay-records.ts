@@ -6,9 +6,8 @@
 // each report. A report waits in its own file, named by its receipt, until the
 // parent's daemon acknowledges it, so a daemon that stops loses nothing.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { relayChildPath, relayChildrenDir, relayOutboxDir, relayOutboxPath, relayParentPath, relayParentsDir } from './paths.ts';
+import { relayOutboxPath } from './paths.ts';
+import { store } from './store/index.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
 import type { SecretDelivery } from './secrets.ts';
@@ -165,53 +164,31 @@ export function newReportReceipt(): string {
   return `rp-${crypto.randomBytes(8).toString('hex')}`;
 }
 
-function writePrivate(file: string, value: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(temp, file);
-}
-
-function readJson<T>(file: string): T | undefined {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
-  } catch {
-    return undefined;
-  }
-}
-
+/** The relay record of one far child, if this machine holds one. */
 export function readRelayRecord(childId: string): RelayRecord | undefined {
-  return readJson<RelayRecord>(relayChildPath(childId));
+  return store().relayRecord(childId);
 }
 
 /** Every relay record on this machine, retired ones included. */
 export function listRelayRecords(): RelayRecord[] {
-  let files: string[];
-  try {
-    files = fs.readdirSync(relayChildrenDir());
-  } catch {
-    return [];
-  }
-  return files
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => readJson<RelayRecord>(path.join(relayChildrenDir(), file)))
-    .filter((record): record is RelayRecord => record !== undefined && typeof record.childId === 'string');
+  return store().relayRecords();
 }
 
 export function saveRelayRecord(record: RelayRecord): RelayRecord {
-  writePrivate(relayChildPath(record.childId), record);
-  return record;
+  return store().saveRelayRecord(record);
 }
 
 export function removeRelayRecord(childId: string): void {
-  fs.rmSync(relayChildPath(childId), { force: true });
+  store().removeRelayRecord(childId);
+}
+
+/** Whether this machine holds a relay record, which the prune reads without opening one. */
+export function hasRelayRecord(childId: string): boolean {
+  return store().hasRelayRecord(childId);
 }
 
 export function updateRelayRecord(childId: string, change: (record: RelayRecord) => void): RelayRecord | undefined {
-  const record = readRelayRecord(childId);
-  if (!record) return undefined;
-  change(record);
-  return saveRelayRecord(record);
+  return store().updateRelayRecord(childId, change);
 }
 
 /**
@@ -227,58 +204,35 @@ export interface RelayParentList {
 }
 
 export function readRelayParentList(parentId: string): RelayParentList | undefined {
-  const list = readJson<RelayParentList>(relayParentPath(parentId));
-  return list && typeof list.parentId === 'string' && Array.isArray(list.childIds) ? list : undefined;
+  return store().relayParentList(parentId);
 }
 
 export function saveRelayParentList(list: RelayParentList): RelayParentList {
-  writePrivate(relayParentPath(list.parentId), list);
-  return list;
+  return store().saveRelayParentList(list);
 }
 
 /** Drop a parent's list, when its hello speaks for this machine and names no children for it (issue #445). */
 export function removeRelayParentList(parentId: string): void {
-  try {
-    fs.rmSync(relayParentPath(parentId), { force: true });
-  } catch {
-    // A list that cannot go stays, and the next hello writes over it.
-  }
+  store().removeRelayParentList(parentId);
 }
 
 /** Every parent's latest list, newest last. */
 export function listRelayParentLists(): RelayParentList[] {
-  let files: string[];
-  try {
-    files = fs.readdirSync(relayParentsDir());
-  } catch {
-    return [];
-  }
-  return files
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => readJson<RelayParentList>(path.join(relayParentsDir(), file)))
-    .filter((list): list is RelayParentList => list !== undefined && typeof list.parentId === 'string' && Array.isArray(list.childIds));
+  return store().relayParentLists();
 }
 
 export function saveForward(entry: ForwardEntry): void {
-  writePrivate(relayOutboxPath(entry.receipt), entry);
+  store().saveForward(entry);
 }
 
 export function removeForward(receipt: string): void {
-  fs.rmSync(relayOutboxPath(receipt), { force: true });
+  store().removeForward(receipt);
 }
 
 /** Every report waiting to leave, oldest first. */
 export function listForwards(): ForwardEntry[] {
-  let files: string[];
-  try {
-    files = fs.readdirSync(relayOutboxDir());
-  } catch {
-    return [];
-  }
-  return files
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => readJson<ForwardEntry>(path.join(relayOutboxDir(), file)))
-    .filter((entry): entry is ForwardEntry => entry !== undefined && typeof entry.receipt === 'string')
+  return store()
+    .forwards()
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.receipt.localeCompare(b.receipt));
 }
 

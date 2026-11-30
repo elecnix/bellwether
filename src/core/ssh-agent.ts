@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LOCAL_HOST, hostOf } from './machine.ts';
-import { relayHostsPath } from './paths.ts';
+import { store } from './store/index.ts';
 import { listParents } from './registry.ts';
 import type { RelayHostState } from './types.ts';
 
@@ -88,13 +88,9 @@ export interface RelayKeyHost {
  */
 export function relayHosts(): { host: string; target: string }[] {
   const hosts = new Map<string, string>();
-  try {
-    const memory = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as unknown;
-    if (typeof memory === 'object' && memory !== null && !Array.isArray(memory)) {
-      for (const [host, known] of Object.entries(memory as Record<string, { target?: unknown }>)) hosts.set(host, typeof known?.target === 'string' && known.target ? known.target : host);
-    }
-  } catch {
-    // No memory yet: only the live children name machines.
+  const memory = store().meta<unknown>('relay-hosts', 'hosts');
+  if (typeof memory === 'object' && memory !== null && !Array.isArray(memory)) {
+    for (const [host, known] of Object.entries(memory as Record<string, { target?: unknown }>)) hosts.set(host, typeof known?.target === 'string' && known.target ? known.target : host);
   }
   for (const parent of listParents()) {
     for (const child of parent.children) {

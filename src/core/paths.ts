@@ -6,16 +6,21 @@ export function bellwetherHome(): string {
   return process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
 }
 
-export function parentsDir(): string {
-  return path.join(bellwetherHome(), 'parents');
+/** The file that names the backend a home runs, beside the state it keeps. */
+export function storeSelectionPath(home = bellwetherHome()): string {
+  return path.join(home, 'store.json');
 }
 
-export function outboxDir(): string {
-  return path.join(bellwetherHome(), 'outbox');
+export function parentsDir(home = bellwetherHome()): string {
+  return path.join(home, 'parents');
 }
 
-export function spoolDir(): string {
-  return path.join(bellwetherHome(), 'spool');
+export function outboxDir(home = bellwetherHome()): string {
+  return path.join(home, 'outbox');
+}
+
+export function spoolDir(home = bellwetherHome()): string {
+  return path.join(home, 'spool');
 }
 
 /** Each child's brief, kept off the command line. */
@@ -72,8 +77,8 @@ export function parentId(harness: string, session: string): string {
   return `${harness}-${slug(session)}`;
 }
 
-export function registryPath(id: string): string {
-  return path.join(parentsDir(), `${slug(id)}.json`);
+export function registryPath(id: string, home = bellwetherHome()): string {
+  return path.join(parentsDir(home), `${slug(id)}.json`);
 }
 
 /**
@@ -81,24 +86,24 @@ export function registryPath(id: string): string {
  * child, and an index that a lookup reads before any file (issue #447). The
  * directory sits under the parent's id, so it leaves with the parent record.
  */
-export function exitedDir(parentId: string): string {
-  return path.join(parentsDir(), slug(parentId), 'exited');
+export function exitedDir(parentId: string, home = bellwetherHome()): string {
+  return path.join(parentsDir(home), slug(parentId), 'exited');
 }
 
-export function archivedChildPath(parentId: string, childId: string): string {
-  return path.join(exitedDir(parentId), `${slug(childId)}.json`);
+export function archivedChildPath(parentId: string, childId: string, home = bellwetherHome()): string {
+  return path.join(exitedDir(parentId, home), `${slug(childId)}.json`);
 }
 
-export function exitedIndexPath(parentId: string): string {
-  return path.join(exitedDir(parentId), 'index.json');
+export function exitedIndexPath(parentId: string, home = bellwetherHome()): string {
+  return path.join(exitedDir(parentId, home), 'index.json');
 }
 
-export function outboxPath(id: string): string {
-  return path.join(outboxDir(), `${slug(id)}.json`);
+export function outboxPath(id: string, home = bellwetherHome()): string {
+  return path.join(outboxDir(home), `${slug(id)}.json`);
 }
 
-export function spoolPath(id: string): string {
-  return path.join(spoolDir(), `${slug(id)}.jsonl`);
+export function spoolPath(id: string, home = bellwetherHome()): string {
+  return path.join(spoolDir(home), `${slug(id)}.jsonl`);
 }
 
 /** A herdr-safe handle: no separators, no spaces, nothing that needs quoting. */
@@ -107,23 +112,23 @@ export function slug(value: string): string {
 }
 
 /** What this machine's daemon holds for children whose parent runs on another machine. */
-export function relayDir(): string {
-  return path.join(bellwetherHome(), 'relay');
+export function relayDir(home = bellwetherHome()): string {
+  return path.join(home, 'relay');
 }
 
 /** The relay records, one file per child. */
-export function relayChildrenDir(): string {
-  return path.join(relayDir(), 'children');
+export function relayChildrenDir(home = bellwetherHome()): string {
+  return path.join(relayDir(home), 'children');
 }
 
 /** One record per child whose reports this daemon carries to another machine. */
-export function relayChildPath(childId: string): string {
-  return path.join(relayChildrenDir(), `${slug(childId)}.json`);
+export function relayChildPath(childId: string, home = bellwetherHome()): string {
+  return path.join(relayChildrenDir(home), `${slug(childId)}.json`);
 }
 
 /** Reports waiting for a parent's daemon on another machine to collect them, one file each, named by receipt. */
-export function relayOutboxDir(): string {
-  return path.join(relayDir(), 'outbox');
+export function relayOutboxDir(home = bellwetherHome()): string {
+  return path.join(relayDir(home), 'outbox');
 }
 
 /**
@@ -131,16 +136,16 @@ export function relayOutboxDir(): string {
  * here, one file per parent, so a relay record whose parent dropped its child
  * can be told from one whose child still runs (issue #428).
  */
-export function relayParentsDir(): string {
-  return path.join(relayDir(), 'parents');
+export function relayParentsDir(home = bellwetherHome()): string {
+  return path.join(relayDir(home), 'parents');
 }
 
-export function relayParentPath(parentId: string): string {
-  return path.join(relayParentsDir(), `${slug(parentId)}.json`);
+export function relayParentPath(parentId: string, home = bellwetherHome()): string {
+  return path.join(relayParentsDir(home), `${slug(parentId)}.json`);
 }
 
-export function relayOutboxPath(receipt: string): string {
-  return path.join(relayOutboxDir(), `${slug(receipt)}.json`);
+export function relayOutboxPath(receipt: string, home = bellwetherHome()): string {
+  return path.join(relayOutboxDir(home), `${slug(receipt)}.json`);
 }
 
 /**
@@ -158,9 +163,33 @@ export function secretFilePath(childId: string, name: string): string {
   return path.join(secretsDir(childId), name);
 }
 
+/** One peer book per address: who a freed session or a parent may reach, with the token of that pair. */
+export function peersDir(home = bellwetherHome()): string {
+  return path.join(home, 'peers');
+}
+
+export function peerBookPath(address: string, home = bellwetherHome()): string {
+  return path.join(peersDir(home), `${slug(address)}.json`);
+}
+
+/** One record per observer, mode 0600, holding the SHA-256 of its token and never the token. */
+export function observersDir(home = bellwetherHome()): string {
+  return path.join(home, 'observers');
+}
+
+export function observerPath(name: string, home = bellwetherHome()): string {
+  // An observer name is already a name a file can carry, so it is the file's name.
+  return path.join(observersDir(home), `${name}.json`);
+}
+
+/** Where the daemon records the last prune, for `doctor`. */
+export function hygienePath(home = bellwetherHome()): string {
+  return path.join(home, 'hygiene.json');
+}
+
 /** What a parent's daemon learnt about each remote host it connects to: the last drain, the last error. */
-export function relayHostsPath(): string {
-  return path.join(relayDir(), 'hosts.json');
+export function relayHostsPath(home = bellwetherHome()): string {
+  return path.join(relayDir(home), 'hosts.json');
 }
 
 /** The full output of each remote command that failed, so an error can quote one line and point at the rest. */

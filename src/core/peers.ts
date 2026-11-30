@@ -12,9 +12,8 @@
 // claims a child id on the daemon socket, because the daemon still takes an
 // adapter's identity on trust.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { bellwetherHome, slug } from './paths.ts';
+import { peerBookPath, peersDir } from './paths.ts';
+import { store } from './store/index.ts';
 import { LOCAL_HOST } from './machine.ts';
 import type { ChildBrief, ParentRecord } from './types.ts';
 
@@ -82,13 +81,7 @@ export interface PeerBook {
   updatedAt: string;
 }
 
-export function peersDir(): string {
-  return path.join(bellwetherHome(), 'peers');
-}
-
-export function peerBookPath(address: string): string {
-  return path.join(peersDir(), `${slug(address)}.json`);
-}
+export { peerBookPath, peersDir };
 
 /** The address a parent session goes by: the child id it has under its own parent, or else its registry id. */
 export function sessionAddress(record: Pick<ParentRecord, 'id' | 'childId'>, childId?: string): string {
@@ -100,24 +93,20 @@ export function newPeerToken(): string {
 }
 
 export function readPeerBook(address: string): PeerBook | undefined {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(peerBookPath(address), 'utf8')) as Partial<PeerBook>;
-    if (typeof parsed.address !== 'string' || !Array.isArray(parsed.peers)) return undefined;
-    return { schema: parsed.schema ?? PEER_SCHEMA, address: parsed.address, name: parsed.name ?? parsed.address, peers: parsed.peers, updatedAt: parsed.updatedAt ?? '', ...(parsed.freed ? { freed: parsed.freed } : {}) };
-  } catch {
-    return undefined;
-  }
+  return normalizePeerBook(store().meta<Partial<PeerBook>>('peer', address));
+}
+
+/** The book a file holds, once its required fields are there. A file that parses as none of that is no book. */
+function normalizePeerBook(parsed: Partial<PeerBook> | undefined): PeerBook | undefined {
+  if (!parsed || typeof parsed.address !== 'string' || !Array.isArray(parsed.peers)) return undefined;
+  return { schema: parsed.schema ?? PEER_SCHEMA, address: parsed.address, name: parsed.name ?? parsed.address, peers: parsed.peers, updatedAt: parsed.updatedAt ?? '', ...(parsed.freed ? { freed: parsed.freed } : {}) };
 }
 
 /** Write atomically with mode 0600: the file holds tokens. */
 export function savePeerBook(book: PeerBook): PeerBook {
-  const target = peerBookPath(book.address);
-  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   book.updatedAt = new Date().toISOString();
-  const temp = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(book, null, 2)}\n`, { mode: 0o600 });
-  fs.chmodSync(temp, 0o600);
-  fs.renameSync(temp, target);
+  // Mode 0600 under a directory only its owner lists: the file holds tokens.
+  store().putMeta('peer', book.address, book);
   return book;
 }
 
@@ -293,20 +282,9 @@ export function verifyPeer(to: string, from: string, token: string): PeerEntry {
 
 /** Every peer book on this machine, for doctor. */
 export function listPeerBooks(): PeerBook[] {
-  let files: string[];
-  try {
-    files = fs.readdirSync(peersDir());
-  } catch {
-    return [];
-  }
-  return files.filter((file) => file.endsWith('.json')).flatMap((file) => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(peersDir(), file), 'utf8')) as PeerBook;
-      return typeof parsed.address === 'string' && Array.isArray(parsed.peers) ? [parsed] : [];
-    } catch {
-      return [];
-    }
-  });
+  return store()
+    .listMeta<PeerBook>('peer')
+    .flatMap((record) => normalizePeerBook(record.value) ?? []);
 }
 
 /**

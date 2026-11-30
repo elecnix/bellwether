@@ -430,11 +430,9 @@ export function describeState(options: { connected: ReadonlySet<string>; now: nu
     const gone = own.filter((entry) => childFileVerdict(entry.facts, options.now).prune).length;
     return `${own.length}${gone ? ` (${gone} for children that are gone)` : ''}`;
   };
-  const unread = parents.reduce((sum, record) => sum + Outbox.load(record.id).pending().length, 0);
-  const outboxes = names(outboxDir(), '.json').length;
   const logs = ROTATED_LOGS.map((name) => ({ name, size: fileSize(path.join(bellwetherHome(), name)) })).filter((log) => log.size > 0);
   const lines = [
-    `info  state: ${parents.length} parent record${parents.length === 1 ? '' : 's'}, ${stale} stale${options.connectedUnknown && stale ? ' (no daemon listed its sessions, so a connected session counts as stale here, and the daemon keeps it)' : ''}; ${orphan('brief')} briefs, ${orphan('mcp')} MCP configurations; ${outboxes} outbox file${outboxes === 1 ? '' : 's'} holding ${unread} unread event${unread === 1 ? '' : 's'}; ${names(spoolDir(), '.jsonl').length} spool files`,
+    `info  state: ${parents.length} parent record${parents.length === 1 ? '' : 's'}, ${stale} stale${options.connectedUnknown && stale ? ' (no daemon listed its sessions, so a connected session counts as stale here, and the daemon keeps it)' : ''}; ${orphan('brief')} briefs, ${orphan('mcp')} MCP configurations; ${names(spoolDir(), '.jsonl').length} spool files`,
   ];
   if (logs.length) lines.push(`info  logs: ${logs.map((log) => `${log.name} ${Math.ceil(log.size / 1024)} KiB`).join(', ')}, each moved to <name>.1 past ${LOG_MAX_BYTES / 1024 / 1024} MiB`);
   const last = readLastPrune();

@@ -35,6 +35,7 @@ import { removeChildFiles } from './core/mcp-config.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
 import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade, herdrConnectionLines } from './daemon/upgrade-status.ts';
 import { describeState } from './core/hygiene.ts';
+import { outboxReportLines } from './core/outbox-report.ts';
 import { quietParentNote } from './core/quiet-parent.ts';
 import { drainPath, recordDrain } from './core/daemon-record.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
@@ -354,6 +355,8 @@ async function doctor(): Promise<number> {
   const connected = new Set(upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions.map((session) => session.parentId) : []);
   const listed = Boolean(upgrade.sessions && 'sessions' in upgrade.sessions);
   for (const line of describeState({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
+  // What waits in each outbox, split by what became of it and how old it is (issue #427, face 3).
+  for (const line of outboxReportLines({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
   const socket = resolveSocketPath();
   if (!fs.existsSync(socket)) {
     console.log(`  fail  herdr socket: ${socket} does not exist`);

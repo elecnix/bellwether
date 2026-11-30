@@ -22,7 +22,7 @@ agent_free child=<own child id>
 - The child's briefs leave the parent's record and go to the child's own record.
 - A report from the child, whether from its tool or its shell, goes nowhere, and the daemon tells the child why.
 - `agent_list` leaves the child out of its table and lists it under `Freed`, with who asked for the freeing and when. The roster line leaves the child out too. The registry keeps the child under `freed`, recording its id, its name, when it left, who freed it and why.
-- `agent_send`, `agent_read`, `agent_stop`, `agent_restart`, `agent_move`, the secret tools and a resume through `agent_spawn` refuse the child by name and give its address.
+- `agent_read`, `agent_stop`, `agent_restart`, `agent_move`, the secret tools and a resume through `agent_spawn` refuse the child by name and give its address. `agent_send` with `text` reaches it instead, as [a message between peers](#messages-between-peers) does.
 
 Freeing is permanent. No call takes a freed child back, and neither side can free the other twice.
 
@@ -48,7 +48,14 @@ A peer message needs an address and a text. Either direction works, and it doesn
 
 ```text
 peer_send to=a1b2c3d4e5f60718 text="Is the build green?"
+agent_send child=a1b2c3d4e5f60718 text="Is the build green?"
 ```
+
+Both calls reach the same session by the same route, with the pair's token. `agent_send` finds the peer by the name, child id or pane id that this session freed, and it takes a freed child's former parent in `child`. The reply opens by saying what the target is, `writer is a peer, not your child: it was freed at … (by this session), and its address is …`, and then it reports the delivery in the words `peer_send` uses.
+
+The opening line keeps a reader from taking a peer for a child, whichever tool carried the message.
+
+`agent_send` with `keys` reaches no peer, because keys go into a pane, and a peer's pane is not the sender's. A live child of the same name takes the call, since a caller who names its child means the child.
 
 A message to a freed child enters its session the way a parent's message does. If the session doesn't take it, the daemon types nothing into the pane, since the sender no longer controls that pane. In the other direction, the former parent receives a message as a `peer-message` event at its next turn, and the event explains how to reply.
 

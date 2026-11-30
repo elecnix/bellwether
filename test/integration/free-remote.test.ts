@@ -31,7 +31,7 @@ import { startDaemon, type Daemon, type ParentService, type ServiceFactory } fro
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
-import { installFakeSsh } from '../fixtures/fake-ssh.ts';
+import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
@@ -116,6 +116,8 @@ interface Room {
   host: string;
   /** Stop the daemon and start another on the same home and socket, as an upgrade's hand-over does. */
   restart: () => Promise<void>;
+  /** The stand-in for ssh, so a case can cut the link to the child's machine. */
+  ssh: FakeSsh;
 }
 
 /** The peer address an adoption of the parent's own pane gives its adapter, which is not its registry address. */
@@ -217,7 +219,7 @@ async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, session, restart, host };
+  return { root, childHome, cwd, userHome, far, links, parent, events, ack, parentHello, socketPath, parentHome, session, restart, host, ssh };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false | Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
@@ -386,6 +388,39 @@ test('a pair freed across machines, with an adoption claim on the parent\'s pane
   assert.match(await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still reachable?' }), /first-mate's session took it/);
   await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still reachable?'));
   assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('agent_send reaches a freed child on another machine as a peer, both ways, and refuses with the link down rather than typing', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  space.links.sync();
+  await until('the link to the child-machine', () => space.links.state(space.host)?.status === 'connected');
+
+  // Former parent to freed child: the freeing's address reaches it over the relay, and the reply says what it is.
+  const reply = await space.parent.tool('agent_send', { child: CHILD_ID, text: 'Still the far build?' });
+  assert.match(reply, new RegExp(`first-mate is a peer, not your child: it was freed at \\S+ \\(by this session\\), and its address is ${CHILD_ID}\\. Sent as a peer message: `), reply);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still the far build?'));
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+
+  // Freed child to former parent: its own daemon writes the peer message to the relay outbox, and the reply says what it is.
+  const back = await child.client.tool('agent_send', { child: PARENT_ID, text: 'Green, on the far box.' });
+  assert.match(back, new RegExp(`is a peer, not your child: it was your parent until \\S+, and its address is ${PARENT_ID}\\. Sent as a peer message: `), back);
+  const event = await until('the peer event on the parent', () => space.events.find((entry) => entry.event === 'peer-message' && /Green, on the far box\./.test(entry.text)));
+  assert.equal(event.childId, CHILD_ID);
+
+  // A link that is down refuses, and a pane the sender does not own never receives the text instead.
+  space.ssh.plan(Array.from({ length: 50 }, () => 'refuse' as const));
+  await space.ssh.drop();
+  await until('the link to go down', () => space.links.state(space.host)?.status !== 'connected');
+  const refused = await space.parent.tool('agent_send', { child: CHILD_ID, text: 'Are you there?' }).then(
+    () => assert.fail('a message crossed a link that was down'),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, new RegExp(`first-mate is a peer, not your child: .*${CHILD_ID}`), refused);
+  assert.doesNotMatch(refused, /typed it into/);
+  assert.equal(child.messages.filter((message) => message.text === 'Are you there?').length, 0, 'the message never arrived');
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'and nothing was typed into the far pane');
 });
 
 test('a freed child stays reachable after the daemon restarts', async (t) => {

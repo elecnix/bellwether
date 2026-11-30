@@ -273,7 +273,8 @@ test('a freed child\'s briefs leave its former parent\'s record, and a brief sti
   assert.match(await space.parent.tool('agent_list', {}), new RegExp(`${WRITER.name} \\(${WRITER.id}\\) freed by this session at`), 'the list names the freeing rather than a child');
   assert.doesNotMatch(await space.parent.tool('agent_list', {}), /^writer\t/m, 'the freed child is not a row');
   await assert.rejects(space.parent.tool('agent_spawn', { resume: 'writer', prompt: 'One more thing.' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
-  await assert.rejects(space.parent.tool('agent_send', { child: 'writer', text: 'Hello?' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
+  // A message is not an act of a parent: it reaches the freed child as a peer message, and the reply says what it is now.
+  assert.match(await space.parent.tool('agent_send', { child: 'writer', text: 'Hello?' }), new RegExp(`writer is a peer, not your child: it was freed at .*its address is ${WRITER.id}\. Sent as a peer message: .*writer's session took it`, 's'));
   await assert.rejects(space.parent.tool('agent_stop', { child: WRITER.id }), /freed/);
 });
 
@@ -449,9 +450,11 @@ test('a child frees itself from its parent, and its former parent hears of it on
   assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
 
   // Nothing treats it as a child any more, and the freeing cannot be undone.
-  for (const [tool, args] of [['agent_send', { child: 'writer', text: 'Hello?' }], ['agent_read', { child: 'writer' }], ['agent_stop', { child: 'writer' }], ['agent_spawn', { resume: 'writer', prompt: 'More.' }]] as const) {
+  for (const [tool, args] of [['agent_read', { child: 'writer' }], ['agent_stop', { child: 'writer' }], ['agent_spawn', { resume: 'writer', prompt: 'More.' }]] as const) {
     await assert.rejects(space.parent.tool(tool, args as Record<string, unknown>), new RegExp(`${WRITER.name} was freed at .*peer_send.*${WRITER.id}`, 's'), tool);
   }
+  // Keys go into a pane, and a peer's pane is not this session's.
+  await assert.rejects(space.parent.tool('agent_send', { child: 'writer', keys: ['enter'] }), new RegExp(`${WRITER.name} is a peer, not your child: .*Keys go into a pane, and a peer's pane is not this session's, so nothing was sent`, 's'));
   await assert.rejects(writer.tool('agent_free', { child: space.parentId }), /freed: no parent holds/);
   await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`${WRITER.name} was freed at`, 's'));
 
@@ -570,6 +573,84 @@ test('a freed child is refused by name by each call that would act as its parent
   // Freeing ends supervision, not the conversation: the pair still reach each other, and this daemon checks the token.
   assert.match(await space.parent.tool('peer_send', { to: WRITER.id, text: 'One question.' }), /Sent to writer: writer's session took it/);
   await until('the peer message in the freed child\'s session', () => kid(space, WRITER.id).messages.find((message) => message.text === 'One question.'));
+});
+
+test('agent_send reaches a freed child as a peer, in its session, and its reply says it is a peer, not a child', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  await space.parent.tool('agent_free', { child: 'writer' });
+  // The watcher may write pane facts while this runs, so compare the children and the freed history, which are what a message would change.
+  const before = JSON.stringify(readParent(space.parentId)?.children);
+  const freedBefore = JSON.stringify(readParent(space.parentId)?.freed);
+  const peerBook = fs.readFileSync(peerBookPath(space.parentId), 'utf8');
+
+  // By name, by address and by pane: each names the same peer, which the freeing gave this session.
+  for (const [named, text] of [['writer', 'By name.'], [WRITER.id, 'By address.'], [WRITER.pane, 'By pane.']] as const) {
+    const reply = await space.parent.tool('agent_send', { child: named, text });
+    assert.match(reply, new RegExp(`^writer is a peer, not your child: it was freed at \\S+ \\(by this session\\), and its address is ${WRITER.id}\\. Sent as a peer message: Sent to writer: writer's session took it as message m-`), named);
+    const got = await until(`the message sent ${text}`, () => kid(space, WRITER.id).messages.find((message) => message.text === text));
+    assert.match(got.from, /your peer/, 'it arrives as a peer\'s message, not a parent\'s');
+  }
+  assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
+  assert.equal(JSON.stringify(readParent(space.parentId)?.children), before, 'the parent\'s record keeps no message for a peer, so nothing reads it as a child\'s');
+  assert.equal(JSON.stringify(readParent(space.parentId)?.freed), freedBefore, 'the freed history stays as it was');
+  assert.equal(fs.readFileSync(peerBookPath(space.parentId), 'utf8'), peerBook, 'the peer book gains nothing');
+
+  // The other way: the freed child names its former parent by address, and it hears the message at its next turn.
+  const back = await kid(space, WRITER.id).client.tool('agent_send', { child: space.parentId, text: 'Back to you.' });
+  assert.match(back, new RegExp(`is a peer, not your child: it was your parent until \\S+, and its address is ${space.parentId}\\. Sent as a peer message: Sent to `));
+  const event = await until('the peer event', () => space.events.find((entry) => entry.event === 'peer-message' && /Back to you\./.test(entry.text)));
+  assert.equal(event.childId, WRITER.id);
+
+  // A freed child holds no address for its former sibling, so agent_send reaches no one there.
+  await assert.rejects(kid(space, WRITER.id).client.tool('agent_send', { child: SIBLING.id, text: 'hi' }), /No child of this session matches/);
+  assert.equal(kid(space, SIBLING.id).messages.filter((message) => message.text === 'hi').length, 0);
+  assert.deepEqual(typed(space.fake), [], 'still nothing typed');
+});
+
+test('a live child that shares a name with a freed peer takes agent_send, and the peer gets nothing', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  await space.parent.tool('agent_free', { child: 'writer' });
+  // A later child takes the freed one's name: the caller who names it means its child.
+  mutateParent(space.parentId, (kept) => {
+    const live = kept.children.find((child) => child.id === SIBLING.id);
+    if (live) live.name = 'writer';
+  });
+  const reply = await space.parent.tool('agent_send', { child: 'writer', text: 'Which writer?' });
+  assert.doesNotMatch(reply, /peer/, 'the reply speaks of a child, not a peer');
+  await until('the message in the live child\'s session', () => kid(space, SIBLING.id).messages.find((message) => message.text === 'Which writer?'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(kid(space, WRITER.id).messages.filter((message) => message.text === 'Which writer?').length, 0, 'the freed peer got nothing');
+  assert.equal(readParent(space.parentId)?.children.find((child) => child.id === SIBLING.id)?.messages?.length, 1, 'the live child\'s record keeps the message');
+
+  // The freed peer is still reached by its address, which no child answers to.
+  assert.match(await space.parent.tool('agent_send', { child: WRITER.id, text: 'The freed one.' }), /writer is a peer, not your child/);
+  await until('the message in the freed peer\'s session', () => kid(space, WRITER.id).messages.find((message) => message.text === 'The freed one.'));
+});
+
+test('agent_send refuses a freed name it cannot pick one peer for, and a freed child whose address the book lost', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  await space.parent.tool('agent_free', { child: 'writer' });
+  await space.parent.tool('agent_free', { child: 'lighthouse' });
+  // Two freed agents under one name: a guess could reach the wrong one.
+  mutateParent(space.parentId, (kept) => {
+    for (const entry of kept.freed ?? []) entry.name = 'twin';
+  });
+  const refused = await space.parent.tool('agent_send', { child: 'twin', text: 'Which one?' }).then(
+    () => assert.fail('a message went to one of two peers by a shared name'),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /"twin" names 2 agents this session freed/);
+  assert.match(refused, new RegExp(`${WRITER.id}.*${SIBLING.id}|${SIBLING.id}.*${WRITER.id}`, 's'));
+  assert.match(refused, /Nothing was sent/);
+
+  // A freed entry whose pair the peer book no longer holds has no token to send with.
+  const book = JSON.parse(fs.readFileSync(peerBookPath(space.parentId), 'utf8')) as { peers: { address: string }[] };
+  book.peers = book.peers.filter((entry) => entry.address !== WRITER.id);
+  fs.writeFileSync(peerBookPath(space.parentId), JSON.stringify(book));
+  await assert.rejects(space.parent.tool('agent_send', { child: WRITER.id, text: 'Lost?' }), new RegExp(`is a peer, not your child: .*You hold no address "${WRITER.id}".*Nothing was sent`, 's'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  for (const id of [WRITER.id, SIBLING.id]) assert.equal(kid(space, id).messages.filter((message) => /Which one\?|Lost\?/.test(message.text)).length, 0);
+  assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
 });
 
 test('freeing waits for a live secret grant to be closed, because the record that closes it leaves with the child', async (t) => {

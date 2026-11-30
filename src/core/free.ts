@@ -25,7 +25,7 @@ import { unreadBrief } from './brief-history.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
-import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerEntry } from './peers.ts';
+import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord } from './relay-records.ts';
@@ -124,6 +124,59 @@ export function alreadyFree(book: { name: string; address: string; freed?: { byN
 export function freedNotice(entry: FreedChild): string {
   const how = entry.freedBy === entry.id ? 'at its own request' : 'by this session';
   return `${entry.name} was freed at ${entry.freedAt} (${how}): it is no longer this session's child but a peer at address ${entry.id}. Reach it with peer_send to ${entry.id}.`;
+}
+
+/**
+ * How a reply opens when a message reached a peer rather than a child, so
+ * neither the sender nor a later reader takes a peer's session for a child's.
+ * It names the freeing, because the relationship is what changed (issue #262).
+ */
+export function peerNotChild(entry: PeerEntry, freed?: FreedChild): string {
+  if (freed) return `${freed.name} is a peer, not your child: it was freed at ${freed.freedAt} (${freed.freedBy === freed.id ? 'at its own request' : 'by this session'}), and its address is ${entry.address}.`;
+  return `${entry.name} is a peer, not your child: it was your parent until ${entry.since}, and its address is ${entry.address}.`;
+}
+
+/**
+ * What an `agent_send` that names a peer resolves to: the pair's entry, so the
+ * message carries the token the freeing minted; the refusal that says why no
+ * peer takes it; or nothing, when the name is no peer at all and the caller's
+ * own refusal for a name it does not hold stands. A target that names a live
+ * child never comes here: a caller who names its child means the child,
+ * whatever a peer was once called.
+ */
+export function peerForSend(record: Pick<ParentRecord, 'freed'>, addresses: readonly (string | undefined)[], target: string): { entry: PeerEntry; freed?: FreedChild } | { refusal: string } | undefined {
+  // A name this session freed more than once could reach the wrong one, so it stops here rather than guess.
+  const named = (record.freed ?? []).filter((entry) => entry.name === target || entry.id === target || entry.paneId === target);
+  if (named.length > 1) {
+    const how = named.map((entry) => `${entry.name} (${entry.id}, freed at ${entry.freedAt})`).join('; ');
+    return { refusal: `"${target}" names ${named.length} agents this session freed, so it names no one peer: ${how}. Name one by its address. Nothing was sent.` };
+  }
+  const freed = named[0];
+  const address = freed?.id ?? target;
+  // Read the book under every address that names this session, so a miss in one is not a false statement (issue #337).
+  let held: { entry: PeerEntry } | undefined;
+  let lost: PeerBook | undefined;
+  let twins: string[] = [];
+  for (const holder of addresses) {
+    if (!holder) continue;
+    const book = readPeerBook(holder);
+    if (!book) continue;
+    const entry = findPeer(book, address);
+    if (entry) {
+      held = { entry };
+      break;
+    }
+    const byName = book.peers.filter((peer) => peer.name === target);
+    if (byName.length > 1) twins = byName.map((peer) => peer.address);
+    lost = book;
+  }
+  if (held) return { entry: held.entry, ...(freed ? { freed } : {}) };
+  if (twins.length) return { refusal: `"${target}" names ${twins.length} of your peers, so it names no one peer: ${twins.join('; ')}. Name one by its address. Nothing was sent.` };
+  // Neither a child this session knows nor an address it holds: the caller's own refusal for that name is the honest one.
+  if (!freed) return undefined;
+  // A freed entry whose pair the book lost has no token, so no daemon would take the message.
+  const was = `${freed.name} is a peer, not your child: it was freed at ${freed.freedAt} (${freed.freedBy === freed.id ? 'at its own request' : 'by this session'}), and its address is ${freed.id}.`;
+  return { refusal: `${was} ${unknownPeer(lost, address)} Nothing was sent.` };
 }
 
 /** A freeing recorded on this machine: the child's relay record, or its peer book, which outlives that record. */

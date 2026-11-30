@@ -79,7 +79,7 @@ Stage ==
   /\ phase' = "staged"
   /\ UNCHANGED <<opened, mergedAt, note, label, cur, published, relAt, clock, shippedStale>>
 
-\* A person approves the staged release with a one-time code; npm serves it.
+\* A person approves the staged release in npm's web interface.
 Approve ==
   /\ phase = "staged"
   /\ shippedStale' = (shippedStale \/ ~NoStale(relAt[cur]))

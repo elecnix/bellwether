@@ -247,6 +247,31 @@ test('a spawned child restarts in its own pane, and its tab keeps its id', async
   assert.equal(harnessStarts(rig.fake)[0]?.paneId, 'w1:p3');
 });
 
+test('a keystroke herdr answers with an error still keeps the pane when the harness left', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-keys-errored');
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  // herdr takes the keys and leaves the harness running, then answers an
+  // error, which is what a dropped answer to a 5 s request looks like.
+  const answer = rig.world.answer.bind(rig.world);
+  let keystrokes = 0;
+  rig.world.answer = (request) => {
+    const result = answer(request);
+    if (request.method !== 'agent.send_keys') return result;
+    keystrokes += 1;
+    // The first call is the restart's quit. The dialog answers after it are
+    // herdr's own, and they work.
+    return keystrokes === 1 ? { error: { code: 'timeout', message: 'herdr timed out on the keystroke' } } : result;
+  };
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /kept pane w1:p3 \(tab w1:t3\) and started claude there/);
+  assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-1');
+  assert.equal(calls(rig.fake, 'tab.close').length, 0);
+});
+
 test('a spawned child whose pane went away restarts in a new tab, and the reply says so', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);

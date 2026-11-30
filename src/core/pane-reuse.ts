@@ -165,6 +165,7 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
   }
 
   let timedOut = false;
+  let sendError: string | undefined;
   try {
     const timer = setTimeout(() => {
       timedOut = true;
@@ -175,10 +176,13 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
     // (issue #420), and the only way a harness leaves its prompt is its own
     // quit keys. One call, because a harness that asks for two presses needs
     // them to arrive together: Claude Code's ctrl+d twice is one pair.
+    // An error from this call says herdr did not take the keystroke, not that
+    // it never arrived, so the wait for the release is skipped and the read
+    // below decides. A harness that stays is a refusal either way.
     await client.sendKeys(paneId, [...entry.quit.keys], options.signal).catch((error: unknown) => {
-      throw new Error(`herdr could not send the keys that quit ${name} in pane ${paneId}: ${(error as Error).message}`);
+      sendError = (error as Error).message;
     });
-    await changed;
+    if (sendError === undefined) await changed;
     clearTimeout(timer);
   } finally {
     subscription?.close();
@@ -186,6 +190,13 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
     options.signal?.removeEventListener('abort', relay);
   }
 
+  if (sendError !== undefined) {
+    const status = await statusOf(client, paneId, options.signal);
+    if (status !== undefined) {
+      return notReusable(`${name} is still ${status} in pane ${paneId}, and herdr answered the keys that quit it with an error: ${sendError}`);
+    }
+    options.log?.(`pane ${paneId}: herdr answered an error to the quit keys, and the harness left anyway: ${sendError}`);
+  }
   if (timedOut) {
     // The keys went out and the harness stays, which is a refusal to reuse the
     // pane rather than a harness that left. The pane is as it was.

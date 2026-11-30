@@ -578,7 +578,9 @@ test('a freed child is refused by name by each call that would act as its parent
 test('agent_send reaches a freed child as a peer, in its session, and its reply says it is a peer, not a child', async (t) => {
   const space = await room(t, [WRITER, SIBLING]);
   await space.parent.tool('agent_free', { child: 'writer' });
-  const before = JSON.stringify(readParent(space.parentId));
+  // The watcher may write pane facts while this runs, so compare the children and the freed history, which are what a message would change.
+  const before = JSON.stringify(readParent(space.parentId)?.children);
+  const freedBefore = JSON.stringify(readParent(space.parentId)?.freed);
   const peerBook = fs.readFileSync(peerBookPath(space.parentId), 'utf8');
 
   // By name, by address and by pane: each names the same peer, which the freeing gave this session.
@@ -589,7 +591,8 @@ test('agent_send reaches a freed child as a peer, in its session, and its reply 
     assert.match(got.from, /your peer/, 'it arrives as a peer\'s message, not a parent\'s');
   }
   assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
-  assert.equal(JSON.stringify(readParent(space.parentId)), before, 'the parent\'s record keeps no message for a peer, so nothing reads it as a child\'s');
+  assert.equal(JSON.stringify(readParent(space.parentId)?.children), before, 'the parent\'s record keeps no message for a peer, so nothing reads it as a child\'s');
+  assert.equal(JSON.stringify(readParent(space.parentId)?.freed), freedBefore, 'the freed history stays as it was');
   assert.equal(fs.readFileSync(peerBookPath(space.parentId), 'utf8'), peerBook, 'the peer book gains nothing');
 
   // The other way: the freed child names its former parent by address, and it hears the message at its next turn.

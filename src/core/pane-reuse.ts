@@ -39,7 +39,17 @@ const SHELL_POLL_MS = 250;
  */
 export type QuitResult =
   | { ended: 'prompt' | 'pane-gone' | 'no-prompt' }
-  | { ended: 'not-reusable'; reason: string; quiet?: boolean };
+  | {
+      ended: 'not-reusable';
+      reason: string;
+      quiet?: boolean;
+      /**
+       * Text somebody typed into the input box and never sent, which quitting
+       * would throw away. A restart refuses to close that pane whoever opened
+       * it, so this says which refusal the caller gives (issue #423).
+       */
+      holds?: 'draft';
+    };
 
 export interface QuitOptions {
   /** How long the harness gets to leave its prompt. */
@@ -123,7 +133,10 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
   const dialog = detectModal({ plain: screen.plain, content: screen.content });
   if (dialog) return notReusable(`${name} is on a dialog in pane ${paneId}, and quitting would leave the question unanswered: ${dialog}`);
   if (!screen.box) return notReusable(`Bellwether could not read ${name}'s input box in pane ${paneId}, so it cannot tell whether a draft is in it. Read it with agent_read, and restart once its box is empty.`);
-  if (screen.box.state === 'DRAFT') return notReusable(`${name}'s input box in pane ${paneId} holds text nobody sent, and quitting would throw it away. Send it or clear it, then restart.`);
+  if (screen.box.state === 'DRAFT') {
+    // The advice belongs to the restart's refusal, on either origin (issue #423).
+    return { ended: 'not-reusable', holds: 'draft', reason: `${name}'s input box in pane ${paneId} holds text nobody sent, and quitting would throw it away.` };
+  }
 
   const timeoutMs = options.timeoutMs ?? QUIT_TIMEOUT_MS;
   const controller = new AbortController();

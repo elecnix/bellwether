@@ -37,6 +37,8 @@ The reply to such a resume gives the path of the file with the first brief. Any 
 
 A restart keeps the session's own pane when its harness can leave it cleanly, so the tab keeps its id and its place ([#420](https://github.com/elecnix/bellwether/issues/420)). It quits the harness with the keys that harness's entry names, which take effect only with an empty input box. It sends none of them while herdr reports the child working, while a dialog is on screen, or while somebody has typed into the input box. Faint text that the harness drew as a suggestion is not somebody's, so it quits like an empty box.
 
+Text somebody typed and never sent stops the restart, whoever opened the pane ([#423](https://github.com/elecnix/bellwether/issues/423)). A parent's draft is as much theirs as a person's. The refusal specifies the pane and the text in its box, then gives the way out: send the text or clear it first, or stop the child and resume its session in a tab of its own.
+
 The record marks the pane as closing before any key goes out, so a watcher reads the harness leaving as part of the restart rather than as the child exiting. Bellwether then waits for herdr to release the agent, and for the pane's shell to take the foreground back. Bellwether holds its keys back for a harness whose entry doesn't say which keys quit it, and for a pane whose input box it can't read.
 
 A harness that leaves the pane to its shell starts the same session there again, with `--resume` for Claude Code or `--session` for Pi. Since no tab carries the environment, the line typed at that prompt begins with a `cd` into the child's working directory and runs the program through `env`. That sets the child's own variables and clears each Bellwether variable that an earlier child left in that shell. A key still arrives through a command substitution, so the line never shows one.
@@ -49,7 +51,7 @@ Either way the child keeps its child id and gains `restartedAt`, so its history,
 
 Bellwether restarts a child a parent adopted, and it never closes a pane a person opened ([#419](https://github.com/elecnix/bellwether/issues/419)). When it can't quit that pane cleanly, Bellwether declines, gives the reason, and leaves the child where it ran. When it can, the restart runs in the pane, and the child keeps its adopted standing, so `agent_stop`, `agent_move` and a retirement go on treating the pane as one Bellwether did not start.
 
-One JSON line goes to `~/.bellwether/restart.log`. It records what it stopped and what it started. That line also records the new pane and whether herdr reported the session that the restart requested.
+One JSON line goes to `~/.bellwether/restart.log`. It records what it stopped and what it started. That line also records the new pane and one field about the session there. `sessionMatched` says whether the session herdr named is the one the restart requested. `sessionReported: false` says herdr named none at all. herdr hears of a session from the harness's own integration, after it reports the agent detected, so a restart waits up to 5 seconds for that report before it compares.
 
 A parent session restarts from its own record, which stores its session id, its working directory and its pane. The daemon closes that pane only when herdr reports the same session id there. When herdr reports another session or another harness in it, the daemon refuses and leaves it open. A session that is itself a child restarts as that child, under its child id.
 

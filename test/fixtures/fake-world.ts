@@ -133,6 +133,15 @@ export interface FakeWorldOptions {
    * Off by default, where the world's own workspace always exists.
    */
   closeEmptyWorkspaces?: boolean;
+  /**
+   * How long after a harness starts herdr names its session, as herdr 0.9.5
+   * does: it reports the agent detected first, and the harness's own
+   * integration reports the session about 0.8 s later. A world that names it
+   * at once answers as fast as a harness could, which is not what a restart
+   * meets on a real machine. `never` is a harness whose herdr integration is
+   * missing, which names no session at all.
+   */
+  sessionReportsAfterMs?: number | 'never';
 }
 
 export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): FakeWorld {
@@ -156,7 +165,20 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
     pane.agent = kind;
     pane.args = args;
     pane.foreground = 'program';
-    pane.agent_session = { agent: pane.agent, kind: value.includes('/') ? 'path' : 'id', source: `herdr:${pane.agent}`, value };
+    const session: NonNullable<FakePane['agent_session']> = { agent: kind, kind: value.includes('/') ? 'path' : 'id', source: `herdr:${kind}`, value };
+    // A real herdr names a session only once the harness's own integration
+    // reports it, which is after herdr reports the agent detected.
+    const reportsAfter = options.sessionReportsAfterMs;
+    if (reportsAfter === undefined) pane.agent_session = session;
+    else {
+      delete pane.agent_session;
+      if (reportsAfter !== 'never') {
+        const timer = setTimeout(() => {
+          if (panes.get(pane.pane_id) === pane && pane.agent === kind && !pane.agent_session) pane.agent_session = session;
+        }, reportsAfter);
+        timer.unref?.();
+      }
+    }
     world.onStart?.(pane);
     // A Claude Code session loaded with the development channel opens on
     // the confirmation and waits; one started without the flag does not.

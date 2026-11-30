@@ -2,8 +2,8 @@
 //
 // `lint` runs Vale over README.md, AGENTS.md and docs/ with the repository's
 // own .vale.ini, and fails on any alert at warning level or above. That is the
-// standard the pr-body check holds a pull request's description to, so a page
-// and a description pass or fail by the same rules.
+// standard the pr-body check holds a pull request's description to. It reports
+// its findings in a comment instead of failing, but the same rules decide them.
 //
 // `coverage` proves which files Vale read. It runs Vale over the same paths
 // with the same configuration plus one rule, BellwetherCoverage.Read, that
@@ -13,8 +13,8 @@
 //
 // `lint` also renders each form of the release pull request's description
 // that `npm run release` writes, and holds it to the same rules. The pr-body
-// check reads that description, so a template that fails it would stop every
-// release at its own pull request.
+// check reads that description, so a template that fails them would put a
+// findings comment on every release pull request.
 //
 // `lint` last checks the signature exception in .vale.ini against
 // SIGNATURE_CASES: each signature form agents write must pass, and each em

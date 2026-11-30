@@ -216,7 +216,7 @@ export function prBody(version: string, previous: string | undefined, change: Pr
     lines.push(`\`src/daemon/features.ts\` doesn't record a new tool, request, notice or argument under ${version}.`, '');
   }
   if (change) {
-    // The pr-body check fails a description where too many sentences open
+    // The pr-body check reports a description where too many sentences open
     // with the same word, so these vary their openings (SentenceStartRepetition).
     lines.push(`With this release, the daemon protocol moves from ${change.from} to ${change.to}. On the new install, a session's first call hands the old daemon over. A session still on the old install keeps working, because a daemon serves every protocol back to the last bump marked as breaking in PROTOCOL_HISTORY. Only a session below that floor fails its tool calls until it restarts. Before approving, follow [the steps for a protocol change](${DOCS_URL}/releasing.md#a-release-that-changes-the-daemon-protocol). [docs/upgrading.md](${DOCS_URL}/upgrading.md#daemon-protocol-changes) says what each session sees.`);
   } else {

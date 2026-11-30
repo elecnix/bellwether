@@ -257,21 +257,22 @@ export function waitsOnChild(child: ChildRecord, now: number): boolean {
 }
 
 /**
- * When this machine last drained the far machine a child ran on, read from
- * what earlier daemons kept there. The daemon's live connections answer with
+ * What earlier daemons recorded about each far machine: when they last drained
+ * it, and why a connection stopped. The daemon's live connections answer from
  * their own state; this is the fallback for a doctor or a CLI with no daemon.
  */
-export function lastDrained(host: string, memory: Record<string, { lastDrainAt?: string }> = readRelayMemory()): number {
-  return Date.parse(memory[host]?.lastDrainAt ?? '') || 0;
-}
-
-function readRelayMemory(): Record<string, { lastDrainAt?: string }> {
+export function readRelayMemory(): Record<string, { lastDrainAt?: string }> {
   try {
     const parsed = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as unknown;
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, { lastDrainAt?: string }>) : {};
   } catch {
     return {};
   }
+}
+
+/** When this machine last drained `host`, by what its daemon recorded. */
+export function lastDrained(host: string, memory: Record<string, { lastDrainAt?: string }>): number {
+  return Date.parse(memory[host]?.lastDrainAt ?? '') || 0;
 }
 
 /** Every child file under the home, as its directory, extension and child id. */
@@ -382,8 +383,8 @@ function withLegacyBrief(child: ChildRecord): ChildRecord {
 export interface ArchiveStep {
   now: number;
   dryRun: boolean;
-  /** When this machine last drained a far machine, or undefined to read what earlier daemons kept. */
-  drainedAt?: (host: string) => number;
+  /** When this machine last drained a far machine. */
+  drainedAt: (host: string) => number;
 }
 
 /**
@@ -402,7 +403,7 @@ function archiveSettledChildren(record: ParentRecord, step: ArchiveStep): string
     if (host === 'local') return 0;
     let drained = drains.get(host);
     if (drained === undefined) {
-      drained = step.drainedAt ? step.drainedAt(host) : lastDrained(host);
+      drained = step.drainedAt(host);
       drains.set(host, drained);
     }
     return drained;
@@ -475,6 +476,9 @@ export function pruneState(options: PruneOptions): PruneSummary {
   const { now, log = () => {} } = options;
   const act = (file: string): boolean => (options.dryRun ? fs.existsSync(file) : remove(file));
   const parents = listParents();
+  // The daemon's live connections answer for each machine it holds open; a doctor or a CLI reads what earlier daemons kept.
+  const memory = options.drainedAt ? undefined : readRelayMemory();
+  const drainedAt = options.drainedAt ?? ((host: string): number => lastDrained(host, memory ?? {}));
   const kept: ParentRecord[] = [];
   let parentsRemoved = 0;
   let archivedRemoved = 0;
@@ -503,7 +507,7 @@ export function pruneState(options: PruneOptions): PruneSummary {
     const verdict = parentVerdict(parentFacts(record, options.connected), now);
     if (!verdict.prune) {
       kept.push(record);
-      for (const line of archiveSettledChildren(record, { now, dryRun: Boolean(options.dryRun), drainedAt: options.drainedAt })) log(line);
+      for (const line of archiveSettledChildren(record, { now, dryRun: Boolean(options.dryRun), drainedAt })) log(line);
       continue;
     }
     if (act(registryPath(record.id))) parentsRemoved += 1;

@@ -122,6 +122,11 @@ export const PROTOCOL_HISTORY: readonly { protocol: number; breaks: boolean; cha
   // the child's session before it answers (issue #162). A far daemon that
   // predates the field answers at once that no session is connected, and the
   // parent types the brief into the far pane, as for any message it refuses.
+  // A relay-message may also carry `hold`, which asks that machine to keep the
+  // message for the session's next hello and answer `held` when no session has
+  // connected by the end of the wait (issue #459). A daemon that predates it
+  // answers without `held`, and the parent types, then requires a turn from
+  // herdr after the typing.
   // A relay-restart asks the daemon on a child's machine to restart that
   // child there (issue #190). A far daemon that predates it answers
   // unknown_type, and the parent refuses the restart by name and changes
@@ -431,6 +436,16 @@ export interface RelayMessageRequest {
    */
   awaitSession?: boolean;
   /**
+   * Set for a start's brief, and for a notice that must never be typed
+   * (issue #459): when no session is connected at the end of the wait, the
+   * daemon here keeps the message on the child's relay record for the
+   * session's next hello, and answers `held`, rather than answering a reason
+   * the parent would type into a pane that may still draw its startup screen.
+   * A daemon that predates the field answers without it, and the parent types,
+   * then requires a turn from herdr after the typing.
+   */
+  hold?: boolean;
+  /**
    * Set for a message to a freed child (issue #262): the sender's address and
    * the pair's token. The daemon here takes a message for a freed child only
    * when the token matches the one that child's record keeps for the sender.
@@ -583,8 +598,10 @@ export interface RelayRestartRequest {
  * which adapter, or why not. `unanswered` marks a push the session had not
  * answered in time, which the parent's daemon must not type a second time.
  * `unheld` says this machine holds no record of the child (issue #219).
+ * `held` says the message waits on the child's relay record for a session
+ * that had not connected, so nothing may be typed (issue #459).
  */
-export type RelayMessageAnswer = { delivered: true; via: string; unanswered?: string } | { delivered: false; reason: string; unheld?: true };
+export type RelayMessageAnswer = { delivered: true; via: string; unanswered?: string } | { delivered: false; reason: string; unheld?: true; held?: true };
 
 /** The text of a relay-adopt result: the child id the claim stands under, and whether this parent already held it. */
 export interface RelayAdoptAnswer {
@@ -1386,7 +1403,7 @@ export function parseRequest(line: string): DaemonRequest {
       const body = typeof message['text'] === 'string' ? message['text'] : '';
       if (!messageId || !body.trim()) throw new ProtocolError('invalid_message', 'a relay message needs a message id and text');
       const peer = isRecord(value['peer']) && text(value['peer']['from']) && text(value['peer']['token']) ? { peer: { from: text(value['peer']['from']), token: text(value['peer']['token']) } } : {};
-      return { type: value['type'] === 'relay-message-again' ? 'relay-message-again' : 'relay-message', id, parentId, childId, message: { id: messageId, text: body, from: text(message['from']) || 'your parent', at: text(message['at']) || new Date().toISOString() }, ...(value['awaitSession'] === true ? { awaitSession: true } : {}), ...peer };
+      return { type: value['type'] === 'relay-message-again' ? 'relay-message-again' : 'relay-message', id, parentId, childId, message: { id: messageId, text: body, from: text(message['from']) || 'your parent', at: text(message['at']) || new Date().toISOString() }, ...(value['awaitSession'] === true ? { awaitSession: true } : {}), ...(value['hold'] === true ? { hold: true } : {}), ...peer };
     }
     case 'relay-free': {
       const id = text(value['id']);

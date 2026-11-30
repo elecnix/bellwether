@@ -516,11 +516,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
   };
 
-  /** Put a message in the session of a child whose Bellwether adapter is connected to this daemon. */
-  const sessionInbox = async (child: { id: string; name: string; kind: string }, message: InboxMessage, waitMs = 0): Promise<InboxAnswer> => {
+  /**
+   * Put a message in the session of a child whose Bellwether adapter is
+   * connected to this daemon. A caller that asked to hold a message gets it
+   * kept for the session instead of a reason to type it: on this machine the
+   * parent's record, which the session's hello replays, and on a child's
+   * machine its relay record (issue #459).
+   */
+  const sessionInbox = async (child: { id: string; name: string; kind: string }, message: InboxMessage, waitMs = 0, hold = false): Promise<InboxAnswer> => {
     await awaitSession(child.id, waitMs);
     const socket = inboxSocket(child.id);
-    if (!socket) return { delivered: false, reason: noInboxReason(child, waitMs) };
+    if (!socket) return { delivered: false, reason: noInboxReason(child, waitMs), ...(hold ? { held: true as const } : {}) };
     return new Promise<InboxAnswer>((resolve) => {
       const timer = setTimeout(() => {
         inboxWaits.delete(message.id);
@@ -551,7 +557,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const inbox: Inbox = async (parentId, child, message, options = {}) => {
     const host = hostOf(child);
-    if (host === LOCAL_HOST) return sessionInbox(child, message, options.awaitSession ? sessionWaitMs : 0);
+    if (host === LOCAL_HOST) return sessionInbox(child, message, options.awaitSession ? sessionWaitMs : 0, options.hold === true);
     return relayInbox(links, parentId, child, message, options);
   };
   inbox.turnWaitMs = options.briefTurnWaitMs ?? BRIEF_TURN_WAIT_MS;
@@ -651,9 +657,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // Kept before the push, so a read that comes back at once finds it. A
       // peer's message is not kept: its read has no parent's record to land on.
       if (!request.peer) keepRelayMessage(request.childId, request.message);
-      const answer = await sessionInbox({ id: record.childId, name: record.name, kind: record.kind }, request.message);
+      const answer = await sessionInbox({ id: record.childId, name: record.name, kind: record.kind }, request.message, request.awaitSession ? sessionWaitMs : 0, request.hold === true);
       if (answer.delivered) notePushed(request.childId, id, answer.via);
-      else if (!request.peer) keepRelayMessage(request.childId, undefined, id);
+      // A held message stays on the record above, for the session's next hello.
+      else if (!answer.held && !request.peer) keepRelayMessage(request.childId, undefined, id);
       return answer;
     })();
     relayMessagesInFlight.set(id, answering);

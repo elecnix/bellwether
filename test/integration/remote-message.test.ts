@@ -99,7 +99,7 @@ function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near:
   };
 }
 
-async function room(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; kind?: 'claude' | 'pi' } = {}): Promise<Room> {
+async function room(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; kind?: 'claude' | 'pi'; farEnv?: Record<string, string>; briefTurnWaitMs?: number } = {}): Promise<Room> {
   const kind = options.kind ?? 'claude';
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-msg-');
@@ -107,7 +107,7 @@ async function room(t: test.TestContext, options: { farDaemon?: (socketPath: str
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
   for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome) } });
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome), ...(options.farEnv ? { env: options.farEnv } : {}) } });
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
@@ -136,7 +136,7 @@ async function room(t: test.TestContext, options: { farDaemon?: (socketPath: str
   const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
   const held: { inbox?: Inbox } = {};
-  const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links, held), pruneEveryMs: false });
+  const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links, held), pruneEveryMs: false, ...(options.briefTurnWaitMs === undefined ? {} : { briefTurnWaitMs: options.briefTurnWaitMs }) });
   const parent = await DaemonClient.connect({ harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath }, { socketPath, home: parentHome, spawn: false });
   t.after(async () => {
     await parent.close();
@@ -276,6 +276,61 @@ test("a start's brief waits on the child's machine for its session, enters it ac
   const saved = readParent(PARENT_ID)!.children[0]!;
   assert.equal(saved.briefs?.[0]?.delivery?.path, 'session');
   assert.equal(saved.messages?.find((message) => message.id === outcome.delivery.message)?.brief, 1);
+});
+
+// Issue #459: the child's machine had no session connected when the brief
+// left, so herdr typed it into a pane still drawing pi's startup screen, and
+// the spawn reported success on a brief the model never read. A brief whose
+// harness has a session path now waits for that session on the child's own
+// machine, and nothing is typed there.
+test("a start's brief on a far machine whose session connects late is held there, never typed, and taken when the session connects (issue #459)", async (t) => {
+  const space = await room(t, { farEnv: { BELLWETHER_BRIEF_SESSION_WAIT_MS: '300' } });
+  await relayUp(space);
+  const inbox = space.inbox();
+  assert.ok(inbox, 'the parent daemon handed its service an inbox');
+  const brief = 'Port the parser.\nThen call parent_report.';
+  const file = path.join(space.parentHome, 'prompts', `${CHILD_ID}.md`);
+  const at = new Date().toISOString();
+  upsertChild(PARENT_ID, { ...readParent(PARENT_ID)!.children[0]!, briefs: [{ n: 1, file, at }] });
+  const child = readParent(PARENT_ID)!.children[0]!;
+  // The harness has just started there, and its channel server connects after
+  // the bound the child's machine gives a brief.
+  const handed = deliverBrief({ herdr: space.farClient, parentId: PARENT_ID, child, brief: { n: 1, file }, text: brief, from: 'your parent', inbox });
+  await delay(700);
+  const channel = await farChannel(t, space);
+  const note = await until('the far channel notification', () => channel.notifications.find((entry) => entry.method === 'notifications/claude/channel'));
+  assert.ok(note.params.content.endsWith(brief), note.params.content);
+  fs.appendFileSync(channel.transcript, `${JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: note.params.content, commandMode: 'prompt', origin: { kind: 'channel', server: 'bellwether' } } })}\n`);
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'working' } });
+  const outcome = await handed;
+  assert.equal(outcome.delivery.path, 'session', outcome.note);
+  assert.match(outcome.delivery.held ?? '', /machine child-box answered: no session of first-mate that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start/, JSON.stringify(outcome.delivery));
+  assert.equal(outcome.delivery.takenBy, 'turn', outcome.note);
+  assert.match(outcome.note, /held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it/);
+  // The guard that fails if the brief falls back to typing on the far machine.
+  assert.deepEqual(typed(space.far), [], 'nothing typed into the far pane of a child that has a session path');
+  assert.equal(channel.notifications.filter((entry) => entry.method === 'notifications/claude/channel').length, 1, 'the hello replay did not hand the session a second copy');
+  const carried = messages().find((message) => message.id === outcome.delivery.message);
+  assert.equal(carried?.path, 'session');
+  assert.ok(carried?.readAt, 'the read crossed back to the parent record');
+});
+
+test("a start's brief on a far machine whose session never connects fails the spawn by name, names that machine's wait, and types nothing (issue #459)", async (t) => {
+  const space = await room(t, { farEnv: { BELLWETHER_BRIEF_SESSION_WAIT_MS: '300' }, briefTurnWaitMs: 500 });
+  await relayUp(space);
+  const inbox = space.inbox();
+  assert.ok(inbox, 'the parent daemon handed its service an inbox');
+  const brief = 'Port the parser.\nThen call parent_report.';
+  const file = path.join(space.parentHome, 'prompts', `${CHILD_ID}.md`);
+  const at = new Date().toISOString();
+  upsertChild(PARENT_ID, { ...readParent(PARENT_ID)!.children[0]!, briefs: [{ n: 1, file, at }] });
+  const child = readParent(PARENT_ID)!.children[0]!;
+  await assert.rejects(deliverBrief({ herdr: space.farClient, parentId: PARENT_ID, child, brief: { n: 1, file }, text: brief, from: 'your parent', inbox }), (error: Error) => {
+    assert.match(error.message, /BriefNotTaken: Bellwether held first-mate's brief as message m-[0-9a-f]{8}, because machine child-box answered: no session of first-mate that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether channel server yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.5 s more, so the spawn failed and its pane is closed\./);
+    return true;
+  });
+  assert.deepEqual(typed(space.far), [], 'nothing typed into the far pane of a child that has a session path');
+  assert.match(messages()[0]?.held ?? '', /machine child-box answered/, 'the parent record says the far machine held the brief for its session');
 });
 
 test('a far session that is not connected gets the message typed into its pane on that machine, and the reason comes from that machine', async (t) => {

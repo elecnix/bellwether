@@ -369,6 +369,12 @@ export interface BriefDelivery {
   readonly receivedAt?: string;
   /** For the session path: why the adapter's receipt is missing, when its session had not answered within the bound. Nothing was typed. */
   readonly unanswered?: string;
+  /**
+   * For the session path: why the brief waited on the record instead of being
+   * typed, when its harness has a session path and no session had connected
+   * yet (issue #459). The session is offered the brief when it connects.
+   */
+  readonly held?: string;
   /** For the session path: when the adapter reported the model read it. */
   readonly readAt?: string;
   /** For the session path: when the model took it, the later of its read receipt and its first turn. */

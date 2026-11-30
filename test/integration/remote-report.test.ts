@@ -33,7 +33,7 @@ import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type Daemon, type ParentService } from '../../src/daemon/server.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
-import { startFakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, takesTypedLine, type FakeHerdrOptions, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { ABSENT_HOME, ENV_HARNESS_FILE, ENV_KIND, KEY_FILE, READY } from '../fixtures/far-env-harness.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -614,6 +614,8 @@ test("a spawn on another machine registers the child there and starts it with th
   herdr = await startFakeHerdr({
     respond: (request) => {
       if (harnessStart(request) !== undefined) setTimeout(() => herdr?.send({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p1', agent_status: 'idle' } }), 20);
+      // The harness at its prompt takes the line herdr types (issue #459).
+      if (takesTypedLine(request, (pane) => herdr?.send({ event: 'pane_agent_status_changed', data: { pane_id: pane ?? 'w1:p1', agent_status: 'working' } }))) return undefined;
       return undefined;
     },
   });
@@ -652,8 +654,7 @@ test('a Claude Code spawn on another machine whose registration fails is refused
 test('a pi spawn on another machine starts with the extension that machine resolves', async (t) => {
   const w = world(t);
   const parent = saveParent(emptyParent('pi', 'pi-spawner', '/work', { workspaceId: 'w1' }));
-  const herdr = await startFakeHerdr();
-  t.after(() => herdr.stop());
+  const herdr = await idleHerdr(t);
   const ops = remoteOps(machines);
   const { child } = await spawnChild(new HerdrClient({ socketPath: herdr.socketPath }), parent, { kind: 'pi', name: 'far-pi', host: 'child-box', prompt: 'report back' }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) });
   assert.deepEqual(w.ssh.remoteCalls()[0]?.argv.slice(0, 6), ['relay-register', '--child', child.id, '--name', 'far-pi', '--kind']);
@@ -686,6 +687,8 @@ async function idleHerdr(t: test.TestContext, respond?: FakeHerdrOptions['respon
       const answer = respond?.(request);
       if (answer) return answer;
       if (harnessStart(request) !== undefined) setTimeout(() => herdr?.send({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p1', agent_status: 'idle' } }), 20);
+      // The harness at its prompt takes the line herdr types (issue #459).
+      if (takesTypedLine(request, (pane) => herdr?.send({ event: 'pane_agent_status_changed', data: { pane_id: pane ?? 'w1:p1', agent_status: 'working' } }))) return undefined;
       return undefined;
     },
   });

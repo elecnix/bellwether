@@ -442,9 +442,10 @@ export interface RelayMessageRequest {
  * From a parent's daemon on another machine, at a freeing (issue #262):
  * write the freed child's own record here, with its former parent as a peer
  * and the pair's token, and mark its relay record freed, so its reports go
- * nowhere. The answer is a result whose text is `freed`. Added without a
- * protocol bump: a daemon that predates it answers unknown_type, and the
- * parent refuses the freeing by name, with nothing changed.
+ * nowhere. The answer is a result whose text is `freed`, or, when the request
+ * asks for `mirrors`, the JSON of `RelayFreeAnswer`. Added without a protocol
+ * bump: a daemon that predates it answers unknown_type, and the parent refuses
+ * the freeing by name, with nothing changed.
  */
 export interface RelayFreeRequest {
   type: 'relay-free';
@@ -476,6 +477,24 @@ export interface RelayFreeRequest {
   byAddresses?: readonly string[];
   /** The freeing session's harness session, for a mirror record that names no address the request carries (issue #394). */
   bySession?: string;
+  /**
+   * Ask the answer to name the mirror records the freeing dropped here, as
+   * the JSON of `RelayFreeAnswer` (issue #397). The machine that ran the
+   * freeing removes the adoption claims those ids name. Without the field
+   * the text is `freed`, as it always was, and a daemon that predates it
+   * reads what it expects.
+   */
+  mirrors?: true;
+}
+
+/**
+ * The answer to a `relay-free` that asks for `mirrors`: `freed`, with the
+ * mirror records the freeing dropped here. Each names the session's own
+ * registry id on this machine and the child id it dropped there (issue #397).
+ */
+export interface RelayFreeAnswer {
+  freed: true;
+  mirrors: { ownerId: string; childId: string }[];
 }
 
 /**
@@ -1381,7 +1400,7 @@ export function parseRequest(line: string): DaemonRequest {
       const session = text(value['session']);
       const byAddresses = Array.isArray(value['byAddresses']) ? value['byAddresses'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const bySession = text(value['bySession']);
-      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}) };
+      return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}), ...(value['mirrors'] === true ? { mirrors: true as const } : {}) };
     }
     case 'relay-retire': {
       const id = text(value['id']);

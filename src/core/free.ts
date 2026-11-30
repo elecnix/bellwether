@@ -29,6 +29,7 @@ import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerT
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord } from './relay-records.ts';
+import { releaseClaims } from './pane-claims.ts';
 import { secretLedger } from './secrets.ts';
 import type { Inbox } from './send.ts';
 import type { CallerIdentity, ChildBrief, ChildRecord, FreedChild, ParentRecord } from './types.ts';
@@ -63,10 +64,18 @@ export interface RelayFreeAsk {
   bySession?: string;
 }
 
+/** A mirror record a freeing dropped on the freed session's machine, which names a claim that session left here (issue #397). */
+export interface DroppedMirror {
+  /** The registry id on that machine of the session that was freed. */
+  ownerId: string;
+  /** The child record dropped there, which is the child id the session's claim on a pane here stands under. */
+  childId: string;
+}
+
 export interface FreeHooks {
   inbox?: Inbox;
-  /** Record the freeing on a far child's machine. Absent when the session holds no relay. */
-  relayFree?: (host: string, ask: RelayFreeAsk) => Promise<void>;
+  /** Record the freeing on a far child's machine, and learn which mirror records it dropped there. Absent when the session holds no relay. */
+  relayFree?: (host: string, ask: RelayFreeAsk) => Promise<readonly DroppedMirror[]>;
   /** A message to a freed child on another machine, over the relay link. */
   relayPeer?: PeerHooks['relayPeer'];
   /** The machines whose relay link is open now, asked when no session here answers to a peer's address. */
@@ -327,13 +336,15 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   const whyItLeft = reason?.trim() || undefined;
   const marker = asked === 'child' ? { askedBy: 'child' as const } : {};
   const note = whyItLeft ? ` (${whyItLeft})` : '';
+  // The mirror records the freeing dropped on the child's machine, whose ids name the claims the freed session left here (issue #397).
+  let farDropped: readonly DroppedMirror[] = [];
 
   // The child's own record, on its own machine.
   if (host === LOCAL_HOST) {
     addPeer({ address: child.id, name: child.name }, { address: by, name: byName, token, since: at, relation: 'former-parent', host: LOCAL_HOST, registryId: record.id, ...marker }, { at, by, byName, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.session ? { session: child.session.value } : {}), ...(child.briefs?.length ? { briefs: child.briefs } : {}) });
   } else {
     if (!hooks.relayFree) throw new FreeRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the freeing there.`);
-    await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}), byAddresses: party.addresses, ...(party.session ? { bySession: party.session } : {}) });
+    farDropped = await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}), byAddresses: party.addresses, ...(party.session ? { bySession: party.session } : {}) });
   }
   // The parent's entry for its former child.
   addPeer({ address: by, name: byName }, { address: child.id, name: child.name, token, since: at, relation: 'freed-child', host, kind: child.kind, ...marker });
@@ -353,7 +364,9 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   const connected = hooks.ownRecords?.(child) ?? [];
   for (const record of ownRecordsOf(child.session?.value, [child.id], connected)) mutateParent(record.id, (kept) => { kept.childId = child.id; kept.peerAddress = child.id; });
   // Its own record may hold the party as a child of its own, and that mirror would keep delivering the party's turns as a child's (issue #394). A far child's own record is on its machine, which the request above asks to drop it there.
-  if (host === LOCAL_HOST) dropMirrors(child.session?.value, [child.id], party, hooks.forget, hooks.log, connected);
+  const dropped = host === LOCAL_HOST ? dropMirrors(child.session?.value, [child.id], party, hooks.forget, hooks.log, connected) : farDropped;
+  // The claims that session left on panes here go with the mirrors it dropped there, since no parent of it stays here to end them (issue #397).
+  releaseClaims(dropped, hooks.log);
   // A far child's brief is on its own machine: the copy here was the parent's.
   if (host !== LOCAL_HOST) removeBriefCopies(child.briefs);
   hooks.forget?.(record.id, child.id);

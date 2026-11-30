@@ -92,7 +92,7 @@ test('a child that comes back while its workspace is released opens in a live wo
   // SpawnInto: a resume reads the workspace as live and opens its tab there.
   const placement = await returnPlacement(herdr.client, child, undefined);
   assert.equal(placement.mode, 'existing', 'herdr still lists the empty workspace');
-  const opening = openReturnTab(herdr.client, placement, tab, child.workspaceLabel);
+  const opening = openReturnTab(herdr.client, placement, tab, child.name);
   listing.open();
   const [released, opened] = await Promise.all([release, opening]);
 
@@ -106,7 +106,7 @@ test('a tab that opens before the release lists the workspace keeps it', async (
   const herdr = keepingHerdr('/tmp/herdr-turn-b.sock');
   const creating = herdr.hold('tab.create');
   const placement = await returnPlacement(herdr.client, child, undefined);
-  const opening = openReturnTab(herdr.client, placement, tab, child.workspaceLabel);
+  const opening = openReturnTab(herdr.client, placement, tab, child.name);
   await creating.reached;
   const release = releaseWorkspace(herdr.client, child);
   creating.open();

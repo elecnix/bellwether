@@ -17,8 +17,13 @@ export interface WorkspaceEntry {
 
 /** Where a child's tab opens, decided before anything is written. */
 export type WorkspacePlacement =
-  /** Today's behavior: the parent's workspace, or herdr's choice on another machine. */
-  | { mode: 'default'; workspaceId?: string }
+  /**
+   * Today's behavior: the parent's workspace, or herdr's choice on another
+   * machine. `label` names that workspace when the child's own record names
+   * it, so a replacement made after herdr closed it never borrows the label
+   * of a workspace that still exists under another id (issue #450).
+   */
+  | { mode: 'default'; workspaceId?: string; label?: string }
   /** An existing workspace on the child's machine. */
   | { mode: 'existing'; workspaceId: string; label?: string }
   /** A workspace Bellwether creates for the child, on the child's machine. */
@@ -68,6 +73,8 @@ export interface PlacementRequest {
   childWorkspaces: () => Promise<WorkspaceEntry[]>;
   /** The workspaces on the parent's machine, to name a local id passed to a remote spawn. */
   localWorkspaces?: () => Promise<WorkspaceEntry[]>;
+  /** What the caller asked for, as a refusal reads it: a child "was not started" or "was not resumed". */
+  act?: 'started' | 'resumed';
 }
 
 /**
@@ -81,9 +88,10 @@ export interface PlacementRequest {
  */
 export async function placeChild(request: PlacementRequest): Promise<WorkspacePlacement> {
   const { childName, host } = request;
+  const act = request.act ?? 'started';
   const wanted = request.workspace?.trim();
   if (request.label !== undefined && wanted !== NEW_WORKSPACE) {
-    throw new Error(`${childName} was not started: workspace_label names a new workspace, so it goes with workspace "new".`);
+    throw new Error(`${childName} was not ${act}: workspace_label names a new workspace, so it goes with workspace "new".`);
   }
   if (!wanted) return { mode: 'default', workspaceId: host === LOCAL_HOST ? request.parentWorkspaceId : undefined };
   if (wanted === NEW_WORKSPACE) {
@@ -96,10 +104,10 @@ export async function placeChild(request: PlacementRequest): Promise<WorkspacePl
     const here = await request.localWorkspaces().catch(() => [] as WorkspaceEntry[]);
     const local = here.find((entry) => entry.id === wanted);
     if (local && !byId) {
-      throw new Error(`${childName} was not started: ${wanted} is a workspace on this machine${local.label ? ` (${local.label})` : ''}, and a workspace id from this machine means nothing to the herdr on machine ${host}, where the child runs. Pass workspace "new" to give the child a workspace of its own on ${host}, or name a workspace there: ${named(there)}.`);
+      throw new Error(`${childName} was not ${act}: ${wanted} is a workspace on this machine${local.label ? ` (${local.label})` : ''}, and a workspace id from this machine means nothing to the herdr on machine ${host}, where the child runs. Pass workspace "new" to give the child a workspace of its own on ${host}, or name a workspace there: ${named(there)}.`);
     }
     if (local && byId) {
-      throw new Error(`${childName} was not started: ${wanted} is a workspace id on this machine and on machine ${host}, so Bellwether cannot tell which one you mean. Name the workspace on ${host} by its label${byId.label ? `, ${byId.label}` : ''}, or pass workspace "new".`);
+      throw new Error(`${childName} was not ${act}: ${wanted} is a workspace id on this machine and on machine ${host}, so Bellwether cannot tell which one you mean. Name the workspace on ${host} by its label${byId.label ? `, ${byId.label}` : ''}, or pass workspace "new".`);
     }
   }
   if (byId) return { mode: 'existing', workspaceId: byId.id, ...(byId.label ? { label: byId.label } : {}) };
@@ -109,9 +117,9 @@ export async function placeChild(request: PlacementRequest): Promise<WorkspacePl
     return { mode: 'existing', workspaceId: only.id, label: only.label };
   }
   if (byLabel.length > 1) {
-    throw new Error(`${childName} was not started: ${byLabel.length} workspaces on ${where(host)} are labelled ${wanted} (${byLabel.map((entry) => entry.id).join(', ')}). Name one by its id.`);
+    throw new Error(`${childName} was not ${act}: ${byLabel.length} workspaces on ${where(host)} are labelled ${wanted} (${byLabel.map((entry) => entry.id).join(', ')}). Name one by its id.`);
   }
-  throw new Error(`${childName} was not started: no workspace on ${where(host)} answers to ${wanted}, by id or by label, and ${named(there)}. Pass workspace "new" to create one for the child.`);
+  throw new Error(`${childName} was not ${act}: no workspace on ${where(host)} answers to ${wanted}, by id or by label, and ${named(there)}. Pass workspace "new" to create one for the child.`);
 }
 
 export interface TabRequest {
@@ -148,12 +156,29 @@ export async function openChildTab(client: HerdrClient, placement: WorkspacePlac
  * a child that comes back somewhere is worth more than a tidy layout (issue
  * #185), and releaseWorkspace may have closed it in that gap (issue #211).
  */
-export async function openReturnTab(client: HerdrClient, placement: WorkspacePlacement, tab: TabRequest, label: string, signal?: AbortSignal): Promise<ChildTab> {
+export async function openReturnTab(client: HerdrClient, placement: WorkspacePlacement, tab: TabRequest, childName: string, signal?: AbortSignal): Promise<ChildTab> {
   try {
     return await openChildTab(client, placement, tab, signal);
   } catch (error) {
     if (placement.mode === 'new' || !(error instanceof HerdrApiError) || error.code !== 'workspace_not_found') throw error;
-    return openChildTab(client, { mode: 'new', label: placement.mode === 'existing' ? (placement.label ?? label) : label }, tab, signal);
+    return openChildTab(client, { mode: 'new', label: placement.label ?? childName }, tab, signal);
+  }
+}
+
+/**
+ * Open the tab of a child in the workspace its caller named: a resume with a
+ * workspace, where a name that matches nothing was already refused, and herdr
+ * closing that workspace before the tab opens is a refusal too. Bellwether
+ * never answers it by making a workspace under that label, because a label is
+ * not an identity and a second workspace with it makes every later lookup by
+ * label ambiguous for a person and for the code (issue #450).
+ */
+export async function openNamedTab(client: HerdrClient, placement: WorkspacePlacement, tab: TabRequest, refusal: string, signal?: AbortSignal): Promise<ChildTab> {
+  try {
+    return await openChildTab(client, placement, tab, signal);
+  } catch (error) {
+    if (placement.mode === 'new' || !(error instanceof HerdrApiError) || error.code !== 'workspace_not_found') throw error;
+    throw new Error(`${refusal}: herdr closed workspace ${placement.workspaceId}${placement.label ? ` (${placement.label})` : ''} before the tab opened there, and Bellwether does not make another workspace under that label. Name a workspace that exists, or pass workspace "new" for one of the child's own.`);
   }
 }
 
@@ -179,7 +204,13 @@ export async function undoChildTab(client: HerdrClient, opened: ChildTab | undef
  * Any other child keeps the workspace the caller chose for it.
  */
 export async function returnPlacement(client: HerdrClient, child: { name: string; workspaceId?: string; workspaceLabel?: string; ownsWorkspace?: boolean }, fallback: string | undefined, signal?: AbortSignal): Promise<WorkspacePlacement> {
-  if (!child.ownsWorkspace) return { mode: 'default', workspaceId: fallback };
+  if (!child.ownsWorkspace) {
+    // The fallback's own name, never the child's label for a workspace it
+    // only ever ran in: that label may belong to a workspace still there,
+    // and a replacement under it would be the second one it names.
+    const label = fallback !== undefined && fallback === child.workspaceId ? child.workspaceLabel : undefined;
+    return { mode: 'default', workspaceId: fallback, ...(label ? { label } : {}) };
+  }
   const live = parseWorkspaces(await client.workspaceList(signal));
   const still = child.workspaceId ? live.find((entry) => entry.id === child.workspaceId) : undefined;
   if (still) return { mode: 'existing', workspaceId: still.id, ...(still.label ? { label: still.label } : {}) };

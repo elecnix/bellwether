@@ -150,7 +150,7 @@ export const parentTools: ToolDefinition[] = [
         inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440, and agent_watch changes it later. It cannot be turned off.' },
         max_depth: { type: 'number', description: 'The deepest generation the child\'s own descendants may reach: with 2, your child may spawn children but they may not. Defaults to 2. From the session at the top of the tree, it also sets the tree\'s ceiling, which no grant goes past, and it gates this call: the child itself, one level down, must fit under it, so max_depth 0 refuses the spawn. From any other session, it is held to your own ceiling. A child in a workspace of its own counts the same depth as any other.' },
         machine: { type: 'string', description: `${MACHINE_DESCRIPTION} With resume, a known child always goes back to its own machine.` },
-        workspace: { type: 'string', description: 'The herdr workspace for the child\'s tab. "new" creates a workspace for the child, on the child\'s machine, and starts the child in its first tab; the child\'s own children then open there too, so its subtree stays out of your workspace, and Bellwether closes that workspace once nothing is left in it. An existing workspace\'s id or label puts the child there, on the child\'s machine, and Bellwether never closes it; a name that matches nothing is refused. Omit it to open the child in your own workspace, as before.' },
+        workspace: { type: 'string', description: 'The herdr workspace for the child\'s tab. "new" creates a workspace for the child, on the child\'s machine, and starts the child in its first tab; the child\'s own children then open there too, so its subtree stays out of your workspace, and Bellwether closes that workspace once nothing is left in it. An existing workspace\'s id or label puts the child there, on the child\'s machine, and Bellwether never closes it; a name that matches nothing is refused. With resume, it opens the resumed child\'s tab in that workspace, refuses a name that matches nothing there, and never makes a second workspace under the same label; a child still alive in another workspace is refused, because a message cannot move it. Omit it to open the child in your own workspace, as before.' },
         workspace_label: { type: 'string', description: 'The label of the workspace that workspace "new" creates. Defaults to the child\'s name.' },
       },
     },
@@ -867,6 +867,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       cleanupRemote: remoteCleanup(ctx),
       inbox: ctx.inbox,
       from: senderName(record),
+      workspace: optionalString(args['workspace']),
+      workspaceLabel: optionalString(args['workspace_label']),
+      localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()),
     });
     const { child } = result;
     const lines = result.corrected ? [result.corrected] : [];
@@ -877,7 +880,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     }
     ctx.watcher.reset(child.id);
     const where = child.host === LOCAL_HOST ? '' : ` on machine ${child.host}`;
-    lines.push(`${child.name} resumed session ${result.session.value}${where} in pane ${child.paneId}, as the same child ${child.id}, on route ${routeLabel(child.route)}.`, 'Bellwether watches it again, and its earlier events and receipts carry on.');
+    const room = (args['workspace'] !== undefined || args['workspace_label'] !== undefined) && child.workspaceId ? `, in workspace ${workspaceName(child)}${child.ownsWorkspace ? ', which Bellwether created for it' : ''}` : '';
+    lines.push(`${child.name} resumed session ${result.session.value}${where} in pane ${child.paneId}, as the same child ${child.id}, on route ${routeLabel(child.route)}${room}.`, 'Bellwether watches it again, and its earlier events and receipts carry on.');
     const repeated = repeatedBriefNote(child, result.brief);
     if (repeated) lines.push(repeated);
     if (result.briefNote) lines.push(result.briefNote);

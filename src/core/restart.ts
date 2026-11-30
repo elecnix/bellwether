@@ -643,7 +643,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       // A child in a workspace Bellwether made for it goes back there, or to a
       // new one under the same label once herdr has closed it.
       const placement = await returnPlacement(client, child, workspaceId);
-      opened = await openRestartTab(client, placement, { cwd: child.cwd, label: child.name, env, focus: false }, child.workspaceLabel || child.name);
+      opened = await openRestartTab(client, placement, { cwd: child.cwd, label: child.name, env, focus: false }, child.name);
     } catch (error) {
       // The harness may already have left its pane, in which case the child is
       // gone and the record says so. A pane that was not reusable is untouched.

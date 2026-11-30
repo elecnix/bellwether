@@ -35,8 +35,8 @@ interface Rig {
   client: HerdrClient;
 }
 
-async function herdr(t: test.TestContext): Promise<Rig> {
-  const world = fakeWorld('w1');
+async function herdr(t: test.TestContext, options: Parameters<typeof fakeWorld>[1] = {}): Promise<Rig> {
+  const world = fakeWorld('w1', options);
   const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
   world.emit = (frame) => fake.send(frame);
   t.after(() => fake.stop());
@@ -102,6 +102,9 @@ function context(id: string, rig: Rig): Ctx {
     deferTimeoutMs: 2_000,
     startupTimeoutMs: 3_000,
     redrawMs: 10,
+    // The bound a restart waits for herdr to name the new session, short
+    // enough that a case whose herdr never names one answers promptly.
+    sessionReportMs: 600,
   };
   const ctx: ToolContext = {
     client: rig.client,
@@ -231,6 +234,60 @@ test('an adopted child that is working, on a dialog, or holding a draft is refus
   assert.equal(calls(rig.fake, 'tab.create').length, 0);
 });
 
+test('a spawned child holding a draft is refused too, and its pane and the draft stay', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-spawned-draft');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_DRAFT, draft: 'half a sentence' });
+
+  await assert.rejects(
+    context(id, rig).tool('agent_restart', { target: 'worker' }),
+    /worker \(child child-worker\) was started by Bellwether, so Bellwether keeps its pane w1:p3 and will not close it: worker's input box in pane w1:p3 holds text nobody sent, and quitting would throw it away\. Send it or clear it, then restart, or stop the child and resume the session in a tab of its own\./,
+  );
+  assert.equal(calls(rig.fake, 'agent.send_keys').length, 0, 'no key went out');
+  const pane = rig.world.panes.get('w1:p3');
+  assert.ok(pane, 'the pane is still there');
+  assert.equal(pane?.agent, 'claude', 'the child still runs where it was');
+  assert.equal(pane?.draft, 'half a sentence', 'the text is still in the box');
+  assert.equal(pane?.screen, CLAUDE_DRAFT, 'and still on screen');
+  assert.deepEqual(calls(rig.fake, 'tab.create'), [], 'no tab was opened');
+  assert.deepEqual(calls(rig.fake, 'tab.close'), [], 'nothing was closed');
+  assert.deepEqual(calls(rig.fake, 'pane.close'), [], 'the pane was not closed');
+  assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the record still names the pane');
+  assert.equal(children(id)[0]?.closing, undefined, 'and keeps no closing mark');
+  assert.equal(children(id)[0]?.restartRequestedAt, undefined, 'nothing was taken as a restart');
+});
+
+test('a restart waits for herdr to name the session, so a late report still matches', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t, { sessionReportsAfterMs: 250 });
+  const id = parent('restart-session-late');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /kept pane w1:p3/);
+  assert.match(text, /The session id matches\./);
+  assert.equal(restartLog().at(-1)?.sessionMatched, true, 'the log says the session matched');
+});
+
+test('a restart whose herdr names no session says so, and never calls it another session', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t, { sessionReportsAfterMs: 'never' });
+  const id = parent('restart-session-unreported');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /kept pane w1:p3/);
+  assert.match(text, /herdr has not named a session for the new pane yet/);
+  assert.doesNotMatch(text, /another session/);
+  const entry = restartLog().at(-1);
+  assert.equal(entry?.sessionReported, false, 'the log says herdr named no session');
+  assert.equal(entry?.sessionMatched, undefined, 'and nothing was compared');
+});
+
 test('a spawned child restarts in its own pane, and its tab keeps its id', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
@@ -332,6 +389,27 @@ test('a parent session restarts in the pane it already has, in its own directory
   const cd = calls(rig.fake, 'pane.send_input').find((request) => String(request.params['text'] ?? '').startsWith('cd '));
   assert.equal(cd?.params['text'], 'cd /work/ops', 'the shell changes into the session\'s own directory first');
   assert.equal(readParent(registryId('claude-code', 'ops-kept'))?.paneId, 'w1:p7');
+});
+
+test('a session holding a draft is refused as well, and its pane keeps the text', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const ops = emptyParent('claude-code', 'ops-draft', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
+  saveParent(ops);
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-draft' }, cwd: '/work/ops', screen: CLAUDE_DRAFT, draft: 'a half sentence' });
+  const callerId = parent('restart-parent-draft');
+
+  await assert.rejects(
+    context(callerId, rig).tool('agent_restart', { target: 'ops-draft' }),
+    /session .* was not restarted: ops's input box in pane w1:p7 holds text nobody sent, and quitting would throw it away\. Send it or clear it, then restart, or bring it back with `bellwether resume /,
+  );
+  const pane = rig.world.panes.get('w1:p7');
+  assert.equal(pane?.agent, 'claude', 'the session still runs there');
+  assert.equal(pane?.draft, 'a half sentence', 'the text is still in the box');
+  assert.equal(pane?.screen, CLAUDE_DRAFT, 'and still on screen');
+  assert.deepEqual(calls(rig.fake, 'tab.create'), [], 'no tab was opened');
+  assert.deepEqual(calls(rig.fake, 'pane.close'), [], 'the pane was not closed');
+  assert.equal(readParent(registryId('claude-code', 'ops-draft'))?.paneId, 'w1:p7', 'the record still names the pane');
 });
 
 test('a resume starts in the pane a harness left at its shell, keeping that tab', async (t) => {

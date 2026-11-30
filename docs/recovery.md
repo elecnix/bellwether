@@ -33,11 +33,13 @@ The reply to such a resume gives the path of the file with the first brief. Any 
 
 ## Restarting an agent
 
-`agent_restart` restarts a session and keeps it. Its harness, session id and working directory stay the same, and the conversation continues in a new process. It takes an optional target, and with no target it restarts the session that called it. A target is a child's name, id or pane, or another session by its parent id, session id or pane.
+`agent_restart` restarts a session and keeps it. Its harness, session id and working directory stay the same, and the conversation continues in a new process. It takes an optional target, and with no target it restarts the session that called it. A target is a child's name, id or pane, or another session by its parent id, session id or pane. A live agent outside every registry is a target too, by its pane id, its herdr name or its session id, and it restarts in the pane it already has.
 
 A restart keeps the session's own pane when its harness can leave it cleanly, so the tab keeps its id and its place ([#420](https://github.com/elecnix/bellwether/issues/420)). It quits the harness with the keys that harness's entry names, which take effect only with an empty input box. It sends none of them while herdr reports the child working, while a dialog is on screen, or while somebody has typed into the input box. Faint text that the harness drew as a suggestion is not somebody's, so it quits like an empty box.
 
 Text somebody typed and never sent stops the restart, whoever opened the pane ([#423](https://github.com/elecnix/bellwether/issues/423)). A parent's draft is as much theirs as a person's. The refusal specifies the pane and the text in its box, then gives the way out: send the text or clear it first, or stop the child and resume its session in a tab of its own.
+
+The restart cuts a turn short only for a working pane outside every registry. It waits for that turn to end, and when the wait runs out it quits the harness anyway. The reply says whether the pane was idle, ended its turn during the wait, or lost a turn to the restart. A blocked pane keeps running, because it waits on a question.
 
 The record marks the pane as closing before any key goes out, so a watcher reads the harness leaving as part of the restart rather than as the child exiting. Bellwether then waits for herdr to release the agent, and for the pane's shell to take the foreground back. Bellwether holds its keys back for a harness whose entry doesn't say which keys quit it, and for a pane whose input box it can't read.
 
@@ -57,7 +59,13 @@ A parent session restarts from its own record, which stores its session id, its 
 
 Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--session`. Claude Code sessions restart with `--resume` and the `plugin:bellwether@elecnix-plugins` channel flag, the one the install guide starts a parent with, so the new process loads Bellwether again. The daemon sends the accepting key to the channel question in the new pane.
 
-The daemon refuses to restart a live agent that is missing from every registry, and it never starts a second copy of a running session. It closes only a pane it can identify from a registry. It also refuses a session that runs in a pane its record doesn't name, as after a resume by hand. The daemon follows the session to that pane at its next pass. The refusal says so.
+The daemon restarts a live agent outside every registry from what herdr answers for its pane. `agent_session` gives the session file, and `agent` gives the harness. It quits the harness at that pane's prompt and starts the same harness on the same session there, so the pane id and the tab id stay as they were. The act leaves every pane where it was, and the session's reports keep going where they went before.
+
+Bellwether checks the pane's session against herdr's answer before it sends a key. Herdr must report a session for the pane, and the harness entry must give both quit keys and a resume flag. The session file has to exist on this machine, and its first line has to give the same session id. Bellwether also refuses a pane whose input box holds text somebody typed. A failure in any check stops the restart with a sentence about it.
+
+Where a child record already holds the session, the restart points that record at the pane rather than adding a second one, so the session appears once in the topology and in `agent_list`. A parent session's own record follows its session to the pane on the daemon's next pass. `restart.log` writes the act with `target: agent`, the pane, the tab, and whether the pane was idle, ended its turn, or lost one.
+
+The daemon never starts a second copy of a running session. It closes only a pane it can identify from a registry, and it refuses to restart an unregistered pane when a record names that session in another pane herdr still lists. It also refuses a session that runs in a pane its record doesn't name, as after a resume by hand. The daemon follows the session to that pane at its next pass. The refusal says so.
 
 Sessions that restart themselves hear back first. That call records `restartRequestedAt` and registers the work with the daemon. It answers with what will happen.
 
@@ -92,12 +100,13 @@ The daemon refuses a restart when:
 - the target has no recorded session, and the refusal includes the child and its pane
 - the child runs on another machine, and that machine refuses the restart
 - Bellwether did not start the pane of an adopted child
-- the target is a live agent missing from every registry
+- the live agent outside every registry gives herdr no session, or its harness entry doesn't say which keys quit it or which flag reopens a session
+- herdr names a session for the live agent outside every registry, but no file for it exists here, or the file gives another session id
 - the parent's pane now holds another session or another harness
 - the record contains a process marker instead of a session id
 - the Pi session's file no longer exists
 - herdr shows the pane with no agent
-- the target is still mid-turn when the wait runs out
+- the target is still mid-turn when the wait runs out, unless it is a pane outside every registry
 - the session runs in a pane other than the one its record names
 
 By default the wait lasts 30 seconds, and `wait_seconds` raises it. It stays under 45 seconds so the call still answers inside the client's own timeout. One lock per target spans the wait and the restart, so two callers produce one restart. That second caller gets a refusal that reports the process that holds the lock.

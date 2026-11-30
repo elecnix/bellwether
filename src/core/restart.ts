@@ -3,8 +3,15 @@
 // so one process holds the session at a time and no pane is left over. A child
 // keeps its child id, so history, receipts and retire state continue. A parent
 // session's pane is closed only when herdr shows it still holding that session.
-// A live agent no registry holds is refused: the daemon never closes a pane it
-// cannot identify from the registry, and never starts a second copy.
+// A live agent no registry holds restarts too, in the pane it already has.
+// herdr names the pane's session and its harness, and those two
+// facts are all the act needs: it quits the harness at that pane's prompt and
+// starts the same harness on the same session there, without closing or
+// opening a pane. The act adopts nothing and writes no child record, so the
+// session reports to nobody after it as it did before. A pane herdr gives no
+// session for, a harness whose entry names no quit keys or no resume flag, a
+// session with no file on this machine, and a file that names another session
+// are refused before any key goes out.
 //
 // A session that restarts itself gets the reply first. The act is deferred
 // until the caller's turn ends, because a tool that killed its own caller
@@ -220,7 +227,10 @@ export type RestartTarget =
   | { kind: 'agent'; pane: HerdrPane };
 
 function matchesChild(record: ParentRecord, target: string): ChildRecord | undefined {
-  return record.children.find((child) => child.id === target || child.name === target || (child.paneId !== '' && child.paneId === target));
+  // A record that holds the session answers to the session id as well, so a
+  // session a registry names restarts from its child's record, never as a pane
+  // no registry holds.
+  return record.children.find((child) => child.id === target || child.name === target || (child.paneId !== '' && child.paneId === target) || sameSession(child.session?.value, target));
 }
 
 const sameSessionValue = sameSession;
@@ -311,6 +321,9 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
   const agents = await client.agentList();
   const byPane = agents.find((pane) => pane.paneId === target);
   if (byPane) return { kind: 'agent', pane: byPane };
+  // A session id no record names still reaches the pane herdr shows running it.
+  const bySession = agents.find((pane) => sameSession(pane.agentSessionId, target));
+  if (bySession) return { kind: 'agent', pane: bySession };
   const byName = agents.filter((pane) => pane.name === target || pane.label === target);
   if (byName.length === 1) return { kind: 'agent', pane: byName[0] as HerdrPane };
   if (byName.length > 1) throw new RestartRefused(`More than one live agent matches "${target}": ${byName.map((pane) => `${pane.name ?? pane.label} in pane ${pane.paneId}`).join(', ')}. Name it by pane id.`);
@@ -331,7 +344,7 @@ const CLOSE_EVENTS = new Set(['pane.exited', 'pane_exited', 'pane.closed', 'pane
  * contains its request to finish. Undefined means there was nothing to wait
  * for: the pane was already idle, or already gone.
  */
-export async function waitForTurnEnd(client: HerdrClient, label: string, pane: { paneId: string; tabId?: string }, options: { timeoutMs: number; freshOnly?: boolean; readAtDeadline?: boolean; signal?: AbortSignal; onStatus?: (status: string) => void; timeoutText?: (status: string) => string }): Promise<{ waitedMs: number; ended: 'idle' | 'gone' } | undefined> {
+export async function waitForTurnEnd(client: HerdrClient, label: string, pane: { paneId: string; tabId?: string }, options: { timeoutMs: number; freshOnly?: boolean; readAtDeadline?: boolean; signal?: AbortSignal; onStatus?: (status: string) => void; timeoutText?: (status: string) => string; onTimeout?: 'refuse' | 'give-up' }): Promise<{ waitedMs: number; ended: 'idle' | 'gone'; timedOut?: true } | undefined> {
   if (options.signal?.aborted) throw new RestartRefused(`The restart of ${label} was cancelled before it began.`);
   const started = Date.now();
   const controller = new AbortController();
@@ -344,6 +357,7 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
   options.signal?.addEventListener('abort', relay, { once: true });
   let status = 'unknown';
   let settled = false;
+  let gaveUp = false;
   let ending: 'idle' | 'gone' | undefined;
   let settle: (how: 'idle' | 'gone') => void = () => {};
   let fail: (error: Error) => void = () => {};
@@ -404,7 +418,14 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
     },
     (error: unknown) => fail(new RestartRefused(`the herdr subscription for pane ${pane.paneId} was lost before its turn ended, so nothing was restarted: ${String(error)}`)),
   );
-  const timedOut = (): void => fail(new RestartRefused(options.timeoutText?.(status) ?? `${label} is still ${status} after the ${(options.timeoutMs / 1000).toFixed(1)} s wait; agent_restart never restarts a pane mid-turn. Ask it to finish, or call again once it is idle.`));
+  const timedOut = (): void => {
+    if (options.onTimeout === 'give-up') {
+      gaveUp = true;
+      settle('idle');
+      return;
+    }
+    fail(new RestartRefused(options.timeoutText?.(status) ?? `${label} is still ${status} after the ${(options.timeoutMs / 1000).toFixed(1)} s wait; agent_restart never restarts a pane mid-turn. Ask it to finish, or call again once it is idle.`));
+  };
   const timer = setTimeout(() => {
     if (!options.readAtDeadline) return timedOut();
     // herdr sends no change for a pane whose status stays as it was, so a
@@ -453,7 +474,7 @@ export async function waitForTurnEnd(client: HerdrClient, label: string, pane: {
     await finished;
     // A pane that went away ends the wait too, and a caller that carries a child
     // has to tell that from a turn that ended (issue #398).
-    return { waitedMs: Date.now() - started, ended: ending ?? 'idle' };
+    return { waitedMs: Date.now() - started, ended: ending ?? 'idle', ...(gaveUp ? { timedOut: true as const } : {}) };
   } finally {
     clearTimeout(timer);
     subscription.close();
@@ -1626,6 +1647,178 @@ function paneWords(outcome: RestartOutcome): string {
   return `pane ${outcome.newPane}${outcome.newTab ? ` (tab ${outcome.newTab})` : ''}`;
 }
 
+/** What a restart of a pane no registry holds changed, for its reply. */
+interface UnmanagedRestart {
+  paneId: string;
+  tabId: string;
+  label: string;
+  kind: string;
+  session: string;
+  command: string;
+  /** What the pane was doing before the restart, which decides what the reply says was lost. */
+  before: 'idle' | 'turn-ended' | 'turn-cut';
+  waitedMs?: number;
+  /** The session herdr named for the pane afterwards. */
+  reported?: string;
+  sessionMatched?: boolean;
+  sessionReported?: boolean;
+  /** The local record that already held this session, which keeps the session to one entry. */
+  reused?: string;
+}
+
+/** A local record that already names a session, which a restart of an unmanaged pane reuses rather than adding another. */
+interface HeldSession {
+  kind: 'child' | 'parent';
+  parentId: string;
+  childId?: string;
+  label: string;
+  paneId?: string;
+}
+
+/**
+ * The local record that already names a session, anywhere in this machine's
+ * registries. A restart of a pane no registry holds reuses it rather than
+ * writing a second one, so the topology and `agent_list` show the session
+ * once. An exited child, one waiting to come back in its pane, and one asked
+ * to retire stay as they are: their record says something else about them.
+ */
+function recordHolding(session: string): HeldSession | undefined {
+  for (const record of listParents()) {
+    for (const child of record.children) {
+      if (child.exitedAt || child.awaitsResume || child.retireRequestedAt || (child.host ?? LOCAL_HOST) !== LOCAL_HOST) continue;
+      if (sameSession(child.session?.value, session)) return { kind: 'child', parentId: record.id, childId: child.id, label: `${child.name} (child ${child.id})`, ...(child.paneId ? { paneId: child.paneId } : {}) };
+    }
+    if (sameSession(record.session, session)) return { kind: 'parent', parentId: record.id, label: `session ${record.id}`, ...(record.paneId ? { paneId: record.paneId } : {}) };
+  }
+  return undefined;
+}
+
+/**
+ * The session id a harness wrote into the first line of its session file, when
+ * it names one: pi writes `{type: "session", id}`, and Claude Code writes
+ * `sessionId` on each line. A file that names another id is not the session a
+ * restart was told to reopen.
+ */
+function declaredSession(file: string): string | undefined {
+  let first: string | undefined;
+  try {
+    first = fs.readFileSync(file, 'utf8').split('\n', 1)[0];
+  } catch {
+    return undefined;
+  }
+  if (!first) return undefined;
+  try {
+    const line = JSON.parse(first) as Record<string, unknown>;
+    const id = line['id'] ?? line['sessionId'];
+    return typeof id === 'string' && id.length > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Restart a live agent that no registry holds, in the pane it already has:
+ * quit its harness at that pane's prompt, then start the same harness on the
+ * same session there, from what herdr names for the pane. Nothing here closes
+ * a pane or opens one, and the act writes no child record: the session reports
+ * to nobody after it, as it did before. A child record that already holds the
+ * session takes the pane, and a parent's own record follows it on the daemon's
+ * next pass, so the session appears once.
+ */
+async function restartUnmanagedPane(client: HerdrClient, pane: HerdrPane, hooks: RestartHooks, waitTimeoutMs: number): Promise<UnmanagedRestart> {
+  const paneId = pane.paneId;
+  const label = pane.name ?? pane.label ?? pane.agent ?? paneId;
+  const kind = pane.agent;
+  if (!kind) throw new RestartRefused(`Pane ${paneId} holds no agent herdr recognizes, so there is nothing to restart.`);
+  const entry = harnessFor(kind);
+  if (!entry) throw new RestartRefused(`Pane ${paneId} runs ${kind}, and Bellwether's harness registry has no entry for it, so it knows neither the keys that quit that harness nor the flag that reopens its session. Nothing was sent to the pane.`);
+  if (!entry.quit) throw new RestartRefused(`Bellwether's entry for the ${kind} harness names no keys that quit it, so agent_restart cannot leave pane ${paneId} at its shell and will not close it. Nothing was sent to the pane.`);
+  if (!entry.resume) throw new RestartRefused(`Bellwether's entry for the ${kind} harness names no flag that reopens a session, so a restart could not bring its session back into pane ${paneId}. Nothing was sent to the pane.`);
+  const reportedSession = sessionFrom(pane.agentSessionId);
+  // herdr's own value says whether it is a file or an id, and a value that is
+  // neither is the id a harness can be asked for.
+  const session: HarnessSession | undefined = reportedSession ? { value: reportedSession.value, kind: reportedSession.kind === 'path' ? 'path' : 'id' } : undefined;
+  if (!session) throw new RestartRefused(`herdr reports no session for pane ${paneId}, which runs ${kind} and reads ${pane.agentStatus}, so Bellwether cannot tell which session to reopen. Nothing was sent to the pane.`);
+  // A session with no file on this machine cannot be reopened, and a file that
+  // names another session is not the one herdr reported.
+  const located = entry.conversation.locate(session.value, pane.cwd);
+  if (!located.path) throw new RestartRefused(`Bellwether cannot find a file for session ${session.value} on this machine, so a restart would have nothing to reopen: ${located.missing} Nothing was sent to pane ${paneId}.`);
+  const declared = declaredSession(located.path);
+  const named = path.basename(located.path, '.jsonl');
+  if (declared && !sameSession(declared, session.value) && !sameSession(declared, named)) {
+    throw new RestartRefused(`the file ${located.path} that herdr names for pane ${paneId} carries session ${declared}, not ${session.value}, so Bellwether cannot prove it is the session herdr reported. Nothing was sent to the pane.`);
+  }
+  // A record that names the session and a pane herdr still lists holds a live
+  // copy of it, so restarting this pane would leave two.
+  const held = recordHolding(session.value);
+  if (held?.paneId && held.paneId !== paneId) {
+    const listed = await client.paneList().catch(() => undefined);
+    if (!listed) throw new RestartRefused(`Bellwether cannot read herdr's pane list, so it cannot tell whether ${held.label} still runs session ${session.value} in pane ${held.paneId}. Nothing was sent to pane ${paneId}.`);
+    if (listed.some((other) => other.paneId === held.paneId)) throw new RestartRefused(`${held.label} already names session ${session.value} in pane ${held.paneId}, which herdr still lists, so restarting pane ${paneId} would leave two copies of one session. Nothing was sent to the pane.`);
+  }
+  // A turn that is still running when the wait ends is the one the restart
+  // cuts, and the reply says so. An idle pane loses nothing.
+  let before: UnmanagedRestart['before'] = 'idle';
+  let waitedMs: number | undefined;
+  if (pane.agentStatus === 'working') {
+    const wait = await waitForTurnEnd(client, label, { paneId, tabId: pane.tabId }, { timeoutMs: waitTimeoutMs, readAtDeadline: true, onTimeout: 'give-up', signal: hooks.signal });
+    waitedMs = wait?.waitedMs;
+    if (wait?.ended === 'gone') throw new RestartRefused(`pane ${paneId} went away while its turn was ending, so nothing was restarted.`);
+    before = wait?.timedOut ? 'turn-cut' : 'turn-ended';
+  }
+  const resume = resumeArgs(kind, session);
+  const command = `${kind} ${resume.join(' ')}`;
+  const quit = await quitHarness(client, { name: label, kind, paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, allowMidTurn: before === 'turn-cut' }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
+  if (quit.ended === 'not-reusable') {
+    const next = quit.holds === 'draft' ? ' Send it or clear it, then restart.' : '';
+    throw new RestartRefused(`${label} in pane ${paneId} was not restarted, and nothing was sent to it: ${quit.reason}${next}`);
+  }
+  if (quit.ended === 'pane-gone') throw new RestartRefused(`pane ${paneId} closed with its ${kind} harness, so the pane is gone and the session is not running. Bellwether opened no new pane for it. Start it again where you want it with \`${command}\`.`);
+  if (quit.ended === 'no-prompt') throw new RestartRefused(`the ${kind} harness left pane ${paneId}, and a program other than its shell has the foreground there now, so Bellwether will not type a start into it. No ${kind} session runs now, and nothing opened a pane: start \`${command}\` where you want it.`);
+  // The pane keeps its own shell and its tab: the line changes into the
+  // harness's directory and runs the program through `env`, as a kept child
+  // pane does (issue #420).
+  try {
+    await startHarness(client, { name: label, kind, paneId, args: resume, inPlace: { ...(pane.cwd ? { cwd: pane.cwd } : {}), env: {}, unset: [] } }, hooks.signal);
+  } catch (error) {
+    throw new RestartRefused(`pane ${paneId} is at its shell, and ${kind} did not start there, so the session is not running: ${(error as Error).message} Start it with \`${command}\` in that pane.`);
+  }
+  const agent = await agentAfterStart(client, kind, paneId, hooks);
+  const reported = agent.session?.value;
+  const matched = sameSession(reported, session.value);
+  let reused: string | undefined;
+  if (held) {
+    reused = held.label;
+    // A child's record takes the pane through the module that owns that field.
+    // A parent session's record follows its session to the pane on the daemon's
+    // next pass, which is where that write belongs (src/core/parent-pane.ts).
+    if (held.kind === 'child' && held.childId) updateChild(held.parentId, held.childId, (child) => paneOpened(child, { paneId, tabId: pane.tabId }, false));
+  }
+  hooks.log?.(`restart of ${label}: kept pane ${paneId} for the same session, ${before}, ${!agent.named ? 'herdr has named no session for the pane yet' : matched ? 'the session matched' : 'herdr reported another session'}`);
+  logRestart({ outcome: 'restarted', target: 'agent', pane: paneId, tab: pane.tabId, kind, session: session.value, keptPane: true, was: before, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(reused ? { record: reused } : {}) });
+  return { paneId, tabId: pane.tabId, label, kind, session: session.value, command, before, ...(waitedMs !== undefined ? { waitedMs } : {}), ...(reported ? { reported } : {}), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(reused ? { reused } : {}) };
+}
+
+/** What a restart of a pane no registry holds says it interrupted, and what became of the session there. */
+function unmanagedReply(outcome: UnmanagedRestart, waitTimeoutMs: number): string {
+  const was =
+    outcome.before === 'idle'
+      ? 'The pane was idle before the restart, so no turn was lost.'
+      : outcome.before === 'turn-ended'
+        ? 'herdr reported it working, and its turn ended before the restart, so no turn was lost.'
+        : `herdr reported it working, and it had not ended a turn within ${waitTimeoutMs} ms, so the turn it was in is gone.`;
+  const session =
+    outcome.sessionReported === false
+      ? 'herdr named no session for the pane afterwards, so Bellwether compared none: read the pane with agent_read before trusting it.'
+      : outcome.sessionMatched
+        ? 'herdr names the same session for the pane.'
+        : `herdr names session ${outcome.reported} for the pane, not ${outcome.session}, so read it with agent_read before trusting it.`;
+  const record = outcome.reused
+    ? `The record of ${outcome.reused} already held this session; the daemon points it at pane ${outcome.paneId}, so the topology shows the session once.`
+    : "Bellwether recorded nothing for it: the session reports to no parent, and this session's children are as they were.";
+  return `Restarted ${outcome.label} in pane ${outcome.paneId}, keeping tab ${outcome.tabId}, with \`${outcome.command}\` on the same session. ${was} ${session} ${record}`;
+}
+
 /**
  * The agent_restart tool. It resolves the target, refuses what it must, and
  * either acts and answers with the new identity or, for the caller itself,
@@ -1656,7 +1849,8 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why} ${matchNote(outcome)}${waitNote(outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   const pane = resolved.pane;
-  throw new RestartRefused(`${pane.name ?? pane.label ?? pane.agent ?? 'The agent'} in pane ${pane.paneId} is not a session any Bellwether registry holds, so agent_restart neither closes that pane nor starts a second copy of its session. Restart it from the session that owns it, or close it and reopen its session by hand.`);
+  const outcome = await restartUnmanagedPane(client, pane, hooks, waitTimeoutMs);
+  return `${unmanagedReply(outcome, waitTimeoutMs)}\nherdr link: ${herdrLink('pane', outcome.paneId)}`;
 }
 
 /** The bound a deferred self-restart waits under, in words. */

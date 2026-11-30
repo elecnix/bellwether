@@ -361,6 +361,11 @@ const BASE: readonly Feature[] = [
     'relay-subscribe.children': "A parent's daemon names the live children its registry holds on another machine, and that machine removes a relay record for a child its parent no longer names or runs.",
     'relay-subscribe.drain': "A parent's daemon says when its subscribe only updates the child list, so the machine there sends only what that parent has not taken yet.",
   }),
+  // A freeing answers with the mirror records it dropped on the freed session's machine, so the machine that ran it releases the
+  // adoption claims those ids name (issue #397). A daemon that predates the field answers `freed` alone, and the claim stays as it did.
+  ...brought('argument', 6, '0.1.17', {
+    'relay-free.mirrors': "A freeing on a far machine lists the freed session's records it dropped there, so the machine that ran the freeing releases the adoption claims those ids stand for.",
+  }),
 ];
 
 /**

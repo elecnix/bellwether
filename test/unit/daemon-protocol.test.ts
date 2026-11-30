@@ -148,3 +148,12 @@ test("a relay acknowledgement keeps the parent daemon's answer for the child, an
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-2', refused: 'no such child' })), { type: 'relay-ack', receipt: 'rp-2', refused: 'no such child' });
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-3', answer: '  ' })), { type: 'relay-ack', receipt: 'rp-3' }, 'an empty answer is no answer');
 });
+
+test('a relay freeing asks for the mirror records it dropped, and one that does not ask carries no field', () => {
+  const ask = { type: 'relay-free', id: 'r1', parentId: 'parent-1', childId: 'kid-1', token: 't'.repeat(64), by: 'parent-1', at: '2026-11-30T00:00:00.000Z', mirrors: true };
+  assert.deepEqual(parseRequest(JSON.stringify(ask)), { ...ask, byName: 'parent-1' });
+  const quiet = parseRequest(JSON.stringify({ ...ask, mirrors: false }));
+  assert.equal('mirrors' in quiet, false, 'a falsy field is not the request');
+  const absent = parseRequest(JSON.stringify({ ...ask, mirrors: undefined }));
+  assert.equal('mirrors' in absent, false, 'a daemon that predates the field sends none');
+});

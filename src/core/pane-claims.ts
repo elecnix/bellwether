@@ -201,6 +201,28 @@ export function decideClaim(claim: Pick<PaneClaim, 'parentId' | 'paneId' | 'sess
 }
 
 /**
+ * Drop the adoption claims a freeing left on this machine (issue #397). A
+ * session that adopted panes here left one claim each, under its own registry
+ * id on its machine as `parentId`. The mirror records the freeing dropped on
+ * that machine carry the child ids those claims stand under, so a claim goes
+ * when its `childId` and its `parentId` both match one of them. A claim whose
+ * session has left its pane is already stale, and the watcher ends it on a
+ * turn. This is the case no pane here can settle: the session that freed it
+ * holds no record here, so nothing else would ever end the claim.
+ */
+export function releaseClaims(dropped: readonly { ownerId: string; childId: string }[], log?: (message: string) => void): RelayRecord[] {
+  const removed: RelayRecord[] = [];
+  for (const record of listRelayRecords()) {
+    if (!record.adopted || record.retiredAt) continue;
+    if (!dropped.some((each) => each.childId === record.childId && each.ownerId === record.parentId)) continue;
+    removeRelayRecord(record.childId);
+    removed.push(record);
+    log?.(`free: ${record.parentId} no longer holds ${record.paneId ?? 'a pane'} on this machine, as ${record.name} (${record.childId})`);
+  }
+  return removed;
+}
+
+/**
  * Answer a parent on another machine that adopts a pane here: record its
  * claim, or say who holds the pane. Returns the child id the claim stands
  * under, which is the parent's own one when it already held the pane.

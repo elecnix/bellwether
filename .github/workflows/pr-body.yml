@@ -2,12 +2,20 @@ name: pr-body
 
 on:
   pull_request:
-    # `edited` runs the check again after the author fixes the body.
-    types: [opened, edited, reopened, synchronize]
+    # No `edited`: in comment mode an edit to the description does not need a
+    # re-run. A re-run that the next push cancels would leave a cancelled check
+    # behind, and a cancelled check is never green.
+    types: [opened, reopened, synchronize]
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
+
+# A newer push cancels the run it replaces, so one pull request has one run
+# that matters and the comment it writes is the newest one.
+concurrency:
+  group: pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   pr-body:
@@ -17,6 +25,8 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
           persist-credentials: false
-      - uses: elecnix/gh-pr-body-action@08c74dc0736abe295e90d6363abd55cf7ea63ef3  # v1.2.1
+      # A finding goes in one comment on the pull request and the job stays
+      # green. Only a checker that could not run fails it.
+      - uses: elecnix/gh-pr-body-action@04ee3709a697c24a83a58e3275782e5488ada1fa  # v1.3.0
         with:
-          prose-fail: 'true'
+          report: comment

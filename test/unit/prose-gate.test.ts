@@ -24,7 +24,22 @@ test('the prose job lints the docs at warning level and runs the coverage guard'
   const job = jobText('ci.yml', 'prose');
   assert.match(job, /run: npm run check:prose\s*$/m, 'the prose job runs the lint');
   assert.match(job, /run: npm run check:prose-coverage\s*$/m, 'the prose job runs the coverage guard');
-  assert.doesNotMatch(job, /min_alert_level|minAlertLevel=error/, 'the prose job holds warnings to the same standard as pr-body');
+  assert.doesNotMatch(job, /min_alert_level|minAlertLevel=error/, 'the prose job fails on a warning, the level the pr-body comment reports');
+});
+
+// The pr-body check reports its findings in one comment on the pull request
+// and stays green, so a finding in a description never blocks a merge. Only a
+// checker that could not run fails the job. The action rewrites that comment
+// on each push and removes it once the description is clean.
+test('the pr-body job reports a finding in a comment and does not fail on it', () => {
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/pr-body.yml'), 'utf8');
+  const job = jobText('pr-body.yml', 'pr-body');
+  assert.match(job, /uses: elecnix\/gh-pr-body-action@04ee3709a697c24a83a58e3275782e5488ada1fa {2}# v1\.3\.0$/m, 'the action is pinned to the v1.3.0 commit');
+  assert.match(job, /^\s+report: comment$/m, 'a finding goes to a comment');
+  assert.doesNotMatch(job, /prose-fail/, 'a prose finding does not fail the job');
+  assert.match(workflow, /^permissions:\n {2}contents: read\n {2}pull-requests: write$/m, 'the token can write the comment');
+  assert.match(workflow, /^ {4}types: \[opened, reopened, synchronize\]$/m, 'an edit to the description does not run the check');
+  assert.match(workflow, /^concurrency:\n {2}group: pr-body-\$\{\{ github\.event\.pull_request\.number \}\}\n {2}cancel-in-progress: true$/m, 'a newer push cancels the run it replaces');
 });
 
 test('every tracked page under docs/ falls under a path the lint passes to Vale', () => {

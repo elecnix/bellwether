@@ -365,7 +365,7 @@ const BASE: readonly Feature[] = [
   // adoption claims those ids name (issue #397). A daemon that predates the field answers `freed` alone, and the claim stays as it did.
   ...brought('argument', 6, '0.1.17', {
     'relay-free.mirrors': "A freeing on a far machine lists the freed session's records it dropped there, so the machine that ran the freeing releases the adoption claims those ids stand for.",
-  }),
+  }, [460]),
 ];
 
 /**

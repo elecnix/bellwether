@@ -36,6 +36,7 @@ const NOT_A_CHILD: Record<string, string> = {
   'src/daemon/server.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/daemon/service.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/restart.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
+  'src/core/parent-pane.ts parentRecord': 'a parent record, which follows the pane herdr reports for its session and says when that pane closed (issue #479)',
 };
 
 const { scanSource, scanAll, staleExemptions } = ownerScanner({ owner: OWNER, fields: INCARNATION_FIELDS, notMine: NOT_A_CHILD, literalTypes: ['ChildRecord'] });

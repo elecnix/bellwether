@@ -140,6 +140,24 @@ test('a session that connects and one that leaves are events, and an unchanged s
   assert.deepEqual(topologyDelta(here, topologyOf(here) && input([parent('p', [])], noLinks, [{ parentId: 'p', connectedAt: '2026-11-29T02:00:00.000Z' }])), []);
 });
 
+test('a session herdr moved names both panes, and one that ended says its last pane closed', () => {
+  const at = '2026-11-30T18:00:00.000Z';
+  const before = input([parent('p', [], { paneId: 'w9F:p1' })]);
+  const moved = input([parent('p', [], { paneId: 'w32:p9M', paneFollowed: { from: 'w9F:p1', to: 'w32:p9M', at } })]);
+  const [event] = topologyDelta(before, moved);
+  assert.equal(event?.kind, 'session-moved');
+  assert.equal(event?.from, 'w9F:p1');
+  assert.equal(event?.to, 'w32:p9M');
+  assert.equal(event?.paneId, 'w32:p9M');
+  assert.equal(event?.at, at, 'the event carries the moment the record followed the session');
+
+  const ended = input([parent('p', [], { paneId: 'w32:p9M', paneEnd: { pane: 'w32:p9M', how: 'missing', at } })]);
+  const [end] = topologyDelta(moved, ended);
+  assert.equal(end?.kind, 'session-ended');
+  assert.equal(end?.from, 'w32:p9M');
+  assert.equal(topologyOf(ended).sessions[0]?.ended?.at, at);
+});
+
 test('a scope keeps the events of its machines, and an empty scope keeps every event', () => {
   const event = topologyDelta(input([parent('p', [])]), input([parent('p', [child('c1', 'worker')])]))[0] as TopologyEvent;
   assert.equal(inScope(event, ['box']), true);

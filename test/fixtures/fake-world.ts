@@ -40,6 +40,14 @@ export interface FakePane {
    * foreground from that shell.
    */
   quitLeaves?: 'shell' | 'close' | 'program';
+  /**
+   * Whether the harness submits a line herdr types with agent.prompt. A
+   * harness at its prompt does, and herdr then reports a turn: `working`, and
+   * `idle` a moment later. False is a harness still drawing its startup
+   * screen, whose keystrokes feed a banner or a first-run question and never
+   * reach the model, so herdr reports nothing (issue #459).
+   */
+  takesTyping?: boolean;
 }
 
 /** Claude Code's development-channel confirmation, as a child paints it. */
@@ -303,6 +311,17 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           start(this, pane, harness, [...(wrapped ? (shellFunctions.get(harness) ?? []) : []), ...words.slice(at + 1)]);
           setTimeout(() => this.emit({ event: 'pane_agent_detected', data: { pane_id: pane.pane_id, agent: pane.agent, workspace_id: pane.workspace_id } }), 20);
           return { type: 'ok' };
+        }
+        case 'agent.prompt': {
+          const pane = panes.get(String(params['target']));
+          if (pane?.agent && pane.takesTyping !== false && pane.agent_status !== 'blocked') {
+            status(this, pane, 'working');
+            const timer = setTimeout(() => {
+              if (panes.get(pane.pane_id) === pane && pane.agent_status === 'working') status(this, pane, 'idle');
+            }, 200);
+            timer.unref?.();
+          }
+          return { type: 'agent_prompted' };
         }
         case 'agent.rename': {
           const pane = panes.get(String(params['target']));

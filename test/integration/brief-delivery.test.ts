@@ -197,32 +197,79 @@ test("agent_list says how each child's newest brief arrived, and names the recor
   assert.ok(plain && listener);
   const list = await space.parent.tool('agent_list', {});
   assert.match(list, /Each child's newest brief and how it arrived \(on the record, children\[\]\.briefs\[\]\.delivery\):/);
-  assert.ok(list.includes(`plain: brief 1 at ${plain.briefs?.[0]?.at}, typed into its pane as message ${plain.briefs?.[0]?.delivery?.message}, because fake-agent is a test harness with no inbound path; Bellwether cannot tell when its model read it. The brief stays at ${plain.briefs?.[0]?.file}.`), list);
+  assert.ok(list.includes(`plain: brief 1 at ${plain.briefs?.[0]?.at}, typed into its pane as message ${plain.briefs?.[0]?.delivery?.message}, because fake-agent is a test harness with no inbound path; herdr reported a turn on it at ${plain.briefs?.[0]?.delivery?.takenAt}, which shows the harness submitted the brief. The brief stays at ${plain.briefs?.[0]?.file}.`), list);
   const taken = listener.briefs?.[0]?.delivery;
   assert.equal(taken?.takenBy, 'turn');
   assert.ok(list.includes(`listener: brief 1 at ${listener.briefs?.[0]?.at}, into its session through its Bellwether pi extension as message ${taken?.message}; taken: its model read it and began a turn on it at ${taken?.takenAt}.`), list);
 });
 
-test('a child with no adapter gets its brief typed, and the record says so with the reason', async (t) => {
+test('a child with no adapter gets its brief typed, and the spawn reports the turn that proves the harness submitted it (issue #459)', async (t) => {
   const space = await room(t);
   const reply = await space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'plain', prompt: BRIEF });
-  assert.match(reply, /herdr typed plain's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path\. Bellwether cannot tell when its model read it\./);
+  assert.match(reply, /herdr typed plain's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, and herdr reported a turn \d+(\.\d)? s later, which shows the harness submitted the brief\. The brief stays at /);
   const child = childNamed(space, 'plain');
   assert.ok(child);
   assert.deepEqual(prompted(space.fake, child.paneId), [BRIEF], 'the person watching the pane sees the brief itself');
   assert.equal(child.briefs?.[0]?.delivery?.path, 'keystrokes');
   assert.equal(child.briefs?.[0]?.delivery?.reason, 'fake-agent is a test harness with no inbound path');
+  assert.equal(child.briefs?.[0]?.delivery?.takenBy, 'turn', 'a typed brief is taken only on the turn herdr reported after the typing');
+  assert.ok(child.briefs?.[0]?.delivery?.takenAt, JSON.stringify(child.briefs?.[0]?.delivery));
 });
 
-test("a child whose session never connects gets its brief typed after the bound, and the reason names the wait", async (t) => {
+// Issue #459: a harness that has a session path but has not connected yet is
+// not a harness to type at. Its startup screen takes the keystrokes, and the
+// spawn used to report success on a brief the model never read. The brief now
+// waits for the session, on the record, and the spawn fails by name when the
+// session does not come.
+test('a brief whose session never connects is held for it, never typed, and the spawn fails by name naming the wait (issue #459)', async (t) => {
+  const space = await room(t, { sessionWaitMs: 300, briefTurnWaitMs: 400 });
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'quiet', prompt: BRIEF }), (error: Error) => {
+    assert.match(error.message, /BriefNotTaken: Bellwether held quiet's brief as message m-[0-9a-f]{8}, because no session of quiet that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether extension yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.4 s more, so the spawn failed and its pane is closed\./);
+    return true;
+  });
+  assert.deepEqual(space.fake.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing typed into the pane of a harness that has a session path');
+  assert.equal(childNamed(space, 'quiet'), undefined, 'the failed spawn left no record');
+});
+
+test('a brief whose session connects after the bound is held on the record and taken when the session connects, and nothing is typed (issue #459)', async (t) => {
   const space = await room(t, { sessionWaitMs: 300 });
-  const reply = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'quiet', prompt: BRIEF });
-  assert.match(reply, /herdr typed quiet's brief into its pane .*because no session of quiet that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start/);
-  const child = childNamed(space, 'quiet');
+  const pushes: { id: string; text: string; replay: boolean; at: number }[] = [];
+  space.world.onStart = (pane) => {
+    const child = childInPane(space, pane);
+    // The harness draws its startup screen first; its extension connects a moment after the bound.
+    if (child) setTimeout(() => void bareSession(t, space, child, 'pi', 'pi-message', pushes), 700);
+  };
+  const reply = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'sleeper', prompt: BRIEF });
+  assert.match(reply, /sleeper's harness had not connected its Bellwether extension yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it \d+(\.\d)? s later\. Nothing was typed into its pane\./);
+  const child = childNamed(space, 'sleeper');
   assert.ok(child);
-  assert.deepEqual(prompted(space.fake, child.paneId), [BRIEF]);
-  assert.equal(child.briefs?.[0]?.delivery?.path, 'keystrokes');
-  assert.equal(child.messages?.length, 1, 'one record for the brief, on the path that carried it');
+  assert.deepEqual(prompted(space.fake, child.paneId), [], 'the startup screen took no keystroke');
+  assert.equal(pushes.length, 1, `one copy, offered by the hello replay: ${JSON.stringify(pushes)}`);
+  assert.equal(pushes[0]?.replay, true, 'the session took the brief the record held for it');
+  const delivery = child.briefs?.[0]?.delivery;
+  assert.equal(delivery?.path, 'session');
+  assert.equal(delivery?.message, pushes[0]?.id);
+  assert.match(delivery?.held ?? '', /no session of sleeper that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start/);
+  assert.equal(delivery?.takenBy, 'turn', JSON.stringify(delivery));
+  assert.equal(child.messages?.find((message) => message.id === pushes[0]?.id)?.path, 'session');
+});
+
+test('a typed start whose harness shows no turn fails the spawn by name and closes the pane (issue #459)', async (t) => {
+  const space = await room(t, { briefTurnWaitMs: 400 });
+  let paneId: string | undefined;
+  space.world.onStart = (pane) => {
+    // The harness is still drawing its startup screen, so herdr's prompt lands
+    // in the banner and no turn follows.
+    pane.takesTyping = false;
+    paneId = pane.pane_id;
+  };
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'banner', prompt: BRIEF }), (error: Error) => {
+    assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed\./);
+    return true;
+  });
+  assert.deepEqual(prompted(space.fake, paneId ?? ''), [BRIEF], 'the brief was typed, and the pane showed no turn');
+  await until('the pane to close', () => (space.world.panes.get(paneId ?? '') === undefined ? true : undefined), 3_000);
+  assert.equal(childNamed(space, 'banner'), undefined, 'the failed spawn left no record');
 });
 
 test('a harness that prints an error and exits before it acknowledges fails the spawn, quoting its line, and leaves nothing that looks delivered', async (t) => {
@@ -243,37 +290,48 @@ test('a harness that prints an error and exits before it acknowledges fails the 
   assert.deepEqual(space.fake.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed at the shell the harness left');
 });
 
-test('a resume hands its brief to the session once, and an unread brief it carries is not offered again', async (t) => {
+// Issue #459: a resumed child's session connects after its brief has left,
+// so the brief waits on the record for it rather than being typed into a pane
+// that may still draw its startup screen. The hello replay hands it over once,
+// and the brief a previous session read is not offered again.
+test('a resume whose session connects late holds the brief for it, and the session takes it once (issue #459)', async (t) => {
   const space = await room(t, { sessionWaitMs: 300 });
-  const pushes: { id: string; text: string; replay: boolean; at: number }[] = [];
-  // The first start's session never connects, so herdr types its brief, and
-  // nothing proves the model read it.
-  const spawned = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'planner', prompt: BRIEF });
-  assert.match(spawned, /herdr typed planner's brief into its pane as message m-[0-9a-f]{8}/);
+  const first: { id: string; text: string; replay: boolean; at: number }[] = [];
+  const second: { id: string; text: string; replay: boolean; at: number }[] = [];
+  space.world.onStart = (pane) => {
+    const child = childInPane(space, pane);
+    if (child) void bareSession(t, space, child, 'pi', 'pi-message', first);
+  };
+  await space.parent.tool('agent_spawn', { kind: 'pi', name: 'planner', prompt: BRIEF });
   const child = childNamed(space, 'planner');
   assert.ok(child);
+  assert.equal(first.length, 1, 'the first spawn typed nothing and delivered its brief to the session');
+  assert.equal(child.briefs?.[0]?.delivery?.takenBy, 'turn');
 
-  // The harness exits with no report and no finished turn, and herdr forgets the pane.
+  // The harness exits, herdr forgets the pane, and the child's brief was read,
+  // so the resume hands over its own prompt alone.
   space.world.panes.delete(child.paneId);
   updateChild(space.parentId, child.id, (entry) => {
     runEnds(entry, { at: new Date().toISOString() });
   });
   space.world.onStart = (pane) => {
     const resumed = childInPane(space, pane);
-    if (resumed) void bareSession(t, space, resumed, 'pi', 'pi-message', pushes);
+    // The resumed session's extension connects after the bound.
+    if (resumed) setTimeout(() => void bareSession(t, space, resumed, 'pi', 'pi-message', second), 700);
   };
   const reply = await space.parent.tool('agent_spawn', { resume: 'planner', prompt: 'Continue.' });
   assert.match(reply, /planner resumed session/);
-  assert.match(reply, /planner's Bellwether pi extension received its brief as message m-[0-9a-f]{8}, and its model read it and began a turn on it/);
-  // The resumed session reconnects, and takes one message: the new brief, which carries the unread one.
-  assert.equal(pushes.length, 1, `one push, not a replay and a brief: ${JSON.stringify(pushes)}`);
-  assert.equal(pushes[0]?.replay, false);
-  assert.ok(pushes[0]?.text.includes(BRIEF) && pushes[0].text.includes('Continue.'), pushes[0]?.text);
+  assert.match(reply, /planner's harness had not connected its Bellwether extension yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it/);
+  // One push: the new brief, which the hello replay offered. The brief the
+  // previous session read is not offered again.
+  assert.equal(second.length, 1, `one push, not a replay and a brief: ${JSON.stringify(second)}`);
+  assert.equal(second[0]?.replay, true);
+  assert.equal(second[0]?.text, 'Continue.');
   const resumed = childNamed(space, 'planner');
   assert.notEqual(resumed?.paneId, child.paneId);
   assert.deepEqual(prompted(space.fake, resumed?.paneId ?? ''), [], 'nothing typed into the resumed pane');
+  assert.match(resumed?.briefs?.at(-1)?.delivery?.held ?? '', /no session of planner that takes messages connected/);
   assert.equal(resumed?.briefs?.at(-1)?.delivery?.path, 'session');
-  assert.match(resumed?.messages?.find((message) => message.brief === 1)?.undelivered ?? '', /brief 2 carries it/);
 });
 
 test('a restart of a child whose brief its model read delivers nothing again, and types nothing', async (t) => {

@@ -72,6 +72,11 @@ machine, the pane, and the time when the record says the change happened. The
 daemon that holds the parent's record reports a child on another machine, so one
 observer sees the whole tree without connecting to each machine.
 
+`agentName` comes from the session's harness. pi reports the name that session
+goes by, and the report can arrive after the session said hello. That name goes on
+the session's record. When the harness named it nothing, the record has no such
+field, so a reader that never looks for it reads the record as it did before.
+
 The stream provides names, ids, harness sessions, hosts, panes, and times. It
 does not provide brief text, messages, transcripts, or secret values.
 

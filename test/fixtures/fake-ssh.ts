@@ -11,6 +11,13 @@
 // command runs, so a one-shot command gets its standard input and a
 // long-lived `bellwether relay-bridge` works through it, and `drop()` cuts
 // every open connection the way a dead network link would.
+//
+// Each call also writes when it started, when its remote command started,
+// each chunk that crossed in either direction with the request types it
+// carried, and when it ended, so a case that waits on the far machine can say
+// which hop spent the wait (issue #465). `holdReplies()` keeps the far side's
+// output on the near side until the test releases it, which opens the window
+// between the far daemon taking a request and the parent reading its answer.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -57,6 +64,25 @@ export interface FakeSsh {
    * with the process group of each remote command, so a test can watch it.
    */
   freeze(): Promise<number[]>;
+  /** What every call did and when, in the order the calls wrote it. */
+  events(): SshEvent[];
+  /**
+   * Hold what each open or later connection's remote command writes until
+   * the returned function runs, which hands it over in the order it came.
+   */
+  holdReplies(): () => void;
+}
+
+/** One mark a fake ssh call wrote: its pid, the time, and what happened. */
+export interface SshEvent {
+  at: number;
+  pid: number;
+  target?: string;
+  /** start, remote (its command started), in, out, released, end. */
+  event: string;
+  /** The request or reply types a chunk carried, or `heartbeat` for a blank line. */
+  types?: string[];
+  code?: number;
 }
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
@@ -68,6 +94,14 @@ const { spawn } = require('node:child_process');
 const dir = __dirname;
 const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'ssh-calls.jsonl'), JSON.stringify(argv) + '\\n');
+const note = (event, extra) => fs.appendFileSync(path.join(dir, 'ssh-events.jsonl'), JSON.stringify({ at: Date.now(), pid: process.pid, event, ...extra }) + '\\n');
+const typesOf = (chunk) => {
+  const text = chunk.toString('utf8');
+  const types = [...text.matchAll(/"type":"([^"]+)"/g)].map((match) => match[1]);
+  if (text.split('\\n').some((line, at, all) => at < all.length - 1 && line.trim() === '')) types.push('heartbeat');
+  return types;
+};
+note('start');
 // The plan file is never written here, only replaced whole by the test, so a
 // call that read an older plan cannot bring it back. A call takes the first
 // step of its plan that no other call has claimed, and claims it by creating
@@ -114,12 +148,35 @@ const liveFile = path.join(liveDir, String(process.pid));
 // Its own process group, so a dropped link takes the whole remote command down with it.
 const remote = spawn('sh', ['-c', command], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
 fs.writeFileSync(liveFile, target + ' ' + remote.pid);
+note('remote', { target });
+process.stdin.on('data', (chunk) => note('in', { types: typesOf(chunk) }));
 process.stdin.pipe(remote.stdin);
 remote.stdin.on('error', () => {});
-remote.stdout.pipe(process.stdout);
+// The test holds the far side's output by creating this file, and hands it over by removing it.
+const holdFile = path.join(dir, 'hold-replies');
+const held = [];
+let holding = false;
+const handOver = () => {
+  for (const chunk of held.splice(0)) process.stdout.write(chunk);
+};
+const waitForRelease = () => {
+  if (fs.existsSync(holdFile)) { setTimeout(waitForRelease, 10); return; }
+  holding = false;
+  note('released', { types: held.flatMap(typesOf) });
+  handOver();
+};
+remote.stdout.on('data', (chunk) => {
+  note('out', { types: typesOf(chunk) });
+  if (holding || fs.existsSync(holdFile)) {
+    held.push(chunk);
+    if (!holding) { holding = true; setTimeout(waitForRelease, 10); }
+    return;
+  }
+  process.stdout.write(chunk);
+});
 remote.stderr.pipe(process.stderr);
 // Writes to a pipe are asynchronous on macOS, so flush stdout before exiting or a short reply is lost.
-const finish = (code) => { try { fs.rmSync(liveFile, { force: true }); } catch {} process.stdout.write('', () => process.exit(code)); };
+const finish = (code) => { try { fs.rmSync(liveFile, { force: true }); } catch {} note('end', { code }); handOver(); process.stdout.write('', () => process.exit(code)); };
 process.on('SIGTERM', () => {
   try { process.kill(-remote.pid, 'SIGKILL'); } catch {}
   process.stderr.write('Connection to ' + target + ' closed by remote host.\\n', () => finish(255));
@@ -229,6 +286,12 @@ export function installFakeSsh(t: { after: (fn: () => void | Promise<void>) => v
     plan,
     drop,
     open: () => livePids(dir).filter(alive).length,
+    events: () => readLines<SshEvent>(path.join(dir, 'ssh-events.jsonl')),
+    holdReplies: () => {
+      const file = path.join(dir, 'hold-replies');
+      fs.writeFileSync(file, '');
+      return () => fs.rmSync(file, { force: true });
+    },
     freeze: async () => {
       const groups: number[] = [];
       for (const pid of livePids(dir).filter(alive)) {

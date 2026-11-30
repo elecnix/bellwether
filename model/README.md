@@ -34,6 +34,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
+| `Subscribe.tla` | What a parent's daemon puts on the relay wire (issue #465): the child list in its registry, the list the link recorded as sent, the list the other machine keeps, the subscribe in flight, the link's three states, and the reconcile a change and a hello each ask for |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -78,6 +79,8 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `FileNeverOlderThanGrant` | A plaintext file never outlives the grant it belongs to | **Holds** at 112cd16, 45 states; breaks on `Hello` twice with `SweepOnStart` off |
 | `RefusalNotForgotten` | A refused request's refusal stays with the record until the child's session hears it | **Holds** at 112cd16, 45 states; breaks on `DropTheRefusal`, which is the code before 0.1.15 |
 | `ToldOnce` | A refusal reaches a session once | **Holds** at 112cd16, 45 states; breaks when the record hands a told refusal over again |
+| `FarListSettles` | When the link is up, no change waits, and no subscribe is on the wire, the other machine's list is the parent's | **Holds** at this change, 172 states; breaks with `RecordOnConnecting` on, 246 states, on `Dial`, `Add`, `FarSaves`, `Reconcile`, `Hello`, `Reconcile` |
+| `FarGotWhatWasSent` | The other machine keeps only a list that a subscribe named | **Holds** at this change, 172 states; breaks with `RecordOnConnecting` on, 18 states, on `Add`, `Reconcile` |
 | `ForeignWorktreeKept` | A retirement removes only a worktree the child's record says is its | **Holds** at 0bbca8e, 64 states; breaks `Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `OwnWorktreeRetired` | A worktree the child made and named is removed with it | **Holds** at 0bbca8e, 64 states; breaks `Make, RequestNamed, Stop, Reap` when the intent is inferred from the recorded cwd (#341) |
 | `MainKept` | The shared main checkout is never removed | **Holds** at 0bbca8e, 64 states, before and after: the removal already refused a main worktree, and #328 was the reply that told a person to remove one |

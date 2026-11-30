@@ -364,7 +364,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
-    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args });
+    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}) });
     const place = keptPane ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
   } catch (error) {

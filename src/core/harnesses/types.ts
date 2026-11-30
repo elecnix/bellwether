@@ -66,6 +66,13 @@ export interface LaunchInput {
   session?: ChildSession;
   /** The arguments that reopen a session, on a resume or restart. */
   resume?: string[];
+  /**
+   * How the child came under its parent, when its record already says: a
+   * spawn, a resume or an adoption. A harness that asks the folder's trust
+   * question is answered for a child Bellwether spawned itself, and never for
+   * one it adopted, whose session and pane are the person's (issue #508).
+   */
+  origin?: ChildRecord['origin'];
   files: ChildFiles;
 }
 

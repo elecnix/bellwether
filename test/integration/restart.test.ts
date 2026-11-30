@@ -634,7 +634,7 @@ test('a pi child restarts with the extension and the provider and model it was s
   assert.match(text, /Restarted worker \(child child-worker\): closed pane w1:p3, started pi/);
   const extension = piExtensionEntry();
   const args = lastStart(rig.fake).args;
-  assert.deepEqual(args, ['--provider', 'openrouter', '--model', 'example-cheap', '-e', extension, '--session', session], 'the same launch a spawn gives a pi child, on its own session');
+  assert.deepEqual(args, ['--provider', 'openrouter', '--model', 'example-cheap', '-e', extension, '--approve', '--session', session], 'the same launch a spawn gives a pi child, on its own session');
   const env = calls(rig.fake, 'tab.create')[0]?.params['env'] as Record<string, string>;
   assert.equal(env[PI_EXTENSION_ENV], extension);
   assert.equal(env['BELLWETHER_CHILD'], 'child-worker');

@@ -145,6 +145,12 @@ For an exited child, `agent_list` says how its pane ended:
 
 When herdr no longer lists the child's workspace, `agent_list` adds that herdr removed it.
 
+### A child whose session has no connection
+
+Bellwether watches a child only while its parent session has a connection to the daemon. That watcher ends with the connection. Without one, nothing subscribes to the child's pane, so no event can tell Bellwether that the pane disappeared. The daemon compares the records of every parent with no connection against one `pane.list` for this machine, at its own start and again each time a session's last connection closes ([#428](https://github.com/elecnix/bellwether/issues/428)). A live child whose pane is absent gains `exitedAt` and one `exited` event in its parent's outbox. That session reads the event once, with the hello of its next connection. The daemon leaves alone a record younger than its start, a child changing machines, a restart in doubt, and a child awaiting its harness's return.
+
+A child on another machine belongs to the daemon of the machine that runs it, because this machine's `pane.list` says nothing about a pane there. `bellwether doctor` names such a parent, and says when its daemon records an exit.
+
 ## A blocked or stuck child
 
 When a `blocked` event arrives, the child waits on a question. Read its screen with `agent_read` and `lines`, then answer with `agent_send`. If herdr refuses a prompt to a blocked pane, `agent_send` sends keys instead.

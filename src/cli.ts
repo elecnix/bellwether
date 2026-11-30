@@ -35,6 +35,7 @@ import { removeChildFiles } from './core/mcp-config.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
 import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade, herdrConnectionLines } from './daemon/upgrade-status.ts';
 import { describeState } from './core/hygiene.ts';
+import { quietParentNote } from './core/quiet-parent.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
 import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
@@ -368,12 +369,12 @@ async function doctor(): Promise<number> {
     failures += 1;
   }
   // A parent with no running child is counted in the state line, not listed. A
-  // child of a session that is not connected has no watcher to record its exit,
-  // so the line says so rather than leaving a weeks-old child reading as live (issue #131).
+  // child of a session that is not connected has no watcher, and this daemon
+  // records its exit only in a quiet pass, so the line says when (issues #131, #428).
   for (const parent of listParents()) {
     const live = parent.children.filter((child) => !child.exitedAt);
     if (!live.length) continue;
-    const unwatched = listed && !connected.has(parent.id) ? ', and its session is not connected, so nothing here records when they exit' : '';
+    const unwatched = listed && !connected.has(parent.id) ? quietParentNote() : '';
     console.log(`  ${parent.id}: ${live.length} live of ${parent.children.length} children, updated ${parent.updatedAt}${unwatched}`);
     for (const child of live) console.log(`    ${child.name} on ${machineLabel(hostOf(child))}, workspace ${workspaceColumn(child)}${child.toolSource ? `, tools from ${describeToolSource(child.toolSource)}` : ''}`);
   }

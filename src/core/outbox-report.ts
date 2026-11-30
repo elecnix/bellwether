@@ -186,7 +186,7 @@ export function outboxReportLines(input: OutboxReportInput): string[] {
     lines.push(
       report.attached.count
         ? `info  outbox: ${report.attached.count} undelivered, and a parent session is connected${oldestOf(report.attached, 'the oldest event', now)}${whereOf(report.attached)}`
-        : 'ok    outbox: nothing undelivered with a parent session connected',
+        : 'ok    outbox: nothing undelivered with a parent session connected (the daemon pushes to one at once)',
       report.away.count
         ? `warn  outbox: ${report.away.count} undelivered, and no parent session is connected${oldestOf(report.away, 'the oldest event', now)}${whereOf(report.away)}`
         : 'ok    outbox: nothing undelivered with no parent session connected',

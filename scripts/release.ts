@@ -73,7 +73,8 @@ export interface ReleaseOptions {
 
 export type Outcome =
   | { state: 'awaiting-approval'; stageId: string; approveUrl: string; protocolChange?: ProtocolChange }
-  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; site: SiteCheck };
+  /** tagged: this run pushed the tag. A tag already on the release commit pushes nothing. */
+  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; tag: string; tagged: boolean; site: SiteCheck };
 
 /** current: the deployed site names the version. skipped: --skip-site. superseded: npm serves a newer version, which the site names. */
 export type SiteCheck = 'current' | 'skipped' | 'superseded';
@@ -117,6 +118,42 @@ export function staleSiteMessage(version: string, url: string, shown: string, mi
   return `${PACKAGE}@${version} is on npm, but the documentation site at ${url} still shows ${shown} after ${minutes} minutes, not ${version}. `
     + `Re-run the pages workflow with \`gh workflow run pages.yml -R ${REPO} --ref main\` and read its log, or run \`npm run site\` on origin/main and inspect _site/index.html. `
     + `Then run \`npm run release -- ${version}\` again. Pass --skip-site only on a machine that cannot reach the site.`;
+}
+
+/**
+ * The error for a published version whose release commit sets no commit on
+ * origin/main, so there is nothing to tag.
+ */
+export function untaggableMessage(version: string): string {
+  return `no commit on origin/main sets package.json to ${version}, so v${version} has no release commit to point at and no tag was pushed. `
+    + 'Check that the release merged, then run the release again.';
+}
+
+/** The error for a tag of this release's name that points at another commit. */
+export function tagElsewhereMessage(version: string, where: string, found: string, commit: string): string {
+  return `${where} already tags ${found.slice(0, 7)} as v${version}, but the release commit is ${commit.slice(0, 7)}. `
+    + 'Nothing moved: a tag is never rewritten, because whatever pinned it would keep the old tree. '
+    + `Delete it (\`git push origin :refs/tags/v${version}\`, and \`git tag -d v${version}\` here) once you know why it exists, then run the release again. The formula stays where it is until the tag is out.`;
+}
+
+/** The error for a tag push that failed, which leaves the formula for the rerun. */
+export function tagPushMessage(version: string, detail: string): string {
+  return `pushing v${version} failed${detail ? `: ${detail}` : ''}. The formula stays where it is, so a rerun pushes the tag again and then bumps the formula, rather than leaving one of the two undone.`;
+}
+
+/**
+ * Where a `git ls-remote --tags` listing says `ref` points: the commit an
+ * annotated tag peels to, when the listing carries that line, and otherwise
+ * the object the tag names. Another tag's lines decide nothing.
+ */
+export function listedTag(out: string, ref: string): string | undefined {
+  let sha: string | undefined;
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [found, listed] = line.split('\t');
+    if (listed === `${ref}^{}`) return found;
+    if (listed === ref) sha = found;
+  }
+  return sha;
 }
 
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -831,13 +868,77 @@ class Release {
 
   private async afterPublish(): Promise<Outcome> {
     const latest = await this.latest();
+    const tag = await this.tagRelease();
     if (latest && compareVersions(this.version, latest) < 0) {
       this.deps.log(`${this.version} is older than ${latest}, the version npm serves as latest, so the tap formula stays where it is and the site keeps naming ${latest}`);
-      return { state: 'published', formula: 'skipped', site: 'superseded' };
+      return { state: 'published', formula: 'skipped', ...tag, site: 'superseded' };
     }
     const tap = await this.bumpTap();
     const site = await this.verifySite();
-    return { state: 'published', ...tap, site };
+    return { state: 'published', ...tag, ...tap, site };
+  }
+
+  /**
+   * Push `v<version>` on the commit that set the version, so a release leaves
+   * a ref its consumers can pin instead of a branch that moves under them.
+   * The tag is the only thing this script pushes to refs/tags: a rerun of the
+   * same release finds it on the same commit and pushes nothing, and a tag on
+   * another commit is refused with both shas, never rewritten. The formula
+   * bump follows, so a failed push leaves the run to repeat both.
+   */
+  private async tagRelease(): Promise<{ tag: string; tagged: boolean }> {
+    const name = `v${this.version}`;
+    const ref = `refs/tags/${name}`;
+    const top = (await this.must('git', ['rev-parse', '--show-toplevel'], { cwd: this.deps.cwd })).trim();
+    await this.must('git', ['fetch', '--quiet', 'origin'], { cwd: top });
+    const commit = await this.publishedCommit(top);
+    const onOrigin = await this.remoteTag(top, ref);
+    if (onOrigin && onOrigin !== commit) throw new ReleaseError(tagElsewhereMessage(this.version, 'origin', onOrigin, commit));
+    const here = await this.localTag(top, ref);
+    if (here && here !== commit) throw new ReleaseError(tagElsewhereMessage(this.version, 'this clone', here, commit));
+    if (onOrigin) {
+      this.deps.log(`${name} is already on ${commit}, which is the release commit`);
+      return { tag: name, tagged: false };
+    }
+    // A local tag on the release commit rides the push; otherwise create it here first.
+    if (!here) await this.must('git', ['tag', name, commit], { cwd: top });
+    const pushed = await this.deps.run('git', ['push', 'origin', ref], { cwd: top });
+    if (pushed.code !== 0) throw new ReleaseError(tagPushMessage(this.version, (pushed.stderr || pushed.stdout).trim()));
+    this.deps.log(`tagged ${name} at ${commit}, and pushed it to origin`);
+    return { tag: name, tagged: true };
+  }
+
+  /**
+   * The commit on origin/main that sets package.json to this version: the
+   * newest commit whose history at that path holds the version, checked by
+   * reading the file there. Main declares it now for the release being
+   * published; an older version's release commit is the same lookup.
+   */
+  private async publishedCommit(top: string): Promise<string> {
+    const shas = (await this.must('git', ['log', '--format=%H', `-S"version": "${this.version}"`, 'origin/main', '--', 'package.json'], { cwd: top }))
+      .split('\n').map((line) => line.trim()).filter(Boolean);
+    for (const sha of shas) {
+      const declared = await this.deps.run('git', ['show', `${sha}:package.json`], { cwd: top });
+      if (declared.code !== 0) continue;
+      if ((JSON.parse(declared.stdout) as { version?: string }).version === this.version) return sha;
+    }
+    throw new ReleaseError(untaggableMessage(this.version));
+  }
+
+  /**
+   * Where `ref` points on origin, or undefined when origin has no such tag.
+   * The listing takes every tag, with no ref pattern: git writes an annotated
+   * tag's peeled `^{}` line only for the full listing, and the commit that
+   * line names is what a tag has to match.
+   */
+  private async remoteTag(top: string, ref: string): Promise<string | undefined> {
+    return listedTag(await this.must('git', ['ls-remote', '--tags', 'origin'], { cwd: top }), ref);
+  }
+
+  /** Where this clone's tag of that name points, or undefined when it has none. */
+  private async localTag(top: string, ref: string): Promise<string | undefined> {
+    const out = await this.deps.run('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd: top });
+    return out.code === 0 ? out.stdout.trim() || undefined : undefined;
   }
 
   /**
@@ -989,7 +1090,9 @@ async function main(argv: string[]): Promise<number> {
       console.log(`Approve it at ${outcome.approveUrl}, signed in as the account owner. npm offers this account a passkey rather than an authenticator app, so the approval never reaches a shell.\n\nThen run \`npm run release -- ${version}\` again to bump the Homebrew formula.`);
     } else {
       const formula = outcome.formula === 'merged' ? `the tap formula moved to ${version} in ${outcome.tapPr}` : outcome.formula === 'current' ? `the tap formula already points at ${version}` : 'the tap was skipped';
+      const tag = outcome.tagged ? `The tag ${outcome.tag} points at the release commit.` : `The tag ${outcome.tag} was already on the release commit.`;
       console.log(`\n${installNotice(version, formula)}`);
+      console.log(tag);
       if (outcome.site === 'skipped') console.log(`The documentation site at ${SITE_URL} was not checked. Open it and confirm its byline names ${version}.`);
     }
     return 0;

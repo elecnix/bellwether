@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { FEATURES, type Feature } from '../../src/daemon/features.ts';
 import { readNotes, type Behavior } from '../../scripts/release-notes.ts';
-import { approvalNotice, behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, NO_ENTRY_LABEL, prBody, STAGED_PACKAGES_URL, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
+import { approvalNotice, behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, listedTag, NO_ENTRY_LABEL, prBody, STAGED_PACKAGES_URL, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
@@ -17,6 +19,10 @@ const FORMULA = [
   'end',
   '',
 ].join('\n');
+
+/** The commit in the scripted history that set `version`, as a real sha would print. */
+const relSha = (version: string): string => createHash('sha256').update(`release ${version}`).digest('hex');
+const short = (sha: string): string => sha.slice(0, 7);
 
 interface World {
   published: string[];
@@ -48,6 +54,12 @@ interface World {
   merged: Array<MergedPr & { subjectNumber?: number }>;
   /** What `vale sync` answers in the release worktree. */
   valeSync?: RunResult;
+  /** What `git ls-remote --tags origin` prints for the release tag: nothing while origin has no such tag. */
+  remoteTag: string;
+  /** The commit a local tag of the release's name points at, when this clone has one. */
+  localTag?: string;
+  /** What `git push` of the release tag answers, when it fails. */
+  pushTag?: RunResult;
 }
 
 /** A documentation page as the pages workflow deploys it, with the byline that names `version`. */
@@ -73,15 +85,20 @@ async function harness(overrides: Partial<World> = {}) {
     treeFeatures: [],
     treeNotes: [],
     merged: [],
+    remoteTag: '',
     ...overrides,
   };
   const calls: string[] = [];
+  /** The directory each call ran in, by its line in `calls`. */
+  const cwds: Array<string | undefined> = [];
   const logs: string[] = [];
   const bodies: string[] = [];
   let sleeps = 0;
   const siteReads: string[] = [];
   const syncDirs: string[] = [];
   const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
+  /** What each scripted release commit sets package.json to, as the `-S` lookup names it. */
+  const sets = new Map<string, string>();
   const content = (text: string) => ok(JSON.stringify({ content: Buffer.from(text).toString('base64'), sha: 'blob1' }));
 
   /** The files the release worktree holds, written afresh by its creation or by a reset. */
@@ -101,6 +118,7 @@ async function harness(overrides: Partial<World> = {}) {
   const run = async (cmd: string, args: string[], options: RunOptions = {}): Promise<RunResult> => {
     const line = `${cmd} ${args.join(' ')}`;
     calls.push(line);
+    cwds.push(options.cwd);
     if (line.startsWith('npm view @elecnix/bellwether@') && line.endsWith(' version')) {
       const version = args[1]!.split('@').pop()!;
       return world.published.includes(version) ? ok(`${version}\n`) : { code: 1, stdout: '', stderr: 'npm error code E404' };
@@ -118,6 +136,19 @@ async function harness(overrides: Partial<World> = {}) {
     if (line === 'git rev-parse --show-toplevel') return ok(`${top}\n`);
     if (line === 'git show origin/main:package.json') return ok(JSON.stringify({ type: 'module', version: world.mainVersion }));
     if (line.startsWith('git log -1')) return ok('c0ffee\n');
+    // The commits on origin/main that change the count of a version string: the scripted
+    // history has one per version, which sets package.json to it.
+    const setting = /^git log --format=%H -S"version": "([\d.]+)" origin\/main -- package\.json$/.exec(line);
+    if (setting) {
+      const sha = relSha(setting[1]!);
+      sets.set(sha, setting[1]!);
+      return ok(`${sha}\n`);
+    }
+    const shown = /^git show ([0-9a-f]{64}):package\.json$/.exec(line);
+    if (shown) return ok(JSON.stringify({ type: 'module', version: sets.get(shown[1]!) ?? '0.0.0' }));
+    if (line === 'git ls-remote --tags origin') return ok(world.remoteTag);
+    if (line.startsWith('git rev-parse --verify --quiet refs/tags/v')) return world.localTag ? ok(`${world.localTag}\n`) : { code: 1, stdout: '', stderr: '' };
+    if (line.startsWith('git push origin refs/tags/')) return world.pushTag ?? ok();
     if (line.startsWith('git log --format=%H -S')) return ok('b0a5e00\n');
     // The notes added since the previous release commit: the scripted notes sit under that
     // window's versions, and test/unit/release-window.test.ts covers a stale one with real git.
@@ -212,7 +243,7 @@ async function harness(overrides: Partial<World> = {}) {
     log: (line) => logs.push(line),
     cwd: top,
   };
-  return { deps, world, calls, logs, bodies, root, siteReads, syncDirs, sleeps: () => sleeps };
+  return { deps, world, calls, cwds, logs, bodies, root, top, siteReads, syncDirs, sleeps: () => sleeps };
 }
 
 test('a version that is not three numbers is refused before any command runs', async () => {
@@ -366,7 +397,7 @@ test('a review that never finishes times out with an instruction to run again', 
 test('a published version opens and merges the tap pull request with the new url and sha256', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4' });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'merged', tapPr: 'https://github.com/elecnix/homebrew-tap/pull/7', site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'merged', tapPr: 'https://github.com/elecnix/homebrew-tap/pull/7', tag: 'v0.1.4', tagged: true, site: 'current' });
   const put = h.calls.find((call) => call.startsWith('gh api -X PUT'))!;
   const text = Buffer.from(put.split('content=')[1]!, 'base64').toString('utf8');
   assert.match(text, new RegExp(`url "${TARBALL}"`));
@@ -377,16 +408,132 @@ test('a published version opens and merges the tap pull request with the new url
 test('a published version whose formula already points at it changes nothing', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: bumpFormula(FORMULA, TARBALL, 'b'.repeat(64)) });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
   assert.ok(!h.calls.some((call) => call.startsWith('gh pr') || call.includes('-X')));
 });
 
 test('an older published version leaves the tap alone, so the formula never moves backwards', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4' });
   const outcome = await release({ version: '0.1.3' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'skipped', site: 'superseded' });
-  assert.ok(!h.calls.some((call) => call.startsWith('gh')));
+  assert.deepEqual(outcome, { state: 'published', formula: 'skipped', tag: 'v0.1.3', tagged: true, site: 'superseded' });
+  assert.ok(!h.calls.some((call) => call.startsWith('gh')), 'the tap is not touched');
   assert.deepEqual(h.siteReads, [], 'the site names the newer version, so it is not read');
+  assert.ok(h.calls.includes('git push origin refs/tags/v0.1.3'), 'a version npm serves still gets its tag');
+});
+
+// Every release from 0.1.23 on leaves `v<version>` on the commit that set the
+// version, so the plugin marketplace entry, which pins a ref, can pin a tag
+// instead of a branch that moves under it.
+test('a publish on npm pushes exactly one tag, at the release commit, before the formula moves', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, site: ['0.1.4'] });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
+  const pushes = h.calls.filter((call) => call.startsWith('git push origin'));
+  assert.deepEqual(pushes, ['git push origin refs/tags/v0.1.4'], 'one tag, and nothing else is pushed');
+  assert.ok(h.calls.includes(`git tag v0.1.4 ${relSha('0.1.4')}`), h.calls.join('\n'));
+  const push = h.calls.indexOf('git push origin refs/tags/v0.1.4');
+  assert.equal(h.cwds[push], h.top, 'the push runs beside the checkout, so no HEAD or branch rides with it');
+  assert.ok(push < h.calls.findIndex((call) => call.includes('contents/Formula/bellwether.rb')), 'the tag goes out before the formula moves');
+  assert.ok(h.logs.includes(`tagged v0.1.4 at ${relSha('0.1.4')}, and pushed it to origin`), h.logs.join('\n'));
+});
+
+test('a second run finds its own tag on the release commit, pushes nothing, and passes', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, remoteTag: `${relSha('0.1.4')}\trefs/tags/v0.1.4\n` });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: false, site: 'current' });
+  assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push')), h.calls.join('\n'));
+  assert.ok(h.logs.includes(`v0.1.4 is already on ${relSha('0.1.4')}, which is the release commit`), h.logs.join('\n'));
+});
+
+test('a tag already on origin and peeled to the release commit passes as the same tag', async () => {
+  // An annotated tag's ls-remote line names its tag object; the peeled `^{}` line names the commit.
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, remoteTag: `tagobj\trefs/tags/v0.1.3\n${relSha('0.1.3')}\trefs/tags/v0.1.3^{}\ntagobj\trefs/tags/v0.1.4\n${relSha('0.1.4')}\trefs/tags/v0.1.4^{}\n` });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.equal(outcome.state, 'published');
+  assert.equal(outcome.tag, 'v0.1.4');
+  assert.ok(!h.calls.some((call) => call.startsWith('git push')), h.calls.join('\n'));
+  assert.ok(h.calls.includes('git ls-remote --tags origin'), h.calls.join('\n'));
+});
+
+test('a tag on another commit refuses, naming both shas and moving neither', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, remoteTag: `deadbee0${'0'.repeat(32)}\trefs/tags/v0.1.4\n` });
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.ok(error.message.includes(`origin already tags ${short(`deadbee0${'0'.repeat(32)}`)} as v0.1.4, but the release commit is ${short(relSha('0.1.4'))}`), error.message);
+  assert.match(error.message, /Nothing moved/);
+  assert.ok(!h.calls.some((call) => call.startsWith('git push') || call.startsWith('git tag -f')), h.calls.join('\n'));
+  assert.ok(!h.calls.some((call) => call.includes('contents/Formula/bellwether.rb')), 'the formula is left for the rerun');
+});
+
+test('a local tag on another commit refuses before anything is created', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, localTag: `deadbee0${'0'.repeat(32)}` });
+  await assert.rejects(release({ version: '0.1.4' }, h.deps), /this clone already tags deadbee as v0\.1\.4/);
+  assert.ok(!h.calls.some((call) => call.startsWith('git tag ') || call.startsWith('git push')), h.calls.join('\n'));
+});
+
+test('a push that fails reports it and leaves the formula alone, so a rerun repeats both', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', pushTag: { code: 1, stdout: '', stderr: '! [rejected] v0.1.4 -> v0.1.4 (fetch first)' } });
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.match(error.message, /v0\.1\.4 -> v0\.1\.4 \(fetch first\)/, 'the error keeps what git said');
+  assert.match(error.message, /formula stays where it is/);
+  assert.ok(!h.calls.some((call) => call.includes('contents/Formula/bellwether.rb') || call.startsWith('gh pr create -R elecnix/homebrew-tap')), h.calls.join('\n'));
+});
+
+test('a tag listing reads the commit an annotated tag peels to, and another tag decides nothing', () => {
+  const commit = 'a'.repeat(40);
+  const object = 'b'.repeat(40);
+  assert.equal(listedTag(`tagobj\trefs/tags/v0.1.3\n${commit}\trefs/tags/v0.1.3^{}\n`, 'refs/tags/v0.1.3'), commit);
+  assert.equal(listedTag(`${object}\trefs/tags/v0.1.3\n${commit}\trefs/tags/v0.1.3^{}\n`, 'refs/tags/v0.1.3'), commit);
+  assert.equal(listedTag(`${commit}\trefs/tags/v0.1.3\n`, 'refs/tags/v0.1.3'), commit, 'a lightweight tag names its commit directly');
+  assert.equal(listedTag(`${object}\trefs/tags/v0.1.3\n`, 'refs/tags/v0.1.3'), object, 'an unpeeled annotated tag is its tag object');
+  assert.equal(listedTag(`other\trefs/tags/v0.1.4\n`, 'refs/tags/v0.1.3'), undefined);
+});
+
+// Git writes an annotated tag's peeled `^{}` line only into the full tag
+// listing, never into one filtered by a ref pattern. A pattern would hand the
+// tag object to the release, which would then read as a tag on another commit.
+test('the real ls-remote peels an annotated tag only when it lists every tag', async (t) => {
+  const root = path.join(await mkdtemp(path.join(tmpdir(), 'release-tags-')), 'root');
+  await mkdir(root);
+  const gitIn = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' }).trim();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  gitIn(root, 'init', '-q', '--bare', 'origin.git');
+  await mkdir(path.join(root, 'work'));
+  const work = path.join(root, 'work');
+  gitIn(work, 'init', '-q', '-b', 'main');
+  await writeFile(path.join(work, 'a.txt'), 'a\n');
+  gitIn(work, 'add', 'a.txt');
+  gitIn(work, 'commit', '-q', '-m', 'a');
+  const first = gitIn(work, 'rev-parse', 'HEAD');
+  await writeFile(path.join(work, 'a.txt'), 'b\n');
+  gitIn(work, 'commit', '-q', '-am', 'b');
+  const second = gitIn(work, 'rev-parse', 'HEAD');
+  gitIn(work, 'remote', 'add', 'origin', path.join(root, 'origin.git'));
+  gitIn(work, 'push', '-q', 'origin', 'main');
+  gitIn(work, 'tag', 'v0.1.3', first);
+  gitIn(work, 'tag', '-a', 'v0.1.4', '-m', 'release 0.1.4', second);
+  gitIn(work, 'push', '-q', 'origin', 'refs/tags/v0.1.3', 'refs/tags/v0.1.4');
+  const all = execFileSync('git', ['ls-remote', '--tags', 'origin'], { cwd: work, encoding: 'utf8' });
+  assert.equal(listedTag(all, 'refs/tags/v0.1.4'), second, 'the full listing peels the annotated tag to its commit');
+  assert.equal(listedTag(all, 'refs/tags/v0.1.3'), first, 'a lightweight tag reads as its commit');
+  const one = execFileSync('git', ['ls-remote', '--tags', 'origin', 'refs/tags/v0.1.4'], { cwd: work, encoding: 'utf8' });
+  assert.equal(listedTag(one, 'refs/tags/v0.1.4'), one.split('\t')[0], 'a pattern lists the tag object alone, which is why the script lists every tag');
+  assert.notEqual(listedTag(one, 'refs/tags/v0.1.4'), second);
+});
+
+test('a run that has not published pushes no tag', async () => {
+  const h = await harness();
+  await release({ version: '0.1.4' }, h.deps);
+  assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push origin refs/tags/')), h.calls.join('\n'));
+});
+
+test('a version nobody on origin/main set is refused before any tag', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.5'], latest: '0.1.5', formulaOnMain: CURRENT_FORMULA, site: ['0.1.5'] });
+  const run = h.deps.run;
+  h.deps.run = async (cmd, args, options) => (cmd === 'git' && args.some((arg) => arg.startsWith('-S"version": "0.1.5"')) ? { code: 0, stdout: '', stderr: '' } : run(cmd, args, options));
+  await assert.rejects(release({ version: '0.1.5' }, h.deps), /no commit on origin\/main sets package\.json to 0\.1\.5/);
+  assert.ok(!h.calls.some((call) => call.startsWith('git tag')), h.calls.join('\n'));
 });
 
 test('a registry that cannot be reached stops the release instead of reading as unpublished', async () => {
@@ -512,7 +659,7 @@ const CURRENT_FORMULA = bumpFormula(FORMULA, TARBALL, 'b'.repeat(64));
 test('a published release ends once the deployed site names the new version', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, site: ['0.1.3', '0.1.3', '0.1.4'] });
   const outcome = await release({ version: '0.1.4', sitePollMs: 30_000 }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
   assert.deepEqual(h.siteReads, [SITE_URL, SITE_URL, SITE_URL]);
   assert.equal(h.sleeps(), 2, 'one wait between each pair of reads');
   assert.ok(h.logs.includes(`the documentation site at ${SITE_URL} names 0.1.4`), h.logs.join('\n'));
@@ -535,7 +682,7 @@ test('a deployed site that keeps the old version past the bound fails the releas
 test('--skip-site ends the release without reading the site, and says so', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, site: ['0.1.3'] });
   const outcome = await release({ version: '0.1.4', skipSite: true }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', site: 'skipped' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'skipped' });
   assert.deepEqual(h.siteReads, []);
   assert.ok(h.logs.some((line) => line.startsWith('--skip-site:') && line.includes(SITE_URL)), h.logs.join('\n'));
 });

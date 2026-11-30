@@ -17,6 +17,7 @@ import { resolveSocketPath } from '../../core/herdr-client.ts';
 import { standDown } from '../../core/pi-extension.ts';
 import { hostName } from '../../core/spawn.ts';
 import { PROMPT_NOTICE, maxDepthFromEnv } from '../../core/report.ts';
+import { SESSION_NAME_CALL } from '../../core/placement.ts';
 import type { OutboxEntry } from '../../core/types.ts';
 import { fallbackTools } from '../tools.ts';
 import { SecretAdapter, isSecretTool, newAdapterInstance } from '../secret-tools.ts';
@@ -41,6 +42,10 @@ interface PiPromptEvent {
   kind?: string;
   title?: string;
 }
+/** pi's session_info_changed payload: the display name the session has now, or none. */
+interface PiInfoEvent {
+  name?: string;
+}
 interface ToolResult {
   content: { type: 'text'; text: string }[];
   details: unknown;
@@ -50,6 +55,8 @@ interface PiApi {
   on(event: 'message_end', handler: (event: { message: PiMessage }, ctx: PiContext) => void | Promise<void>): void;
   /** pi 0.84.4 and later: a blocking ctx.ui dialog opened or closed. Older pi never fires them. */
   on(event: 'ui_prompt_start' | 'ui_prompt_end', handler: (event: PiPromptEvent) => void | Promise<void>): void;
+  /** pi names the session, either from `/name` or from an extension that mints the name. */
+  on(event: 'session_info_changed', handler: (event: PiInfoEvent) => void | Promise<void>): void;
   registerTool(tool: {
     name: string;
     label: string;
@@ -66,6 +73,22 @@ const result = (text: string): ToolResult => ({ content: [{ type: 'text', text }
 function depthFromEnv(): number {
   const value = Number.parseInt(process.env['BELLWETHER_DEPTH'] ?? '0', 10);
   return Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * The name this pi session goes by, when the environment names it and the
+ * session's own name carries it. pi runs the extension loaded with `-e` before
+ * the extension that mints the name, so the environment can still hold the name
+ * of the session that started this one: only a session name that is the value,
+ * or begins with it and a colon, makes the value this session's own.
+ * `ownAgentName` is pure, so `test/unit/session-name.test.ts` states the rule
+ * on its own.
+ */
+export function ownAgentName(sessionName: string | undefined, env: string | undefined): string | undefined {
+  const name = env?.trim();
+  const shown = sessionName?.trim();
+  if (!name || !shown) return undefined;
+  return shown === name || shown.startsWith(`${name}: `) ? name : undefined;
 }
 
 const CUSTOM_TYPE = 'bellwether';
@@ -251,6 +274,19 @@ export default function bellwether(pi: PiApi): void {
       // The tools still appear, and each call says the daemon is not running.
       register(fallbackTools({ reportsTo: process.env['BELLWETHER_PARENT'] || undefined, childId: process.env['BELLWETHER_CHILD'] || undefined }, undefined));
     }
+  });
+
+  // pi names a session after this extension's own session_start has run: pi
+  // awaits each extension's handler in load order, and a name is minted by an
+  // extension loaded from settings, after this one from the command line. The
+  // name arrives here, and the record a viewer reads takes it at once.
+  pi.on('session_info_changed', async (event) => {
+    if (!daemon) return;
+    const agentName = ownAgentName(event?.name, process.env['PI_AGENT_NAME']);
+    if (!agentName) return;
+    // A daemon that predates the call answers unknown_tool, and the record then
+    // carries no name, which is what a viewer read before the call existed.
+    await daemon.tool(SESSION_NAME_CALL, { name: agentName }).catch(() => {});
   });
 
   pi.on('session_shutdown', () => {

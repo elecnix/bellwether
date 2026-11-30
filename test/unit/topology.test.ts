@@ -155,3 +155,12 @@ test('an event carries the moment it changed, from the record that changed', () 
   const events = topologyDelta(input([parent('p', [child('c1', 'worker')])]), input([parent('p', [child('c1', 'worker', { exitedAt: '2026-11-29T02:00:00.000Z' })])]));
   assert.equal(events[0]?.at, '2026-11-29T02:00:00.000Z');
 });
+
+test('a session carries the name its harness gave it, and one with no name carries no field', () => {
+  const named = topologyOf(input([parent('p', [], { agentName: 'ember-otter-12' })]));
+  assert.equal(named.sessions[0]?.agentName, 'ember-otter-12');
+  // The record written before the field existed, and one whose harness never
+  // named it, read the same today: no key at all, never an empty one.
+  const unnamed = topologyOf(input([parent('p', [])]));
+  assert.equal('agentName' in (unnamed.sessions[0] ?? {}), false);
+});

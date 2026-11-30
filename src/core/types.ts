@@ -1068,8 +1068,24 @@ export interface ParentRecord {
   readonly restartStalled?: RestartStall;
   /** When the session's last connection to the daemon closed, cleared by its next hello (issue #187). */
   disconnectedAt?: string;
-  /** The herdr tab label the session last ran under, which a restart or a resume gives its new tab. */
+  /**
+   * The herdr tab label the session last ran under, which a restart or a resume
+   * gives its new tab. It is a snapshot of that restart, written only by
+   * `src/core/restart.ts` from herdr's label for the pane at that moment, and
+   * nothing follows herdr when it renames the tab later: it describes the tab
+   * the session had at `restartedAt`, not the tab it has now. Never a name for
+   * the agent itself, which is `agentName`.
+   */
   label?: string;
+  /**
+   * The name the session's own harness gives the agent behind it, such as
+   * `rusty-buffalo-56`, so a viewer of the fleet names a session rather than
+   * reading a session id prefix. A record written before the field existed,
+   * and a session whose harness named it nothing, carries none. Written only
+   * by `src/core/placement.ts`, and never in place of `label`, which is a
+   * herdr tab label on another path.
+   */
+  agentName?: string;
   /** The roster line this parent last received with an alert, without its age, and when (issue #146). */
   rosterSent?: { at: string; line: string };
   /**

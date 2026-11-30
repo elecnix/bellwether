@@ -22,6 +22,8 @@ export interface TopologySession {
   /** The address a freeing gave it, when its parent let it go. */
   peerAddress?: string;
   paneId?: string;
+  /** The name the session's own harness gives it, when it reported one. A session no harness named, and a record from an older release, carries none. */
+  agentName?: string;
   connected: boolean;
 }
 
@@ -148,6 +150,7 @@ export function topologyOf(input: TopologyInput): Topology {
       ...(parent.childId ? { childId: parent.childId } : {}),
       ...(parent.peerAddress ? { peerAddress: parent.peerAddress } : {}),
       ...(parent.paneId ? { paneId: parent.paneId } : {}),
+      ...(parent.agentName ? { agentName: parent.agentName } : {}),
       connected: connected.has(parent.id),
     });
     for (const child of [...parent.children].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))) {

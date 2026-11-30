@@ -50,6 +50,9 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
   return Object.entries(summaries).map(([name, summary]) => ({ name, kind, protocol, version, summary, ...(prs ? { prs } : {}) }));
 }
 
+/** The pull request that let a session report the name its own harness gave it. */
+const PR_SESSION_NAME = 0;
+
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
@@ -338,6 +341,12 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.15', {
     'agent_adopt.inactive_minutes': "An adoption sets the child's inactivity threshold, as a spawn already does.",
   }, [402]),
+  // A session's own harness names it after its hello, and the record and the
+  // topology keep that name. An older daemon answers unknown_tool, and the
+  // adapter ignores the refusal, so the record carries no name as before.
+  ...brought('notice', 6, '0.1.16', {
+    session_name: "A session's adapter reports the name its harness gave the session, so an observer reads that name instead of a session id prefix.",
+  }, [PR_SESSION_NAME]),
 ];
 
 /**

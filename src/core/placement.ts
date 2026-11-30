@@ -26,7 +26,15 @@
 //                   this child, so it may close it       daemon's record), tabLanded   workspace
 //                                                        given a tab that created it
 //   agentName       the name herdr reports for the       agentNamed                    never
-//                   agent in the pane
+//                   agent in the pane; on a parent       parentNamed
+//                   record, the name that session's own
+//                   harness gives it
+//
+// `agentName` is the one field of these that a parent record keeps too: the name
+// the session's own harness gives the agent behind it, which a viewer of the
+// fleet reads instead of a session id prefix. `parentNamed` writes it there and
+// nothing clears it. It never stands in for `label`, which is a herdr tab label
+// written by another path.
 //
 // Which path calls which transition:
 //
@@ -38,7 +46,8 @@
 //   recover-crossing.ts workspaceSeen: the workspace herdr shows the session in
 //   watcher.ts          agentNamed
 //   free.ts             firstPlacement
-import type { ChildRecord } from './types.ts';
+//   tools.ts            parentNamed (a parent record, from the session's own adapter)
+import type { ChildRecord, ParentRecord } from './types.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
 export const PLACEMENT_FIELDS = ['startedAt', 'workspaceId', 'workspaceLabel', 'ownsWorkspace', 'agentName'] as const;
@@ -135,4 +144,21 @@ export function restorePlacement(record: ChildRecord, snapshot: PlacementSnapsho
 /** The name herdr reports for the agent in the child's pane. */
 export function agentNamed(record: ChildRecord, name: string | undefined): void {
   if (name) writable(record).agentName = name;
+}
+
+/**
+ * The call a session's own adapter makes when its harness names the session
+ * after its hello, because pi runs the extension loaded with `-e` before the
+ * extension that mints the name. It is not a tool any model sees, and a daemon
+ * that predates it answers `unknown_tool`, which the adapter ignores.
+ */
+export const SESSION_NAME_CALL = 'session_name';
+
+/**
+ * The name a session's own harness gives it, on the record of that session. A
+ * blank name is no name, so the field keeps whatever it has.
+ */
+export function parentNamed(record: ParentRecord, name: string | undefined): void {
+  const trimmed = name?.trim();
+  if (trimmed) record.agentName = trimmed;
 }

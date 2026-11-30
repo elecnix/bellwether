@@ -45,6 +45,8 @@ test('a record that spawned forty children keeps its live one, and the exited on
   let clock = Date.now();
   const daemon = await startDaemon({ socketPath: path.join(root, 'daemon.sock'), home: root, factory: recordingFactory, idleCheckMs: 10, idleMs: 60 * 60_000, pruneEveryMs: 1, pruneDelayMs: 0, now: () => clock });
   try {
+    // The clock stands still, so a prune that runs before the record exists would hold every later one back. Let it run once first, then move the clock on after the record is written.
+    await until(() => readLastPrune() !== undefined);
     const client = await DaemonClient.connect({ harness: 'pi', session: 'fleet', cwd: '/tmp', host: 'machine', depth: 0, herdrSocket: '/tmp/herdr.sock' }, { home: root, spawn: false });
     const id = client.parentId;
     const exitedAt = new Date(clock - 2 * HOUR).toISOString();
@@ -55,6 +57,7 @@ test('a record that spawned forty children keeps its live one, and the exited on
       fs.mkdirSync(path.dirname(promptPath(name)), { recursive: true });
       fs.writeFileSync(promptPath(name), 'the task');
     }
+    clock += 1000;
     const before = fs.statSync(registryPath(id)).size;
     // What one update of the live child costs while the record holds forty dead entries.
     const started = performance.now();
@@ -80,7 +83,7 @@ test('a record that spawned forty children keeps its live one, and the exited on
 
     // The briefs of archived children stay for their resume, and an MCP configuration did not exist to keep.
     assert.equal(fs.existsSync(promptPath('fake-exited-8')), true);
-    await until(() => readLastPrune() !== undefined && (readLastPrune()?.archived?.removed ?? 0) === 0);
+    assert.equal(readLastPrune()?.archived?.removed, 0, 'nothing has outlived the week yet');
     const lines = describeState({ connected: new Set([id]), now: clock });
     assert.ok(lines.some((line) => /39 archived children/.test(line)), lines.join('\n'));
     await client.close();
@@ -99,9 +102,11 @@ test('a record whose last archived child went leaves after its childless hour, a
   let clock = Date.now();
   const daemon = await startDaemon({ socketPath: path.join(root, 'daemon.sock'), home: root, factory: recordingFactory, idleCheckMs: 10, idleMs: 60 * 60_000, pruneEveryMs: 1, pruneDelayMs: 0, now: () => clock });
   try {
+    await until(() => readLastPrune() !== undefined);
     const client = await DaemonClient.connect({ harness: 'pi', session: 'short-lived', cwd: '/tmp', host: 'machine', depth: 0, herdrSocket: '/tmp/herdr.sock' }, { home: root, spawn: false });
     const id = client.parentId;
     upsertChild(id, child('fake-gone', new Date(clock - 2 * HOUR).toISOString()));
+    clock += 1000;
     await client.close();
     await until(() => exitedIndex(id).length === 1, 10_000);
     assert.deepEqual(readParent(id)?.children, []);

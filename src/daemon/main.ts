@@ -28,6 +28,8 @@ async function main(): Promise<void> {
   const entry = daemonEntry();
   for (const line of daemonStartLines(entry)) log(line);
   const idleMs = Number.parseInt(process.env['BELLWETHER_DAEMON_IDLE_MS'] ?? '', 10);
+  // A drill runs this daemon a protocol behind the install, beside a daemon of the current one, to check that a mixed fleet still speaks (issue #414).
+  const claimedProtocol = Number.parseInt(process.env['BELLWETHER_DAEMON_PROTOCOL'] ?? '', 10);
   // The client that started this daemon left its own description here, so the
   // lock can name the session behind it (issue #131). It leaves the environment
   // now, so no child of this daemon inherits a stale one.
@@ -41,6 +43,7 @@ async function main(): Promise<void> {
     entry,
     ...(starter.starter ? { starter: starter.starter } : {}),
     ...(Number.isFinite(idleMs) ? { idleMs } : {}),
+    ...(Number.isFinite(claimedProtocol) ? { protocol: claimedProtocol } : {}),
   });
   log(`listening on ${socketPath} with pid ${daemon.pid}`);
   const stop = (): void => {

@@ -74,9 +74,6 @@ function rosterFor(service: ParentService, entries: OutboxEntry[]): { roster?: R
 /** What this daemon serves, by name, sent in its hello so a client and doctor need not infer it. */
 const SERVED = FEATURES.map((feature) => feature.name);
 
-/** The protocols this daemon serves, sent with a protocol_mismatch so the client can quote them. */
-const servedRange = { protocol: DAEMON_PROTOCOL, minProtocol: MIN_CLIENT_PROTOCOL, version: BELLWETHER_VERSION };
-
 export type { ParentService, ServiceFactory } from './service.ts';
 
 export interface DaemonOptions {
@@ -126,6 +123,12 @@ export interface DaemonOptions {
    * points it at its fake socket. Default: the herdr of this machine.
    */
   herdr?: () => HerdrClient;
+  /**
+   * The daemon protocol this daemon claims and serves, instead of this install's own. A drill runs one
+   * daemon a protocol behind another to check that a mixed fleet still speaks (issue #414); production
+   * leaves it out.
+   */
+  protocol?: number;
 }
 
 export interface Daemon {
@@ -188,6 +191,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const now = options.now ?? (() => Date.now());
   const factory = options.factory ?? defaultServiceFactory;
   const sessionTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
+  // The protocol this daemon claims and serves, which a mixed-fleet drill (BELLWETHER_DAEMON_PROTOCOL) can put one behind the install (issue #414).
+  const ownProtocol = options.protocol ?? DAEMON_PROTOCOL;
+  /** The protocols this daemon serves, sent with a protocol_mismatch so the client can quote them. */
+  const servedRange = { protocol: ownProtocol, minProtocol: MIN_CLIENT_PROTOCOL, version: BELLWETHER_VERSION };
   const idleMs = options.idleMs ?? 5 * 60_000;
   const idleCheckMs = options.idleCheckMs ?? 30_000;
   // A new entry may take a link this machine already holds to the parent's machine (issue #310).
@@ -203,7 +210,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
   // The relay and the other decisions that name a machine share one table of herdr's names (issue #396).
-  const links = options.links ?? new RelayLinks({ log, names: machineNames });
+  const links = options.links ?? new RelayLinks({ log, names: machineNames, protocol: ownProtocol });
   // One SSH surface for the questions this daemon asks a machine a child will run on.
   const remote = remoteOps(undefined, {}, links);
   // Reports a parent's daemon never dials in for ride the link this machine holds for a child of its own (issue #310).
@@ -215,7 +222,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const retireOps = options.retireOps ?? realRetireOps();
 
   if (await canConnect(options.socketPath)) throw new Error(`a daemon already listens on ${options.socketPath}`);
-  const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}) });
+  const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new Error(`a daemon with pid ${lock.record.pid} holds this home`);
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
@@ -1627,7 +1634,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const snapshot: Topology = topologyOf(input);
         observers.set(socket, { name: record.name, token: request.token, ...(request.machines?.length ? { machines: request.machines } : {}), connectedAt: new Date(now()).toISOString() });
         log(`observer ${record.name}: watching ${request.machines?.length ? `machines ${request.machines.join(', ')}` : 'every machine'}`);
-        reply({ type: 'observing', protocol: DAEMON_PROTOCOL, version: BELLWETHER_VERSION, ...(BELLWETHER_BUILD_ID ? { build: BELLWETHER_BUILD_ID } : {}), minProtocol: MIN_CLIENT_PROTOCOL, observer: record.name, ...(request.machines?.length ? { machines: request.machines } : {}), snapshot });
+        reply({ type: 'observing', protocol: ownProtocol, version: BELLWETHER_VERSION, ...(BELLWETHER_BUILD_ID ? { build: BELLWETHER_BUILD_ID } : {}), minProtocol: MIN_CLIENT_PROTOCOL, observer: record.name, ...(request.machines?.length ? { machines: request.machines } : {}), snapshot });
         return;
       }
       if (request.type === 'sessions') {
@@ -1636,7 +1643,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({
           type: 'sessions',
           id: request.id,
-          daemon: { pid, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, protocol: DAEMON_PROTOCOL, minClientProtocol: MIN_CLIENT_PROTOCOL, startedAt, draining: drainingSince !== undefined, features: SERVED, herdr, herdrConnections: openHerdrConnections() },
+          daemon: { pid, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, protocol: ownProtocol, minClientProtocol: MIN_CLIENT_PROTOCOL, startedAt, draining: drainingSince !== undefined, features: SERVED, herdr, herdrConnections: openHerdrConnections() },
           sessions: [...attached.values()].map(sessionInfo),
           relaySubscribers: relaySockets.size,
           observers: [...observers].map(([, observer]): ObserverConnection => ({ name: observer.name, connectedAt: observer.connectedAt, ...(observer.machines?.length ? { machines: observer.machines } : {}) })),
@@ -1737,11 +1744,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // The child ids that parent's registry holds here, so a record for a child
         // it dropped is provably stale one hello later (issue #428).
         for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString() });
+        // The pair speaks the lower of the two protocols (issue #414). The subscribe's protocol gates what
+        // this machine hands that daemon, and the relay-hello states this daemon's own.
+        const spoken = Math.min(request.protocol, ownProtocol);
+        if (request.protocol > ownProtocol) log(`relay: a parent's daemon offered protocol ${request.protocol}; this daemon serves ${MIN_CLIENT_PROTOCOL} to ${ownProtocol}, so the pair speaks ${spoken}`);
         const waiting = outbox.waiting(parentIds).length;
         // The feature list answers what this daemon serves once, at the connect, so a peer a build apart asks only
         // for what is here (issue #318).
-        reply({ type: 'relay-hello', protocol: DAEMON_PROTOCOL, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
-        const { sent, stop } = outbox.subscribe({ parentIds, protocol: request.protocol, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
+        reply({ type: 'relay-hello', protocol: ownProtocol, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
+        const { sent, stop } = outbox.subscribe({ parentIds, protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = stop;
         reply({ type: 'relay-drained', sent });
         // A parent's daemon just spoke, and the pass reads that as proof about its children (issue #428).
@@ -1991,7 +2002,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (request.type === 'hello') {
         // Every protocol back to the last breaking bump is served, so a session that predates a hand-over keeps working.
         if (!acceptsClientProtocol(request.protocol)) {
-          reply({ type: 'error', code: 'protocol_mismatch', message: `the client spoke protocol ${request.protocol}, and this daemon serves ${MIN_CLIENT_PROTOCOL} to ${DAEMON_PROTOCOL}`, ...servedRange });
+          reply({ type: 'error', code: 'protocol_mismatch', message: `the client spoke protocol ${request.protocol}, and this daemon serves ${MIN_CLIENT_PROTOCOL} to ${ownProtocol}`, ...servedRange });
           socket.end();
           return;
         }
@@ -2024,7 +2035,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           });
         }
         const pending = session.service.pending();
-        reply({ type: 'hello', protocol: DAEMON_PROTOCOL, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
+        reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
         // A child's session that reconnects, after a hand-over or a restart of its server, takes again what it has not read.
         // An adopted session's adapter, which says hello without a child id, takes them by the adoption of its pane.
         const replayTo = childIdOf(attached.get(socket) as Attached);

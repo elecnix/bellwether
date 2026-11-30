@@ -74,6 +74,9 @@ const PR_FREEING_WIRE = 329;
 /** The pull request that gave a secret grant the one adapter process that can open it, and a refusal its next connection (issues #319, #320). */
 const PR_SECRET_PROCESS = 368;
 
+/** The pull request that made the relay speak the lower of two daemon protocols (issue #414). */
+const PR_NEGOTIATION = 417;
+
 /** The pull request that lets a parent session teleport itself, with the destination taking its registry (issues #235, #383). */
 const PR_PARENT_TELEPORT = 389;
 
@@ -338,6 +341,10 @@ const BASE: readonly Feature[] = [
   ...brought('tool', 6, '0.1.15', {
     agent_watch: "A parent changes how closely Bellwether watches a live child: its stuck and inactivity thresholds take effect at the next watcher pass, and the record keeps them across a restart.",
   }, [402]),
+  // A daemon from before it refuses a subscribe that states a newer protocol, and a fixed dialer steps down on the same connection to what that machine serves (issue #414).
+  ...brought('argument', 6, '0.1.17', {
+    'relay-subscribe.protocol': 'A daemon and a machine a release behind keep the lower protocol, so one upgraded machine keeps collecting reports from children on machines that run an older release.',
+  }, [PR_NEGOTIATION]),
   ...brought('argument', 6, '0.1.15', {
     'agent_adopt.inactive_minutes': "An adoption sets the child's inactivity threshold, as a spawn already does.",
   }, [402]),

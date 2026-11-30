@@ -79,6 +79,11 @@ export interface LockOrigin {
   starter?: DaemonStarter;
   /** Whether the daemon's environment names an SSH agent. Defaults to this process's. */
   sshAgent?: boolean;
+  /**
+   * The daemon protocol the lock names, instead of this install's own. A mixed-fleet drill runs one
+   * daemon a protocol behind another, so its lock says what it actually serves (issue #414).
+   */
+  protocol?: number;
 }
 
 /** Where a daemon's code comes from: a git working tree, or a package a package manager installed. */
@@ -164,7 +169,7 @@ export type AcquireResult = { kind: 'acquired' } | { kind: 'held'; record: LockR
 export function acquire(home: string, socketPath: string, pid = process.pid, alive = isAlive, started: LockOrigin = {}): AcquireResult {
   fs.mkdirSync(home, { recursive: true });
   const target = lockPath(home);
-  const record: LockRecord = { pid, startedAt: Date.now(), protocol: DAEMON_PROTOCOL, version: BELLWETHER_VERSION, socket: socketPath, build: BELLWETHER_BUILD_ID };
+  const record: LockRecord = { pid, startedAt: Date.now(), protocol: started.protocol ?? DAEMON_PROTOCOL, version: BELLWETHER_VERSION, socket: socketPath, build: BELLWETHER_BUILD_ID };
   if (started.entry) {
     record.entry = stableEntry(canonicalEntry(started.entry));
     record.origin = originOf(record.entry);

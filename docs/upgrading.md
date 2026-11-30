@@ -126,6 +126,7 @@ A session and a daemon of different releases work out what they share, so neithe
 - The session always sends hello first, and the daemon's reply tells it whether the two can talk.
 - When the session can't start daemons or can't order the two releases, an older daemon stays and the session speaks its protocol. A tool the daemon lacks fails with its name, such as `` "`agent_move` needs protocol 4 (Bellwether 0.1.5); this daemon serves protocol 3 (Bellwether 0.1.4). Upgrade the machine holding the daemon when convenient." `` Everything else works as before.
 - The session logs a reply it doesn't know, such as a new push or a new field, once and ignores it.
+- Two daemons, and the relay between them, speak the lower of their two protocols. An upgraded machine keeps collecting the reports of children on machines that run a release behind, and the serving daemon records the choice in its log. `bellwether doctor` prints the protocol each machine speaks and the one the pair agreed. Bellwether refuses by name a message only the newer protocol can carry, and the connection stays up.
 
 The daemon serves every protocol back to the last change that removed a request or changed its meaning. A change that only adds leaves that floor in place.
 

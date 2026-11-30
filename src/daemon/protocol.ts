@@ -75,6 +75,17 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 //    learns what this machine lacks once, at the connect, instead of by a
 //    request that fails (issue #318).
 //
+// Between daemons, the relay speaks the lower of the two protocols (issue
+// #414). A relay-subscribe carries the protocol its sender speaks, and the
+// relay-hello answers with the serving daemon's own; the pair then speaks the
+// lower. A subscribe that states a protocol above the serving daemon's is
+// served at that daemon's own, never refused, because a subscriber cannot
+// replace the daemon it dials the way a session's client can. A refusal there
+// would be a partition triggered by a partial rollout, which is the opposite
+// of additive. Only a subscribe below the relay's floor is refused, by name.
+// A message the lower protocol cannot carry is refused by name too, and never
+// the connection.
+//
 // Change the wire additively: a new request type, or a new optional field,
 // needs no bump, because a daemon answers a request it does not know with
 // unknown_type and a client ignores a field it does not read. List a new
@@ -151,6 +162,17 @@ export const MIN_CLIENT_PROTOCOL = Math.max(1, ...PROTOCOL_HISTORY.filter((entry
  * breaking bump, the two would read the same request differently.
  */
 export const MIN_DAEMON_PROTOCOL = MIN_CLIENT_PROTOCOL;
+
+/**
+ * The oldest protocol that speaks the relay. The relay was new at protocol 4
+ * (PROTOCOL_HISTORY), so a subscribe that states less has no relay to speak,
+ * and the parse refuses it by name. Above this floor a subscribe is never
+ * refused for being newer than the daemon that serves it: the pair speaks the
+ * lower of the two, the way a session's client speaks down to an older daemon
+ * (issue #414). A refusal at the socket would be a partition triggered by a
+ * partial rollout, which is the opposite of an additive bump.
+ */
+export const MIN_RELAY_PROTOCOL = 4;
 
 /** Whether this daemon serves a client that speaks `protocol`. */
 export function acceptsClientProtocol(protocol: unknown): protocol is number {
@@ -1282,7 +1304,13 @@ export function parseRequest(line: string): DaemonRequest {
     }
     case 'relay-subscribe': {
       const protocol = value['protocol'];
-      if (!acceptsClientProtocol(protocol)) throw new ProtocolError('protocol_mismatch', `the relay subscribe spoke protocol ${String(protocol)}`);
+      // The pair speaks the lower of the two protocols, negotiated here (issue #414): a subscribe
+      // that offers more than this daemon serves is served at this daemon's own, never refused,
+      // because the subscriber cannot replace this daemon the way a session's client can. Below
+      // the relay's floor there is no relay to speak, and the refusal names it.
+      if (typeof protocol !== 'number' || !Number.isInteger(protocol) || protocol < MIN_RELAY_PROTOCOL) {
+        throw new ProtocolError('protocol_mismatch', `the relay subscribe spoke protocol ${String(protocol)}, and the relay begins at protocol ${MIN_RELAY_PROTOCOL}`);
+      }
       const parentIds = Array.isArray(value['parentIds']) ? value['parentIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const children = relayChildren(value['children']);
       return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}) };

@@ -512,7 +512,14 @@ export function farPairing(state: RelayHostState): string {
   const far = { protocol: state.farProtocol, ...(state.farVersion ? { version: state.farVersion } : {}) };
   const missing = missingFrom(far, 'tool');
   const gains = missing.length ? `; updating that machine gains ${namedFeatures(missing)}, when convenient` : '; nothing to gain by updating it';
-  return `, on protocol ${state.farProtocol}${gains}`;
+  // The pair speaks the lower of the two protocols (issue #414), and the line says so whenever they differ.
+  const negotiated =
+    state.farProtocol < DAEMON_PROTOCOL
+      ? `, below this daemon's ${DAEMON_PROTOCOL}, so the pair speaks ${state.farProtocol}`
+      : state.farProtocol > DAEMON_PROTOCOL
+        ? `, above this daemon's ${DAEMON_PROTOCOL}, so the pair speaks ${DAEMON_PROTOCOL}`
+        : '';
+  return `, on protocol ${state.farProtocol}${negotiated}${gains}`;
 }
 
 /** A session holding more open herdr connections than this probably leaks one per reconcile. */

@@ -57,7 +57,7 @@ A parent session restarts from its own record, which stores its session id, its 
 
 Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--session`. Claude Code sessions restart with `--resume` and the `plugin:bellwether@elecnix-plugins` channel flag, the one the install guide starts a parent with, so the new process loads Bellwether again. The daemon sends the accepting key to the channel question in the new pane.
 
-The daemon refuses to restart a live agent that is missing from every registry, and it never starts a second copy of a running session. It closes only a pane it can identify from a registry. It also refuses a session that runs in a pane its record doesn't name, as after a resume by hand. Its record follows the session to that pane once its Bellwether adapter connects from there.
+The daemon refuses to restart a live agent that is missing from every registry, and it never starts a second copy of a running session. It closes only a pane it can identify from a registry. It also refuses a session that runs in a pane its record doesn't name, as after a resume by hand. The daemon follows the session to that pane at its next pass. The refusal says so.
 
 Sessions that restart themselves hear back first. That call records `restartRequestedAt` and registers the work with the daemon. It answers with what will happen.
 
@@ -101,6 +101,14 @@ The daemon refuses a restart when:
 - the session runs in a pane other than the one its record names
 
 By default the wait lasts 30 seconds, and `wait_seconds` raises it. It stays under 45 seconds so the call still answers inside the client's own timeout. One lock per target spans the wait and the restart, so two callers produce one restart. That second caller gets a refusal that reports the process that holds the lock.
+
+## A session that herdr moved
+
+herdr reports a session's pane by session id, and the record keeps what herdr reports. That is not the pane an adapter names when it says hello: the adapter reads its pane from the environment herdr set when the harness started, so a session herdr moved goes on naming the pane it left.
+
+The daemon reads a session back from herdr whenever it starts, when a session says hello or its last connection closes, when an observer connects, and on a herdr event about an agent or a closed pane that belongs to none of the session's children. It writes the pane herdr reports, and the record keeps `paneFollowed` with the pane it left, the pane it took and when. A hello still reporting the old pane does not write it back, so the follow holds until herdr reports the session again or a restart opens a pane. `bellwether doctor` prints the pane herdr reports, so a record that herdr moves without reporting it shows there before the next pass follows it.
+
+When herdr reports the session in no pane and no connection is open for it, the session has ended. The record keeps the pane it last ran in as `paneId` and adds `paneEnd` with `how: missing`, so `bellwether doctor` and the topology say the pane closed rather than naming one herdr never reported. A hello clears that mark, as does a pane herdr reports again.
 
 ## A session with no pane
 

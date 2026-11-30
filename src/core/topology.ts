@@ -23,6 +23,17 @@ export interface TopologySession {
   /** The address a freeing gave it, when its parent let it go. */
   peerAddress?: string;
   paneId?: string;
+  /**
+   * The pane herdr last reported for the session, when the record followed it
+   * there (issue #479). A viewer reads `paneId` as where the session runs.
+   */
+  paneFollowed?: { from?: string; to: string; at: string };
+  /**
+   * Set when herdr lists no pane for the session and no connection is open for
+   * it, with the pane it last ran in. `paneId` keeps that pane, so a reader that
+   * draws a session in a pane reads `ended` first (issue #479).
+   */
+  ended?: { pane: string; at: string };
   /** The name the session's own harness gives it, when it reported one. A session no harness named, and a record from an older release, carries none. */
   agentName?: string;
   connected: boolean;
@@ -94,6 +105,8 @@ export interface TopologyInput {
 export type TopologyEventKind =
   | 'session-connected'
   | 'session-left'
+  | 'session-moved'
+  | 'session-ended'
   | 'child-spawned'
   | 'child-adopted'
   | 'child-exited'
@@ -154,6 +167,8 @@ export function topologyOf(input: TopologyInput): Topology {
       ...(parent.childId ? { childId: parent.childId } : {}),
       ...(parent.peerAddress ? { peerAddress: parent.peerAddress } : {}),
       ...(parent.paneId ? { paneId: parent.paneId } : {}),
+      ...(parent.paneFollowed ? { paneFollowed: parent.paneFollowed } : {}),
+      ...(parent.paneEnd && parent.paneId ? { ended: { pane: parent.paneId, at: parent.paneEnd.at } } : {}),
       ...(parent.agentName ? { agentName: parent.agentName } : {}),
       connected: connected.has(parent.id),
     });
@@ -211,12 +226,20 @@ export function topologyDelta(before: TopologyInput, after: TopologyInput): Topo
   for (const session of is.sessions) {
     const earlier = sessionsBefore.get(session.id);
     sessionsBefore.delete(session.id);
-    if (earlier?.connected === session.connected) continue;
-    if (session.connected) {
-      const entry = after.sessions.find((candidate) => candidate.parentId === session.id);
-      events.push({ kind: 'session-connected', at: entry?.connectedAt ?? iso(now), parentId: session.id, hosts: [session.host], host: session.host, text: `session ${session.id} (${session.harness}) connected on ${session.host}` });
-    } else if (earlier?.connected) {
-      events.push({ kind: 'session-left', at: iso(now), parentId: session.id, hosts: [session.host], host: session.host, text: `session ${session.id} (${session.harness}) left the daemon` });
+    if (earlier && earlier.connected !== session.connected) {
+      if (session.connected) {
+        const entry = after.sessions.find((candidate) => candidate.parentId === session.id);
+        events.push({ kind: 'session-connected', at: entry?.connectedAt ?? iso(now), parentId: session.id, hosts: [session.host], host: session.host, text: `session ${session.id} (${session.harness}) connected on ${session.host}` });
+      } else {
+        events.push({ kind: 'session-left', at: iso(now), parentId: session.id, hosts: [session.host], host: session.host, text: `session ${session.id} (${session.harness}) left the daemon` });
+      }
+    }
+    if (earlier && earlier.paneId !== session.paneId && session.paneId) {
+      const from = earlier.paneId;
+      events.push({ kind: 'session-moved', at: session.paneFollowed?.at ?? iso(now), parentId: session.id, hosts: [session.host], host: session.host, paneId: session.paneId, ...(from ? { from } : {}), to: session.paneId, text: `session ${session.id} (${session.harness}) runs in pane ${session.paneId} on ${session.host}${from ? `, where its record named ${from}` : ''}` });
+    }
+    if (earlier && !earlier.ended && session.ended) {
+      events.push({ kind: 'session-ended', at: session.ended.at, parentId: session.id, hosts: [session.host], host: session.host, ...(session.paneId ? { paneId: session.paneId } : {}), from: session.ended.pane, text: `session ${session.id} (${session.harness}) runs in no pane on ${session.host}: its last pane ${session.ended.pane} closed` });
     }
   }
   for (const earlier of sessionsBefore.values()) {

@@ -26,6 +26,7 @@ import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
 import { reportViaLine } from './report.ts';
 import { spoolPath } from './paths.ts';
+import { sameSession } from './pane-fate.ts';
 import { readPosition } from './spool-position.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
@@ -111,6 +112,12 @@ export interface WatcherOptions {
   remoteLastMessage?: (child: ChildRecord) => Promise<string | undefined>;
   /** How long after its start a child herdr has not seen run is checked for a harness that already ended. */
   startConfirmMs?: number;
+  /**
+   * An event about an agent or a closed pane that names no child of this parent.
+   * The parent's own session may have moved there, so the service reads its pane
+   * back from herdr (issue #479).
+   */
+  ownPaneEvent?: () => void;
 }
 
 /**
@@ -178,6 +185,7 @@ export class Watcher {
   private readonly sameMachine: (a: string, b: string) => boolean;
   private readonly remoteLastMessage: ((child: ChildRecord) => Promise<string | undefined>) | undefined;
   private readonly startConfirmMs: number;
+  private readonly ownPaneEvent: (() => void) | undefined;
   /** Children whose start was checked once in this process, so the check never repeats. */
   private readonly startChecked = new Set<string>();
   /** Retirements in flight, so an exit event and a start never clean the same child at once. */
@@ -244,6 +252,7 @@ export class Watcher {
     this.sameMachine = options.sameMachine ?? ((a, b) => a === b);
     this.remoteLastMessage = options.remoteLastMessage;
     this.startConfirmMs = options.startConfirmMs ?? START_CONFIRM_MS;
+    this.ownPaneEvent = options.ownPaneEvent;
     this.outbox = Outbox.load(this.parentId);
   }
 
@@ -865,7 +874,19 @@ export class Watcher {
     // A pane can hold a live child and an older record of one that exited there: the live one, then one awaiting its return, answers.
     const matching = (record?.children ?? []).filter((entry) => hostOf(entry) === host && ((paneId !== undefined && entry.paneId === paneId) || (tabId !== undefined && entry.tabId === tabId)));
     const child = matching.find((entry) => !entry.exitedAt) ?? matching.find((entry) => entry.awaitsResume) ?? matching[0];
-    if (!child) return;
+    if (!child) {
+      // No child of this parent owns that pane. A session herdr moved can land
+      // in another pane, and one whose pane closed can go away, so an event that
+      // names the parent's own pane, or the session herdr reports in it, makes
+      // the service read its pane back from herdr (issue #479).
+      if ((CLOSE_EVENTS.has(event.event) || AGENT_EVENTS.has(event.event)) && this.ownPaneEvent) {
+        const own = readParent(this.parentId);
+        const session = sessionFrom(event.data['agent_session']);
+        const mine = own !== undefined && ((paneId !== undefined && own.paneId === paneId) || (session !== undefined && sameSession(session.value, own.session)));
+        if (mine) this.ownPaneEvent();
+      }
+      return;
+    }
     if (CLOSE_EVENTS.has(event.event)) {
       // agent_move closed this pane, and the child goes on elsewhere under the
       // same id; or agent_restart closed it, and the child goes on in a new tab.

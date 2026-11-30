@@ -1445,6 +1445,8 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     const outcome = await restartChild(client, asChild.parent.id, asChild.child.id, hooks, options);
     mutateParent(record.id, (parentRecord) => {
       parentRecord.paneId = outcome.newPane;
+      delete parentRecord.paneFollowed;
+      delete parentRecord.paneEnd;
       restartAnswered(parentRecord, new Date().toISOString());
     });
     return outcome;
@@ -1460,7 +1462,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // The session running in a pane its record does not name is not this
   // daemon's to close, and starting it again would make a second copy.
   const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, record.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
-  if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. Its record follows it to pane ${elsewhere.paneId} once its Bellwether adapter connects from there.`);
+  if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. The daemon follows it to pane ${elsewhere.paneId} on its next pass.`);
   if (live) {
     // The pane on the record must still be this session, or closing it would
     // end something else.
@@ -1590,6 +1592,9 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const at = new Date().toISOString();
   mutateParent(record.id, (parentRecord) => {
     parentRecord.paneId = newPane;
+    // The record just took the pane the restart opened, so it owes herdr no follow (issue #479).
+    delete parentRecord.paneFollowed;
+    delete parentRecord.paneEnd;
     const workspace = opened?.workspaceId ?? workspaceNow;
     if (workspace) parentRecord.workspaceId = workspace;
     parentRecord.label = label;

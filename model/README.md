@@ -32,6 +32,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
+| `Store.tla` | How the home is written ([docs/storage.md](../docs/storage.md)): the JSON layout a release before the store leaves, the store made on first start, a change that is one row or several, a crash in the middle, the clean stop that exports the JSON layout, and a rollback |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -85,8 +86,11 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `SeenOnce` | A change reaches an observer once: in its snapshot or as a push, never both | **Holds** at e30b9c7, 1,175 states; breaks `Add, Change, Attach, Flush` when an attach reads its snapshot ahead of the pending change |
 | `SeenAll` | Every change made while an observer's record stands reaches it | **Holds** at e30b9c7, 1,175 states |
 | `RevokeEndsStream` | Removing an observer's record ends its stream | **Holds** at e30b9c7, 1,175 states; breaks `Add, Attach, Remove, Change, Flush` when a push trusts the record it read at attach |
+| `OneWriter` | One home has at most one daemon writing it | **Holds**, 1,066 generated and 348 distinct states; breaks `NewStart, OldStart` when a daemon starts beside another |
+| `PairAtomic` | The rows of one change agree after a crash | **Holds**, 1,066 states; breaks `NewStart, Upgrade, MultiCrash` when a change writes its rows one after another |
+| `RollbackCurrent` | A rollback starts on what the home held at its last clean stop | **Holds**, 1,066 states; breaks `NewStart, Upgrade, Drain, Downgrade` when a clean stop writes no JSON layout |
 
-Sixty-three configurations hold. Each one shows what a breach depends on:
+Sixty-six configurations hold. Each one shows what a breach depends on:
 
 - `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
@@ -141,6 +145,20 @@ The spec has one child and one parent. `NoLock` is the code without the prune's 
 | `ArchivedIsSettled` | Breaks `WaitsOn, Archive` with `NoRestartCheck = TRUE` | **Holds**, 144 states | **The prune reads what waits.** A retirement, a restart, a teleport or a crossing that has not settled keeps the child in the record, where the act that ends it looks. |
 
 Each of `Retention-<Invariant>.cfg` runs one invariant against the change, and each `<Assumption>-<Invariant>.cfg` turns one guard off. `Retention.cfg` runs all three together.
+
+### The store, before its code
+
+[#448](https://github.com/elecnix/bellwether/issues/448) and [#446](https://github.com/elecnix/bellwether/issues/446) measured a home whose unit of a write is a whole JSON file: one child's status change rewrote 1.4 MB in 20.42 ms, and every write rebuilt the fleet topology twice. [docs/storage.md](../docs/storage.md) proposes one SQLite database per home, the daemon as its only writer, a child to a row, and a transaction around each change. `Store.tla` came before the code, because the layout of the home is a mutation and the upgrade and rollback windows are what a person cannot see.
+
+The spec has one home, two formats, one or two daemons, two rows and a version counter. Three conditions are each a constant that a configuration turns off alone: the daemon waits for another daemon on its home, a change writes its rows in one transaction, and a clean stop writes the JSON layout a release before the store reads.
+
+| Invariant | Calibration | This design | Verdict |
+| --- | --- | --- | --- |
+| `OneWriter` | Breaks in 5 generated states, on `NewStart, OldStart`, with `SoleWriter = FALSE` | **Holds**, 1,066 states | **The lock and the start marker are what keep it.** A second daemon on one home writes state the first reads and overwrites, and neither can tell. The store does not replace that arrangement; it is opened only by the daemon that holds the lock. |
+| `PairAtomic` | Breaks in 14 states, on `NewStart, Upgrade, MultiCrash`, with `RowsAtomic = FALSE` | **Holds**, 1,066 states | **The transaction is what keeps it.** Today the same order is reasoned about per act: the archive writes its entry and then its index, and a resume writes the record and then drops the entry. The store gives every such pair one commit. |
+| `RollbackCurrent` | Breaks in 42 states, on `NewStart, Upgrade, Drain, Downgrade`, with `ExportOnDrain = FALSE` | **Holds**, 1,066 states | **The export on a clean stop is what keeps it.** Without it a person who installs the previous release after a drain starts on the layout the upgrade copied, which has forgotten every change since. |
+
+Each of `Store-<Invariant>.cfg` runs one invariant against the design, and each `Store<Condition>-<Invariant>.cfg` turns one condition off. `Store.cfg` runs `TypeOK`, `PairAtomic` and `RollbackCurrent` together.
 
 ### The parent crossing, before its code
 

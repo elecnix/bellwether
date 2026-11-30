@@ -53,6 +53,7 @@ export const PAGES: readonly Page[] = [
  * site while every check stayed green.
  */
 export const WITHHELD: Readonly<Record<string, string>> = {
+  'docs/storage.md': 'the survey of what the home stores and the engine proposed for it, a decision page read by whoever builds the store rather than a page to read forward',
   'docs/design-matrix.md': 'the matrix of requirements against design parameters, read by whoever moves a module boundary',
   'docs/practice.md': 'one dated day of practice on the live fleet, kept as evidence rather than as a page to read forward',
   'docs/probes.md': 'phase 0 findings: each question with the command that answered it and the verdict',

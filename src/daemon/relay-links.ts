@@ -129,7 +129,7 @@ interface Wanted {
   parentIds: Set<string>;
   /** Children whose reports this daemon is still waiting for. */
   children: string[];
-  /** The child ids each parent's registry holds on that machine, as the parent last told this daemon (issue #428). */
+  /** The live child ids each parent's registry holds on that machine, as the parent last told this daemon (issues #428, #436). */
   byParent: Map<string, string[]>;
   /** The newest exit among them that came after the last drain. */
   exitedSinceDrain: number;
@@ -620,7 +620,10 @@ export class RelayLinks {
       }
       for (const child of parent.children) {
         const here = hostOf(child);
-        if (here !== LOCAL_HOST) {
+        // Only a child that has not exited: the far machine reads this list as
+        // the children its parent still runs, so an exited child on it would keep
+        // that child's relay record forever (issue #436).
+        if (here !== LOCAL_HOST && !child.exitedAt) {
           const list = want(here).byParent.get(parent.id) ?? [];
           list.push(child.id);
           want(here).byParent.set(parent.id, list);

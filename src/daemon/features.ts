@@ -351,7 +351,7 @@ const BASE: readonly Feature[] = [
   // holds, so a record for a child that parent dropped is provably stale. A daemon
   // that predates the field keeps every record, as it does today (issue #428).
   ...brought('argument', 4, '0.1.17', {
-    'relay-subscribe.children': "A parent's daemon names the children its registry holds on another machine, and that machine removes a relay record for a child its parent no longer names.",
+    'relay-subscribe.children': "A parent's daemon names the live children its registry holds on another machine, and that machine removes a relay record for a child its parent no longer names or runs.",
     'relay-subscribe.drain': "A parent's daemon says when its subscribe only updates the child list, so the machine there sends only what that parent has not taken yet.",
   }),
 ];

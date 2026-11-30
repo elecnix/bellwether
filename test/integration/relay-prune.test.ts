@@ -161,6 +161,23 @@ test('a parent that drops a child proves it, one subscribe later, and the other 
   assert.equal(fs.existsSync(relayChildPath('aaaa1111')), false);
 });
 
+test('a list names only the live children, so the far machine keeps the live record and prunes the exited one', async (t) => {
+  const w = scratch(t);
+  w.herdr = await startFakeHerdr();
+  w.ssh = installFakeSsh(t, w.root, { [MACHINE]: { home: w.childHome, userHome: path.dirname(w.childHome), env: { HERDR_SOCKET_PATH: w.herdr.socketPath } } });
+  const live = child('llll1111', '/work/one');
+  const exited = { ...child('llll2222', '/work/one'), exitedAt: new Date().toISOString() };
+  parentHolds(w, [live, exited]);
+  const liveRecord = relayRecord('llll1111');
+  childHolds(w, liveRecord);
+  childHolds(w, relayRecord('llll2222'));
+  await parentDaemon(w, links(w));
+  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID) !== undefined), 'the other machine to keep the list its parent sent');
+  assert.deepEqual(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds), ['llll1111'], 'the list names the child its parent still runs, not the one that exited');
+  await until(() => inHome(w.childHome, () => readRelayRecord('llll2222') === undefined), 'the record of the exited child to go');
+  assert.deepEqual(inHome(w.childHome, () => readRelayRecord('llll1111')), liveRecord);
+});
+
 test('a parent that never spoke keeps a record an agent there matches, and loses one that nothing matches past the bound', async (t) => {
   const w = scratch(t, 'child');
   w.herdr = await startFakeHerdr({ respond: (request) => (request.method === 'agent.list' ? { result: { type: 'agent_list', agents: [{ pane_id: 'w2:p1', workspace_id: 'w2', tab_id: 'w2:t1', terminal_id: 'term_2', cwd: '/work/one', agent: 'claude', agent_status: 'idle' }] } } : undefined) });

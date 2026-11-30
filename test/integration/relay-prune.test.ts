@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +15,7 @@ import { relayChildPath, relayParentPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, readRelayParentList, readRelayRecord, saveRelayParentList, saveRelayRecord, type RelayRecord } from '../../src/core/relay-records.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
+import { DAEMON_PROTOCOL, formatRequest } from '../../src/daemon/protocol.ts';
 import type { Daemon } from '../../src/daemon/server.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
@@ -176,6 +178,73 @@ test('a list names only the live children, so the far machine keeps the live rec
   assert.deepEqual(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds), ['llll1111'], 'the list names the child its parent still runs, not the one that exited');
   await until(() => inHome(w.childHome, () => readRelayRecord('llll2222') === undefined), 'the record of the exited child to go');
   assert.deepEqual(inHome(w.childHome, () => readRelayRecord('llll1111')), liveRecord);
+});
+
+test('a parent with zero live children there sends an empty list, which prunes the records its registry covers while an unforwarded one stays', async (t) => {
+  const w = scratch(t);
+  w.herdr = await startFakeHerdr();
+  w.ssh = installFakeSsh(t, w.root, { [MACHINE]: { home: w.childHome, userHome: path.dirname(w.childHome), env: { HERDR_SOCKET_PATH: w.herdr.socketPath } } });
+  // Its only child on this machine has exited, and its registry still holds that record.
+  parentHolds(w, [{ ...child('oooo1111', '/work/one'), exitedAt: new Date().toISOString() }]);
+  childHolds(w, relayRecord('oooo1111'));
+  childHolds(w, relayRecord('pppp2222', { unforwarded: 2 }));
+  await parentDaemon(w, links(w));
+  await until(() => inHome(w.childHome, () => readRelayParentList(PARENT_ID) !== undefined), 'the empty list to arrive');
+  assert.deepEqual(inHome(w.childHome, () => readRelayParentList(PARENT_ID)?.childIds), [], 'a parent with no live child there still speaks for the machine');
+  await until(() => inHome(w.childHome, () => readRelayRecord('oooo1111') === undefined), 'the record its parent no longer names to go');
+  assert.ok(inHome(w.childHome, () => readRelayRecord('pppp2222')), 'two reports have not reached the parent, so the record stays');
+});
+
+test('a parent that never saw the machine sends no list, so its record stays', async (t) => {
+  const w = scratch(t, 'child');
+  w.herdr = await startFakeHerdr();
+  // No list exists for this parent, because its registry holds no record here.
+  childHolds(w, relayRecord('qqqq3333', { parentId: 'claude-code-a-stranger', cwd: '/work/one' }));
+  const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  w.closers.push(() => daemon.close());
+  await until(() => asked() > 0, 'the pass to read the agents');
+  await delay(200);
+  assert.equal(inHome(w.childHome, () => readRelayParentList('claude-code-a-stranger')), undefined);
+  assert.ok(inHome(w.childHome, () => readRelayRecord('qqqq3333')), 'a parent that knows nothing of this machine proves nothing about it');
+});
+
+test('a machine with no link prunes nothing inside the bound, and its records fall to the 30-day bound', async (t) => {
+  const w = scratch(t, 'child');
+  w.herdr = await startFakeHerdr();
+  const long = new Date(Date.now() - 40 * 24 * 60 * 60_000).toISOString();
+  childHolds(w, relayRecord('rrrr4444', { cwd: '/work/one' }));
+  childHolds(w, relayRecord('ssss5555', { cwd: '/work/one', registeredAt: long, lastForwardedAt: long }));
+  const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  w.closers.push(() => daemon.close());
+  await until(() => asked() > 0, 'the pass to read the agents');
+  await until(() => inHome(w.childHome, () => readRelayRecord('ssss5555') === undefined), 'the record past the bound to go');
+  assert.ok(inHome(w.childHome, () => readRelayRecord('rrrr4444')), 'a record inside the bound stays while no list names it');
+  assert.ok(w.logs.some((line) => line.includes('relay record ssss5555 of parent') && line.includes('quiet for 40 days')), 'the removal names the age as its proof');
+});
+
+test('a subscribe from a daemon that predates the field sends no list, so it proves nothing', async (t) => {
+  const w = scratch(t, 'child');
+  w.herdr = await startFakeHerdr();
+  childHolds(w, relayRecord('tttt6666', { cwd: '/work/one' }));
+  const asked = () => w.herdr?.requests.filter((request) => request.method === 'agent.list').length ?? 0;
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), links: links(w), herdr: () => new HerdrClient({ socketPath: w.herdr?.socketPath ?? path.join(w.root, 'no-herdr.sock') }), log: (line) => w.logs.push(line) });
+  w.closers.push(() => daemon.close());
+  await until(() => asked() > 0, 'the first pass to read the agents');
+  // An older daemon sends the subscribe without `children`, and the daemon here must not read that as proof.
+  const socket = net.createConnection(path.join(w.childHome, 'daemon.sock'));
+  await new Promise<void>((resolve, reject) => {
+    socket.once('connect', () => resolve());
+    socket.once('error', reject);
+  });
+  socket.write(formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: [PARENT_ID] }));
+  const before = asked();
+  await until(() => asked() > before, 'the pass the subscribe runs');
+  await delay(200);
+  socket.destroy();
+  assert.equal(inHome(w.childHome, () => readRelayParentList(PARENT_ID)), undefined, 'no list is written for a subscribe that names none');
+  assert.ok(inHome(w.childHome, () => readRelayRecord('tttt6666')), 'a missing field is no proof, so the record stays');
 });
 
 test('a parent that never spoke keeps a record an agent there matches, and loses one that nothing matches past the bound', async (t) => {

@@ -17,7 +17,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, listForwards, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
-import { reapChild } from '../../src/core/retire.ts';
+import { keepRetirement, reapChild, retireLine } from '../../src/core/retire.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
@@ -179,6 +179,52 @@ test("a moved child's request_retirement reaches its parent's daemon, and the wo
   assert.deepEqual(git.calls, [`worktree remove ${LEFT}`, `branch -D feat-x`]);
   assert.equal(childOf('c-moved')?.retireOutcome, 'removed');
   assert.deepEqual(childOf('c-moved')?.retireIntent?.far?.map((entry) => [entry.host, entry.worktree, entry.outcome]), [['child-box', FAR_CWD, 'gone']]);
+});
+
+/** A child whose only worktree is on child-box, asked to retire, with the pane already gone. */
+function onlyFarWorktree(childId: string): void {
+  parentHolds(childId);
+  updateChild(PARENT_ID, childId, (child) => {
+    keepRetirement(child, { retireRequestedAt: new Date().toISOString(), retireIntent: { far: [{ host: 'child-box', worktree: FAR_CWD, runs: true }] } });
+    runEnds(child, { at: new Date().toISOString() });
+  });
+}
+
+test('a worktree on a machine this daemon holds no relay to is refused, and nothing tells anyone to remove it (issue #328)', async (t) => {
+  const w = world(t);
+  const git = fakeGit();
+  onlyFarWorktree('c-far');
+  const logs: string[] = [];
+  const result = await reapChild(PARENT_ID, 'c-far', { ops: git, paneOrTabLive: async () => false, busyRetries: 0, log: (line) => logs.push(line) });
+  assert.equal(result.outcome, 'refused');
+  const child = childOf('c-far');
+  const refusal = child?.retireIntent?.far?.[0]?.refusal ?? '';
+  assert.doesNotMatch(refusal, /Remove it by hand/i, `no instruction to delete a directory nothing here read: ${refusal}`);
+  assert.match(refusal, /it removes nothing it has not read/, refusal);
+  // The line a parent reads names the directory and the machine, and instructs nobody.
+  const line = retireLine(child as ChildRecord) ?? '';
+  assert.match(line, /Retirement left each worktree in place/, line);
+  assert.doesNotMatch(line, /Remove it by hand/i, line);
+  assert.match(line, /asks that machine again once the connection is up/, line);
+  assert.deepEqual(git.calls, [], 'nothing is removed on a guess');
+  // retire.log says the same, with no instruction in it either.
+  assert.ok(logs.some((entry) => entry.includes('left /far/x/feat-x on child-box in place')), logs.join('\n'));
+});
+
+test('a worktree on a machine that could not be asked is refused the same way, with no instruction (issue #328)', async (t) => {
+  const w = world(t);
+  const git = fakeGit();
+  onlyFarWorktree('c-silent');
+  const logs: string[] = [];
+  const result = await reapChild(PARENT_ID, 'c-silent', { ops: git, paneOrTabLive: async () => false, busyRetries: 0, log: (line) => logs.push(line), retireFar: async () => Promise.reject(new Error('ssh child-box exited with 255: Connection reset by peer')) });
+  assert.equal(result.outcome, 'refused');
+  const refusal = childOf('c-silent')?.retireIntent?.far?.[0]?.refusal ?? '';
+  assert.doesNotMatch(refusal, /Remove it by hand/i, refusal);
+  assert.match(refusal, /could not be asked to retire it/, refusal);
+  assert.match(refusal, /so nothing was removed/, refusal);
+  assert.deepEqual(git.calls, []);
+  // retire.log says the same, with no instruction in it either.
+  assert.ok(logs.some((entry) => entry.includes('left /far/x/feat-x on child-box in place')), logs.join('\n'));
 });
 
 /** The worktree a child left on the middle machine of a chain, where the parent's daemon cannot take a proof. */

@@ -42,9 +42,11 @@ async function startCrossingDaemon(t: test.TestContext, w: TwoMachines): Promise
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr += chunk.toString('utf8');
   });
-  t.after(() => {
-    if (child.exitCode === null) child.kill('SIGKILL');
-  });
+  // The tree's removal stops this daemon before it removes anything, so the
+  // order of the case's hooks cannot leave it writing under the root (#468).
+  const stop = (): Promise<void> => kill(child);
+  t.after(stop);
+  w.writer(stop);
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`the crossing daemon did not start: ${stderr}`)), 15_000);
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -65,7 +67,9 @@ async function connectParent(t: test.TestContext, w: TwoMachines): Promise<Daemo
 }
 
 async function kill(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return;
+  // A child killed by a signal keeps exitCode null, so the signal counts too.
+  // The tree's removal stops this daemon first, which makes this call a no-op.
+  if (child.exitCode !== null || child.signalCode !== null) return;
   const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   child.kill('SIGKILL');
   await gone;

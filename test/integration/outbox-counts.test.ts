@@ -13,6 +13,7 @@ import { parentId } from '../../src/core/paths.ts';
 import type { OutboxEntry } from '../../src/core/types.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
 const HOUR = 60 * 60_000;
@@ -28,13 +29,14 @@ interface Space {
 
 function space(t: { after: (fn: () => Promise<void>) => void }): Space {
   const root = fs.mkdtempSync('/tmp/bw-count-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   const home = path.join(root, '.bellwether');
   fs.mkdirSync(home, { recursive: true });
   const clients: { close(): Promise<void> }[] = [];
   t.after(async () => {
     for (const client of clients) await client.close();
     await stopDaemonsUnder(root, home);
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return {
     root,

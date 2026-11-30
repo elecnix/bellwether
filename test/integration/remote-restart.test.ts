@@ -32,6 +32,7 @@ import { harnessStarts, startFakeHerdr, type FakeHerdr, type RecordedRequest } f
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
+import { tree } from '../fixtures/tree.ts';
 import { answerLost } from '../../src/core/incarnation.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
@@ -104,6 +105,8 @@ interface RoomOptions {
 async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-rst-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -168,7 +171,6 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
     await ssh.drop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   links.sync();
   await until('the relay to child-box', () => links.state('child-box')?.status === 'connected');

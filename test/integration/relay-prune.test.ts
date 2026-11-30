@@ -23,6 +23,7 @@ import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
 const PARENT_ID = 'claude-code-the-parent';
@@ -75,6 +76,8 @@ class Timeline {
 function scratch(t: test.TestContext, here: 'parent' | 'child' = 'parent'): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-relay-prune-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -91,7 +94,6 @@ function scratch(t: test.TestContext, here: 'parent' | 'child' = 'parent'): Worl
     await world.herdr?.stop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return world;
 }

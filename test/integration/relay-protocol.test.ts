@@ -26,6 +26,7 @@ import { farPairing } from '../../src/daemon/upgrade-status.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
+import { removeTree } from '../fixtures/tree.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
 const HOST = 'child-box';
@@ -157,7 +158,7 @@ async function daemonAt(t: test.TestContext, protocol?: number): Promise<Space> 
   const daemon = await startDaemon({ socketPath, home: dir, factory: quietService, pruneEveryMs: false, log: (line) => log.push(line), ...(protocol === undefined ? {} : { protocol }) });
   t.after(async () => {
     await daemon.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    await removeTree(root);
   });
   return { daemon, dir, socketPath, log };
 }
@@ -332,7 +333,7 @@ test('a relay that meets a daemon from before this fix steps its offer down, and
     links.stop();
     await far.stop();
     await ssh.drop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await removeTree(root);
   });
 
   // The daemon there answers `protocol_mismatch` with the range it serves, as a real 0.1.14 does, and keeps its socket.
@@ -368,7 +369,7 @@ test('a daemon a protocol behind exchanges a report and a request with one a pro
     await daemon.close();
     await stopDaemonsUnder(root, childHome);
     await ssh.drop();
-    fs.rmSync(root, { recursive: true, force: true });
+    await removeTree(root);
   });
 
   // A report waits on the child's machine for its parent here.

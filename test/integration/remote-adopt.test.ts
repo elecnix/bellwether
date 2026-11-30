@@ -33,6 +33,7 @@ import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixture
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const PARENT_ID = 'claude-code-the-parent';
@@ -179,6 +180,9 @@ async function world(t: test.TestContext, options: { farDaemon?: (socketPath: st
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-adopt-');
   assert.ok(!root.startsWith(LIVE_HOME));
+  // The removal stops everything this case starts before it removes the tree,
+  // wherever its hook lands among the case's hooks (issue #468).
+  const cleanup = tree(t, root);
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
   for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
@@ -241,18 +245,21 @@ async function world(t: test.TestContext, options: { farDaemon?: (socketPath: st
   });
   const ctx: ToolContext = { client: nearClient, clientFor, parentId: PARENT_ID, watcher, remote, relayState: (host) => links.state(host) };
 
-  t.after(async () => {
-    watcher.stop();
-    links.stop();
-    await stopFar?.();
-    await stopDaemonsUnder(root, childHome);
-    await far.stop();
-    await near.stop();
-    // Last, so nothing left running can start another helper while the tree is removed.
-    await ssh.drop();
+  // In the order a stop must go: the watcher and the relay stop writing, then
+  // every daemon under either home, then the herdr sockets and the ssh calls.
+  // A write that outlives them, such as the ssh log and registry update of a
+  // call that settled after its ssh exited, is why the removal also waits for
+  // the tree to stay gone.
+  cleanup.writer(() => watcher.stop());
+  cleanup.writer(() => links.stop());
+  cleanup.writer(async () => stopFar?.());
+  cleanup.writer(() => stopDaemonsUnder(root, childHome));
+  cleanup.writer(() => far.stop());
+  cleanup.writer(() => near.stop());
+  cleanup.writer(() => ssh.drop());
+  cleanup.writer(() => {
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return {
     root,

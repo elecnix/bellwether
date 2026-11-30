@@ -12,6 +12,7 @@ import { after, before, test } from 'node:test';
 import { SESSION_IDENTITY } from '../../src/daemon/client.ts';
 import { readLock } from '../../src/daemon/lock.ts';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { removeTree } from '../fixtures/tree.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 let scratch = '';
@@ -61,7 +62,7 @@ after(async () => {
   // to exit, or it is still writing there while the directory is removed.
   await stopDaemonsUnder(scratch, path.join(scratch, 'home'));
   assert.deepEqual(daemonsUnder(scratch), [], 'a daemon outlived the installed-package cases');
-  fs.rmSync(scratch, { recursive: true, force: true });
+  await removeTree(scratch);
 });
 
 test('the installed bellwether command prints its usage', () => {

@@ -38,6 +38,7 @@ import { ABSENT_HOME, ENV_HARNESS_FILE, ENV_KIND, KEY_FILE, READY } from '../fix
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
 const PARENT_ID = 'claude-code-the-parent';
@@ -68,6 +69,8 @@ function inHome<T>(home: string, fn: () => T): T {
 function world(t: test.TestContext, here: 'parent' | 'child' = 'parent', childEnv?: Record<string, string>): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync('/tmp/bw-relay-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -89,7 +92,6 @@ function world(t: test.TestContext, here: 'parent' | 'child' = 'parent', childEn
     await ssh.drop();
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return { root, parentHome, childHome, ssh, logs: [], closers };
 }

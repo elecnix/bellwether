@@ -23,6 +23,7 @@ import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { makeInstall } from '../fixtures/installs.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const OLD_VERSION = '0.0.9';
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
@@ -42,6 +43,8 @@ interface Space {
  */
 function space(t: { after: (fn: () => Promise<void>) => void }): Space {
   const root = fs.mkdtempSync('/tmp/bw-ho-');
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   const previous = process.env['BELLWETHER_HOME'];
@@ -52,7 +55,6 @@ function space(t: { after: (fn: () => Promise<void>) => void }): Space {
     await stopDaemonsUnder(root, home);
     if (previous === undefined) delete process.env['BELLWETHER_HOME'];
     else process.env['BELLWETHER_HOME'] = previous;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   // No herdr answers here: the tools these cases call read only the registry.
   const track = <T extends { close(): Promise<void> }>(client: T): T => {

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { removeTree } from '../fixtures/tree.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { emptyParent, parentId, slug } from '../../src/core/registry.ts';
 import { mcpConfig } from '../../src/core/mcp-config.ts';
@@ -62,7 +63,7 @@ function lab(): Lab {
  */
 async function closeLab(room: Lab): Promise<void> {
   await stopDaemonsUnder(room.root, room.home);
-  fs.rmSync(room.root, { recursive: true, force: true });
+  await removeTree(room.root);
 }
 
 function entry(receipt: string): OutboxEntry {

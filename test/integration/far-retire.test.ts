@@ -30,6 +30,7 @@ import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { fakeGit, type FakeGit } from '../fixtures/fake-git.ts';
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
+import { tree } from '../fixtures/tree.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
 
@@ -68,6 +69,8 @@ function farRepository(root: string): { repo: string; far: string } {
 function world(t: test.TestContext): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.realpathSync(fs.mkdtempSync('/tmp/bw-farret-'));
+  // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
+  tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -83,7 +86,6 @@ function world(t: test.TestContext): World {
     await stopDaemonsUnder(root, childHome);
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
-    fs.rmSync(root, { recursive: true, force: true });
   });
   return { root, parentHome, childHome, ...farRepository(root), logs: [], closers };
 }

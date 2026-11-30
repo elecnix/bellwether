@@ -14,6 +14,7 @@ import { daemonSessions } from '../../src/daemon/client.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { makeInstall } from '../fixtures/installs.ts';
+import { removeTree } from '../fixtures/tree.ts';
 
 const COMMIT = '3333333333333333333333333333333333333333';
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
@@ -59,7 +60,7 @@ async function until<T>(what: string, check: () => T | undefined | Promise<T | u
 
 async function closeLab(room: Lab): Promise<void> {
   await stopDaemonsUnder(room.root, room.home);
-  fs.rmSync(room.root, { recursive: true, force: true });
+  await removeTree(room.root);
 }
 
 test("a Claude Code plugin adapter names the commit its plugin record holds, and doctor reads it", async () => {

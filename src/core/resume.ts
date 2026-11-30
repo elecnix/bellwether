@@ -18,7 +18,7 @@ import { keepCrossing } from './requests.ts';
 import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
-import { openReturnTab, returnPlacement, undoChildTab, type ChildTab } from './workspace.ts';
+import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, routeSource, staleEnvNames, startHarness, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
@@ -86,7 +86,13 @@ export interface ResumeOptions {
   provider?: string;
   args?: string[];
   focus?: boolean;
-  workspaceId?: string;
+  /**
+   * The workspace the caller named, resolved by placeChild before anything
+   * was written. A resume then opens the tab there, and a workspace herdr
+   * closes in between is a refusal rather than a new one under its label
+   * (issue #450). Without it, the child returns where returnPlacement says.
+   */
+  placement?: WorkspacePlacement;
   /** How long the startup dialogs may take. Tests shorten it. */
   startupTimeoutMs?: number;
   /** How long a screen takes to redraw after a key. Tests shorten it. */
@@ -263,7 +269,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The prompt goes to a private file, like a spawn's brief, never into argv.
   // A child in a workspace Bellwether made for it goes back to that
   // workspace, or to a new one of its own once herdr has closed it.
-  const fallback = options.workspaceId ?? (child.host === LOCAL_HOST ? parent.workspaceId : undefined);
+  const fallback = child.host === LOCAL_HOST ? parent.workspaceId : undefined;
   let tabId: string | undefined;
   let opened: ChildTab | undefined;
   let startup: StartupWatch | undefined;
@@ -283,7 +289,10 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     // back in that pane, so the tab keeps its id, its place and its label. The
     // watcher recorded that end as `harness-ended`, and a pane it never saw end
     // may be someone else's by now.
-    keptPane = existing !== undefined && existing.paneEnd?.how === 'harness-ended' && (await paneAtShell(client, existing.paneId, signal));
+    // A caller that names a workspace asks for that one, so a pane in another
+    // workspace is not kept even when its shell is bare (issue #450).
+    const keepsPlace = !options.placement || (options.placement.mode !== 'new' && options.placement.workspaceId === existing?.workspaceId);
+    keptPane = existing !== undefined && keepsPlace && existing.paneEnd?.how === 'harness-ended' && (await paneAtShell(client, existing.paneId, signal));
     if (keptPane && existing) {
       runOpens(child, { paneId: existing.paneId, tabId: existing.tabId });
       tabId = existing.tabId ?? existing.paneId;
@@ -297,8 +306,11 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
         briefAdded(child, knownBriefs, next.brief);
       }
     } else {
-      const placement = await returnPlacement(client, child, fallback, signal);
-      const tab = await openReturnTab(client, placement, { cwd: child.cwd, label: child.name, env, focus: options.focus ?? false }, child.workspaceLabel || child.name, signal);
+      const placement = options.placement ?? (await returnPlacement(client, child, fallback, signal));
+      const request = { cwd: child.cwd, label: child.name, env, focus: options.focus ?? false };
+      const tab = options.placement
+        ? await openNamedTab(client, placement, request, `${child.name} was not resumed`, signal)
+        : await openReturnTab(client, placement, request, child.name, signal);
       opened = tab;
       tabId = tab.tabId ?? tab.paneId;
       if (!tab.paneId) throw new Error('herdr created no pane for the resumed tab');

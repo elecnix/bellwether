@@ -21,8 +21,9 @@ import { isMoving } from './move-plan.ts';
 import { messageChild, type Inbox } from './send.ts';
 import type { ChildRecord } from './types.ts';
 import { runContinues, runEnds } from './incarnation.ts';
+import { parseWorkspaces, placeChild, type WorkspaceEntry, type WorkspacePlacement } from './workspace.ts';
 
-export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId'> {
+export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId' | 'placement'> {
   /** A child id or name, a session id or transcript path, or a live agent's name. */
   target: string;
   /** For a session no child ran: the harness, handle, directory and machine. */
@@ -36,6 +37,17 @@ export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId'> {
   inbox?: Inbox;
   /** Who sends the prompt, as the child reads it. */
   from?: string;
+  /**
+   * The workspace to bring the child's tab into: "new" for one of its own, or
+   * an existing workspace's id or label on the child's machine. Refused before
+   * anything is written when it names nothing there, or two by label. A live
+   * child is refused with it, since a message cannot move one (issue #450).
+   */
+  workspace?: string;
+  /** The label of a new workspace. Defaults to the child's name. Only with workspace "new". */
+  workspaceLabel?: string;
+  /** The workspaces on the parent's machine, so a local id passed for a child on another machine is refused by name. */
+  localWorkspaces?: () => Promise<WorkspaceEntry[]>;
 }
 
 export type SpawnResumeResult =
@@ -89,6 +101,17 @@ function paneLabel(pane: HerdrPane): string {
   return `pane ${pane.paneId}${pane.name ? ` (${pane.name})` : ''}`;
 }
 
+/** What a resume with a workspace says when the child runs elsewhere, where a message cannot take it. */
+function refuseLiveMove(child: ChildRecord, placement: WorkspacePlacement | undefined, pane: string): void {
+  if (!placement) return;
+  if (placement.mode !== 'new' && placement.workspaceId !== undefined && placement.workspaceId === child.workspaceId) return;
+  const there = child.workspaceId ? `workspace ${child.workspaceId}${child.workspaceLabel ? ` (${child.workspaceLabel})` : ''}` : 'no workspace';
+  const wanted = placement.mode === 'new'
+    ? `a new workspace on ${child.host === LOCAL_HOST ? 'this machine' : `machine ${child.host}`}${placement.label ? ` (${placement.label})` : ''}`
+    : `workspace ${placement.workspaceId}${placement.label ? ` (${placement.label})` : ''}`;
+  throw new Error(`${child.name} is alive in ${pane}, in ${there}, so a resume would only message it and could not move it to ${wanted}. Call agent_restart on ${child.name} to restart it there, then message it.`);
+}
+
 export async function spawnResume(clientFor: (host: string) => Promise<HerdrClient>, parentId: string, request: SpawnResumeRequest, signal?: AbortSignal): Promise<SpawnResumeResult> {
   const first = readParent(parentId);
   if (!first) throw new Error(`No Bellwether registry for ${parentId}.`);
@@ -107,8 +130,23 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
     // Read the registry again under the lock: a caller that held it before
     // this one may have just brought the child back.
     const record = readParent(parentId) ?? first;
+    // A workspace the caller names is resolved on the child's machine before
+    // anything is written, as a spawn's is, so a name that means nothing there
+    // leaves no record and no tab (issue #450).
+    const placement = request.workspace?.trim() || request.workspaceLabel !== undefined
+      ? await placeChild({
+          workspace: request.workspace,
+          label: request.workspaceLabel,
+          childName: known?.name ?? request.name ?? request.target,
+          host,
+          parentWorkspaceId: record.workspaceId,
+          childWorkspaces: async () => parseWorkspaces(await client.workspaceList(signal)),
+          localWorkspaces: request.localWorkspaces,
+          act: 'resumed',
+        })
+      : undefined;
     const panes = await client.agentList(signal);
-    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId };
+    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId, ...(placement ? { placement } : {}) };
 
     if (!known) {
       const wanted = sessionTarget(request.target);
@@ -134,6 +172,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
 
     if (holder && holder.paneId === child.paneId) {
       refuseLiveRouteChange(child, request);
+      refuseLiveMove(child, placement, paneLabel(holder));
       // Alive where this session put it: the prompt is an ordinary message.
       let corrected: string | undefined;
       if (child.exitedAt) {
@@ -160,6 +199,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       const own = panes.find((pane) => pane.paneId === child.paneId && pane.agent === child.kind);
       if (!child.exitedAt && own) {
         refuseLiveRouteChange(child, request);
+        refuseLiveMove(child, placement, paneLabel(own));
         const reply = request.prompt ? (await messageChild({ herdr: client, parentId, from: request.from ?? parentId, child, text: request.prompt, inbox: request.inbox })).text : `${child.name} is alive in pane ${child.paneId}, and there was no prompt to send.`;
         return { action: 'messaged', child, reply, link: herdrLink('pane', child.paneId) };
       }

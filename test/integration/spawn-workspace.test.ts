@@ -32,7 +32,7 @@ function herdrState(initial = WORKSPACES): { options: FakeHerdrOptions; tabs: Ma
   const workspaces = new Map(initial.map((entry) => [entry.workspace_id, entry.label]));
   const tabs = new Map<string, string[]>(initial.map((entry) => [entry.workspace_id, [`${entry.workspace_id}:t1`]]));
   let next = 20;
-  const respond = (request: RecordedRequest): { result: unknown } | undefined => {
+  const respond = (request: RecordedRequest): { result: unknown } | { error: { code: string; message: string } } | undefined => {
     if (request.method === 'workspace.list') return { result: { type: 'workspace_list', workspaces: [...workspaces].map(([workspace_id, label]) => ({ workspace_id, label, tab_count: tabs.get(workspace_id)?.length ?? 0 })) } };
     if (request.method === 'workspace.create') {
       const id = `w${next++}`;
@@ -345,7 +345,7 @@ test('a resume that names a workspace for a child still alive elsewhere is refus
   const state = herdrState();
   const live: FakeHerdrOptions = {
     respond: (request) => {
-      if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [{ pane_id: 'w1:p9', workspace_id: 'w1', agent: FAKE_KIND, agent_status: 'idle', agent_session: { value: path.join(space.parent.cwd, 'back-session.jsonl') } }] } };
+      if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [{ pane_id: 'w1:p9', workspace_id: 'w1', tab_id: 'w1:t9', terminal_id: 'w1:term9', agent: FAKE_KIND, agent_status: 'idle', agent_session: { value: 'back-session.jsonl' } }] } };
       return state.options.respond?.(request);
     },
   };
@@ -359,6 +359,44 @@ test('a resume that names a workspace for a child still alive elsewhere is refus
     assert.equal(same.action, 'messaged');
     assert.ok(!methods(space.herdr).some((method) => method === 'tab.create' || method === 'workspace.create'));
   } finally {
+    await space.close();
+  }
+});
+
+test('a resume of a session no child ran opens its tab in the workspace the caller names, under a new child id', async () => {
+  const state = herdrState();
+  const space = await room(state.options);
+  try {
+    const result = await spawnResume(async () => space.client, space.parent.id, { target: 'sess-new', kind: FAKE_KIND, name: 'newcomer', cwd: space.parent.cwd, workspace: 'w7', ...resumeFast });
+    assert.equal(result.action, 'resumed');
+    assert.ok(!methods(space.herdr).includes('workspace.create'), methods(space.herdr).join(', '));
+    assert.equal(space.herdr.requests.find((request) => request.method === 'tab.create')?.params['workspace_id'], 'w7');
+    assert.deepEqual(labelled(state, 'scratch'), ['w7']);
+    const saved = readParent(space.parent.id)?.children[0];
+    assert.equal(saved?.workspaceId, 'w7');
+    assert.equal(saved?.workspaceLabel, 'scratch');
+    assert.equal(saved?.ownsWorkspace, undefined);
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume of a far session refuses a workspace id from this machine, naming the workspaces that machine has', async () => {
+  const local = herdrState();
+  const remote = herdrState([{ workspace_id: 'w3', label: 'far-scratch', tab_count: 1 }]);
+  const space = await room(local.options);
+  const far = await startFakeHerdr(remote.options);
+  const farClient = new HerdrClient({ socketPath: far.socketPath });
+  const localWorkspaces = async (): Promise<ReturnType<typeof parseWorkspaces>> => parseWorkspaces(await space.client.workspaceList());
+  try {
+    await assert.rejects(
+      spawnResume(async () => farClient, space.parent.id, { target: 'sess-far', kind: FAKE_KIND, name: 'far-newcomer', cwd: space.parent.cwd, host: 'example-box', workspace: 'w7', localWorkspaces, ...resumeFast }),
+      /far-newcomer was not resumed: w7 is a workspace on this machine \(scratch\), and a workspace id from this machine means nothing to the herdr on machine example-box/,
+    );
+    assert.deepEqual(readParent(space.parent.id)?.children, []);
+    assert.deepEqual(methods(far).filter((method) => method === 'tab.create' || method === 'workspace.create'), []);
+  } finally {
+    await far.stop();
     await space.close();
   }
 });

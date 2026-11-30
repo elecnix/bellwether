@@ -41,8 +41,8 @@ test('an archived child is out of the record, in the index, and found again by i
   const index = exitedIndex(id);
   assert.equal(index.length, 1);
   assert.deepEqual(
-    { id: index[0]?.id, name: index[0]?.name, host: index[0]?.host, cwd: index[0]?.cwd, session: index[0]?.session?.value, unreadBrief: index[0]?.unreadBrief },
-    { id: 'c-1', name: 'name-c-1', host: 'local', cwd: '/work', session: 'pi-session-c-1', unreadBrief: true },
+    { id: index[0]?.id, name: index[0]?.name, cwd: index[0]?.cwd, session: index[0]?.session?.value, unreadBrief: index[0]?.unreadBrief },
+    { id: 'c-1', name: 'name-c-1', cwd: '/work', session: 'pi-session-c-1', unreadBrief: true },
   );
   assert.equal(findArchived(id, 'c-1')?.id, 'c-1');
   assert.equal(findArchived(id, 'name-c-1')?.id, 'c-1');

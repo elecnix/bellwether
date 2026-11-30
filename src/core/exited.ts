@@ -31,7 +31,6 @@ export interface ArchivedChild {
   agentName?: string;
   paneId?: string;
   kind: string;
-  host: string;
   cwd: string;
   /** The session herdr reported, in the shape a resume reads it. */
   session?: ChildSession;
@@ -51,7 +50,6 @@ function entryFor(child: ChildRecord, unreadBrief: boolean, archivedAt = new Dat
     ...(child.agentName ? { agentName: child.agentName } : {}),
     ...(child.paneId ? { paneId: child.paneId } : {}),
     kind: child.kind,
-    host: child.host ?? 'local',
     cwd: child.cwd ?? '',
     ...(child.session ? { session: child.session } : {}),
     exitedAt: child.exitedAt ?? archivedAt,

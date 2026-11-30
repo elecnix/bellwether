@@ -362,7 +362,6 @@ test('the crossing carries the archive, so a resume by name still finds an exite
   const kept = list.files.find((file) => path.basename(file.rel) === 'child-gone.json') as CrossFile;
   const data = Buffer.from(kept.data, 'base64');
   assert.equal(kept.sha256, sha(data), 'the checksum covers the bytes that were rewritten');
-  const entry = JSON.parse(data.toString('utf8')) as { entry: { host: string }; child: { host: string } };
-  assert.equal(entry.entry.host, os.hostname(), "the entry names this machine where it said local, as the record's children do");
-  assert.equal(entry.child.host, os.hostname());
+  const entry = JSON.parse(data.toString('utf8')) as { child: { host: string } };
+  assert.equal(entry.child.host, os.hostname(), "the archived record names this machine where it said local, as the record's children do");
 });

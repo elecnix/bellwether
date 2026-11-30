@@ -43,7 +43,7 @@ import { RESTART_DEFER_MS, parentTeleportAnswered, parentTeleportArmed, parentTe
 import { resolveTranscript } from './harnesses/index.ts';
 import { relocated } from './incarnation.ts';
 import type { MovableHarness } from './move-plan.ts';
-import type { CrossFile, CrossList, ParentRecord } from './types.ts';
+import type { ChildRecord, CrossFile, CrossList, ParentRecord } from './types.ts';
 import type { HarnessSession } from './resume.ts';
 
 export interface ParentCrossDeps {
@@ -131,9 +131,8 @@ function readFile(rel: string, role: CrossFile['role'], rewrite?: (data: Buffer)
 function archiveFile(rel: string, sourceHost: string): CrossFile {
   return readFile(rel, 'archive', (data) => {
     try {
-      const kept = JSON.parse(data.toString('utf8')) as { entry?: { host?: string }; child?: { host?: string } };
-      if (kept.entry?.host === LOCAL_HOST) kept.entry.host = sourceHost;
-      if (kept.child?.host === LOCAL_HOST) kept.child.host = sourceHost;
+      const kept = JSON.parse(data.toString('utf8')) as { child?: ChildRecord };
+      if (kept.child?.host === LOCAL_HOST) relocated(kept.child, { host: sourceHost });
       return Buffer.from(`${JSON.stringify(kept)}\n`);
     } catch {
       return data;

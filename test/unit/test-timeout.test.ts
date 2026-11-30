@@ -14,17 +14,18 @@ const SUITES = ['test:unit', 'test:integration', 'test:lab'];
 
 test('every suite npm test runs carries a per-test deadline', () => {
   for (const suite of SUITES) {
-    const script = pkg.scripts[suite];
+    const script = pkg.scripts[suite] ?? '';
     assert.ok(script, `${suite} exists`);
     assert.match(script, /--test-timeout=/, `${suite} bounds each test: ${script}`);
   }
 });
 
 test('the deadline can be raised for one run without editing the scripts', () => {
-  const unit = pkg.scripts['test:unit'];
+  const unit = pkg.scripts['test:unit'] ?? '';
   assert.match(unit, /--test-timeout=\$\{BELLWETHER_TEST_TIMEOUT_MS:-120000\}/);
 });
 
 test('npm test still runs every suite', () => {
-  for (const suite of SUITES) assert.match(pkg.scripts.test, new RegExp(suite));
+  const all = pkg.scripts.test ?? '';
+  for (const suite of SUITES) assert.match(all, new RegExp(suite));
 });

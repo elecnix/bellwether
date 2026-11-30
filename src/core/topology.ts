@@ -8,6 +8,7 @@
 // This module is pure: the records, the link states and the clock come in as
 // arguments, which is how the model and the tests state what changed.
 import { acquiredBy, heldByAdoption } from './authority.ts';
+import { endingOf } from './link-ending.ts';
 import type { Departure, ParentRecord, RelayHostState } from './types.ts';
 
 /** What the daemon holds about one session, for the topology. */
@@ -67,7 +68,10 @@ export interface TopologyLink {
   host: string;
   status: RelayHostState['status'];
   since: string;
+  /** Why the newest connection failed, when it failed. A close that was meant is a stop instead (issue #432). */
   lastError?: string;
+  lastStoppedAt?: string;
+  lastStopReason?: string;
 }
 
 export interface Topology {
@@ -181,7 +185,7 @@ export function topologyOf(input: TopologyInput): Topology {
   children.sort((a, b) => a.parentId.localeCompare(b.parentId) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   peers.sort((a, b) => a.formerParentId.localeCompare(b.formerParentId) || a.id.localeCompare(b.id));
   const links: TopologyLink[] = [...input.links]
-    .map((link) => ({ host: link.host, status: link.status, since: link.since, ...(link.lastError ? { lastError: link.lastError } : {}) }))
+    .map((link) => ({ host: link.host, status: link.status, since: link.since, ...(link.lastError ? { lastError: link.lastError } : {}), ...(link.lastStoppedAt ? { lastStoppedAt: link.lastStoppedAt } : {}), ...(link.lastStopReason ? { lastStopReason: link.lastStopReason } : {}) }))
     .sort((a, b) => a.host.localeCompare(b.host));
   return { sessions, children, peers, links };
 }
@@ -276,7 +280,7 @@ export function topologyDelta(before: TopologyInput, after: TopologyInput): Topo
     if (earlier.status !== 'connected' && link.status === 'connected') {
       events.push({ kind: 'machine-reachable', at: link.since, hosts: [link.host], host: link.host, text: `machine ${link.host} answers the relay again` });
     } else if (earlier.status === 'connected' && link.status !== 'connected') {
-      events.push({ kind: 'machine-lost', at: link.since, hosts: [link.host], host: link.host, from: 'connected', to: link.status, text: `machine ${link.host} stopped answering the relay: ${link.lastError ?? link.status}` });
+      events.push({ kind: 'machine-lost', at: link.since, hosts: [link.host], host: link.host, from: 'connected', to: link.status, text: `machine ${link.host} stopped answering the relay: ${endingOf(link)?.text ?? link.status}` });
     }
   }
   for (const earlier of linksBefore.values()) {

@@ -46,6 +46,7 @@ import { addObserver, listObservers, observerDoctorLines, removeObserver } from 
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
 import { readMemory, runsOn } from './daemon/relay-links.ts';
+import { endingOf } from './core/link-ending.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
 import { describePiTools, guardlessPiCopies } from './core/pi-extension.ts';
 import { describeClaudeTools, describeToolSource, findAmbientServers } from './core/tool-source.ts';
@@ -265,7 +266,10 @@ function describeTopology(topology: Topology): string[] {
   for (const session of topology.sessions) lines.push(`  session ${session.id}${session.agentName ? ` (${session.agentName})` : ''} on ${session.host}, ${session.connected ? 'connected' : 'known'}${session.childId ? `, child ${session.childId}` : ''}${session.peerAddress ? `, peer address ${session.peerAddress}` : ''}`);
   for (const child of topology.children) lines.push(`  child   ${child.name} (${child.id}) of ${child.parentId} on ${child.host}${child.paneId ? ` in pane ${child.paneId}` : ''}, ${child.state}, ${child.origin === 'adopt' ? 'adopted' : child.origin}`);
   for (const peer of topology.peers) lines.push(`  peer    ${peer.name} (${peer.id}) was a child of ${peer.formerParentId}, freed ${peer.freedAt}, on ${peer.host}`);
-  for (const link of topology.links) lines.push(`  machine ${link.host} ${link.status} since ${link.since}${link.lastError ? `: ${link.lastError}` : ''}`);
+  for (const link of topology.links) {
+    const ending = endingOf(link);
+    lines.push(`  machine ${link.host} ${link.status} since ${link.since}${ending ? `: ${ending.text}` : ''}`);
+  }
   return lines;
 }
 
@@ -1146,15 +1150,18 @@ async function crossingVerb(verb: string): Promise<number> {
 }
 
 /** The doctor line for one remote host's connection. */
-export function describeRelayHost(state: RelayHostState): { ok: boolean; label: string; detail: string } {
+export function describeRelayHost(state: RelayHostState): { ok: boolean; label: string; detail: string; stopped: boolean } {
   const label = `relay ${state.host}`;
   const as = state.target && state.target !== state.host ? ` as ${state.target}` : '';
   const drain = state.lastDrainAt ? `, last drain ${state.lastDrainAt}` : ', not drained yet';
   const children = `${state.children.length} child(ren) there`;
-  if (state.status === 'connected') return { ok: true, label, detail: `connected since ${state.since}${as}, running ${runsOn({ version: state.farVersion, build: state.farBuild }).replace(/^bellwether /, '')}${drain}, ${children}${farPairing(state)}` };
+  if (state.status === 'connected') return { ok: true, stopped: false, label, detail: `connected since ${state.since}${as}, running ${runsOn({ version: state.farVersion, build: state.farBuild }).replace(/^bellwether /, '')}${drain}, ${children}${farPairing(state)}` };
   const next = state.nextAttemptAt ? `, next attempt ${state.nextAttemptAt}` : '';
   const heard = state.lastConnectedAt ? `last connected ${state.lastConnectedAt}` : 'never connected';
-  return { ok: false, label, detail: `${state.status} since ${state.since}${as}, ${state.attempts} failed attempt(s)${next}, ${heard}${drain}, ${children}, not hearing from them: ${state.lastError ?? 'no attempt has finished yet'}` };
+  // A close that was meant reads as a stop with its time, and `last error` stays for the field that means error (issue #432).
+  const ending = endingOf(state);
+  const why = ending ? (ending.stopped ? ending.text : `not hearing from them: ${ending.text}`) : 'not hearing from them: no attempt has finished yet';
+  return { ok: false, stopped: ending?.stopped === true, label, detail: `${state.status} since ${state.since}${as}, ${state.attempts} attempt(s)${next}, ${heard}${drain}, ${children}, ${why}` };
 }
 
 /**
@@ -1166,10 +1173,12 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<nu
   if (daemonLive) {
     try {
       for (const state of await relayStatus(daemonSocket)) {
-        const { ok: connected, label, detail } = describeRelayHost(state);
-        if (connected) ok(label, detail);
+        const line = describeRelayHost(state);
+        if (line.ok) ok(line.label, line.detail);
+        // A machine whose connection stopped is one that works: it answers again on its own, so this is no failure to fix (issue #432).
+        else if (line.stopped) console.log(`  info  ${line.label}: ${line.detail}`);
         else {
-          bad(label, detail);
+          bad(line.label, line.detail);
           failures += 1;
           // A public-key refusal never says the daemon's ssh had no agent; this line does (issue #245).
           const agentLine = relayAgentLine(state);
@@ -1181,7 +1190,9 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<nu
     }
   } else {
     for (const [host, known] of Object.entries(readMemory())) {
-      console.log(`  info  relay ${host}: no daemon runs, so no connection; last drain ${known.lastDrainAt ?? 'never'}${known.lastError ? `, last error ${known.lastError}` : ''}`);
+      const ending = endingOf(known);
+      const last = ending ? (ending.stopped ? `, last ${ending.text}` : `, last error ${ending.text}`) : '';
+      console.log(`  info  relay ${host}: no daemon runs, so no connection; last drain ${known.lastDrainAt ?? 'never'}${last}`);
     }
   }
   const waiting = listForwards();

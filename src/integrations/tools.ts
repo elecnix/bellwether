@@ -25,6 +25,7 @@ import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine,
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { moveChild } from '../core/move.ts';
+import { endingOf } from '../core/link-ending.ts';
 import { isMoving } from '../core/move-plan.ts';
 import { readModelMap } from '../core/model-map.ts';
 import { crossingState } from '../core/recover-crossing.ts';
@@ -612,7 +613,8 @@ function hostColumn(child: ChildRecord, relayState: ToolContext['relayState']): 
   const state = relayState(host);
   if (!state) return child.exitedAt ? host : `${host} (no connection)`;
   if (state.status === 'connected') return host;
-  return `${host} (not heard from: ${state.status}${state.lastError ? `, ${state.lastError}` : ''})`;
+  const ending = endingOf(state);
+  return `${host} (not heard from: ${state.status}${ending ? `, ${ending.text}` : ''})`;
 }
 
 function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolContext['relayState'], view?: HerdrView): string {

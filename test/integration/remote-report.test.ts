@@ -15,7 +15,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { pickMachine } from '../../src/core/machine.ts';
-import { registryPath, relayChildPath, relayOutboxDir, spoolPath } from '../../src/core/paths.ts';
+import { registryPath, relayChildPath, relayHostsPath, relayOutboxDir, spoolPath } from '../../src/core/paths.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, listForwards, readRelayRecord, saveForward, saveRelayRecord, type RelayRecord } from '../../src/core/relay-records.ts';
@@ -269,6 +269,40 @@ test('a report written while the connection is down is delivered once on reconne
   assert.ok(!w.ssh.targets().includes('parent-box'), 'the child never dialled the parent');
   await delay(200);
   assert.equal(spoolOf(w.parentHome, PARENT_ID).length, 1, 'no second copy arrived later');
+});
+
+test('a far daemon drained on purpose is a stop, and doctor reads it as one (issue #432)', async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-drained');
+  childHolds(w, 'c-drained');
+  // The retry waits a minute, so the case reads the stop it caused, not the attempt after it.
+  const { links: relayLinks } = await parentDaemon(w, links(w, { initialDelayMs: 60_000, maxDelayMs: 60_000 }));
+  await until(() => connected(relayLinks), 'the connection to child-box');
+
+  // The far daemon drains for a hand-over and goes; its bridge leaves with it and ssh reports the bridge's own status.
+  const drained = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    const env = { ...process.env, BELLWETHER_HOME: w.childHome, BELLWETHER_DAEMON_SOCKET: path.join(w.childHome, 'daemon.sock') };
+    execFile(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, 'drain'], { env, encoding: 'utf8' }, (error, stdout, stderr) => resolve({ code: error ? 1 : 0, stdout, stderr }));
+  });
+  assert.equal(drained.code, 0, drained.stderr);
+  assert.match(drained.stdout, /drained the daemon/);
+  await until(() => relayLinks.state('child-box')?.lastStoppedAt !== undefined, 'the link to record the stop', 20_000, () => relayLinks.state('child-box'));
+
+  const ended = relayLinks.state('child-box');
+  assert.equal(ended?.lastError, undefined, 'a clean close is not an error');
+  assert.equal(ended?.status, 'reconnecting', 'the link is still trying');
+  assert.match(ended?.lastStopReason ?? '', /^the far daemon closed the connection, and ssh child-box exited with 0$/);
+
+  // What a later daemon reads, and what doctor shows while the link is down.
+  const kept = JSON.parse(fs.readFileSync(inHome(w.parentHome, () => relayHostsPath()), 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string }>;
+  assert.equal(kept['child-box']?.lastError, undefined, 'the stored record has an empty lastError');
+  assert.equal(kept['child-box']?.lastStoppedAt, ended?.lastStoppedAt, 'and keeps the time of the stop');
+  assert.match(kept['child-box']?.lastStopReason ?? '', /the far daemon closed the connection/);
+
+  const line = await doctor(w);
+  assert.match(line, /info\s+relay child-box: reconnecting[^\n]*stopped at \d{4}-\d\d-\d\dT[^\n]*the far daemon closed the connection/, line);
+  assert.doesNotMatch(line, /last error/, 'nothing failed, so doctor names no error');
+  assert.doesNotMatch(line, /fail\s+relay child-box/, 'a machine that stopped is not a failure to fix');
 });
 
 test('a report the parent accepted but never acknowledged arrives again on reconnect and is accepted once', async (t) => {

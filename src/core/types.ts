@@ -1253,12 +1253,19 @@ export interface RelayHostState {
   status: RelayLinkStatus;
   /** When the link entered its status. */
   since: string;
-  /** Why the newest connection failed or ended. */
+  /**
+   * Why the newest connection failed. A close that was meant is a stop, and
+   * goes in `lastStoppedAt` instead, so a machine that works never reads as
+   * one that fails (issue #432).
+   */
   lastError?: string;
+  /** When the newest connection stopped, rather than failed, and why it stopped. */
+  lastStoppedAt?: string;
+  lastStopReason?: string;
   lastConnectedAt?: string;
   /** When the parent last held every report that waited on that machine. */
   lastDrainAt?: string;
-  /** Failed attempts since the last connection. */
+  /** Attempts that ended without a connection since the last one held, whether they failed or stopped. */
   attempts: number;
   /** When the next attempt starts, while reconnecting. */
   nextAttemptAt?: string;

@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, type DaemonOffer } from './features.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
+import { clearDrain, daemonEntry, missingDrainEntry, openDaemonLog, startEntry, writeDaemonLog } from '../core/daemon-record.ts';
 import { STARTER_VARIABLE, describeSelf, type StarterDescription } from './starter.ts';
 import { HANDOVER_TIMEOUT_MS, decideHandOver, type DaemonIdentity } from './handover.ts';
 import { canConnect } from './server.ts';
@@ -474,7 +474,7 @@ export class DaemonClient {
           const decision = older ? decideHandOver(daemon, this.identity) : { kind: 'keep' as const };
           if (decision.kind === 'replace' && this.spawnAllowed) {
             this.log(`handing over: ${decision.reason}`);
-            await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()) });
+            await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()), reason: decision.reason });
             offer = this.identity.protocol;
             continue;
           }
@@ -493,7 +493,7 @@ export class DaemonClient {
       if (decision.kind === 'keep' || !this.spawnAllowed) return hello;
       this.log(`handing over: ${decision.reason}`);
       this.abandon();
-      await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()) });
+      await handOverDaemon(this.home, this.socketPath, { entry: this.entry, log: this.log, starter: describeSelf(this.selfDescription()), reason: decision.reason });
       offer = this.identity.protocol;
     }
     throw lastError ?? new Error(`the daemon on ${this.socketPath} was replaced ${ESTABLISH_ATTEMPTS} times while this client connected; another install keeps starting an older daemon`);
@@ -847,7 +847,8 @@ export class DaemonClient {
 
   /** Start a daemon, with a marker so two clients do not start two. */
   private startDaemon(): Promise<void> {
-    return startDaemonProcess(this.home, this.socketPath, this.entry, describeSelf(this.selfDescription()));
+    // A record a drain left decides which entry starts, so a session that reconnects first cannot bring an older install back.
+    return startDaemonProcess(this.home, this.socketPath, this.entry, describeSelf(this.selfDescription()), { identity: this.identity, log: this.log });
   }
 
   /** This session's own description, for the lock the daemon it starts writes (issue #131). */
@@ -861,8 +862,19 @@ export function startingMarker(home: string): string {
   return path.join(home, 'daemon.starting');
 }
 
-/** Start a detached daemon on a socket, with a marker so two clients do not start two. */
-export async function startDaemonProcess(home: string, socketPath: string, entry?: string, starter?: DaemonStarter): Promise<void> {
+/** How a start names itself, and hears what it decided. */
+export interface StartOptions {
+  /** The version and protocol the caller presents, which a test lowers to play an older release. Defaults to this install. */
+  identity?: DaemonIdentity;
+  /** Where the start's own sentences go, such as why no daemon started. */
+  log?: (message: string) => void;
+}
+
+/**
+ * Start a detached daemon on a socket, with a marker so two clients do not
+ * start two. A record a drain left decides which entry starts (issue #427).
+ */
+export async function startDaemonProcess(home: string, socketPath: string, entry?: string, starter?: DaemonStarter, options: StartOptions = {}): Promise<void> {
   fs.mkdirSync(home, { recursive: true });
   const marker = startingMarker(home);
   const token = takeStartingMarker(marker);
@@ -870,8 +882,10 @@ export async function startDaemonProcess(home: string, socketPath: string, entry
     try {
       // Another client may have finished starting one between this client's failed connect and its marker.
       if (await canConnect(socketPath)) return;
-      spawnDaemon(home, socketPath, entry, starter);
+      spawnDaemon(home, socketPath, entryForStart(home, socketPath, entry, options), starter);
       await waitForSocket(socketPath);
+      // A daemon answered, so the record that named its entry has been honoured.
+      clearDrain(home, socketPath);
     } finally {
       removeOwnMarker(marker, token);
     }
@@ -880,17 +894,42 @@ export async function startDaemonProcess(home: string, socketPath: string, entry
   await waitForSocket(socketPath, marker);
 }
 
+/**
+ * The entry a start runs: the one a drain recorded for this socket, unless
+ * this install is newer or no record names this socket. A record whose entry
+ * is gone starts nothing, and its refusal names the path and the command that
+ * starts the install that should run.
+ */
+function entryForStart(home: string, socketPath: string, entry: string | undefined, options: StartOptions): string {
+  const own = { ...(options.identity?.version ? { version: options.identity.version } : { version: BELLWETHER_VERSION }), entry: entry ?? daemonEntry() };
+  const choice = startEntry(home, socketPath, own);
+  if (choice.kind === 'missing') {
+    const refusal = missingDrainEntry(choice.entry);
+    options.log?.(refusal);
+    throw new Error(refusal);
+  }
+  return choice.kind === 'recorded' ? choice.entry : own.entry;
+}
+
 /** Launch the daemon process from this install, detached. The caller holds the marker. */
 function spawnDaemon(home: string, socketPath: string, entry?: string, starter?: DaemonStarter): void {
-  // From the sources this file is client.ts and the entry is main.ts; from the build, both end in .js.
-  const main = entry ?? fileURLToPath(new URL(`./main${path.extname(import.meta.url)}`, import.meta.url));
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', main, '--socket', socketPath], {
-    detached: true,
-    stdio: 'ignore',
-    // Never the caller's directory, which for a child is its worktree.
-    cwd: home,
-    env: { ...daemonEnv(process.env, home), ...(starter ? { [STARTER_VARIABLE]: JSON.stringify(starter) } : {}) },
-  });
+  // The entry is the path the lock records, which survives an upgrade (issue #427).
+  const main = entry ?? daemonEntry();
+  // A person reads what the daemon said about itself, so its stderr goes to the log beside the home.
+  const log = openDaemonLog(home);
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', main, '--socket', socketPath], {
+      detached: true,
+      stdio: ['ignore', log, log],
+      // Never the caller's directory, which for a child is its worktree.
+      cwd: home,
+      env: { ...daemonEnv(process.env, home), ...(starter ? { [STARTER_VARIABLE]: JSON.stringify(starter) } : {}) },
+    });
+  } finally {
+    // The child holds its own copy of the handle.
+    fs.closeSync(log);
+  }
   child.unref();
 }
 
@@ -900,6 +939,8 @@ export interface HandOverOptions {
   timeoutMs?: number;
   /** The process handing the daemon over, which the new daemon's lock records (issue #131). Defaults to this process. */
   starter?: DaemonStarter;
+  /** Why this client replaced the daemon, which its log records beside the lines the new one writes (issue #427). */
+  reason?: string;
 }
 
 /** What a hand-over that started a daemon has to tell its caller. */
@@ -939,14 +980,22 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
   refresh.unref?.();
   try {
     const old = readLock(home);
+    // What this client says about itself, and what the new daemon says, are the lines a reader follows the hand-over by.
+    if (options.reason) writeDaemonLog(`handing over: ${options.reason}`, home);
     await askOnce(socketPath, formatRequest({ type: 'drain' }), START_TIMEOUT_MS).catch(() => undefined);
     await waitForRelease(home, socketPath, timeoutMs);
-    options.log?.(`the old daemon${old ? ` (pid ${old.pid})` : ''} has let go of ${socketPath}; starting this install's daemon`);
+    const note = (message: string): void => {
+      options.log?.(message);
+      writeDaemonLog(message, home);
+    };
+    note(`the old daemon${old ? ` (pid ${old.pid})` : ''} has let go of ${socketPath}; starting this install's daemon`);
     // The new daemon inherits this process's environment: say now what that costs the relays, not a retry later.
     const notice = await handOverAgentNotice(old?.sshAgent);
-    if (notice) options.log?.(notice);
+    if (notice) note(notice);
     spawnDaemon(home, socketPath, options.entry, options.starter ?? describeSelf());
     await waitForSocket(socketPath);
+    // A hand-over answers every record an earlier drain left.
+    clearDrain(home, socketPath);
     return notice ? { notice } : {};
   } finally {
     clearInterval(refresh);
@@ -1087,7 +1136,7 @@ export async function postReport(report: ReportRequest['report'], options: Conne
     const line = formatRequest({ type: 'report', id: 'r1', protocol: offer, report });
     if (!(await canConnect(socketPath))) {
       if (options.spawn === false) throw new Error(`no daemon answers on ${socketPath}`);
-      await startDaemonProcess(home, socketPath, options.entry);
+      await startDaemonProcess(home, socketPath, options.entry, describeSelf());
     }
     const reply = await askOnce(socketPath, line, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     if (reply.type === 'result' && reply.retry) {
@@ -1101,7 +1150,7 @@ export async function postReport(report: ReportRequest['report'], options: Conne
     }
     if (reply.type === 'error' && (reply.code === 'unknown_type' || (reply.code === 'protocol_mismatch' && (reply.protocol ?? 0) < DAEMON_PROTOCOL)) && attempt === 0 && options.spawn !== false) {
       options.log?.(`handing over the daemon on ${socketPath}, which predates the report request`);
-      await handOverDaemon(home, socketPath, { entry: options.entry, log: options.log });
+      await handOverDaemon(home, socketPath, { entry: options.entry, log: options.log, reason: `the daemon on ${socketPath} predates the report request, and this install is ${BELLWETHER_VERSION} on protocol ${DAEMON_PROTOCOL}` });
       continue;
     }
     const reportFeature = featureNamed('report');
@@ -1190,16 +1239,17 @@ function askOnce(socketPath: string, line: string, timeoutMs: number): Promise<D
  * the socket, which is how a parent's newer daemon brings the far machine's
  * daemon up to the far machine's own install.
  */
-export async function ensureDaemon(home: string, socketPath: string, entry?: string, log?: (message: string) => void): Promise<HandOverResult> {
+export async function ensureDaemon(home: string, socketPath: string, entry?: string, log?: (message: string) => void, starter?: DaemonStarter): Promise<HandOverResult> {
   if (await canConnect(socketPath)) {
     const lock = readLock(home);
     if (!lock) return {};
     const decision = decideHandOver({ protocol: lock.protocol, ...versionOf(lock) });
     if (decision.kind === 'keep') return {};
     log?.(`handing over: ${decision.reason}`);
-    return handOverDaemon(home, socketPath, { entry, log });
+    return handOverDaemon(home, socketPath, { entry, log, reason: decision.reason });
   }
-  await startDaemonProcess(home, socketPath, entry);
+  // The start records the command that ran it, as a hand-over does, so doctor names a process rather than a pid (issue #131).
+  await startDaemonProcess(home, socketPath, entry, starter ?? describeSelf(), { log });
   return {};
 }
 

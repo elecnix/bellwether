@@ -196,3 +196,37 @@ test('a daemon started by hand in the foreground has no starter line', () => {
   const report = describeUpgrade({ ...threeInstalls(reply([session(2, { build: COMMIT_B })]), { foreground: true }), daemonParent: { pid: 400, command: '-zsh' } });
   assert.equal(report.lines.filter((entry) => /starter: /.test(entry)).length, 0, report.lines.join('\n'));
 });
+
+// Issue #427: a start that found no daemon left the starter out, so doctor read
+// a 0.1.15-or-later lock as one from before that field and named the process
+// table instead of what the lock holds.
+test('a 0.1.15-or-later lock that records no starter says so, rather than naming the daemon\'s parent', () => {
+  const input = threeInstalls(reply([]), { version: '0.1.16' });
+  const line = describeUpgrade({ ...input, daemonParent: { pid: 555, command: 'pi' } }).lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(line, /^info +starter: this lock records none, though Bellwether 0\.1\.15 and later write one, so the command that started the daemon on pid 4242 left it out\. Nothing here can name that process/, line);
+  assert.doesNotMatch(line, /parent process|came before that field/, line);
+});
+
+// Issue #427: what a drain leaves decides which entry the next client starts.
+test('doctor names the entry a drain recorded, and fails when that entry is gone', () => {
+  const input = threeInstalls({ error: 'connect ECONNREFUSED' });
+  // No daemon runs and no sessions request answered it, so the record alone says what starts next.
+  delete input.sessions;
+  const idle = { ...input, lock: undefined, lockAlive: false, sockets: [] };
+  // Any entry that exists on this machine: the record's own file, not a checkout path.
+  const entry = import.meta.filename;
+  const recorded = { at: '2026-11-30T05:50:00.000Z', version: '0.1.16', build: COMMIT_A, entry, socket: '/h/daemon.sock' };
+  const good = describeUpgrade({ ...idle, drained: recorded });
+  const versions = good.lines.find((line) => /versions: /.test(line)) ?? '';
+  assert.match(versions, /^info +versions: /, versions);
+  assert.match(versions, new RegExp(`no daemon runs\\. The next start runs ${entry}, Bellwether 0\\.1\\.16, build ${COMMIT_A}`), versions);
+  assert.match(good.lines.join('\n'), new RegExp(`upgrade: nothing to finish; no daemon runs, and the next start runs ${entry}, as the last drain recorded`));
+  assert.equal(good.entryGone, false);
+
+  const gone = describeUpgrade({ ...idle, drained: { ...recorded, entry: '/gone/Cellar/bellwether/0.1.16/dist/daemon/main.js' } });
+  const failed = gone.lines.find((line) => /versions: /.test(line)) ?? '';
+  assert.match(failed, /^fail +versions: /, failed);
+  assert.match(failed, /no client can start a daemon\. Run bellwether drain from the install that should run, then bellwether relay-bridge < \/dev\/null from it/, failed);
+  assert.match(gone.lines.join('\n'), /upgrade: in progress, because the entry the last drain recorded is gone/);
+  assert.equal(gone.entryGone, true);
+});

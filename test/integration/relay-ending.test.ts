@@ -154,11 +154,18 @@ function state(links: RelayLinks): RelayHostState | undefined {
 
 test('a far daemon that drains and closes its connection is a stop, not an error', async (t) => {
   const w = await room(t, 'drain');
-  await until(() => state(w.links)?.status === 'connected', 'the first connection');
+  // The far daemon answers the relay and closes in the same pass, as a daemon drained
+  // for a hand-over does, so `connected` lives only while ssh takes to exit: a few tens
+  // of milliseconds, about as long as this file polls for it. That leaves it no fact a
+  // poller is owed (issue #443). What the link keeps is what this case reads. Its
+  // `lastConnectedAt` and `lastDrainAt` are written before the stop and never cleared,
+  // and `lost` writes `lost machine` only for a link that was connected when it ended,
+  // so the log line below still proves the connection was up before it stopped.
   await until(() => state(w.links)?.lastStoppedAt !== undefined, 'the link to record the stop', () => state(w.links));
 
   const ended = state(w.links);
   assert.equal(ended?.lastError, undefined, 'a clean close is not an error');
+  assert.ok(ended?.lastConnectedAt, 'the link connected before the far daemon closed it');
   assert.equal(ended?.status, 'reconnecting', 'the link is still trying');
   assert.match(ended?.lastStopReason ?? '', /^the far daemon closed the connection, and ssh child-box exited with 0$/, 'the stop says what happened, not only that ssh exited 0');
 

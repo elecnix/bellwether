@@ -36,14 +36,14 @@ import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild,
 import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerSend, type FreeHooks } from '../core/free.ts';
-import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook } from '../core/peers.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
 import { parseWorkspaces, releaseWorkspace, workspaceColumn, workspaceName } from '../core/workspace.ts';
 import { moveEndpoints, type EndpointFor } from '../core/move-endpoint.ts';
 import type { Watcher } from '../core/watcher.ts';
-import type { CallerIdentity, ChildRecord, FreedChild, RelayHostState, ReportStatus } from '../core/types.ts';
+import type { CallerIdentity, ChildRecord, FreedChild, ParentRecord, RelayHostState, ReportStatus } from '../core/types.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import { runEnds } from '../core/incarnation.ts';
@@ -204,7 +204,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_send',
-    description: "Send a child a message. A claude, pi or omp child on this machine gets it in its session, through its own Bellwether channel or extension, as a message rather than typing: an idle child starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call, the same moment typed input would reach it. Any other child, a child on another machine, and a child whose Bellwether session does not take the message within 5 s get it typed into their pane through herdr's agent.prompt instead. The reply says which path carried it and why, and agent_list shows each message's path and whether the child's model has read it; a child that exits before reading a session message gets an exit event that names the message. herdr refuses a blocked child, so for one this returns the dialog and takes keys to answer it instead.",
+    description: "Send a child a message. A claude, pi or omp child on this machine gets it in its session, through its own Bellwether channel or extension, as a message rather than typing: an idle child starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call, the same moment typed input would reach it. Any other child, a child on another machine, and a child whose Bellwether session does not take the message within 5 s get it typed into their pane through herdr's agent.prompt instead. The reply says which path carried it and why, and agent_list shows each message's path and whether the child's model has read it; a child that exits before reading a session message gets an exit event that names the message. herdr refuses a blocked child, so for one this returns the dialog and takes keys to answer it instead. A name that belongs to a peer, an agent one of you freed, takes text to that peer's session, and never to a pane; the reply opens by saying it is a peer, not your child, and gives the freeing and the address. Keys go nowhere for a peer, because keys go into a pane that is not yours. A live child of the same name takes the call.",
     schema: {
       type: 'object',
       properties: {
@@ -288,7 +288,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: PEER_SEND_TOOL,
-    description: "Send a message to a peer: an agent you hold an address for, because one of you freed the other. The daemon that holds the peer's record checks the token your record keeps for the pair, and a message whose token does not match goes nowhere. A freed child gets the message in its session, never typed into its pane; a session that does not take it gets nothing, and the reply says why. A former parent gets it as an event at its next turn. An address you do not hold is refused, and the refusal names only your own contacts.",
+    description: "Send a message to a peer: an agent you hold an address for, because one of you freed the other. The daemon that holds the peer's record checks the token your record keeps for the pair, and a message whose token does not match goes nowhere. A freed child gets the message in its session, never typed into its pane; a session that does not take it gets nothing, and the reply says why. A former parent gets it as an event at its next turn. An address you do not hold is refused, and the refusal names only your own contacts. agent_send with text reaches the same peer, by the name, child id or pane it had, and its reply opens by saying the target is a peer, not a child.",
     schema: {
       type: 'object',
       properties: {
@@ -703,6 +703,26 @@ function describeLastReports(children: readonly ChildRecord[]): string[] {
 }
 
 /**
+ * agent_send with text to a peer this session holds: the pair's token, the
+ * peer's session only, and a reply that opens by saying what the peer is.
+ * Nothing goes on the parent's record, because a peer is not a child, so no
+ * later reader takes the message for a child's (issue #262).
+ */
+async function sendToPeer(ctx: ToolContext, record: ParentRecord, addresses: readonly (string | undefined)[], caller: CallerIdentity, peer: { entry: PeerEntry; freed?: FreedChild }, text: string): Promise<string> {
+  const holding = peerBookHolding(addresses, peer.entry.address);
+  const own = ownedPeerBook(addresses);
+  const book = holding?.book ?? own?.book;
+  const address = holding?.address ?? own?.address ?? caller.childId ?? ctx.parentId;
+  const prefix = peerNotChild(peer.entry, peer.freed);
+  try {
+    const sent = await peerSend(freeHooks(ctx), { address, registryId: ctx.parentId, name: book?.name ?? address }, peer.entry.address, text);
+    return `${prefix} Sent as a peer message: ${sent}`;
+  } catch (error) {
+    throw new Error(`${prefix} ${(error as Error).message}`);
+  }
+}
+
+/**
  * Run one tool for a session. `caller` is the identity the session's adapter
  * sent with the call; parent_report routes by it and by the child records
  * this daemon holds, never by the daemon's own environment.
@@ -846,6 +866,17 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   // A session that names a child it freed is told the address to use, whichever tool it asks for (issue #262).
   const named = optionalString(args['child']) ?? optionalString(args['resume']) ?? optionalString(args['target']);
   const freedNamed = named ? freedEntry(record, named) : undefined;
+  if (name === 'agent_send' && named && !childNamedLive(record, named)) {
+    // A message is not an act of a parent: agent_send reaches a peer this session holds, and its reply says so (issue #262).
+    const peer = peerForSend(record, addresses, named);
+    if (peer && 'refusal' in peer) throw new Error(peer.refusal);
+    if (peer) {
+      const keys = Array.isArray(args['keys']) ? (args['keys'] as string[]) : undefined;
+      if (keys?.length) throw new Error(`${peerNotChild(peer.entry, peer.freed)} Keys go into a pane, and a peer's pane is not this session's, so nothing was sent. Send text instead.`);
+      const text = optionalString(args['text']);
+      if (text) return sendToPeer(ctx, record, addresses, caller, peer, text);
+    }
+  }
   if (named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
 
   if (name === 'agent_spawn' && optionalString(args['resume'])) {

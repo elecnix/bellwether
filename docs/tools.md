@@ -9,11 +9,11 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
 | `agent_watch` | any session | changes how closely Bellwether watches a live child: its stuck and inactivity thresholds take effect at the next watcher pass, with no restart. [Watching a child closely](#watching-a-child-closely) gives what each threshold means |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
-| `agent_send` | any session | sends a child a message, or keys for a dialog. [Messages to a child](#messages-to-a-child) gives the path a message takes |
+| `agent_send` | any session | sends a child a message, or keys for a dialog. A peer this session holds, one of the two freed the other, takes `text` the same way, and the reply says it is a peer. [Messages to a child](#messages-to-a-child) gives the path a message takes |
 | `agent_move` | any session | moves a live claude or pi child to another machine, under the same id and with its session. [moving.md](moving.md) lists the refusals. |
 | `agent_teleport` | any session | carries a live or stopped claude or pi child to another machine under the same id, and the child reads a notice before its first turn. `model_map` names the pi pair the child runs on at a destination that does not offer the pair its session used. A child that is working or blocked moves once its turn ends, and `cancel=true` withdraws that request while it waits. With no child, it moves the calling session itself, and its registry follows it. [parent-teleport.md](parent-teleport.md) gives that order, and [teleporting.md](teleporting.md) gives the waits and the refusals. |
 | `agent_free` | any session | frees a child, which leaves this session's registry and becomes a peer at its child id. Its events, briefs and reports stop being this session's. A child calls it with its parent's address or its own id to end the supervision itself. [liberation.md](liberation.md) gives the refusals and the token |
-| `peer_send` | any session | sends a message to an address this session's record holds, because one of the two freed the other, in either direction and across machines |
+| `peer_send` | any session | sends a message to an address this session's record holds, because one of the two freed the other, in either direction and across machines. `agent_send` reaches the same peer with `text` |
 | `agent_stop` | any session | closes a child's tab and retires it, removing the worktree its spawn claimed once the work provably merged, and refuses a working child unless you pass `force` |
 | `agent_restart` | any session | reopens the same session in the pane it already has, or in a new tab when it can't keep that pane, or restarts the caller when it omits the target |
 | `parent_report` | a child Bellwether started or resumed, and an adopted session that loaded Bellwether at its start | sends `done`, `needs-input` or `progress` to its parent. [Adopted sessions](#adopted-sessions) gives which adopted sessions get it |
@@ -94,6 +94,8 @@ The reply says what the parent can do meanwhile, and the record keeps it:
 ## Messages to a child
 
 `agent_send` with `text` puts the message into the child's session when the child's harness offers a way in. When it offers none, Bellwether types the message into the child's pane. A spawn with `resume` that finds its child alive takes the same path, and so does a depth grant. Bellwether writes the grant to the child's record before the child hears of it. So the delivery path changes how the child learns of a grant, not what the grant means.
+
+A name that belongs to a peer rather than a child takes the message to that peer's session, and Bellwether types nothing. The reply opens with `is a peer, not your child`, the freeing and the address, and it reports only a read that the peer's adapter sent. Keys go nowhere for a peer. [liberation.md](liberation.md#messages-between-peers) gives the pair's token and the refusals.
 
 | Kind | How the message arrives |
 | -- | -- |

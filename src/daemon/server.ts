@@ -56,7 +56,7 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
-import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
+import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
@@ -1304,21 +1304,29 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * another (issue #262). This machine never dials that one, so the message
    * waits in the relay outbox under the parent's registry id, as a report
    * did, with the pair's token. A message to anyone else is the tool's.
+   *
+   * `agent_send` takes the same route for the same reason: a message is not
+   * an act of a parent, so a freed child names its former parent with the
+   * tool it knows. A live child of that name takes the call instead, because
+   * a caller who names its child means the child.
    */
-  const relayPeerSend = async (args: Record<string, unknown>, caller: CallerIdentity, hello: ParentHello | undefined): Promise<string | undefined> => {
+  const relayPeerSend = async (args: Record<string, unknown>, caller: CallerIdentity, hello: ParentHello | undefined, tool: string = PEER_SEND_TOOL): Promise<string | undefined> => {
     // The adapter can name this session by an adoption's child id, while its book is kept under its own child id (issue #337).
     const own = hello ? readParent(parentIdOf(hello)) : undefined;
     const held = ownedPeerBook(sessionAddresses(own, caller.childId, own?.id));
     const book = held?.book.freed ? held.book : undefined;
-    const to = typeof args['to'] === 'string' ? args['to'].trim() : '';
+    const to = typeof args[tool === 'agent_send' ? 'child' : 'to'] === 'string' ? (args[tool === 'agent_send' ? 'child' : 'to'] as string).trim() : '';
+    if (tool === 'agent_send' && own && childNamedLive(own, to)) return undefined;
     const entry = findPeer(book, to);
     if (!book || !entry || entry.relation !== 'former-parent' || entry.host || !entry.registryId) return undefined;
     const record = readRelayRecord(book.address);
     if (!record) return undefined;
     const body = typeof args['text'] === 'string' ? args['text'].trim() : '';
-    if (!body) throw new Error('peer_send needs both to and text');
+    if (!body) throw new Error(`${tool === 'agent_send' ? 'agent_send' : 'peer_send'} needs both ${tool === 'agent_send' ? 'child' : 'to'} and text`);
     const id = `m-${crypto.randomBytes(4).toString('hex')}`;
-    return outbox.peer(record, entry.registryId, { to: entry.address, token: entry.token, id, name: book.name, kind: book.freed?.kind ?? record.kind }, body, entry.name);
+    const sent = await outbox.peer(record, entry.registryId, { to: entry.address, token: entry.token, id, name: book.name, kind: book.freed?.kind ?? record.kind }, body, entry.name);
+    // The reply opens by saying what the target is, so nobody reads a peer's message as a child's (issue #262).
+    return tool === 'agent_send' ? `${peerNotChild(entry)} Sent as a peer message: ${sent}` : sent;
   };
 
   /**
@@ -2166,7 +2174,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
           const caller = effectiveCaller(request.caller ?? {}, hello);
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL ? await relayPeerSend(request.args, caller, hello) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

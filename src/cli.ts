@@ -258,7 +258,7 @@ function observerCommand(sub: string | undefined, rest: string[], flags: Flags):
 
 function describeTopology(topology: Topology): string[] {
   const lines = [`TOPOLOGY ${topology.sessions.length} session(s), ${topology.children.length} child(ren), ${topology.peers.length} peer(s), ${topology.links.length} machine(s)`];
-  for (const session of topology.sessions) lines.push(`  session ${session.id} on ${session.host}, ${session.connected ? 'connected' : 'known'}${session.childId ? `, child ${session.childId}` : ''}${session.peerAddress ? `, peer address ${session.peerAddress}` : ''}`);
+  for (const session of topology.sessions) lines.push(`  session ${session.id}${session.agentName ? ` (${session.agentName})` : ''} on ${session.host}, ${session.connected ? 'connected' : 'known'}${session.childId ? `, child ${session.childId}` : ''}${session.peerAddress ? `, peer address ${session.peerAddress}` : ''}`);
   for (const child of topology.children) lines.push(`  child   ${child.name} (${child.id}) of ${child.parentId} on ${child.host}${child.paneId ? ` in pane ${child.paneId}` : ''}, ${child.state}, ${child.origin === 'adopt' ? 'adopted' : child.origin}`);
   for (const peer of topology.peers) lines.push(`  peer    ${peer.name} (${peer.id}) was a child of ${peer.formerParentId}, freed ${peer.freedAt}, on ${peer.host}`);
   for (const link of topology.links) lines.push(`  machine ${link.host} ${link.status} since ${link.since}${link.lastError ? `: ${link.lastError}` : ''}`);

@@ -13,6 +13,7 @@ import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { PROMPT_NOTICE, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { childById, describeDecisions, mutateParent, readParent, updateChild } from '../core/registry.ts';
+import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
 import { adoptPane } from '../core/adopt.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineNames, type ClientFor } from '../core/machine.ts';
@@ -486,7 +487,7 @@ export function toolNames(): string[] {
 
 /** Every call the daemon runs: the tools, and the notices an adapter sends that no model sees. */
 export function daemonCallNames(): string[] {
-  return [...toolNames(), PROMPT_NOTICE, ...SECRET_CALL_NAMES];
+  return [...toolNames(), PROMPT_NOTICE, SESSION_NAME_CALL, ...SECRET_CALL_NAMES];
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
@@ -717,6 +718,17 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const address = holding?.address ?? ownBook?.address ?? caller.childId ?? ctx.parentId;
     const selfName = book?.name ?? address;
     return peerSend(freeHooks(ctx), { address, registryId: ctx.parentId, name: selfName }, to, text);
+  }
+
+  if (name === SESSION_NAME_CALL) {
+    // Sent by a session's own adapter when its harness names the session, which
+    // can come after the hello: pi runs the extension loaded with `-e` before
+    // the extension that mints the name. It is never offered to a model.
+    const named = optionalString(args['name']);
+    if (!named) return 'This session reported no name, and its record keeps the one it has.';
+    const updated = mutateParent(ctx.parentId, (parentRecord) => parentNamed(parentRecord, named));
+    if (!updated) throw new Error(`${SESSION_NAME_CALL} came from a session this daemon holds no record of, so nothing was recorded.`);
+    return `Recorded that this session is ${updated.agentName}.`;
   }
 
   if (name === 'parent_report') {

@@ -734,7 +734,7 @@ test('a spawn on another machine whose brief cannot be copied fails, with no tab
   const ops = remoteOps(machines);
   await assert.rejects(
     spawnChild(new HerdrClient({ socketPath: herdr.socketPath }), parent, { kind: 'claude', name: 'mute', host: 'child-box', prompt: 'do the thing', startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) }),
-    /mute was not started on machine child-box, because its brief could not be copied there: ssh child-box exited with 255/,
+    /mute was not started on machine child-box, because its brief could not be copied there: ssh child-box bellwether relay-register exited with 255/,
   );
   assert.equal(herdr.requests.filter((request) => request.method === 'tab.create').length, 0, 'no tab was opened');
   assert.equal(harnessStarts(herdr).length, 0);

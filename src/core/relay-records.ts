@@ -236,6 +236,15 @@ export function saveRelayParentList(list: RelayParentList): RelayParentList {
   return list;
 }
 
+/** Drop a parent's list, when its hello speaks for this machine and names no children for it (issue #445). */
+export function removeRelayParentList(parentId: string): void {
+  try {
+    fs.rmSync(relayParentPath(parentId), { force: true });
+  } catch {
+    // A list that cannot go stays, and the next hello writes over it.
+  }
+}
+
 /** Every parent's latest list, newest last. */
 export function listRelayParentLists(): RelayParentList[] {
   let files: string[];

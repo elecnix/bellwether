@@ -183,7 +183,7 @@ test('a link that ends with a non-zero exit keeps the error, and records no stop
   await until(() => state(w.links)?.lastError !== undefined, 'the link to record the error', () => state(w.links));
 
   const ended = state(w.links);
-  assert.match(ended?.lastError ?? '', /^ssh child-box exited with 255: Connection to child-box closed by remote host\.$/, 'the failure is kept as the error');
+  assert.match(ended?.lastError ?? '', /^ssh child-box bellwether relay-bridge exited with 255: Connection to child-box closed by remote host\.$/, 'the failure is kept as the error, naming the invocation ssh ran');
   assert.equal(ended?.lastStoppedAt, undefined, 'a failure is never a stop');
   assert.equal(ended?.status, 'reconnecting');
 
@@ -197,7 +197,7 @@ test('a refused connection keeps the error, and records no stop', async (t) => {
   await until(() => state(w.links)?.lastError !== undefined, 'the link to record the refusal', () => state(w.links));
 
   const ended = state(w.links);
-  assert.match(ended?.lastError ?? '', /exited with 255: ssh: connect to host child-box port 22: Connection refused/);
+  assert.match(ended?.lastError ?? '', /^ssh child-box bellwether relay-bridge exited with 255: ssh: connect to host child-box port 22: Connection refused/);
   assert.equal(ended?.lastStoppedAt, undefined, 'a refusal is never a stop');
   assert.deepEqual(stored(w).lastStopReason, undefined, 'the stored record names no stop');
   assert.match(stored(w).lastError ?? '', /Connection refused/);

@@ -7,12 +7,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MOVE_CHECK_BUDGET_MS } from '../../src/core/move-endpoint.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { DAEMON_ENTRY, originOf, readLock } from '../../src/daemon/lock.ts';
+import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { describeSelf } from '../../src/daemon/starter.ts';
 import { drainDaemon, startDaemonProcess } from '../../src/daemon/client.ts';
 import { acquired } from '../../src/core/authority.ts';
@@ -360,4 +361,74 @@ test("doctor names the session a daemon's lock records as its starter, and says 
   const result = await run(['doctor'], env);
   const starter = `  info  starter: pid ${process.pid}, the pi session sess-from-a-checkout, in ${process.cwd()}, started the daemon, and it still runs`;
   assert.ok(result.stdout.split('\n').includes(starter), result.stdout);
+});
+
+/**
+ * A home whose lock names this test process, with a socket that answers the way
+ * a daemon older than the sessions request does, so doctor reads a running
+ * daemon and prints the starter line a case is about (issue #505).
+ */
+async function lockOnThisProcess(t: TestContext, home: string, extra: Record<string, unknown> = {}): Promise<void> {
+  fs.mkdirSync(home, { recursive: true });
+  const socket = path.join(home, 'daemon.sock');
+  const server = net.createServer((client) => {
+    client.on('data', () => client.end(`${JSON.stringify({ type: 'error', id: '', code: 'unknown_type', message: 'unknown request type "sessions"' })}\n`));
+  });
+  await new Promise<void>((resolve) => server.listen(socket, resolve));
+  t.after(() => new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve())));
+  fs.writeFileSync(path.join(home, 'daemon.lock'), `${JSON.stringify({ pid: process.pid, startedAt: Date.now(), protocol: DAEMON_PROTOCOL, version: BELLWETHER_VERSION, socket, ...extra })}\n`);
+}
+
+/** A fake systemctl on PATH that prints the user units a case names, the way `systemctl --user show -p Id -p MainPID` prints them. */
+function systemctlListing(bin: string, units: { id: string; mainPid: number }[]): void {
+  const text = units.map((unit) => `Id=${unit.id}\nMainPID=${unit.mainPid}\n`).join('\n');
+  fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh\nprintf '%s' '${text}'\n`, { mode: 0o755 });
+}
+
+/** Today's line for a lock from 0.1.15 or later that records no starter, which a pid no unit runs must keep (issue #505). */
+const NO_STARTER_TODAY = /^ {2}info {2}starter: this lock records none, though Bellwether 0\.1\.15 and later write one, so the command that started the daemon on pid \d+ left it out\. Nothing here can name that process$/m;
+
+// Issue #505: a systemd unit runs the daemon entry directly, so the lock
+// records no starter and doctor could not tell a machine a unit starts from one
+// whose start path dropped the field.
+test('doctor names the systemd user unit whose main process is the daemon, when the lock records no starter (issue #505)', async (t) => {
+  const space = isolate(t, 'bw-doctor-unit-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  await lockOnThisProcess(t, space.home);
+  const bin = fakeBin(space.root, { machines: [] });
+  systemctlListing(bin, [{ id: 'bellwether-daemon.service', mainPid: process.pid }, { id: 'ssh-agent.service', mainPid: 1 }]);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const result = await run(['doctor'], env);
+  const starter = `  info  starter: the systemd user unit bellwether-daemon.service runs the daemon on pid ${process.pid} as its main process, so a unit, and not a client, started it`;
+  assert.ok(result.stdout.split('\n').includes(starter), result.stdout);
+  assert.doesNotMatch(result.stdout, /this lock records none/, result.stdout);
+});
+
+test('a unit the machine has cannot replace the starter the lock records (issue #505)', async (t) => {
+  const space = isolate(t, 'bw-doctor-unit-recorded-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  await lockOnThisProcess(t, space.home, { starter: { pid: 777, cwd: '/work/old', command: 'pi' } });
+  const bin = fakeBin(space.root, { machines: [] });
+  systemctlListing(bin, [{ id: 'bellwether-daemon.service', mainPid: process.pid }]);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const result = await run(['doctor'], env);
+  const starter = result.stdout.split('\n').find((line) => line.includes('starter:')) ?? '';
+  assert.match(starter, /^ {2}info {2}starter: pid 777, pi, in \/work\/old, started the daemon, and no longer runs/, result.stdout);
+  assert.doesNotMatch(result.stdout, /systemd user unit|launchd job/, result.stdout);
+});
+
+test('a lock whose pid no unit runs keeps the line doctor prints today (issue #505)', async (t) => {
+  const space = isolate(t, 'bw-doctor-unit-none-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  await lockOnThisProcess(t, space.home);
+  const bin = fakeBin(space.root, { machines: [] });
+  // A unit the machine runs, on a pid that is not the lock's: the unit is in the listing, and it is not the daemon's.
+  systemctlListing(bin, [{ id: 'bellwether-daemon.service', mainPid: process.ppid }]);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const result = await run(['doctor'], env);
+  assert.match(result.stdout, NO_STARTER_TODAY, result.stdout);
+  assert.doesNotMatch(result.stdout, /systemd user unit|launchd job/, result.stdout);
 });

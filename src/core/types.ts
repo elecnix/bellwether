@@ -1054,8 +1054,15 @@ export interface ParentRecord {
    */
   peerAddress?: string;
   children: ChildRecord[];
-  /** How far into the child spool this parent has read, so a restart resumes. */
+  /** How far into the child spool this parent has read, so a restart resumes. Counted in UTF-16 code units; `spoolRead` gives the same place in bytes (issue #477). */
   spoolOffset?: number;
+  /**
+   * The place `spoolOffset` names, counted in bytes as well, because the prune
+   * compares it with the spool's size on disk. Written with the offset; a
+   * record from before issue #477 leaves it out, and `readPosition` recovers
+   * the bytes behind the units it holds.
+   */
+  spoolRead?: { bytes: number; units: number };
   /** Set when the session asked to be restarted, and cleared once it was. */
   readonly restartRequestedAt?: string;
   /** When the daemon last started a new pane for this session. */

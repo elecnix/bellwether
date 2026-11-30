@@ -16,6 +16,7 @@ import { archiveChild, archivedChildren, archivedExpired, exitedIndex, expireArc
 import { Outbox } from './outbox.ts';
 import { bellwetherHome, claudeSettingsDir, exitedDir, mcpDir, outboxDir, outboxPath, promptPath, promptsDir, registryPath, relayChildPath, relayHostsPath, spoolDir, spoolPath } from './paths.ts';
 import { listParents, saveParent } from './registry.ts';
+import { readPosition } from './spool-position.ts';
 import { restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
 import { retirementGivenUp, retirementPending } from './retire.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
@@ -235,7 +236,7 @@ export function parentFacts(record: ParentRecord, connected: ReadonlySet<string>
     record,
     connected: connected.has(record.id),
     unread: Outbox.load(record.id).pending().length,
-    spoolUnread: fileSize(spoolPath(record.id)) > (record.spoolOffset ?? 0),
+    spoolUnread: fileSize(spoolPath(record.id)) > readPosition(spoolPath(record.id), record).bytes,
     archived: fs.existsSync(exitedDir(record.id)),
   };
 }

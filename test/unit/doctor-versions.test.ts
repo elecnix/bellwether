@@ -207,6 +207,35 @@ test('a 0.1.15-or-later lock that records no starter says so, rather than naming
   assert.doesNotMatch(line, /parent process|came before that field/, line);
 });
 
+// Issue #505: a systemd unit or a launchd job runs the daemon entry itself, so
+// the lock records no client, and the manager's answer is what doctor can name.
+test('a service manager job fills the starter line a unit-started daemon leaves empty', () => {
+  const input = threeInstalls(reply([]), { version: '0.1.16' });
+  const systemd = describeUpgrade({ ...input, daemonParent: { pid: 1 }, daemonJob: { manager: 'systemd', name: 'bellwether-daemon.service' } }).lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(systemd, /^info +starter: the systemd user unit bellwether-daemon\.service runs the daemon on pid 4242 as its main process, so a unit, and not a client, started it$/, systemd);
+  const launchd = describeUpgrade({ ...input, daemonParent: { pid: 1 }, daemonJob: { manager: 'launchd', name: 'gui/501/example.bellwether' } }).lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(launchd, /^info +starter: the launchd job gui\/501\/example\.bellwether runs the daemon on pid 4242, so launchd, and not a client, started it$/, launchd);
+  // Without the manager's answer, the line is the one doctor printed before.
+  const none = describeUpgrade({ ...input, daemonParent: { pid: 1 } }).lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(none, /^info +starter: this lock records none, though Bellwether 0\.1\.15 and later write one/, none);
+});
+
+test('a starter the lock records wins over the job the machine runs', () => {
+  const report = describeUpgrade({
+    ...threeInstalls(reply([session(2, { build: COMMIT_B })]), { starter: { pid: 777, cwd: '/work/old', command: 'pi' } }),
+    daemonParent: { pid: 777 },
+    daemonJob: { manager: 'systemd', name: 'bellwether-daemon.service' },
+  });
+  const line = report.lines.find((entry) => /starter: /.test(entry)) ?? '';
+  assert.match(line, /^info +starter: pid 777, pi, in \/work\/old, started the daemon, and it still runs/, line);
+  assert.doesNotMatch(report.lines.join('\n'), /systemd user unit|launchd job/);
+});
+
+test('a unit that runs bellwether daemon in the foreground is named on the versions line too', () => {
+  const line = describeUpgrade({ ...threeInstalls(reply([]), { foreground: true, entry: undefined, origin: undefined }), daemonJob: { manager: 'systemd', name: 'bellwether-daemon.service' } }).lines.find((entry) => /versions: /.test(entry)) ?? '';
+  assert.match(line, /started by the systemd user unit bellwether-daemon\.service with bellwether daemon on \/h\/daemon\.sock, so its lock names no entry point/, line);
+});
+
 // Issue #427: what a drain leaves decides which entry the next client starts.
 test('doctor names the entry a drain recorded, and fails when that entry is gone', () => {
   const input = threeInstalls({ error: 'connect ECONNREFUSED' });

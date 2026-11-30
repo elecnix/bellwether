@@ -13,6 +13,7 @@ import { daemonSessions, startingMarker } from './client.ts';
 import { compareVersions, decideHandOver, type HandOverDecision } from './handover.ts';
 import { FEATURES, missingFrom, unknownTo, type DaemonOffer, type Feature } from './features.ts';
 import { DAEMON_ENTRY, isAlive, readLock, type LockRecord } from './lock.ts';
+import { serviceJobOf, type ServiceJob } from './service-unit.ts';
 import { DAEMON_PROTOCOL, MIN_CLIENT_PROTOCOL, type RelayHostState, type SessionInfo, type SessionsReply } from './protocol.ts';
 import { canConnect } from './server.ts';
 
@@ -45,6 +46,12 @@ export interface UpgradeInput {
    * does name still runs (issue #131).
    */
   daemonParent?: { pid: number; command?: string };
+  /**
+   * The systemd user unit or launchd job that runs the daemon's pid, when the
+   * lock records no starter, because a service manager started it rather than a
+   * client (issue #505).
+   */
+  daemonJob?: ServiceJob;
   /**
    * The Bellwether plugins Claude Code has installed on this machine, with the
    * version each records. Claude Code starts every session of a plugin from
@@ -153,6 +160,14 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
   if (lockAlive(lock)) input.daemonParent = await readDaemonParent(lock.pid);
   if (lock) {
     input.lock = lock;
+    // A unit or a job runs the daemon entry itself, so its lock doesn't record a
+    // client, and the manager's own answer is the one name that fills the gap
+    // (issue #505). Asked only when doctor prints the starter line, which needs
+    // a daemon that answers.
+    if (lockAlive(lock) && !lock.starter && sockets.some((socket) => socket.name === input.daemonSocket && socket.answers)) {
+      const job = await serviceJobOf(lock.pid);
+      if (job) input.daemonJob = job;
+    }
     // A brew upgrade deletes the Cellar directory a running daemon started
     // from, and the daemon keeps serving from memory (issue #309).
     if (lock.entry) input.entryPresent = fs.existsSync(lock.entry);
@@ -264,6 +279,16 @@ function adapterOf(session: SessionInfo): string {
 }
 
 /**
+ * How a daemon that `bellwether daemon` runs stands as started: a person ran it
+ * in a terminal, or a service manager ran it, which the manager's answer names
+ * (issues #427, #505).
+ */
+function startedHow(job: ServiceJob | undefined): string {
+  if (!job) return 'by hand';
+  return job.manager === 'systemd' ? `by the systemd user unit ${job.name}` : `by the launchd job ${job.name}`;
+}
+
+/**
  * The versions line: this install's build, the running daemon's build and
  * entry point, whether they are one build, and what a session started from
  * this install would do about it. The hand-over clause comes from
@@ -288,13 +313,13 @@ export function describeVersions(input: UpgradeInput, running: boolean, daemon?:
   const entry = input.lock?.entry;
   const origin = input.lock?.origin === 'checkout' ? 'a git checkout' : 'an installed package';
   // Before this release, `bellwether daemon` wrote a lock with a version and no entry point. That stays true of a lock an older build wrote.
-  const unnamed = input.lock?.version ? `started by hand with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, so its lock names no entry point` : 'from an entry point its lock does not name, because the daemon that wrote it predates that field';
+  const unnamed = input.lock?.version ? `started ${startedHow(input.daemonJob)} with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, so its lock names no entry point` : 'from an entry point its lock does not name, because the daemon that wrote it predates that field';
   const install = !entry ? '' : installed.entry && entry === installed.entry ? `this install's entry point, ${entry}` : `${entry} (${origin})`;
   // A brew upgrade deletes the Cellar directory the daemon started from, and the
   // daemon keeps running from code the kernel still holds in memory (issue #309).
   const entryGone = Boolean(entry) && input.entryPresent === false;
   const gone = entryGone ? ', which is gone: an upgrade removed the install the daemon ran from, and the daemon keeps running from memory. Run bellwether relay-bridge < /dev/null, or start a session, from the install that should run, and its hand-over replaces this daemon' : '';
-  const entryText = !entry ? unnamed : input.lock?.foreground ? `started by hand with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, from ${install}${gone}` : `from ${install}${gone}`;
+  const entryText = !entry ? unnamed : input.lock?.foreground ? `started ${startedHow(input.daemonJob)} with bellwether daemon on ${input.lock.socket || 'a socket its lock does not name'}, from ${install}${gone}` : `from ${install}${gone}`;
   const theirs = `the running daemon, pid ${input.lock?.pid}, is ${version ?? 'a release older than 0.1.5'} on protocol ${protocol}, ${buildText}, ${entryText}`;
   const order = version ? compareVersions(version, installed.version) : -1;
   const newer = order !== undefined && (order > 0 || (order === 0 && protocol > installed.protocol));
@@ -312,6 +337,15 @@ export function describeVersions(input: UpgradeInput, running: boolean, daemon?:
   return { line: (entryGone ? fail : same ? ok : info)(`versions: ${mine}; ${theirs}. ${sameText}. ${then}.`), decision, newer, entryGone, drainGone: false };
 }
 
+/**
+ * The starter line for a daemon no client started: the service manager job that
+ * runs it, which is what starts it again (issue #505).
+ */
+export function serviceJobLine(job: ServiceJob, pid: number): string {
+  if (job.manager === 'systemd') return info(`starter: the systemd user unit ${job.name} runs the daemon on pid ${pid} as its main process, so a unit, and not a client, started it`);
+  return info(`starter: the launchd job ${job.name} runs the daemon on pid ${pid}, so launchd, and not a client, started it`);
+}
+
 /** The release that gave the lock a `starter` field (issue #131). */
 export const STARTER_SINCE = '0.1.15';
 
@@ -321,18 +355,23 @@ export const STARTER_SINCE = '0.1.15';
  * for parent pids (issue #131). It reads the starter the lock records. A lock
  * from before that field, which no release since 0.1.15 writes, falls back to
  * the daemon's parent in the process table, and a 0.1.15-or-later lock that
- * still names none says so rather than guessing from the table. It says
+ * still names none says so rather than guessing from the table, unless a
+ * service manager runs that pid, which doctor then names (issue #505). It says
  * whether that process still runs, because a session that still runs starts
  * the same daemon again after a drain.
  */
 export function describeStarter(input: UpgradeInput, running: boolean): string | undefined {
   if (!running || !input.lock) return undefined;
+  // A recorded starter keeps its line, and the unit only fills a gap.
+  const job = input.lock.starter ? undefined : input.daemonJob;
   // A person started a foreground daemon, and no session would start it again.
-  if (input.lock.foreground) return undefined;
+  // A unit that runs `bellwether daemon` in the foreground is what starts it.
+  if (input.lock.foreground) return job ? serviceJobLine(job, input.lock.pid) : undefined;
   const parent = input.daemonParent;
   const alive = (pid: number): boolean => parent?.pid === pid && pid > 1;
   const starter = input.lock.starter;
   if (!starter) {
+    if (job) return serviceJobLine(job, input.lock.pid);
     // The lock records the starter from 0.1.15 on, so a later lock that names none was written by a start path that left it out.
     const version = input.lock.version;
     if (version && (compareVersions(version, STARTER_SINCE) ?? -1) >= 0) return info(`starter: this lock records none, though Bellwether ${STARTER_SINCE} and later write one, so the command that started the daemon on pid ${input.lock.pid} left it out. Nothing here can name that process`);

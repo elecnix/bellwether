@@ -63,7 +63,7 @@ const PR_SECRETS = 316;
 const PR_REVOKE = 324;
 
 /** The pull request that lets a relay peer read what a machine serves at the connect (issue #318). */
-const PR_RELAY_HELLO = 0;
+const PR_RELAY_HELLO = 418;
 
 /** The pull request that keeps a freed child out of its former parent's supervision on the wire (issue #322). */
 const PR_FREEING_WIRE = 329;

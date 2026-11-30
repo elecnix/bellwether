@@ -5,6 +5,7 @@
 import type { ArchivedChild } from '../archived-types.ts';
 import { byEventTime } from '../notice.ts';
 import type { ChildRecord, OutboxEntry } from '../types.ts';
+import type { KnowledgeEntry } from '../knowledge.ts';
 
 /**
  * How long a parent's archive keeps an exited child for a resume by name. It
@@ -131,4 +132,62 @@ export function pruneEntries(entries: OutboxEntry[], now: number, maxAgeMs: numb
 /** The unread entries, oldest event first, whatever order they reached the file in. */
 export function pendingOf(entries: readonly OutboxEntry[]): OutboxEntry[] {
   return byEventTime(entries.filter((entry) => !entry.read));
+}
+
+/**
+ * Which group a knowledge entry sorts into (issue #501). A described entry a
+ * reader can act on comes first. A described entry whose transcript is gone
+ * follows, because its paragraph still says what the agent knew. An entry
+ * nothing describes comes last, whatever its date: a reader with no other
+ * information gains more from a paragraph that says when to skip an agent than
+ * from a recent session that states nothing.
+ */
+export function knowledgeGroup(entry: KnowledgeEntry): 1 | 2 | 3 {
+  if (!entry.description) return 3;
+  return knowledgeResumable(entry) ? 1 : 2;
+}
+
+/**
+ * Whether a resume could still open the session. Only a check that found the
+ * transcript counts: an entry written before the first check says nothing
+ * about the file, and a search never promises a resume it has not verified.
+ */
+export function knowledgeResumable(entry: KnowledgeEntry): boolean {
+  return entry.transcript?.present === true;
+}
+
+/**
+ * The order a search answers in: the group, then the last working turn, then
+ * the description's own date, then the key. Milliseconds, so two entries
+ * written the same day still sort. An agent spawned months ago that worked
+ * yesterday sorts above one that worked in June, because the work is what the
+ * reader is buying, and the description is the second thing they weigh.
+ */
+export function compareKnowledge(a: KnowledgeEntry, b: KnowledgeEntry): number {
+  const group = knowledgeGroup(a) - knowledgeGroup(b);
+  if (group !== 0) return group;
+  const worked = (b.knownAsOf ?? '').localeCompare(a.knownAsOf ?? '');
+  if (worked !== 0) return worked;
+  const written = (b.description?.writtenAt ?? '').localeCompare(a.description?.writtenAt ?? '');
+  if (written !== 0) return written;
+  return a.key.localeCompare(b.key);
+}
+
+/** Whether every term a caller asked for appears in what the entry says about the agent. */
+export function matchesKnowledge(entry: KnowledgeEntry, terms: readonly string[]): boolean {
+  const haystack = [
+    entry.description?.text ?? '',
+    entry.description?.workedOn ?? '',
+    entry.description?.canAnswer ?? '',
+    ...entry.names,
+    ...entry.childIds,
+    entry.card.kind,
+    entry.card.repo ?? '',
+    entry.card.branch ?? '',
+    entry.card.cwd,
+    ...entry.lineage.map((relation) => relation.name ?? ''),
+  ]
+    .join('\n')
+    .toLowerCase();
+  return terms.every((term) => haystack.includes(term.toLowerCase()));
 }

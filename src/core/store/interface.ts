@@ -12,6 +12,7 @@
 import type { ArchiveOptions, ArchivedChild } from '../archived-types.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
+import type { KnowledgeEntry } from '../knowledge.ts';
 
 /** The version of the promises below. A backend that serves no promise this release knows is refused. */
 export const STORE_INTERFACE = 1;
@@ -118,6 +119,17 @@ export interface Store {
   expireArchived(parentId: string, now: number): string[];
   removeArchive(parentId: string): void;
   hasArchive(parentId: string): boolean;
+
+  // Knowledge: what an agent leaves behind when the registry forgets it
+  // (issue #501). One entry per harness session, written by the daemon and
+  // never removed by a prune, so a search can find an agent months after its
+  // parent record, its archive and its worktree have gone.
+  knowledge(key: string): KnowledgeEntry | undefined;
+  knowledgeEntries(): KnowledgeEntry[];
+  putKnowledge(entry: KnowledgeEntry): KnowledgeEntry;
+  /** Read, change and write one entry in a single step, against the entry as it stands at the call. */
+  updateKnowledge(key: string, change: (entry: KnowledgeEntry) => void): KnowledgeEntry | undefined;
+  removeKnowledge(key: string): boolean;
 
   // Outbox: one pending entry per child, where a newer state replaces an older
   // unread one, and a read receipt kept beside it.

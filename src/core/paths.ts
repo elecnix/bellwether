@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -170,6 +171,24 @@ export function peersDir(home = bellwetherHome()): string {
 
 export function peerBookPath(address: string, home = bellwetherHome()): string {
   return path.join(peersDir(home), `${slug(address)}.json`);
+}
+
+/**
+ * The knowledge entries, one file per agent keyed by its harness and session.
+ * They sit outside `parents/` because a parent's record and its archive both
+ * go, and an entry has to outlive them (issue #501).
+ */
+export function knowledgeDir(home = bellwetherHome()): string {
+  return path.join(home, 'knowledge');
+}
+
+/**
+ * One entry, named by the SHA-256 of its key. The key holds a harness name and
+ * a session id with a colon between them, which is not a name every filesystem
+ * takes as one, and a digest reads the same everywhere.
+ */
+export function knowledgePath(key: string, home = bellwetherHome()): string {
+  return path.join(knowledgeDir(home), `${crypto.createHash('sha256').update(key).digest('hex')}.json`);
 }
 
 /** One record per observer, mode 0600, holding the SHA-256 of its token and never the token. */

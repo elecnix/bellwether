@@ -35,6 +35,7 @@ import { readRelayRecord, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
 import { adoptedInboxGap, adoptedParentOf, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
+import { clearDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
@@ -2090,6 +2091,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
   });
   fs.chmodSync(options.socketPath, 0o600);
+  // This daemon is the one process that sees a record a drain left honoured, so
+  // it removes that record for its own socket. A client whose start lost the
+  // socket race to another client's daemon reaches no clearDrain of its own,
+  // and a record naming another socket stays (issue #431).
+  clearDrain(home, options.socketPath);
   links.start(acceptRelayed);
   // Each write this daemon makes to the registry, and each relay link it opens, drops or brings up, is a topology change (issue #332).
   const stopListening = onRegistryWrite(topologyChanged);

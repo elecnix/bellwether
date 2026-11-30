@@ -259,3 +259,19 @@ export function drainNotice(record: DrainRecord, deps: { exists?: (file: string)
   }
   return { missing: false, text: `The next start runs ${record.entry}, Bellwether ${record.version}${build}, as a drain recorded on ${record.at}` };
 }
+
+/**
+ * What doctor says while a daemon answers about a record a drain left for its
+ * socket whose entry is not the one that daemon started from (issue #431).
+ * Either a start left the record behind, or a drain wrote it after a daemon it
+ * could not stop, so the record decides a start nobody asked for. A record the
+ * daemon does run, and a daemon whose lock names no entry, say nothing.
+ */
+export function drainLeftover(record: DrainRecord, runningEntry: string | undefined, deps: { exists?: (file: string) => boolean } = {}): string | undefined {
+  if (!runningEntry || path.resolve(runningEntry) === path.resolve(record.entry)) return undefined;
+  const build = record.build ? `, build ${record.build}` : '';
+  const then = (deps.exists ?? fs.existsSync)(record.entry)
+    ? 'the next start after this daemon stops runs the code the record names'
+    : 'that file no longer exists, so the next start after this daemon stops starts nothing';
+  return `a drain record from ${record.at} names ${record.entry}, Bellwether ${record.version}${build}, and the running daemon started from ${runningEntry}, so the record does not speak for it; ${then}. Run bellwether drain to record this install's entry, and the daemon that starts next removes the record`;
+}

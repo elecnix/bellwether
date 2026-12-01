@@ -54,7 +54,7 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 const PR_SESSION_NAME = 421;
 
 /** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
-const PR_KNOWLEDGE_WRITE = 0;
+const PR_KNOWLEDGE_WRITE = 525;
 
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;

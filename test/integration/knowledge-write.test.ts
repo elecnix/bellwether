@@ -18,6 +18,10 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { store } from '../../src/core/store/index.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
+import { claudeTranscriptPath } from '../../src/core/transcript.ts';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { Watcher } from '../../src/core/watcher.ts';
+import fs from 'node:fs';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -74,6 +78,16 @@ async function room(t: test.TestContext): Promise<Room> {
     await fake.stop();
   });
   return { root, home, socketPath, fake, world, parentId, parent, child, events };
+}
+
+async function until<T>(what: string, check: () => T | undefined, timeoutMs = 10_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = check();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 /** The one entry in this home, by the session it goes by. */
@@ -163,6 +177,46 @@ test('bellwether knowledge check reports a paragraph the rules now refuse, and p
   assert.equal(found.code, 1, found.stdout);
   assert.match(found.stdout, /find\s+claude:3f1c2a9e-0000-4000-8000-00000000c1a0\s+can_answer reads as a status report/);
   assert.match(found.stdout, /older rule set/);
+});
+
+test('the watcher writes the transcript and the end of a working turn the entry needs', async (t) => {
+  const { root } = isolate(t, 'bellwether-knowledge-watch-');
+  // The transcript is on this machine before the watcher looks, and a turn ends after it.
+  const file = claudeTranscriptPath(CHILD_SESSION, root);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'summary' })}\n`);
+  const world = fakeWorld('w1');
+  world.add({ pane_id: CHILD_PANE, agent: 'claude', agent_status: 'idle', name: CHILD_NAME, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: CHILD_SESSION } });
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
+  world.emit = (frame) => fake.send(frame);
+  process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
+  const client = new HerdrClient({ socketPath: fake.socketPath });
+  const parent = saveParent(emptyParent('claude-code', 'watch-parent', root, { paneId: 'w1:p0', workspaceId: 'w1', host: 'local' }));
+  const at = new Date(Date.now() - 60_000).toISOString();
+  upsertChild(parent.id, { id: CHILD_ID, name: CHILD_NAME, kind: 'claude', harness: 'claude-code', paneId: CHILD_PANE, host: 'local', cwd: root, startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: CHILD_SESSION } });
+  const watcher = new Watcher({ client, parentId: parent.id, onEntries: () => {}, tickMs: 50 });
+  watcher.start();
+  t.after(async () => {
+    watcher.stop();
+    await fake.stop();
+  });
+  await until('the watcher subscription for the child pane', () => (fake.requests.some((request) => request.method === 'events.subscribe' && JSON.stringify(request.params).includes(CHILD_PANE)) ? true : undefined));
+
+  const written = await until('the entry to learn the transcript', () => {
+    const found = store().knowledge(`claude:${CHILD_SESSION}`);
+    return found?.transcript ? found : undefined;
+  });
+  assert.equal(written.transcript?.path, file);
+  assert.equal(written.transcript?.present, true, 'the check found the file, so a search promises the resume');
+  assert.ok(written.transcript?.checkedAt);
+
+  // A turn ends, which is the recency a search sorts by.
+  world.emit({ event: 'pane_agent_status_changed', data: { pane_id: CHILD_PANE, workspace_id: 'w1', agent_status: 'idle', completion_seq: 3, state_change_seq: 1 } });
+  const worked = await until('the entry to learn the end of the turn', () => {
+    const found = store().knowledge(`claude:${CHILD_SESSION}`);
+    return found?.knownAsOf ? found : undefined;
+  });
+  assert.ok(worked.knownAsOf, 'a finished turn is the end of the work a search sorts by');
 });
 
 test('every spawn brief asks the child for its entry', () => {

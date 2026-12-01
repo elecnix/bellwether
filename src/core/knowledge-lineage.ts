@@ -215,6 +215,35 @@ export function learnFreed(card: KnowledgeCard, freed: { peer: { address: string
   });
 }
 
+/**
+ * Record the transcript this machine found for the session, and whether the
+ * file was there when it looked (issue #501). A search promises a resume only
+ * for an entry whose last check found the file, so without this every
+ * described entry reads as no longer resumable.
+ */
+export function learnTranscript(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>, found: { path?: string; missing?: string }, at = new Date().toISOString()): KnowledgeEntry | undefined {
+  if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
+  const entry = ensureEntry(cardOfChild(child));
+  const present = found.path ? fs.existsSync(found.path) : false;
+  return store().updateKnowledge(entry.key, (kept) => {
+    kept.transcript = { ...(found.path ? { path: found.path } : {}), checkedAt: at, present };
+  });
+}
+
+/**
+ * The end of a working turn, which is the recency a search sorts by (issue
+ * #501). One function writes it, so a consultation's turns, the ones a resume
+ * as a consultation runs, can leave it alone when that pull request lands: a
+ * reader buys the work an agent did, not the turns it answered about it.
+ */
+export function learnWorkedTurn(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry | undefined {
+  if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
+  const entry = ensureEntry(cardOfChild(child));
+  return store().updateKnowledge(entry.key, (kept) => {
+    kept.knownAsOf = at;
+  });
+}
+
 /** Add one stage unless the entry already holds that same stage as its newest. */
 function addStage(entry: KnowledgeEntry, relation: KnowledgeRelation): void {
   const newest = entry.lineage[0];

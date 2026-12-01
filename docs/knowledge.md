@@ -38,11 +38,11 @@ An agent may leave the description empty. A search then finds it by the lineage,
 
 ## Writing the paragraph
 
-`knowledge_write` takes the four parts as `worked_on`, `can_answer`, `would_reread` and `do_not_resume`. The daemon finds the calling session by the child record it holds, or by the session's own registry when it is a top-level session, and an environment variable plays no part in it.
+`knowledge_write` takes the four parts as `worked_on`, `can_answer`, `would_reread` and `do_not_resume`.
 
-A parent passes `child`, by the name, id or pane it gave the child, and writes that child's paragraph. The entry records `writtenBy: parent` and the address of the parent in `writtenFor`, so a reader weighs a parent's claim differently from an agent's own.
+The daemon finds the calling session by the child record it holds, or by the session's own registry when it is a top-level session. An environment variable plays no part in it. Writing a child's paragraph goes through the `child` argument, by the name, id or pane the parent gave it, and the entry marks it with `writtenBy: parent`, the parent's address in `writtenFor`, and a claim a reader weighs differently from an agent's own.
 
-A session whose Bellwether adapter never loaded cannot call a tool. Its shell writes the entry instead:
+A session whose Bellwether adapter never loaded cannot call a tool, so its shell writes the entry instead:
 
 ```sh
 bellwether knowledge write --child <child id> \
@@ -52,7 +52,9 @@ bellwether knowledge write --child <child id> \
   --do-not-resume 'for a change to the CLI'
 ```
 
-The command takes the child id the record goes by, and this machine's registry or its relay record finds the session under it. A child on another machine writes its entry there, because only that machine knows the id of the machine that ran the session.
+That command takes the child id the record goes by, and this machine's registry or its relay record finds the session under it. For a child on another machine, the entry stays there, because only that machine knows the id of the machine that ran the session.
+
+The command checks that child id and checks no caller, so any process of the same user can rewrite an entry it can name. An entry is a file of mode 0600 on the machine that wrote it.
 
 ## The rule set
 

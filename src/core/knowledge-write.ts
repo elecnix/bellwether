@@ -98,9 +98,13 @@ function describe(entry: KnowledgeEntry, parts: KnowledgeParts, parent: ParentRe
   });
   if (!written) throw new Error(`The entry ${entry.key} went while its description was being written, so nothing was recorded.`);
   const who = writtenBy === 'parent' ? `as written by ${parent ? parentRelater(parent).name : 'its parent'}` : 'as you wrote it';
+  // The recency a reader weighs is the end of the agent's last working turn, which the watcher writes (issue #501).
+  const recency = written.knownAsOf
+    ? `and sees that your last working turn ended at ${written.knownAsOf} beside it.`
+    : 'and will sort it by the end of your next working turn, which the daemon records as it happens.';
   const lines = [
     `Recorded the knowledge entry ${entry.key}, ${who}: ${description.text.length} characters in four parts.`,
-    `A reader finds it by ${entry.card.kind} session, the names ${entry.names.length ? entry.names.join(', ') : '(none yet)'} and the folder ${entry.card.cwd || '(unnamed)'}, and sees when you last worked beside it.`,
+    `A reader finds it by ${entry.card.kind} session, the names ${entry.names.length ? entry.names.join(', ') : '(none yet)'} and the folder ${entry.card.cwd || '(unnamed)'}, ${recency}`,
     'It stays on this machine with mode 0600. Do not quote a private repository name from it into a pull request, a ticket or a commit.',
   ];
   return lines.join('\n');

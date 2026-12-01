@@ -9,7 +9,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { KNOWLEDGE_LINEAGE_MAX, knowledgeKey } from '../../src/core/knowledge.ts';
 import { addRelation } from '../../src/core/knowledge.ts';
-import { cardOfChild, gitPlace, learnChild, learnFreed, learnOwn, parentRelater, type Relater } from '../../src/core/knowledge-lineage.ts';
+import { cardOfChild, gitPlace, learnChild, learnFreed, learnOwn, learnTranscript, learnWorkedTurn, parentRelater, type Relater } from '../../src/core/knowledge-lineage.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
 import { emptyParent, saveParent } from '../../src/core/registry.ts';
 import { store } from '../../src/core/store/index.ts';
@@ -115,4 +115,32 @@ test('the card names the repository and the branch, read from the folder', (t) =
   const place = gitPlace(work);
   assert.equal(place.branch, 'feature/knowledge');
   assert.equal(place.repo, 'elecnix/bellwether');
+});
+
+test('a transcript found for the session is written with whether the file was there at the check', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('pi', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child());
+  const file = path.join(path.dirname(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-tr-'))), 'session.jsonl');
+  fs.writeFileSync(file, '{}\n');
+  t.after(() => fs.rmSync(file, { force: true }));
+  const found = learnTranscript(child(), { path: file }, '2026-11-30T15:00:00.000Z');
+  assert.deepEqual(found?.transcript, { path: file, checkedAt: '2026-11-30T15:00:00.000Z', present: true });
+  const gone = learnTranscript(child(), { path: `${file}.gone` }, '2026-11-30T16:00:00.000Z');
+  assert.equal(gone?.transcript?.present, false, 'a check that found nothing promises no resume');
+  assert.equal(gone?.transcript?.checkedAt, '2026-11-30T16:00:00.000Z');
+  assert.equal(gone?.transcript?.path, `${file}.gone`, 'the path the session names is kept even when the file is gone');
+  assert.equal(learnTranscript(child({ host: 'tower' }), { path: file }), undefined, "a far child's entry belongs to its own machine");
+});
+
+test('a working turn ends, and the entry keeps when, which the search sorts by', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('pi', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child());
+  assert.equal(store().knowledge('pi:ses-1')?.knownAsOf, undefined);
+  learnWorkedTurn(child(), '2026-11-30T17:00:00.000Z');
+  assert.equal(store().knowledge('pi:ses-1')?.knownAsOf, '2026-11-30T17:00:00.000Z');
+  learnWorkedTurn(child(), '2026-11-30T18:00:00.000Z');
+  assert.equal(store().knowledge('pi:ses-1')?.knownAsOf, '2026-11-30T18:00:00.000Z', 'the newest working turn wins');
+  assert.equal(learnWorkedTurn(child({ host: 'tower' })), undefined, "a far child's entry belongs to its own machine");
 });

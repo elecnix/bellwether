@@ -27,6 +27,7 @@ const NOT_MINE: Record<string, string> = {
   'src/core/classifier.ts next': "the classifier's own state for a child, which the watcher keeps in memory",
   'src/core/remote.ts registration': 'what relay-register answers about the files it wrote on its machine',
   'src/integrations/claude/transcript.ts this': 'a transcript reader keeps the file it reads',
+  'src/core/knowledge-lineage.ts kept': 'a knowledge entry, which keeps the transcript path its card names and whether the last check found that file (issue #501)',
 };
 
 const SCANNER = ownerScanner({ owner: OWNER, fields: TURN_FIELDS, notMine: NOT_MINE, literalTypes: ['ChildRecord'] });

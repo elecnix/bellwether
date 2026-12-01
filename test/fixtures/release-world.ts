@@ -147,7 +147,7 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
       if (line.endsWith(' dist.tarball')) return ok('https://registry.npmjs.org/@elecnix/bellwether/-/bellwether.tgz\n');
       if (line.startsWith('tar -xzOf')) return ok('export const DAEMON_PROTOCOL = 3;\n');
       if (line.startsWith('npx -y npm@12 stage list')) return ok('[]');
-      if (line === 'npm ci' || line === 'vale sync' || line === 'npm run typecheck' || line === 'npm run doctor') return ok();
+      if (line === 'npm ci' || line === 'vale --version' || line === 'bash scripts/check-vale-styles.sh' || line === 'npm run typecheck' || line === 'npm run doctor') return ok();
       if (line === 'npm test') {
         await options.duringGates?.();
         return ok();

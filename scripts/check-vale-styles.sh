@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Fails when a style that .vale.ini applies is missing from the vendored copy,
+# before vale reports every document as a missing style. No check downloads a
+# rule: .vale.ini declares no package, and the styles are in .github/vale/styles.
+#
+# It also compares every file the pinned release wrote against the digest that
+# .github/vale/packages.sha256 records, so a deleted or edited rule fails here
+# by name rather than leaving vale to lint with one rule fewer.
+#
+# Usage: scripts/check-vale-styles.sh [STYLES_DIR]
+# Exit:  0 every style is there and every release file matches its digest,
+#        1 a style, a file or the digest list is missing, or a file differs.
+
+set -uo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+styles=${1:-$here/.github/vale/styles}
+config=$here/.vale.ini
+manifest=$here/.github/vale/packages.sha256
+
+# The styles this repository lints with, read from the line vale reads.
+styles_in_use() {
+	local line
+	line=$(grep -E '^[[:space:]]*BasedOnStyles[[:space:]]*=' "$config" | head -n 1) || return 0
+	# macOS tr reads \012, and writes a literal n for \n. sed keeps the lines that tr -d would eat.
+	printf '%s\n' "${line#*=}" | tr ',' '\012' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | while IFS= read -r style; do
+		[[ -n $style ]] && printf '%s\n' "$style"
+	done
+}
+
+missing=()
+named=0
+rules=0
+while IFS= read -r style; do
+	[[ -n $style ]] || continue
+	named=$((named + 1))
+	dir=$styles/$style
+	shopt -s nullglob
+	files=("$dir"/*.yml "$dir"/*.yaml)
+	shopt -u nullglob
+	if [[ ! -d $dir ]]; then
+		missing+=("$dir is missing")
+	elif ((${#files[@]} == 0)); then
+		missing+=("$dir holds no rule file")
+	else
+		rules=$((rules + ${#files[@]}))
+	fi
+done < <(styles_in_use)
+
+if ((named == 0)); then
+	echo "prose: .vale.ini applies no style, so the prose check would pass every file" >&2
+	exit 1
+fi
+
+# Each release file against its recorded digest. A line sha256sum -c reports
+# as anything but OK names a file that is gone or that differs from the release.
+release_files=0
+if [[ ! -f $manifest ]]; then
+	missing+=("${manifest#"$here"/} is missing, so nothing proves the copy matches the release")
+else
+	if command -v sha256sum >/dev/null 2>&1; then digest=(sha256sum); else digest=(shasum -a 256); fi
+	release_files=$(grep -c . "$manifest")
+	while IFS= read -r line; do
+		[[ $line == *': OK' ]] && continue
+		missing+=("$styles/${line%: *} does not match the release: ${line##*: }")
+	done < <(cd "$styles" 2>/dev/null && "${digest[@]}" -c "$manifest" 2>/dev/null)
+fi
+
+if ((${#missing[@]} > 0)); then
+	{
+		echo "prose: the vendored Vale styles are incomplete or differ from the pinned release, so vale would lint with the wrong rules:"
+		printf '  %s\n' "${missing[@]}"
+		echo "Restore them from git, or refresh them on a machine with network and commit .github/vale/styles:"
+		echo "  scripts/vendor-vale-styles.sh"
+	} >&2
+	exit 1
+fi
+
+printf 'prose: %d styles and %d rule files in %s, and %d release files match their digests\n' "$named" "$rules" "${styles#"$here"/}" "$release_files"

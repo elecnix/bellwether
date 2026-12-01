@@ -69,15 +69,16 @@ export function coverageConfig(ini: string, stylesPath: string): string {
 }
 
 /**
- * The error for a Vale run that could not lint. A checkout that never ran
- * `vale sync` has no style packs, and Vale reports that as E100 from
- * loadStyles; the gate names the command and the directory instead (issue
- * #134). Any other failure keeps Vale's own text.
+ * The error for a Vale run that could not lint. The styles are vendored in
+ * .github/vale/styles (issue #543), so a style Vale cannot find is a copy
+ * missing from the checkout. Vale reports that as E100 from loadStyles; the
+ * gate names the check to run and the directory instead (issue #134). Any
+ * other failure keeps Vale's own text.
  */
 export function valeFailure(root: string, status: number | null, output: string): string {
   const missing = [...output.matchAll(/style '([^']+)' does not exist on StylesPath/g)].map((match) => match[1]);
   if (missing.length > 0) {
-    return `The Vale style packs are not synced in ${root}, so the prose gate cannot run (missing: ${[...new Set(missing)].join(', ')}). Run \`cd ${root} && vale sync\`, then run the check again.`;
+    return `The vendored Vale styles are missing in ${root}, so the prose gate cannot run (missing: ${[...new Set(missing)].join(', ')}). Run \`cd ${root} && scripts/check-vale-styles.sh\` to see what is missing, restore .github/vale/styles from git, then run the check again.`;
   }
   return `vale exited ${status}: ${output.trim()}`;
 }
@@ -114,7 +115,7 @@ export class ValeUnfinished extends Error {
 function vale(root: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
   for (let attempt = 1; ; attempt++) {
     const result = spawnSync('vale', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    if (result.error) throw new Error(`vale did not run (${result.error.message}). Install Vale 3.20.0, the version CI pins, then run \`cd ${root} && vale sync\` to fetch the style packs.`);
+    if (result.error) throw new Error(`vale did not run (${result.error.message}). Install Vale 3.20.0, the version CI pins, then run the check again in ${root}. The styles are in the checkout, so nothing else needs fetching.`);
     // Vale exits 1 when it reports an error-level alert, and 2 when it cannot run or a script rule ran out of time.
     if (result.status === 0 || result.status === 1) return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     const rules = result.status === 2 ? timedOutRules(result.stderr) : [];

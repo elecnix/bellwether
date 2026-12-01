@@ -147,27 +147,30 @@ test('a .vale.ini without the signature exception fails the signature cases', { 
   }
 });
 
-// The 0.1.6 release worktree had never run `vale sync`, and the gate surfaced
-// Vale's own E100 after the whole test run (issue #134). The error names the
-// command and the directory to run it in, and never asks the reader what
-// StylesPath is.
+// The 0.1.6 release worktree had no style packs, and the gate surfaced Vale's
+// own E100 after the whole test run (issue #134). The styles are vendored now
+// (issue #543), so a missing one is a copy missing from the checkout. The
+// error names the check and the directory to run it in, and never asks the
+// reader what StylesPath is.
 const MISSING_STYLE = "E100 [loadStyles] Runtime error\n\nstyle 'ai-tells' does not exist on StylesPath\n";
 
-test('a missing style pack reads as styles that are not synced, with the command to run', () => {
+test('a missing style reads as a vendored copy that is missing, with the check to run', () => {
   const message = valeFailure('/work/release-0.1.6', 2, MISSING_STYLE);
-  assert.match(message, /style packs are not synced/);
-  assert.ok(message.includes('cd /work/release-0.1.6 && vale sync'), message);
+  assert.match(message, /vendored Vale styles are missing/);
+  assert.ok(message.includes('cd /work/release-0.1.6 && scripts/check-vale-styles.sh'), message);
+  assert.match(message, /restore \.github\/vale\/styles from git/);
+  assert.doesNotMatch(message, /vale sync/, 'nothing downloads a rule');
   assert.match(message, /ai-tells/, 'the message names the missing pack');
   assert.doesNotMatch(message, /E100|loadStyles|StylesPath/, 'the message is the gate\'s, not Vale\'s');
 });
 
-test('any other failure to run Vale keeps its own text and does not blame the sync', () => {
+test('any other failure to run Vale keeps its own text and does not blame the vendored copy', () => {
   const message = valeFailure('/work/main', 2, 'E100 [.vale.ini] Runtime error\n\nunknown key Bogus\n');
   assert.match(message, /unknown key Bogus/);
-  assert.doesNotMatch(message, /vale sync/);
+  assert.doesNotMatch(message, /check-vale-styles/);
 });
 
-test('the lint in a checkout that never ran vale sync names the remedy', { skip: hasVale ? false : 'vale is not on PATH' }, () => {
+test('the lint in a checkout whose vendored styles are missing names the remedy', { skip: hasVale ? false : 'vale is not on PATH' }, () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-unsynced-'));
   try {
     fs.mkdirSync(path.join(repo, 'styles'));
@@ -175,7 +178,7 @@ test('the lint in a checkout that never ran vale sync names the remedy', { skip:
     for (const file of ['README.md', 'AGENTS.md', 'docs/a.md']) fs.writeFileSync(path.join(repo, file), `# ${file}\n\nA page.\n`);
     fs.writeFileSync(path.join(repo, '.vale.ini'), 'StylesPath = styles\n\n[*.md]\nBasedOnStyles = ai-tells\n');
     assert.throws(() => lint(repo), (error: Error) => {
-      assert.ok(error.message.includes(`cd ${repo} && vale sync`), error.message);
+      assert.ok(error.message.includes(`cd ${repo} && scripts/check-vale-styles.sh`), error.message);
       assert.doesNotMatch(error.message, /loadStyles|StylesPath/);
       return true;
     });
@@ -184,16 +187,16 @@ test('the lint in a checkout that never ran vale sync names the remedy', { skip:
   }
 });
 
-// On a fresh machine Vale is absent and so are the packs. One message gives
-// both steps, so the person installs and syncs before the next run.
-test('the lint on a machine without Vale names the install and the sync', () => {
+// On a fresh machine Vale is absent. The styles come with the checkout, so the
+// message gives the install alone.
+test('the lint on a machine without Vale names the install, and nothing to fetch', () => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-novale-'));
   try {
     fs.symlinkSync(process.execPath, path.join(bin, 'node'));
     const result = spawnSync(path.join(bin, 'node'), ['--disable-warning=ExperimentalWarning', path.join(root, 'scripts/prose.ts'), 'lint'], { cwd: root, encoding: 'utf8', env: { PATH: bin } });
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /Install Vale 3\.20\.0/);
-    assert.ok(result.stderr.includes(`cd ${root} && vale sync`), result.stderr);
+    assert.doesNotMatch(result.stderr, /vale sync/, 'the styles are vendored, so nothing is fetched');
     assert.doesNotMatch(result.stderr, /\n\s+at /, 'no stack trace');
   } finally {
     fs.rmSync(bin, { recursive: true, force: true });

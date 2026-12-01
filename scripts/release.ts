@@ -561,16 +561,19 @@ class Release {
   }
 
   /**
-   * Fetch the Vale style packs that .vale.ini pins into a fresh worktree, as
-   * `npm ci` fetches its packages. The prose gate in the test tier needs them,
-   * and a worktree that never ran `vale sync` has none (issue #134).
+   * Check, before the long gates, that the prose gate in the test tier can
+   * run: Vale is installed, and the styles .vale.ini applies are in the
+   * vendored copy under .github/vale/styles. The 0.1.6 release found neither
+   * out until after its whole test run (issue #134). Nothing is downloaded:
+   * the rules are committed, and .vale.ini declares no package (issue #543).
    */
-  private async syncStyles(tree: string): Promise<void> {
-    const result = await this.deps.run('vale', ['sync'], { cwd: tree });
+  private async checkStyles(tree: string): Promise<void> {
+    const vale = await this.deps.run('vale', ['--version'], { cwd: tree });
+    if (vale.code !== 0) throw new ReleaseError(`vale did not run in ${tree} (${(vale.stderr || vale.stdout).trim()}). Install Vale 3.20.0, the version CI pins, then run the release again.`);
+    const result = await this.deps.run('bash', ['scripts/check-vale-styles.sh'], { cwd: tree });
     if (result.code === 0) return;
-    if (result.code === 127) throw new ReleaseError(`vale did not run in ${tree} (${(result.stderr || result.stdout).trim()}). Install Vale 3.20.0, the version CI pins, then run the release again.`);
     const detail = (result.stderr || result.stdout).trim();
-    throw new ReleaseError(`\`vale sync\` failed in ${tree}, exit ${result.code}${detail ? `:\n${detail}` : ''}\nThe prose gate needs the style packs it fetches. Run \`cd ${tree} && vale sync\` until it passes, then run the release again.`);
+    throw new ReleaseError(`The vendored Vale styles are incomplete in ${tree}, exit ${result.code}${detail ? `:\n${detail}` : ''}\nThe prose gate needs them. Restore .github/vale/styles from git, then run the release again.`);
   }
 
   private async refuseDirty(dir: string): Promise<void> {
@@ -619,7 +622,7 @@ class Release {
     await this.must('npm', ['ci'], { cwd: tree, inherit: true });
     const tables = await this.treeTables(tree);
     await this.refuseUnrecorded(tree, latest, tables);
-    await this.syncStyles(tree);
+    await this.checkStyles(tree);
     for (const args of [['run', 'typecheck'], ['test'], ['run', 'doctor']]) {
       await this.must('npm', args, { cwd: tree, inherit: true });
     }

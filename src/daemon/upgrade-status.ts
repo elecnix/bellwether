@@ -656,14 +656,24 @@ export function farPairing(state: RelayHostState): string {
 
 /** A session holding more open herdr connections than this probably leaks one per reconcile. */
 export const SESSION_CONNECTION_WARN = 8;
-/** A daemon holding more open herdr connections than this probably leaks them from one of its watchers. */
-export const TOTAL_CONNECTION_WARN = 64;
+/**
+ * Open herdr connections a daemon holds past what its connected sessions
+ * account for, past which no session owns them and nothing will return them.
+ */
+export const UNACCOUNTED_CONNECTION_WARN = 8;
 
 /**
  * The doctor lines that count the daemon's open herdr connections, per session
  * and in total. A watcher that opened one subscription per reconcile held
  * thousands of them before herdr ran out of file handles (issue #407), so a
- * small count is named and a large one warns before it becomes an outage.
+ * per-session count past a small threshold warns.
+ *
+ * The total cannot warn on its own: a session holds one connection for each
+ * pane it watches, so a healthy fleet holds one or two per session, and 70
+ * sessions passed a flat threshold of 64 with nothing wrong (issue #407). What
+ * warns instead is what no connected session accounts for, which is a service
+ * or a watcher that outlived the session it belonged to.
+ *
  * A daemon from before the counters leaves them out, and these lines stay away.
  */
 export function herdrConnectionLines(sessions: UpgradeInput['sessions']): { line: string; failed: boolean }[] {
@@ -671,13 +681,23 @@ export function herdrConnectionLines(sessions: UpgradeInput['sessions']): { line
   const total = sessions.daemon.herdrConnections;
   if (total === undefined) return [];
   const lines: { line: string; failed: boolean }[] = [];
-  const holding = sessions.sessions.filter((session) => (session.herdrConnections ?? 0) > 0);
+  // One session can hold two adapter connections, and each of its entries
+  // reports the same service, so a session counts once.
+  const held = new Map<string, number>();
+  for (const session of sessions.sessions) {
+    const count = session.herdrConnections ?? 0;
+    if (count > (held.get(session.parentId) ?? 0)) held.set(session.parentId, count);
+  }
+  const holding = [...held].filter(([, count]) => count > 0);
+  const accounted = holding.reduce((sum, [, count]) => sum + count, 0);
+  const unaccounted = Math.max(0, total - accounted);
+  const where = `across ${plural(holding.length, 'session')}`;
   if (total === 0) lines.push({ line: ok('herdr connections: none open'), failed: false });
-  else if (total > TOTAL_CONNECTION_WARN) lines.push({ line: warn(`herdr connections: ${total} open across ${plural(holding.length, 'session')}, past ${TOTAL_CONNECTION_WARN}: a watcher may be leaking (issue #407)`), failed: false });
-  else lines.push({ line: ok(`herdr connections: ${total} open across ${plural(holding.length, 'session')}`), failed: false });
-  for (const session of holding) {
-    const count = session.herdrConnections as number;
-    const what = `session ${session.parentId} holds ${plural(count, 'open herdr connection')}`;
+  else if (unaccounted > UNACCOUNTED_CONNECTION_WARN) lines.push({ line: warn(`herdr connections: ${total} open, ${unaccounted} of them behind no connected session, past ${UNACCOUNTED_CONNECTION_WARN}: a watcher outlived its session (issue #407)`), failed: false });
+  else if (unaccounted > 0) lines.push({ line: ok(`herdr connections: ${total} open ${where}, with ${unaccounted} behind no connected session`), failed: false });
+  else lines.push({ line: ok(`herdr connections: ${total} open ${where}, every one held by a session that is connected`), failed: false });
+  for (const [parentId, count] of holding) {
+    const what = `session ${parentId} holds ${plural(count, 'open herdr connection')}`;
     lines.push(count > SESSION_CONNECTION_WARN ? { line: warn(`${what}, past ${SESSION_CONNECTION_WARN}: its watcher may be leaking (issue #407)`), failed: false } : { line: info(what), failed: false });
   }
   return lines;

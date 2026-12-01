@@ -55,6 +55,7 @@ import { toolFileLines } from './core/tool-files.ts';
 import { DAEMON_ENTRY, lockPath, readLock } from './daemon/lock.ts';
 import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from './core/version.ts';
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
+import { DaemonRunning, reportAlreadyRunning } from './daemon/already-running.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from './core/machine.ts';
 import { sameMachine } from './core/machine-identity.ts';
@@ -707,7 +708,16 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'daemon') {
     const socketPath = str(flags, 'socket') ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(bellwetherHome(), 'daemon.sock');
     // The lock names this install's daemon entry point, so doctor can say which install a hand-started daemon runs.
-    const daemon = await startDaemon({ socketPath, home: bellwetherHome(), entry: DAEMON_ENTRY, foreground: true, log: (message) => console.error('[bellwether-daemon]', message) });
+    const home = bellwetherHome();
+    let daemon: Awaited<ReturnType<typeof startDaemon>>;
+    try {
+      daemon = await startDaemon({ socketPath, home, entry: DAEMON_ENTRY, foreground: true, log: (message) => console.error('[bellwether-daemon]', message) });
+    } catch (error) {
+      // A daemon a unit runs finds the holder that serves this machine as the normal case, and says so in one line whose reader is the journal (issue #556).
+      if (!(error instanceof DaemonRunning)) throw error;
+      await reportAlreadyRunning(error);
+      return 0;
+    }
     console.error(`[bellwether-daemon] listening on ${socketPath} with pid ${daemon.pid}`);
     const stop = (): void => void daemon.close().then(() => process.exit(0));
     process.on('SIGTERM', stop);

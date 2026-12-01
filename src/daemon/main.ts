@@ -6,6 +6,7 @@ import path from 'node:path';
 import { daemonEntry, daemonStartLines, writeDaemonLog } from '../core/daemon-record.ts';
 import { openStore } from '../core/store/index.ts';
 import { startDaemon } from './server.ts';
+import { DaemonRunning, reportAlreadyRunning } from './already-running.ts';
 import { STARTER_VARIABLE, takeStarter } from './starter.ts';
 
 function flag(argv: string[], name: string): string | undefined {
@@ -63,8 +64,20 @@ async function main(): Promise<void> {
   process.exit(0);
 }
 
-main().catch((error: Error) => {
+main().catch(async (error: Error) => {
   const home = process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  // A daemon that finds its home already served is not a failure: the holder
+  // serves every session, and a unit that started this process reads status 0
+  // as success rather than scheduling the next restart (issue #556).
+  if (error instanceof DaemonRunning) {
+    try {
+      await reportAlreadyRunning(error);
+    } catch (reporting: unknown) {
+      process.stderr.write(`[bellwether-daemon] ${error.message}\n`);
+      writeDaemonLog(`could not report the daemon that holds this home: ${(reporting as Error).message}`, home);
+    }
+    process.exit(0);
+  }
   writeDaemonLog(error.message, home);
   process.exit(1);
 });

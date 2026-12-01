@@ -1382,6 +1382,23 @@ function parseRestartRoute(value: unknown): ChildRoute | undefined {
 }
 
 /** What a relay restart asks to change about the route: names and a path, never a launcher. */
+/** A list of non-empty strings, or undefined when the value is anything else. */
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out = value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim());
+  return out.length ? [...new Set(out)] : undefined;
+}
+
+/** What a launch decided about a session's channels, from the record that keeps it (issue #561). */
+function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[]; listed?: string[] } | undefined {
+  if (!isRecord(value)) return undefined;
+  const added = stringList(value['added']);
+  const removed = stringList(value['removed']);
+  const listed = stringList(value['listed']);
+  if (!added && !removed && !listed) return undefined;
+  return { ...(added ? { added } : {}), ...(removed ? { removed } : {}), ...(listed ? { listed } : {}) };
+}
+
 function parseRestartChange(value: unknown): { via?: string; model?: string; keyFile?: string; provider?: string } | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new ProtocolError('invalid_restart', 'a relay restart names what it changes about the route as an object');
@@ -1585,7 +1602,12 @@ export function parseRequest(line: string): DaemonRequest {
       const launch = isRecord(child['launch']) ? text(child['launch']['harnessModel']) && text(child['launch']['provider']) ? { provider: text(child['launch']['provider']) as string, id: text(child['launch']['harnessModel']) as string } : undefined : undefined;
       const model = isRecord(child['model']) && text(child['model']['provider']) && text(child['model']['id']) ? { provider: text(child['model']['provider']) as string, id: text(child['model']['id']) as string } : launch;
       const change = parseRestartChange(child['change']);
-      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(change ? { change } : {}) };
+      // The channel entries the parent's launch line names, and what it decided
+      // about them, which that machine's launch line then carries (issue #561).
+      const channels = stringList(child['channels']);
+      const channelPlan = parseChannelPlan(child['channelPlan']);
+      const channelsAsked = child['channelsAsked'] === true ? { channelsAsked: true } : {};
+      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...channelsAsked };
       const herdrSession = text(value['herdrSession']);
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);

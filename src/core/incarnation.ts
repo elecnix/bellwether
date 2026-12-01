@@ -120,6 +120,9 @@ export const LIFETIMES = {
   lastBusyAt: 'child',
   // The channels a session's own command line loaded, which its restarts keep (issue #517).
   channels: 'child',
+  // What Bellwether decided about those channels: what a restart added or
+  // removed, and what the user's list gave the launch (issue #561).
+  channelPlan: 'child',
   prompt: 'child',
   decisions: 'child',
   reads: 'child',

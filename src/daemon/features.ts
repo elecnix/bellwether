@@ -56,6 +56,9 @@ const PR_SESSION_NAME = 421;
 /** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
 const PR_KNOWLEDGE_WRITE = 525;
 
+/** The pull request that brought channels a person adds once and a restart changes (issue #561). */
+const PR_CHANNELS = 567;
+
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
 
@@ -392,6 +395,16 @@ const BASE: readonly Feature[] = [
     // is dropped (issues #516, #517).
     'hello.channels': 'A session reports every channel entry its command line loaded, so a restart rebuilds all of them and keeps each channel the session had.',
   }),
+  // A restart adds or removes the channels a session's launch line names, and
+  // the user-level list in Bellwether's home gives every session the channels a
+  // person wrote once (issue #561). A daemon that predates the arguments
+  // ignores them, and the restart it serves drops every channel the session had
+  // beyond Bellwether's own, so the client refuses them by name.
+  ...brought('argument', 6, '0.1.25', {
+    'agent_restart.add_channels': "A restart adds channel entries to a session's launch line, and its record keeps them for every later restart.",
+    'agent_restart.remove_channels': "A restart takes channel entries off a session's launch line, and its record keeps them off every later restart.",
+    'relay-restart.channels': 'A restart of a child on another machine loads the channel entries the parent decided, and Bellwether refuses it by name when that machine predates the field.',
+  }, [PR_CHANNELS]),
   // A session registers a watch at runtime, and each event of its plugin
   // reaches the session through the adapter it already loaded
   // (docs/design/watch-plugins.md, issue #536). A daemon that predates the

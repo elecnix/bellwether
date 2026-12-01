@@ -21,6 +21,7 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
+import { launchChannels, readChannelList } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
 import { recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
@@ -416,7 +417,13 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   });
   const now = new Date().toISOString();
   const id = newChildId();
+  // Every session Bellwether starts loads the user's channel list beside the
+  // channels its own line names (issue #561). This comes first, so a list entry
+  // no launch could load is refused before anything is written.
+  const launched = launchChannels({ kind: options.kind, list: readChannelList().entries, ...(options.cwd ? { cwd: options.cwd } : {}) });
+  const channels = launched.channels;
   const child: ChildRecord = {
+    ...(Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
     ...(chosen ? { model: chosen } : {}),
     ...(resolved.route ? { route: resolved.route } : {}),
     id,
@@ -488,7 +495,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     // 3. Start the harness in the tab's root pane. A tab answers tab.create
     // before its shell is at a prompt, so herdr refuses the start with
     // agent_pane_busy until the shell is ready.
-    const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session });
+    const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}) });
     started = await startHarness(client, { name: child.name, kind: options.kind, paneId: tab.paneId, args, ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args) } : {}) }, signal);
 
     // The harness's store is the only proof the brief arrived when herdr

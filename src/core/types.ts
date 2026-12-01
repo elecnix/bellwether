@@ -100,6 +100,34 @@ export interface PaneFollowed {
  * returns, for `bellwether doctor` and, for a child, for its parent's event.
  */
 /** A restart on another machine whose answer was lost with its connection (issue #211). */
+/**
+ * Channels a restart adds to a session's launch line, and channels it takes
+ * off, in the entry form the harness loads: `server:<name>` or
+ * `plugin:<name>@<marketplace>` for Claude Code, `extension:<source>` for pi.
+ */
+export interface ChannelChange {
+  add?: string[];
+  remove?: string[];
+}
+
+/**
+ * What Bellwether decided about a session's channels, kept on its record so
+ * every later launch decides the same way (issue #561).
+ */
+export interface ChannelPlan {
+  /** Entries a restart added, which every later launch keeps. */
+  added?: string[];
+  /** Entries a restart removed, which no later launch loads, whoever names them. */
+  removed?: string[];
+  /**
+   * Entries of the user's channel list that the last launch carried only
+   * because the list named them. The session reports them back as its own, so
+   * a later launch takes them out of what it reported before it reads the
+   * list again, and an entry the list no longer names goes away.
+   */
+  listed?: string[];
+}
+
 export interface RestartInDoubt {
   host: string;
   /** The id the request carried, which the far side's kept answer names. */
@@ -110,8 +138,12 @@ export interface RestartInDoubt {
   oldTab?: string;
   /** How the connection ended. */
   error: string;
-  /** What the restart starts the child on, which the record takes once the answer says it came back. */
-  launch: { route?: ChildRoute; harnessModel?: string; provider?: string };
+  /**
+   * What the restart starts the child on, which the record takes once the
+   * answer says it came back. `channels` is the channel plan this machine
+   * decided for that launch, absent from a doubt an older daemon wrote.
+   */
+  launch: { route?: ChildRoute; harnessModel?: string; provider?: string; channels?: { plan?: ChannelPlan } };
 }
 
 /**
@@ -461,6 +493,14 @@ export interface ChildRecord {
    */
   channels?: string[];
   /**
+   * What Bellwether itself decided about this child's channels, beside what
+   * its session reported: the entries a restart added or removed, and the
+   * entries of the user's channel list the last launch carried only because
+   * the list named them (issue #561). Written by the launch that started the
+   * child, through `src/core/channels.ts`.
+   */
+  channelPlan?: ChannelPlan;
+  /**
    * The last turn that ended on a provider or authentication error, as the
    * child's transcript recorded it. A later turn that finished leaves the
    * record as it is: this says what went wrong last, not what runs now.
@@ -684,7 +724,7 @@ export interface ChildRecord {
    * Absent, the restart keeps the route on the record. It sits on the record
    * with the request, so a daemon that stops mid-wait keeps it.
    */
-  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[] };
+  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange };
   /** When the daemon last restarted the child in a new tab, on the same session. */
   readonly restartedAt?: string;
   /** Set when a restart closed the child's pane and could not start it again (issue #185). A later restart or resume clears it. */
@@ -1174,6 +1214,8 @@ export interface ParentRecord {
    * daemon from the hello; an adapter that reports none leaves it unset.
    */
   channels?: string[];
+  /** What a restart added to or removed from this session's channels, and what the user's list gave it (issue #561). */
+  channelPlan?: ChannelPlan;
   /**
    * What the last restart changed about how this session starts, as the words
    * its session reads once and never in its pane, and when that session read

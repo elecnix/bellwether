@@ -503,10 +503,17 @@ export class RelayLinks {
    */
   async restart(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine is restarted here');
+    // A daemon there that predates the channel field would start the child
+    // with none of them, and answer as if it had: refused here, by name,
+    // before anything closes (issue #561).
     const herdrSession = (await this.resolve(host).catch(() => undefined))?.session;
     // The act there waits for a turn under way, answers the startup dialogs and starts the harness.
     const timeoutMs = this.readTimeoutMs + (ask.waitTimeoutMs ?? 0) + 2 * STARTUP_TIMEOUT_MS;
-    const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...ask, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs);
+    // A change the caller asked for cannot happen on a daemon that predates the
+    // field, so this refuses it by name. A restart that asks for none goes on,
+    // as it always did, and that machine carries what it can (issue #561).
+    const feature = ask.child.channelsAsked ? 'relay-restart.channels' : undefined;
+    const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...ask, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature);
     const answer = JSON.parse(text) as Partial<RelayRestartAnswer>;
     if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return answer as RelayRestartAnswer;
     if (answer.restarted === false && typeof answer.reason === 'string' && answer.reason) return answer as RelayRestartAnswer;
@@ -594,7 +601,7 @@ export class RelayLinks {
   }
 
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
-  private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs): Promise<string> {
+  private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string): Promise<string> {
     // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
     const key = await this.learn(host);
     const known = this.links.get(key);
@@ -605,6 +612,9 @@ export class RelayLinks {
       const link = this.links.get(key) ?? this.ensure(host);
       await this.connected(link);
       this.requireServed(link, type);
+      // A field this build sends that the daemon there does not serve: refused
+      // here, by name, before the request goes out (issue #561).
+      if (feature && link.state.farFeatures && !link.state.farFeatures.includes(feature)) throw new FarPredates(predates(link.state, feature));
       const id = `r${++this.sequence}`;
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {

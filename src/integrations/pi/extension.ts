@@ -14,7 +14,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DaemonClient } from '../../daemon/client.ts';
 import { resolveSocketPath } from '../../core/herdr-client.ts';
-import { standDown } from '../../core/pi-extension.ts';
+import { piExtensionEntries, standDown } from '../../core/pi-extension.ts';
 import { hostName } from '../../core/spawn.ts';
 import { PROMPT_NOTICE, maxDepthFromEnv } from '../../core/report.ts';
 import { SESSION_NAME_CALL } from '../../core/placement.ts';
@@ -316,6 +316,11 @@ export default function bellwether(pi: PiApi): void {
         childId: process.env['BELLWETHER_CHILD'],
         ...(maxDepthFromEnv() === undefined ? {} : { maxDepth: maxDepthFromEnv() }),
         ...(process.env['BELLWETHER_PARENT'] ? { reportsTo: process.env['BELLWETHER_PARENT'] } : {}),
+        // Every extension this session's own line named, so a restart names
+        // them again, and so a launch that dropped one reports that it did
+        // (issue #561). An entry is empty when the line named none beside
+        // Bellwether's own copy, which is what a record then keeps.
+        channels: piExtensionEntries(process.argv, ctx.sessionManager.getCwd()),
         // Any session takes its parent's messages through this extension: a
         // child from its start, and a session a parent adopts from then on,
         // along with the new tool list that brings parent_report (issue #168).

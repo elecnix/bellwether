@@ -45,6 +45,8 @@ With `via`, a spawn starts the child behind a route. A route is a launcher wrapp
 
 `agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. A child on another machine resolves the route there, against its own file. A parent session takes the same `via` and `model` when it restarts itself, or when another session restarts it by id, and its record keeps both. A Claude Code session also comes back with every channel entry its command line loaded, so a restart never drops a channel the session had. `agent_list` shows each child's route in its `route` column, or `bare`.
 
+`agent_restart` takes `add_channels` and `remove_channels` too, and `bellwether restart TARGET --add-channel E` or `--remove-channel E` reaches the same act from a shell. The record keeps the result, so every later restart loads the same entries, and the reply prints the launch line it built. `bellwether channels add`, `list` and `remove` edit the user-level list in `~/.bellwether/channels.txt`, which every session Bellwether starts or restarts loads. [channels.md](channels.md) gives the entry forms for both harnesses, and what pi cannot do.
+
 [routes.md](routes.md) describes the routes file, the launch and the refusals.
 
 A child record keeps the session file that herdr reports for a pi child, including after the child exits and the daemon retires it. `agent_read` reads the child's last message from that file. When pi gives the child a name of its own, the record keeps it as `agentName`, beside the parent's chosen name. `agent_list` shows both names. The other tools accept either one, unless two children answer to the same name.

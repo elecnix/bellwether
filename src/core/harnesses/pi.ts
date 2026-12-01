@@ -2,13 +2,68 @@
 // loads the Bellwether extension of the package that spawned it with -e, and
 // runs on a provider and model pair, which it inherits from its parent unless
 // the caller names both.
+import os from 'node:os';
+import path from 'node:path';
 import { argValue } from '../args.ts';
 import { LOCAL_HOST } from '../machine.ts';
-import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, resolvePiExtension } from '../pi-extension.ts';
+import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, piSourceIsBellwether, resolvePiExtension } from '../pi-extension.ts';
 import { lastTranscriptModel, lastTurnError, locatePiTranscript, piSessionModel } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
-import type { HarnessEntry } from './types.ts';
+import type { ChannelForm, HarnessEntry } from './types.ts';
+
+/** How a pi extension entry reads in the user's list and on a record. */
+const PI_CHANNEL_PREFIX = 'extension:';
+
+/** The source a pi extension entry names, or undefined for an entry in another harness's form. */
+function piEntrySource(entry: string): string | undefined {
+  const value = entry.trim();
+  return value.startsWith(PI_CHANNEL_PREFIX) ? value.slice(PI_CHANNEL_PREFIX.length).trim() : undefined;
+}
+
+/**
+ * A pi extension source as pi itself would read it from the directory the
+ * session runs in (docs/cli.md): an npm, git, builtin or other scheme source
+ * stays as written, and a path becomes absolute, because the next launch may
+ * run in another directory.
+ */
+function piSource(source: string, cwd: string | undefined): string {
+  if (!source) throw new Error(`extension: names no extension. Write extension:<source>, such as extension:builtin:mcp or extension:/path/to/extension.ts.`);
+  if (/^[a-z]+:/i.test(source)) return source;
+  const expanded = source.replace(/^~(?=\/)/, os.homedir());
+  if (path.isAbsolute(expanded)) return path.resolve(expanded);
+  if (!cwd) throw new Error(`extension:${source} is a relative path, and pi reads it from the directory it runs in, which the next launch may change. Write the path in full, or as an npm:, git: or builtin: source.`);
+  return path.resolve(cwd, expanded);
+}
+
+/**
+ * How pi loads an extension beside Bellwether's own (issue #561): the `-e`
+ * flag, which pi takes once per extension. Pi has no channel of its own and no
+ * per-extension switch that a launch can turn off, so Bellwether says what it
+ * cannot do here rather than approximating it.
+ */
+const piChannels: ChannelForm = {
+  syntax: '`extension:<source>`, such as `extension:builtin:mcp` or `extension:npm:example-tools`',
+  accepts: (entry) => piEntrySource(entry) !== undefined,
+  canonical(entry, cwd) {
+    const source = piEntrySource(entry);
+    if (source === undefined) throw new Error(`${entry.trim()} is not a pi extension entry, which reads as extension:<source>.`);
+    return `${PI_CHANNEL_PREFIX}${piSource(source, cwd)}`;
+  },
+  own: [],
+  namesOwn: (entry) => {
+    const source = piEntrySource(entry);
+    return source !== undefined && piSourceIsBellwether(source);
+  },
+  secondCopy: 'a second copy registers the same tools twice, and pi exits when two extensions do',
+  args: (entries) => entries.flatMap((entry) => {
+    const source = piEntrySource(entry);
+    return source === undefined ? [] : ['-e', source];
+  }),
+  // The entry the launch names comes off, but pi's own settings can list the
+  // same extension for every session, and no launch flag switches one of those off.
+  removalLimit: "An extension pi's own settings list, in `extensions` or in a package it installed, loads in every pi session whatever its launch line names, so neither this restart nor `bellwether channels remove` takes that one away. Run `pi remove <source>` there, which changes every session on this machine.",
+};
 
 export const pi: HarnessEntry = {
   kind: 'pi',
@@ -17,13 +72,16 @@ export const pi: HarnessEntry = {
   // The brief arrives through the child's Bellwether extension as a message.
   brief: { where: 'prompts' },
   chosenBy: 'pair',
-  launchArgs({ model, provider, extra = [], resume = [], origin, files }) {
+  launchArgs({ model, provider, extra = [], resume = [], origin, files, channels }) {
     return [
       // pi needs both flags. A flag the caller already put in its arguments is not repeated.
       ...(provider && argValue(extra, '--provider') === undefined ? ['--provider', provider] : []),
       ...modelFlag(model, extra),
       // A pi child loads the extension it is given, whatever the host's pi settings hold.
       ...(files.piExtension ? ['-e', files.piExtension] : []),
+      // The extensions beyond Bellwether's own, from the user's list, the
+      // session's own command line, or a restart that added one (issue #561).
+      ...(channels?.length ? piChannels.args(channels) : []),
       // pi 1.6 asks `Trust project folder?` before `session_start` when the
       // folder, or one above it, holds `.agents/skills` or project pi settings,
       // and the extension connects only at `session_start`, so an unanswered
@@ -37,6 +95,10 @@ export const pi: HarnessEntry = {
     ];
   },
   // herdr learns the session from its pi extension, which `herdr integration install pi` writes.
+  // Pi loads an extension per `-e`, which is the equivalent of a channel, and
+  // it has no per-extension switch: a restart can name one, and cannot turn off
+  // one that pi's own settings load (issue #561).
+  channels: piChannels,
   session: { from: 'herdr', kind: 'path', integration: 'pi' },
   adoption: {
     can: true,

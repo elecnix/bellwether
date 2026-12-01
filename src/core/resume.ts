@@ -3,6 +3,7 @@
 // session's resume flag, and puts the new pane under the same child id. The
 // child's outbox entries and receipts are keyed by that id, so they continue.
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
+import { launchChannels, readChannelList, type ChannelOutcome } from './channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -294,6 +295,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   let tabId: string | undefined;
   let opened: ChildTab | undefined;
   let startup: StartupWatch | undefined;
+  // What this launch names, and what it decided about it, once the start files are read.
+  let launched: ChannelOutcome | undefined;
   // A pane the resume keeps belongs to the child already, so a failed resume
   // has no tab of its own to undo there (issue #420).
   let keptPane = false;
@@ -305,6 +308,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n);
     registered = there;
     toolsChosen(child, files.toolSource);
+    // A resume loads what a restart would: the user's list, what the session
+    // reported, and what a restart added or removed (issue #561).
+    launched = launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: readChannelList().entries, ...(child.cwd ? { cwd: child.cwd } : {}) });
     const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
     // A child whose harness ended in a pane that still shows its shell comes
     // back in that pane, so the tab keeps its id, its place and its label. The
@@ -359,7 +365,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
-    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}) });
+    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched.channels.length ? { channels: launched.channels } : {}) });
     const place = keptPane ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
   } catch (error) {
@@ -428,6 +434,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   }
   const kept = reported ?? { kind: session.kind, value: session.value };
   updateChild(parent.id, child.id, (entry) => {
+    // What this launch decided about its channels, which the next restart reads (issue #561).
+    if (launched && Object.keys(launched.plan).length) entry.channelPlan = launched.plan;
+    else delete entry.channelPlan;
     sessionSeen(entry, kept);
     if (child.host === LOCAL_HOST) {
       // The same session in the same directory is the same file, so a resumed

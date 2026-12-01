@@ -193,6 +193,27 @@ test('a Claude Code spawn hands the child its own MCP server through a private -
   }
 });
 
+test('a spawn loads the user-level channel list, and the record says which entries the list gave it', async () => {
+  const idle = idleOnStart();
+  const space = await room(idle.options);
+  idle.bind(space.herdr);
+  try {
+    // The file a person writes, or `bellwether channels add` writes for them (issue #561).
+    fs.writeFileSync(path.join(space.home, 'channels.txt'), '# every session loads these\nserver:example-inbox\n');
+    const { child } = await spawnChild(space.client, space.parent, { kind: 'claude', name: 'reporter', prompt: brief });
+    const args = startArgs(space.herdr);
+    assert.deepEqual(
+      args.filter((arg) => arg.startsWith('--dangerously-load-development-channels=')),
+      ['--dangerously-load-development-channels=server:example-inbox', '--dangerously-load-development-channels=server:bellwether'],
+      'the entry the list gives comes first, and Bellwether\'s own server stays last',
+    );
+    const record = readParent(space.parent.id)?.children.find((entry) => entry.id === child.id);
+    assert.deepEqual(record?.channelPlan?.listed, ['server:example-inbox'], 'the record tells the entry the list gave from the ones the session names itself');
+  } finally {
+    await space.close();
+  }
+});
+
 test('a Claude Code spawn gives the child its own settings, whose Notification hook reports a dialog and nothing else', async () => {
   const idle = idleOnStart();
   const space = await room(idle.options);

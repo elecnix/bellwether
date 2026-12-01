@@ -84,7 +84,7 @@ const PR_NEGOTIATION = 417;
 const PR_PARENT_TELEPORT = 389;
 
 /** The pull request that brought watch plugins: the supervisor, the store group, the tools and the push (issue #536). */
-const PR_WATCHES = 0;
+const PR_WATCHES = 539;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.

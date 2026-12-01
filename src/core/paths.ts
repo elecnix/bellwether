@@ -255,3 +255,12 @@ export function watchStderrPath(watchId: string, home = bellwetherHome()): strin
 export function watchPidPath(watchId: string, home = bellwetherHome()): string {
   return path.join(watchDir(watchId, home), 'plugin.pid');
 }
+
+/** Each attached plugin's grant, mode 0600, keeping the SHA-256 of its token and never the token. */
+export function attachedPluginsDir(home = bellwetherHome()): string {
+  return path.join(home, 'plugins', 'attached');
+}
+
+export function attachedPluginPath(name: string, home = bellwetherHome()): string {
+  return path.join(attachedPluginsDir(home), `${slug(name)}.json`);
+}

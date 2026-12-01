@@ -342,14 +342,17 @@ test('a pages run that did not finish twice is reported as not read, and invents
 // A run that did not finish is not an alert, and it is not a Vale that cannot
 // run either: it has its own exit code, so a reader knows to look at the
 // machine rather than at the prose (issue #249). The stand-in never finishes,
-// so this case decides the same way on any machine.
+// so this case decides the same way on any machine. CI reads the annotation
+// that names the run, so the case asks for it here rather than in CI alone.
 test('a script rule that never finishes exits 3, names the rule and blames no prose', () => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-unfinished-'));
   try {
     fs.writeFileSync(path.join(bin, 'vale'), `#!/bin/sh\necho '${TIMEOUT_LINE}' >&2\nexit 2\n`, { mode: 0o755 });
-    const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(root, 'scripts/prose.ts'), 'lint'], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+    const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(root, 'scripts/prose.ts'), 'lint'], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GITHUB_ACTIONS: 'true' } });
     assert.equal(result.status, 3, 'a run that did not finish exits 3, apart from an alert (1) and a Vale that cannot run (2)');
-    assert.equal(result.stdout.trim(), '', 'no alert came out of a run that read nothing');
+    const alerts = result.stdout.split('\n').filter((line) => line && !line.startsWith('::error '));
+    assert.deepEqual(alerts, [], 'no alert came out of a run that read nothing');
+    assert.match(result.stdout, /^::error title=Vale did not finish::/m, 'CI gets one annotation, titled for the run that did not finish');
     assert.match(result.stderr, /the linter did not finish; this says nothing about the prose/);
     assert.match(result.stderr, /ai-tells-experimental\.ContentDuplication/);
     assert.doesNotMatch(result.stderr, /Fix the prose|vale exited 2/);

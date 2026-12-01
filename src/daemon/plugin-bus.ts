@@ -10,7 +10,7 @@ import { listRelayRecords } from '../core/relay-records.ts';
 import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import { checkNamespace, CALL_TIMEOUT_MS, namespaceOf, pluginToolName, splitToolName, type ToolSpec } from '../core/plugin-tools.ts';
-import { attachedNamespaces, declareTools, noteMessage, noteRefusal, pluginConnected, pluginDisconnected, tokenMatches } from '../core/plugins.ts';
+import { attachedNamespaces, declareTools, noteMessage, noteRefusal, pluginConnected, pluginDisconnected, tokenMatches, visibleTo } from '../core/plugins.ts';
 import { cleanMeta, composeToolResult } from '../core/watch-fence.ts';
 import { findPlugin, validateParams, WatchRefused, type FoundPlugin, type PluginRoots } from '../core/watch-plugins.ts';
 import { commitPluginEvent, inboxAtCap, messageInbox } from '../core/watches.ts';
@@ -368,12 +368,4 @@ export function resolveTarget(to: string): MessageTarget | { error: string } {
   if (!unique.length) return { error: 'no such session' };
   if (unique.length > 1) return { error: `${to} matches ${unique.map((match) => match.label).join(' and ')}; name one of them` };
   return (unique[0] as { target: MessageTarget }).target;
-}
-
-/** Whether a grant's visibility includes a session. */
-export function visibleTo(grant: Pick<AttachedPlugin, 'visibility' | 'owner' | 'sessions'>, target: { ownerId: string; ownerChildId?: string; registryId?: string }): boolean {
-  if (grant.visibility === 'machine') return true;
-  const ids = [target.ownerId, target.registryId, target.ownerChildId, target.ownerChildId ? `child:${target.ownerChildId}` : undefined].filter((id): id is string => Boolean(id));
-  if (grant.visibility === 'owner') return Boolean(grant.owner && ids.includes(grant.owner));
-  return (grant.sessions ?? []).some((id) => ids.includes(id));
 }

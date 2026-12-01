@@ -117,3 +117,11 @@ export function removePlugin(store: Store, name: string): boolean {
 export function attachedNamespaces(store: Store, except?: string): Set<string> {
   return new Set(store.plugins().filter((record) => record.name !== except).map(namespaceOf));
 }
+
+/** Whether a grant's visibility includes a session, by its registry id or the child id it goes by. */
+export function visibleTo(grant: Pick<AttachedPlugin, 'visibility' | 'owner' | 'sessions'>, target: { ownerId: string; ownerChildId?: string; registryId?: string }): boolean {
+  if (grant.visibility === 'machine') return true;
+  const ids = [target.ownerId, target.registryId, target.ownerChildId, target.ownerChildId ? `child:${target.ownerChildId}` : undefined].filter((id): id is string => Boolean(id));
+  if (grant.visibility === 'owner') return Boolean(grant.owner && ids.includes(grant.owner));
+  return (grant.sessions ?? []).some((id) => ids.includes(id));
+}

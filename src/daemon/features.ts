@@ -98,6 +98,9 @@ const PR_PARENT_TELEPORT = 389;
 /** The pull request that brought watch plugins: the supervisor, the store group, the tools and the push (issue #536). */
 const PR_WATCHES = 539;
 
+/** The pull request that brought plugin tools, attached plugins and their messages (issue #536). */
+const PR_PLUGIN_TOOLS = 0;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -442,6 +445,19 @@ const BASE: readonly Feature[] = [
     'relay-watch': "A parent adds a watch for a child on another machine, and that machine's daemon runs the plugin and delivers to the child there.",
     'watch-remove': '`bellwether watch remove` ends a watch for a person, whichever session owns it.',
   }, [PR_WATCHES]),
+  // A plugin's tools join a session's list while it runs, and an attached
+  // service connects with a token a person granted (docs/plugins.md). A daemon
+  // that predates these answers unknown_type, and the plugin or the command
+  // names the release that brings them.
+  ...brought('request', 6, '0.1.27', {
+    'plugin-hello': 'An attached plugin, a service that runs on its own, connects to the daemon with the token a person granted and declares its tools.',
+    'plugin-tools': 'An attached plugin declares its whole tool list again, and each session it serves gets the change without a restart.',
+    'tool-result': "An attached plugin sends the result of a session's call to one of its tools.",
+    message: 'An attached plugin sends a message to one session, which arrives fenced as data, waits while the session is away and keeps per-plugin limits.',
+    heartbeat: 'An attached plugin says it is alive.',
+    'plugin-grant': '`bellwether plugin grant` records a grant with the hash of a token it prints once.',
+    'plugin-revoke': '`bellwether plugin revoke` ends a grant, closes its connection and takes its tools out of every list.',
+  }, [PR_PLUGIN_TOOLS]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

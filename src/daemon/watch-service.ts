@@ -14,6 +14,9 @@ import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import type { WatchEvent, WatchRecord } from '../core/watch-types.ts';
 import type { WatchEventPush } from './protocol.ts';
+import { visibleTo } from '../core/plugins.ts';
+import { pluginLines } from '../core/watch-report.ts';
+import { pluginToolName } from '../core/plugin-tools.ts';
 import type { WatchSupervisor } from './watch-supervisor.ts';
 
 export const WATCH_ADD_TOOL = 'watch_add';
@@ -204,8 +207,13 @@ export class WatchService {
     }
     const reach = mine[0] ? this.reachLine(mine[0]) : undefined;
     if (reach) lines.push(reach);
+    const attached = store.plugins().filter((grant) => visibleTo(grant, owner));
+    if (attached.length) {
+      lines.push(`Attached plugins this session sees (${attached.length}):`);
+      for (const line of pluginLines(attached, this.now())) lines.push(`- ${line.replace(/^\S+\s+plugin: /, '')}`);
+    }
     const plugins = listPlugins(this.options.roots);
-    lines.push(plugins.length ? `Plugins on this machine: ${plugins.map((found) => `${found.manifest.name} (${found.source}${found.manifest.secrets.length ? ', needs a preset' : ''})`).join(', ')}.` : 'This machine has no plugin installed.');
+    lines.push(plugins.length ? `Plugins on this machine: ${plugins.map((found) => `${found.manifest.name} (${found.source}${found.manifest.secrets.length ? ', needs a preset' : ''}${Object.keys(found.manifest.tools).length ? `, tools ${Object.keys(found.manifest.tools).map((tool) => pluginToolName(found.manifest, tool)).join(', ')}` : ''})`).join(', ')}.` : 'This machine has no plugin installed.');
     let presets: string[] = [];
     try {
       presets = Object.entries(readPresets(this.options.presets)).map(([name, preset]) => `${name} (plugin ${preset.plugin})`);

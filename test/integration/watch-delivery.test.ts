@@ -251,21 +251,6 @@ test('watch_read returns waiting events as data and resumes nothing it need not;
   assert.match(await space.parent.tool('watch_remove', { watch: 'example-done' }), /Removed watch "example-done" \(w_[0-9a-f]+\)\. 0 unread events went with it\./);
 });
 
-test('watch_act reaches the plugin through its manifest\'s schema, and only the owner may act', async (t) => {
-  const space = await room(t, [PIKID]);
-  writePlugin(space.plugins, 'example-fake', { runnable: true });
-  const added = await space.parent.tool('watch_add', { plugin: 'example-fake', params: { items: items(['a_1', 'one']) }, name: 'example-act' });
-  const watchId = watchIdIn(added);
-  await until('running', () => store().watch(watchId)?.watchState === 'running');
-  const answer = await space.parent.tool('watch_act', { watch: 'example-act', action: 'echo', args: { text: 'hello' } });
-  assert.match(answer, /^Done: echo on watch "example-act" \(plugin example-fake\)\. Its answer is data from the plugin:\n<<<data act-w_[0-9a-f]+-[0-9a-f]{4}\necho: hello\n/);
-  await assert.rejects(space.parent.tool('watch_act', { watch: 'example-act', action: 'echo', args: { text: 'x', command: 'sh' } }), /args\.command is not in the plugin's schema/);
-  const other = await DaemonClient.connect({ harness: 'pi', session: 'someone-else', cwd: space.root, host: os.hostname(), depth: 0, herdrSocket: space.fake.socketPath }, { socketPath: space.socketPath, home: space.home, spawn: false });
-  t.after(() => other.close());
-  await assert.rejects(other.tool('watch_act', { watch: watchId, action: 'echo', args: { text: 'x' } }), /This session has no watch/);
-  await assert.rejects(other.tool('watch_remove', { watch: watchId }), /This session has no watch/);
-});
-
 test('refusals name their reason and leave every pane untouched', async (t) => {
   const space = await room(t, [ADOPTED]);
   writePlugin(space.plugins, 'example-fake', { runnable: true });

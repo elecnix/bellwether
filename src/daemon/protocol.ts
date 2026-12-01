@@ -835,6 +835,20 @@ export interface PluginMessageRequest {
   meta?: Record<string, unknown>;
 }
 
+/**
+ * An attached plugin asks the daemon to resume a retired agent with an
+ * answer as its first message (docs/design/watch-plugins.md, "Resume on
+ * request"). The daemon answers `resume-result`: `queued` at once when the
+ * machine runs its cap, then `resumed` or `refused`.
+ */
+export interface PluginResumeRequest {
+  type: 'resume-request';
+  key: string;
+  to: string;
+  text: string;
+  card?: string;
+}
+
 /** An attached plugin says it is alive, with nothing to say. */
 export interface PluginHeartbeatRequest {
   type: 'heartbeat';
@@ -1020,7 +1034,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1073,6 +1087,7 @@ export const REQUEST_TYPES = [
   'heartbeat',
   'plugin-grant',
   'plugin-revoke',
+  'resume-request',
 ] as const;
 
 type UnlistedRequest = Exclude<DaemonRequest['type'], (typeof REQUEST_TYPES)[number]>;
@@ -1168,6 +1183,18 @@ export interface PluginReadyReply {
   name: string;
   protocol?: string;
   tools: string[];
+}
+
+/** The answer to a `resume-request`, for its key: queued, then resumed or refused. */
+export interface ResumeResultReply {
+  type: 'resume-result';
+  key: string;
+  outcome: 'resumed' | 'queued' | 'refused';
+  paneId?: string;
+  session?: string;
+  position?: number;
+  reason?: string;
+  text?: string;
 }
 
 /** The answer to a plugin's `message`: taken, or refused with the reason and, for a rate limit, when to try again. */
@@ -1334,7 +1361,7 @@ export interface SecretRevokePush {
   reason: string;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply;
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply | ResumeResultReply;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -1903,6 +1930,13 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !name || !tokenSha256 || (visibility !== 'machine' && visibility !== 'owner' && visibility !== 'sessions')) throw new ProtocolError('invalid_plugin_grant', 'a plugin-grant needs an id, a name, a token hash and a visibility of machine, owner or sessions');
       const sessions = Array.isArray(value['sessions']) ? value['sessions'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : undefined;
       return { type: 'plugin-grant', id, name, tokenSha256, visibility, ...(text(value['alias']) ? { alias: text(value['alias']) as string } : {}), ...(text(value['owner']) ? { owner: text(value['owner']) as string } : {}), ...(sessions?.length ? { sessions } : {}), ...(value['feedback'] === true ? { feedback: true } : {}) };
+    }
+    case 'resume-request': {
+      const key = text(value['key']);
+      const to = text(value['to']);
+      if (!key || key.length > 500 || !to || typeof value['text'] !== 'string') throw new ProtocolError('invalid_resume_request', 'a resume-request needs a key of at most 500 characters, a to and a text');
+      const card = text(value['card']);
+      return { type: 'resume-request', key, to, text: value['text'], ...(card ? { card } : {}) };
     }
     case 'plugin-revoke': {
       const id = text(value['id']);

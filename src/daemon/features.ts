@@ -101,6 +101,9 @@ const PR_WATCHES = 539;
 /** The pull request that brought plugin tools, attached plugins and their messages (issue #536). */
 const PR_PLUGIN_TOOLS = 542;
 
+/** The pull request that brought resume on request (issue #536). */
+const PR_RESUME = 0;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -458,6 +461,12 @@ const BASE: readonly Feature[] = [
     'plugin-grant': '`bellwether plugin grant` records a grant with the hash of a token it prints once.',
     'plugin-revoke': '`bellwether plugin revoke` ends a grant, closes its connection and takes its tools out of every list.',
   }, [PR_PLUGIN_TOOLS]),
+  // A trusted plugin asks the daemon to bring a retired agent back with an
+  // answer as its first message (docs/plugins.md). A daemon that predates it
+  // answers unknown_type, and the plugin keeps the answer for a person.
+  ...brought('request', 6, '0.1.27', {
+    'resume-request': 'A trusted plugin brings a retired agent back with an answer as its first message, under the parent that owned it, rebuilding a removed worktree at the head retirement recorded.',
+  }, [PR_RESUME]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

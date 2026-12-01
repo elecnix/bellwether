@@ -734,6 +734,22 @@ export const CONFORMANCE: StoreCase[] = [
     },
   },
 
+  // Resume keys
+  {
+    name: 'a resume key keeps its answer under any text, lists with its own key, and goes',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      const key = 'card example-1/answer example-2: a key with spaces, slashes and more than a file name holds '.repeat(3);
+      store.putMeta('resume', key, { outcome: 'resumed', at: '2026-01-01T00:00:00.000Z' });
+      assert.deepEqual(harness.reopen().meta('resume', key), { outcome: 'resumed', at: '2026-01-01T00:00:00.000Z' });
+      assert.equal(store.meta('resume', 'another key'), undefined);
+      assert.deepEqual(store.listMeta('resume').map((entry) => entry.key), [key]);
+      assert.equal(store.removeMeta('resume', key), true);
+      assert.deepEqual(store.listMeta('resume'), []);
+    },
+  },
+
   // Lifecycle
   {
     name: 'check repairs an index a crash left short, and names what it repaired',

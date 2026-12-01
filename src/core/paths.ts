@@ -264,3 +264,12 @@ export function attachedPluginsDir(home = bellwetherHome()): string {
 export function attachedPluginPath(name: string, home = bellwetherHome()): string {
   return path.join(attachedPluginsDir(home), `${slug(name)}.json`);
 }
+
+/** The keys of resume requests this machine answered, one file per key, named by its digest. */
+export function resumeKeysDir(home = bellwetherHome()): string {
+  return path.join(home, 'resume-keys');
+}
+
+export function resumeKeyPath(key: string, home = bellwetherHome()): string {
+  return path.join(resumeKeysDir(home), `${crypto.createHash('sha256').update(key).digest('hex')}.json`);
+}

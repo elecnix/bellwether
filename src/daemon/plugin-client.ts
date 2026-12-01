@@ -21,7 +21,8 @@ export class PluginClient {
   private readonly socket: net.Socket;
   private buffer = '';
   private handler: CallHandler | undefined;
-  private readonly waiting = new Map<string, (answer: Record<string, unknown>) => void>();
+  /** Answers awaited by key. A handler that answers false keeps waiting, as a queued resume does. */
+  private readonly waiting = new Map<string, (answer: Record<string, unknown>) => boolean | void>();
   private readyWaiter: ((answer: Record<string, unknown>) => void) | undefined;
   private readonly readHandlers = new Set<(id: string) => void>();
   private revokedReason: string | undefined;
@@ -87,6 +88,25 @@ export class PluginClient {
     });
   }
 
+  /**
+   * Ask the daemon to resume a retired agent with an answer as its first
+   * message. `onQueued` hears a `queued` answer while the machine runs its cap,
+   * and the promise settles with `resumed` or `refused`.
+   */
+  async resume(request: { key: string; to: string; text: string; card?: string }, onQueued: (answer: Record<string, unknown>) => void = () => {}): Promise<{ outcome: 'resumed' | 'refused'; reason?: string; paneId?: string; session?: string }> {
+    return new Promise((resolve) => {
+      this.waiting.set(`r:${request.key}`, (answer) => {
+        if (answer['outcome'] === 'queued') {
+          onQueued(answer);
+          return false;
+        }
+        resolve(answer as { outcome: 'resumed' | 'refused'; reason?: string });
+        return true;
+      });
+      this.write({ type: 'resume-request', ...request });
+    });
+  }
+
   heartbeat(): void {
     this.write({ type: 'heartbeat' });
   }
@@ -126,6 +146,9 @@ export class PluginClient {
         const key = `m:${String(frame['id'])}`;
         this.waiting.get(key)?.(frame);
         this.waiting.delete(key);
+      } else if (frame['type'] === 'resume-result') {
+        const key = `r:${String(frame['key'])}`;
+        if (this.waiting.get(key)?.(frame) !== false) this.waiting.delete(key);
       } else if (frame['type'] === 'tool-call') {
         const id = String(frame['id']);
         const handler = this.handler;

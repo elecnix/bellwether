@@ -54,6 +54,8 @@ export interface SupervisorOptions {
   stopGraceMs?: number;
   /** The daemon's environment, which the plugin's is scrubbed from. */
   env?: NodeJS.ProcessEnv;
+  /** A plugin asked to resume a retired agent. The daemon answers each frame it gives `reply`. */
+  onResume?: (watchId: string, request: Extract<PluginFrame, { type: 'resume-request' }>, reply: (frame: Extract<DaemonFrame, { type: 'resume-result' }>) => void) => void;
 }
 
 /** What the supervisor holds for one running plugin. */
@@ -525,6 +527,12 @@ export class WatchSupervisor {
         const settle = run.calls.get(frame.request);
         run.calls.delete(frame.request);
         settle?.({ ok: frame.ok, ...(frame.text !== undefined ? { text: frame.text } : {}), ...(frame.error !== undefined ? { error: frame.error } : {}) });
+        return;
+      }
+      case 'resume-request': {
+        const handler = this.options.onResume;
+        if (!handler) this.send(run, { type: 'resume-result', key: frame.key, outcome: 'refused', reason: 'not allowed: this daemon takes no resume request' });
+        else handler(run.watchId, frame, (answer) => this.send(run, answer));
         return;
       }
       case 'done':

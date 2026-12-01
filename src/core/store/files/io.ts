@@ -28,6 +28,10 @@ export interface FileIo {
   mkdirp(dir: string, mode?: number): void;
   readText(file: string): string | undefined;
   readBuffer(file: string): Buffer | undefined;
+  /** The bytes from an offset to the end, which an appended journal reads forward from where it stood. */
+  readFrom(file: string, offset: number): Buffer | undefined;
+  /** The device and inode, so a reader that cached a journal knows a rename replaced it. */
+  identity(file: string): string | undefined;
   /** Write a temp file and rename it over the target: a reader opens the old or the new, never a half-written one. */
   writeAtomic(file: string, text: string, options?: WriteOptions): void;
   /** Append one line. A process that stops here leaves the bytes it wrote. */
@@ -63,6 +67,34 @@ export function systemIo(): FileIo {
     readBuffer(file) {
       try {
         return fs.readFileSync(file);
+      } catch {
+        return undefined;
+      }
+    },
+    readFrom(file, offset) {
+      let fd: number | undefined;
+      try {
+        fd = fs.openSync(file, 'r');
+        const size = fs.fstatSync(fd).size;
+        const length = Math.max(0, size - offset);
+        const buffer = Buffer.alloc(length);
+        let read = 0;
+        while (read < length) {
+          const got = fs.readSync(fd, buffer, read, length - read, offset + read);
+          if (got === 0) break;
+          read += got;
+        }
+        return buffer.subarray(0, read);
+      } catch {
+        return undefined;
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+    },
+    identity(file) {
+      try {
+        const stat = fs.statSync(file);
+        return `${stat.dev}:${stat.ino}`;
       } catch {
         return undefined;
       }

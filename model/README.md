@@ -25,7 +25,8 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Ownership.tla` | Whose worktree a retirement removes: the spawn's claim, a worktree the child makes and names, the shared main checkout, and the inference each replaced (issues #341, #328) |
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy, the hello replay, a copy held for a session that connects late, and the turn a typed copy needs |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
-| `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, and the next daemon's recovery |
+| `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, the next daemon's recovery, and the child's watch plugins that cross with it |
+| `Watch.tla` | One watch of a `watch/1` plugin ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md), issue #536): emitting, one store call for an event with its cursor, acking within a window, the push, the model's read and its receipt, the replay at a hello, a daemon crash that leaves its plugin running, a hand-over, a plugin crash or stall, the health events, a source that ends, and the removal |
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
@@ -68,9 +69,15 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `NoNoteUnderPublished` | A note never goes under an already published version | Breaks: `Open`, `StartRelease`, `MergeRelease`, `Merge`, `Stage`, `Approve` |
 | `NoReleaseOverStaleNote` | No published release carries a note under an earlier published version from a later pull request | **Holds**, 2,757 states |
 | `SessionOnePlace` | A session runs on one machine at a time, counting a harness herdr has not reported yet | Breaks when `OtherResume` starts the session on the source after a crossing up to `CLaunch`, and it **holds** in `CrossingAlone`, 72 states |
-| `RecordNeverStranded` | A record that no act is working on always has a pane, an exit, a mark or `crossingFailed` | **Holds**, 127 states |
-| `CopyAccounted` | A crossing either keeps each file it writes on the destination or lists it before writing it | **Holds**, 127 states |
-| `LeftPlaceRecorded` | A finished crossing records the place it left | **Holds**, 127 states |
+| `RecordNeverStranded` | A record that no act is working on always has a pane, an exit, a mark or `crossingFailed` | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
+| `CopyAccounted` | A crossing either keeps each file it writes on the destination or lists it before writing it | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
+| `LeftPlaceRecorded` | A finished crossing records the place it left | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
+| `WatchOnePlace` | A child's watch plugin runs on at most one machine | **Holds** at this change, 491 generated and 147 distinct states; breaks `CStart, CImport, CListFiles, CVerify, CWatchEarly` with `StartBeforeStop` on |
+| `NoLoss` | An item a restart would not send again is in the inbox, unread or read | **Holds** at this change, 5,606,379 generated and 883,630 distinct states; breaks `Emit, EarlyAck` with `AckBeforeCommit` on |
+| `OnceRead` | The model reads each watch event at most once | **Holds** at this change, 45,934 states, when no adapter process ends between a push and the model's read; breaks `Emit, Commit, AdapterHello, Push, ModelReads, AdapterDrop, AdapterHello, Push, ModelReads` with `TranscriptCheck` off, and `Emit, Commit, AdapterHello, Push, AdapterDrop, AdapterHello, Push, ModelReads, ModelReads` with `RestartWhileQueued` on |
+| `CursorBehind` | The committed cursor never runs ahead of the events on disk | **Holds** at this change, 883,630 states; breaks `Emit` with `CursorFromEmit` on |
+| `OneRunner` | At most one process runs a watch, across a daemon crash and a hand-over | **Holds** at this change, 883,630 states; breaks `DaemonCrash, DaemonStart, Start` with `OrphanCheck` off |
+| `NeverSilent` | While a daemon runs it, a watch nobody removed runs, waits out a backoff, or its owner has a health event that specifies its state | **Holds** at this change, 883,630 states; breaks `Stall` with `HealthEvents` off |
 | `NoStaleDecision` | A decision compares only readings no older than the freshness window | Breaks: `Read`, `Tick`, `Tick`, `Decide`; **holds** in `LoadSettled`, 71,024 states |
 | `MeasuredOnly` | No band reaches the record or a line for a signal the machine cannot read | Breaks: `Read`; **holds** in `LoadSettled`, 13 states |
 | `PowerLast` | A machine on battery, or with no reading of its power, is never preferred over a machine on mains that the decision compared | Breaks: `Read`, `Read`, `Decide`; **holds** in `LoadSettled`, 7,681 states |
@@ -100,7 +107,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `EndedSettled` | A session herdr reports in no pane, with no connection open, is recorded as ended | **Holds** at 497bfd8, 75 states; breaks `Leave, Disconnect, PassRead, PassWrite` with `RecordsEnd` off |
 | `ConnectedNeverEnded` | An open connection keeps a session from reading as ended | **Holds** at 497bfd8, 75 states |
 
-Seventy-three configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
+Seventy-nine configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
 
 - `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
@@ -111,6 +118,7 @@ Seventy-three configurations hold, and three more run past the 4G ceiling withou
 - `DeliveryNoStrayNoResend-TakenMeansTurn.cfg` and `DeliveryNoStray-TakenMeansTurn.cfg` need a session that never reports a stray `working`, with one copy or two. `DeliveryNoStray-SuccessMeansEntered.cfg` needs the same condition, and it holds at this change, so a start that succeeds without the brief entering the conversation needs a status the brief did not cause.
 - `DeliveryTypedUnchecked-SuccessMeansEntered.cfg` turns off the turn a typed copy needs, which is the code before this change, and `SuccessMeansEntered` breaks there on `Push`, `TypedEnd`.
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
+- `Watch-NoLoss.cfg`, `Watch-CursorBehind.cfg`, `Watch-OneRunner.cfg` and `Watch-NeverSilent.cfg` hold on the spec as written, at three source items, a window of two and a failing count of two. `Watch-OnceRead.cfg` passes only with `RestartWhileQueued` off, as the watch verdicts below explain. `Crossing-WatchOnePlace.cfg` holds on the spec as written.
 - `Release-ShippedHasNote.cfg` and `Release-NoReleaseOverStaleNote.cfg` hold on the spec as written, and so do `Crossing-RecordNeverStranded.cfg`, `Crossing-CopyAccounted.cfg` and `Crossing-LeftPlaceRecorded.cfg`. `CrossingAlone-SessionOnePlace.cfg` turns off the two other starters, and what it holds says the crossing itself no longer runs one session twice.
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
@@ -143,6 +151,33 @@ The spec has one parent, one child and two machines. The record names the machin
 | `ToldOnce` | Breaks in 6 states, on `Ask, Expire`, with `TellBoth = TRUE` | **Holds**, 15 states | **One machine tells the parent.** The watcher of the parent's machine offers `teleportTell` once and clears it, so a restarted daemon does not repeat it. |
 
 Each of `DeferredTeleport-<Invariant>.cfg` runs one invariant against the design, and each `<Name>-<Invariant>.cfg` turns one wrong order on. `DeferredTeleport.cfg` runs all five together.
+
+### Watch plugins, at this change
+
+A watch runs a plugin the daemon supervises, and the daemon writes each event the plugin emits to the owner's inbox ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md), issue [#536](https://github.com/elecnix/bellwether/issues/536)). `Watch.tla` came with the plugin core, because the cursor, the inbox, the watch state and the health event are a mutation that the supervisor, the store, the adapter and a hand-over each write at a different moment.
+
+The spec has one watch and three source items. Its window is two. The watch reads failing at its second crash. Each constant turns one wrong order on:
+
+- `AckBeforeCommit`: the ack for an event goes before its store call, which is how a plugin that keeps its own cursor resumes past an event the daemon never wrote.
+- `CursorFromEmit`: the cursor moves when the plugin emits, not in the store call that writes the event.
+- `TranscriptCheck` off: a replay at a hello pushes again without looking for the event in the transcript.
+- `OrphanCheck` off: a daemon that starts after a crash starts a plugin beside the one the crashed daemon left.
+- `HealthEvents` off: a watch enters failing, stalled or done without telling its owner.
+- `RestartWhileQueued`: an adapter process ends after a push, while the harness still keeps that copy for a model that has not read it.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoLoss` | Breaks in 11 states, on `Emit, EarlyAck`, with `AckBeforeCommit = TRUE` | **Holds**, 883,630 distinct states | **The ack follows the store call.** The store commits each cursor with its event, and a restart resumes there. Every item it skips is on disk. |
+| `CursorBehind` | Breaks in 2 states, on `Emit`, with `CursorFromEmit = TRUE` | **Holds**, 883,630 states | **One call writes the event and its cursor.** A crash before the call leaves the old cursor, and the plugin sends the event again, which the inbox drops by its id. |
+| `OneRunner` | Breaks in 66 states, on `DaemonCrash, DaemonStart, Start`, with `OrphanCheck = FALSE` | **Holds**, 883,630 states | **A starting daemon ends the leftover first.** The pid file and its start time identify a process a crashed daemon left behind. A hand-over stops its plugin before the old daemon exits. |
+| `NeverSilent` | Breaks in 4 states, on `Stall`, with `HealthEvents = FALSE` | **Holds**, 883,630 states | **Each stop the supervisor cannot cure at once raises a health event.** A crash inside the backoff counts as the supervisor acting. Failing, stalled and done each leave an event that specifies the new state. |
+| `OnceRead` | Breaks in 1,717 states with `TranscriptCheck = FALSE`, and in 2,086 states with `RestartWhileQueued = TRUE` | **Holds**, 45,934 states, with `RestartWhileQueued = FALSE` | **The transcript check covers a read event, and not a queued one.** On a replay, the adapter marks read any event the transcript already shows. When an adapter process ends after a push and before the model reads it, the transcript lacks that event. The next process pushes it again, and the model reads it twice. `Delivery.tla` finds the same window for a brief, in `EntersOnce`. |
+
+`NeverSilent` reads "has an unread health event" as "has a health event that specifies its current state". An owner who reads the failing event of a watch that still fails already knows, yet the design's wording would break the invariant on that read. `NoLoss` and `CursorBehind` agree for a `watch/1` plugin. A `lines` plugin keeps a cursor of its own, and `AckBeforeCommit` stands for it. The design accepts that gap of one line for a daemon crash. The spec leaves out the inbox cap, `pause` and `resume`, coalescing other than the health key, and `watch_act`.
+
+`Crossing.tla` gains the watch step. `CWatchStop` stops the plugin at the source while the crossing holds the lock, and `CImport` copies only once it has stopped. `WatchArms` starts the watch where the record points once no mark and no lock remain, which is the destination after a commit and the source after a rollback or an undo. `CrossingStartBeforeStop-WatchOnePlace` lets the copy go ahead with the plugin running and starts it on the destination at the verified stage, and `WatchOnePlace` breaks in 21 states. A crossing that ends with `crossingFailed` leaves the watch stopped until the child runs again, because `WatchArms` waits for the record to clear it.
+
+Each `Watch-<Invariant>.cfg` runs one invariant against the design, and each `Watch<Assumption>-<Invariant>.cfg` turns one wrong order on. `Watch.cfg` runs all five together.
 
 ### The archive of exited children, at this change
 

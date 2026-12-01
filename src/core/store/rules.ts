@@ -6,6 +6,7 @@ import type { ArchivedChild } from '../archived-types.ts';
 import { byEventTime } from '../notice.ts';
 import type { ChildRecord, OutboxEntry } from '../types.ts';
 import type { KnowledgeEntry } from '../knowledge.ts';
+import type { WatchCursor, WatchEvent } from '../watch-types.ts';
 
 /**
  * How long a parent's archive keeps an exited child for a resume by name. It
@@ -190,4 +191,109 @@ export function matchesKnowledge(entry: KnowledgeEntry, terms: readonly string[]
     .join('\n')
     .toLowerCase();
   return terms.every((term) => haystack.includes(term.toLowerCase()));
+}
+
+/** How long an inbox remembers an event id after the event itself is gone, so a replay never counts twice. */
+export const WATCH_SEEN_MS = 7 * 24 * 60 * 60_000;
+/** How many ids an inbox remembers at least, whatever their age. */
+export const WATCH_SEEN_IDS = 5_000;
+/** How long a read or superseded event stays in its inbox. */
+export const WATCH_READ_MAX_AGE_MS = 24 * 60 * 60_000;
+
+/**
+ * One line of a watch's inbox journal. A backend may keep the inbox another
+ * way, but each of these is one commit: an event with the cursor it carries,
+ * a cursor alone, a mark, or the ids a prune remembered.
+ */
+export type WatchLine =
+  | { t: 'event'; event: WatchEvent; cursor?: WatchCursor; hasCursor?: true }
+  | { t: 'cursor'; cursor: WatchCursor }
+  | { t: 'queued'; id: string; at: string }
+  | { t: 'read'; id: string; at: string }
+  | { t: 'seen'; ids: [string, string][] };
+
+/** What a watch's inbox holds once its lines are applied in order. */
+export interface WatchFold {
+  cursor?: { cursor: WatchCursor };
+  /** Events by id, in commit order. */
+  events: Map<string, WatchEvent>;
+  /** Ids a prune dropped, with their commit time, which still count as seen. */
+  seen: Map<string, string>;
+}
+
+export function emptyWatchFold(): WatchFold {
+  return { events: new Map(), seen: new Map() };
+}
+
+/** Whether an event is unread: neither read nor replaced by a newer one with its coalesce key. */
+export function watchUnread(event: WatchEvent): boolean {
+  return !event.readAt && !event.coalescedInto;
+}
+
+/**
+ * Apply one line. An event whose id the fold already holds or remembers adds
+ * nothing and moves no cursor, which is how a replay of an emitted event is
+ * acknowledged without being counted twice. An event with a coalesce key
+ * supersedes each unread event of the same key, and the ids it replaced are
+ * answered.
+ */
+export function applyWatchLine(fold: WatchFold, line: WatchLine): { duplicate: boolean; superseded: string[] } {
+  if (line.t === 'cursor') {
+    fold.cursor = { cursor: line.cursor };
+    return { duplicate: false, superseded: [] };
+  }
+  if (line.t === 'seen') {
+    for (const [id, at] of line.ids) fold.seen.set(id, at);
+    return { duplicate: false, superseded: [] };
+  }
+  if (line.t === 'queued' || line.t === 'read') {
+    const event = fold.events.get(line.id);
+    if (!event) return { duplicate: false, superseded: [] };
+    if (line.t === 'queued' && !event.queuedAt) fold.events.set(line.id, { ...event, queuedAt: line.at });
+    if (line.t === 'read' && !event.readAt) fold.events.set(line.id, { ...event, readAt: line.at, ...(event.queuedAt ? {} : { queuedAt: line.at }) });
+    return { duplicate: false, superseded: [] };
+  }
+  const incoming = line.event;
+  if (fold.events.has(incoming.id) || fold.seen.has(incoming.id)) return { duplicate: true, superseded: [] };
+  const superseded: string[] = [];
+  if (incoming.coalesce !== undefined) {
+    for (const [id, event] of fold.events) {
+      if (event.coalesce !== incoming.coalesce || !watchUnread(event)) continue;
+      fold.events.set(id, { ...event, coalescedInto: incoming.id });
+      superseded.push(id);
+    }
+  }
+  fold.events.set(incoming.id, incoming);
+  if (line.hasCursor) fold.cursor = { cursor: line.cursor };
+  return { duplicate: false, superseded };
+}
+
+/** Whether a mark names an event the fold holds and would change. */
+export function watchMarkChanges(fold: WatchFold, kind: 'queued' | 'read', id: string): boolean {
+  const event = fold.events.get(id);
+  if (!event) return false;
+  return kind === 'queued' ? !event.queuedAt && !event.readAt : !event.readAt;
+}
+
+/**
+ * The lines a prune writes in place of a journal: the cursor, the ids worth
+ * remembering, and every event still worth keeping, each with its marks.
+ * Unread events stay however old they are. An id is remembered for a week,
+ * or among the newest 5,000, whichever keeps more.
+ */
+export function compactWatchFold(fold: WatchFold, now: number): WatchLine[] {
+  const kept: WatchEvent[] = [];
+  const dropped: [string, string][] = [...fold.seen];
+  for (const event of fold.events.values()) {
+    const settledAt = Date.parse(event.readAt ?? event.committedAt);
+    if (watchUnread(event) || !Number.isFinite(settledAt) || now - settledAt < WATCH_READ_MAX_AGE_MS) kept.push(event);
+    else dropped.push([event.id, event.committedAt]);
+  }
+  const newestFirst = dropped.sort((a, b) => b[1].localeCompare(a[1]));
+  const remembered = newestFirst.filter(([, at], index) => index < WATCH_SEEN_IDS || now - Date.parse(at) < WATCH_SEEN_MS);
+  return [
+    ...(fold.cursor ? [{ t: 'cursor' as const, cursor: fold.cursor.cursor }] : []),
+    ...(remembered.length ? [{ t: 'seen' as const, ids: remembered.reverse() }] : []),
+    ...kept.map((event) => ({ t: 'event' as const, event })),
+  ];
 }

@@ -76,8 +76,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vale"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/vale" vale
           echo "$RUNNER_TEMP/vale" >> "$GITHUB_PATH"
-      - name: fetch the rule packages
-        run: vale sync
+      # The rules are in .github/vale/styles and .vale.ini declares no package,
+      # so nothing downloads a rule. A missing style would otherwise report
+      # once per file instead of naming the directory (issue #543).
+      - name: the vendored styles are here
+        run: scripts/check-vale-styles.sh
       # README.md, AGENTS.md and every page under docs/, with .vale.ini as it
       # stands. A warning fails the job, as it fails the pr-body check.
       - name: lint the prose

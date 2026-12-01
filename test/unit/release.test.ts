@@ -52,8 +52,10 @@ interface World {
    * wrote the issue's number there instead of the pull request's.
    */
   merged: Array<MergedPr & { subjectNumber?: number }>;
-  /** What `vale sync` answers in the release worktree. */
-  valeSync?: RunResult;
+  /** What `vale --version` answers in the release worktree. */
+  vale?: RunResult;
+  /** What `scripts/check-vale-styles.sh` answers in the release worktree. */
+  styleCheck?: RunResult;
   /** What `git ls-remote --tags origin` prints for the release tag: nothing while origin has no such tag. */
   remoteTag: string;
   /** The commit a local tag of the release's name points at, when this clone has one. */
@@ -95,7 +97,7 @@ async function harness(overrides: Partial<World> = {}) {
   const bodies: string[] = [];
   let sleeps = 0;
   const siteReads: string[] = [];
-  const syncDirs: string[] = [];
+  const styleDirs: string[] = [];
   const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
   /** What each scripted release commit sets package.json to, as the `-S` lookup names it. */
   const sets = new Map<string, string>();
@@ -179,9 +181,10 @@ async function harness(overrides: Partial<World> = {}) {
       await seed(options.cwd!);
       return ok();
     }
-    if (line === 'vale sync') {
-      syncDirs.push(options.cwd ?? '');
-      return world.valeSync ?? ok();
+    if (line === 'vale --version') return world.vale ?? ok('vale version 3.20.0\n');
+    if (line === 'bash scripts/check-vale-styles.sh') {
+      styleDirs.push(options.cwd ?? '');
+      return world.styleCheck ?? ok();
     }
     if (line.startsWith('npm version')) {
       await writeFile(path.join(options.cwd!, 'package.json'), JSON.stringify({ type: 'module', version: args[1] }));
@@ -243,7 +246,7 @@ async function harness(overrides: Partial<World> = {}) {
     log: (line) => logs.push(line),
     cwd: top,
   };
-  return { deps, world, calls, cwds, logs, bodies, root, top, siteReads, syncDirs, sleeps: () => sleeps };
+  return { deps, world, calls, cwds, logs, bodies, root, top, siteReads, styleDirs, sleeps: () => sleeps };
 }
 
 test('a version that is not three numbers is refused before any command runs', async () => {
@@ -289,13 +292,15 @@ test('a dirty tree is refused before anything is pushed', async () => {
 });
 
 // The 0.1.6 release stopped after its whole test run: the fresh worktree had
-// never run `vale sync`, so the prose gate found no style pack (issue #134).
-test('a fresh release syncs the prose styles in its worktree before the gates', async () => {
+// no style pack, so the prose gate could not run (issue #134). The styles are
+// committed now (issue #543), and the release checks the copy before the gates.
+test('a fresh release checks the vendored prose styles in its worktree before the gates', async () => {
   const h = await harness();
   await release({ version: '0.1.4' }, h.deps);
   const tree = path.join(h.root, 'release-0.1.4');
-  assert.deepEqual(h.syncDirs, [tree], 'vale sync runs once, in the release worktree');
-  const order = ['npm ci', 'vale sync', 'npm run typecheck', 'npm test'];
+  assert.deepEqual(h.styleDirs, [tree], 'the style check runs once, in the release worktree');
+  assert.ok(!h.calls.includes('vale sync'), 'nothing downloads a rule');
+  const order = ['npm ci', 'bash scripts/check-vale-styles.sh', 'npm run typecheck', 'npm test'];
   let at = -1;
   for (const step of order) {
     const next = h.calls.findIndex((call, index) => index > at && call === step);
@@ -304,20 +309,21 @@ test('a fresh release syncs the prose styles in its worktree before the gates', 
   }
 });
 
-test('a vale sync that fails stops the release before the tests, naming the command', async () => {
-  const h = await harness({ valeSync: { code: 2, stdout: '', stderr: 'E100 [sync] Runtime error\ndial tcp: lookup github.com: no such host' } });
+test('a vendored style that is missing stops the release before the tests, naming it', async () => {
+  const missing = 'prose: the vendored Vale styles are incomplete, so every file would report a missing style:\n  .github/vale/styles/noslop is missing\n';
+  const h = await harness({ styleCheck: { code: 1, stdout: '', stderr: missing } });
   const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
   assert.ok(error instanceof ReleaseError, String(error));
   const tree = path.join(h.root, 'release-0.1.4');
-  assert.match(error.message, /`vale sync` failed in /);
-  assert.ok(error.message.includes(`cd ${tree} && vale sync`), error.message);
-  assert.match(error.message, /no such host/, 'the error keeps what Vale said');
+  assert.ok(error.message.includes(`The vendored Vale styles are incomplete in ${tree}`), error.message);
+  assert.match(error.message, /noslop is missing/, 'the error keeps what the check said');
+  assert.match(error.message, /Restore \.github\/vale\/styles from git/);
   assert.ok(!h.calls.some((call) => call === 'npm test' || call === 'npm run typecheck'), 'no gate runs without the styles');
   assert.ok(!h.calls.some((call) => call.startsWith('git push')), 'nothing is pushed');
 });
 
 test('a release on a machine without Vale names the version to install', async () => {
-  const h = await harness({ valeSync: { code: 127, stdout: '', stderr: 'Error: spawn vale ENOENT' } });
+  const h = await harness({ vale: { code: 127, stdout: '', stderr: 'Error: spawn vale ENOENT' } });
   await assert.rejects(release({ version: '0.1.4' }, h.deps), /Install Vale 3\.20\.0/);
   assert.ok(!h.calls.some((call) => call === 'npm test'));
 });

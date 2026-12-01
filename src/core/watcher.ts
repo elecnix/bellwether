@@ -77,6 +77,8 @@ export interface WatcherOptions {
   retireOps?: RetireOps;
   /** Ask the daemon on another machine to retire a worktree there, over the relay (issue #242). Absent without a relay. */
   retireFar?: ReapDeps['retireFar'];
+  /** Remove a retiring child's watches. The daemon supplies it. */
+  removeWatches?: ReapDeps['removeWatches'];
   /** Remove a child's brief and MCP config on its own machine, for a child on another one. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /**
@@ -168,6 +170,7 @@ export class Watcher {
   private readonly log: (message: string) => void;
   private readonly retireOps: RetireOps;
   private readonly retireFar: ReapDeps['retireFar'];
+  private readonly removeWatches: ReapDeps['removeWatches'];
   private readonly cleanupRemote: ((child: ChildRecord) => Promise<void>) | undefined;
   private readonly reclaimRemote: ((child: ChildRecord) => Promise<void>) | undefined;
   private readonly confirmRemote: ((child: ChildRecord) => Promise<StartedHold>) | undefined;
@@ -243,6 +246,7 @@ export class Watcher {
     this.log = options.log ?? (() => {});
     this.retireOps = options.retireOps ?? realRetireOps();
     this.retireFar = options.retireFar;
+    this.removeWatches = options.removeWatches;
     this.cleanupRemote = options.cleanupRemote;
     this.reclaimRemote = options.reclaimRemote;
     this.confirmRemote = options.confirmRemote;
@@ -312,6 +316,7 @@ export class Watcher {
     const job = reapChild(this.parentId, childId, {
       ops: this.retireOps,
       ...(this.retireFar ? { retireFar: this.retireFar } : {}),
+      ...(this.removeWatches ? { removeWatches: this.removeWatches } : {}),
       paneOrTabLive: (child) => this.paneOrTabLive(child),
       log: this.log,
       busyRetries: this.retireBusy.retries,

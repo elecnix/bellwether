@@ -14,6 +14,8 @@ import type { ArchivedChild } from '../archived-types.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { Store, SpoolCursor } from './interface.ts';
 import { newKnowledgeEntry, type KnowledgeDraft, type KnowledgeEntry } from '../knowledge.ts';
+import type { WatchRecord } from '../watch-types.ts';
+import type { WatchEventDraft } from './interface.ts';
 
 /** The promises of docs/storage.md, as the suite names them. */
 export type PromiseName = 'ordering' | 'atomicity' | 'visibility' | 'crash' | 'once' | 'no-stale-write' | 'groups' | 'lifecycle';
@@ -91,6 +93,21 @@ export function knowledgeEntry(key = 'pi:session-1', extra: Partial<KnowledgeEnt
 }
 
 const EMPTY_CURSOR: SpoolCursor = { bytes: 0, units: 0 };
+
+/** A watch record as watch_add writes it, with synthetic names. */
+export function watchRecord(id: string, extra: Partial<WatchRecord> = {}): WatchRecord {
+  const at = new Date(0).toISOString();
+  return { id, name: `watch-${id}`, ownerId: 'pi-session-owner', plugin: 'example-plugin', source: 'package', params: {}, since: 'now', watchState: 'starting', watchStateAt: at, createdAt: at, pluginRestarts: 0, pluginExits: [], ...extra };
+}
+
+/** One event as a plugin emits it, before the store stamps it. */
+function watchEvent(id: string, extra: Partial<WatchEventDraft> = {}): WatchEventDraft {
+  return { id, at: '2026-01-01T00:00:00.000Z', kind: 'example', text: `text of ${id}`, bytes: 10, ...extra };
+}
+
+function eventIds(events: readonly { id: string }[]): string[] {
+  return events.map((entry) => entry.id);
+}
 
 function archiveIds(entries: readonly ArchivedChild[]): string[] {
   return entries.map((entry) => entry.id).sort();
@@ -539,6 +556,131 @@ export const CONFORMANCE: StoreCase[] = [
       assert.equal(next.knowledge('pi:session-1'), undefined, 'the crash came before the rename, so no entry exists');
       next.putKnowledge(knowledgeEntry());
       assert.equal(harness.reopen().knowledge('pi:session-1')?.key, 'pi:session-1');
+    },
+  },
+
+  // Watches
+  {
+    name: 'a watch round-trips, changes against the record as it stands, and leaves with its inbox',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWatch(watchRecord('w1'));
+      store.putWatch(watchRecord('w2', { ownerId: 'pi-session-other' }));
+      assert.equal(store.watch('w1')?.name, 'watch-w1');
+      assert.deepEqual(store.watches('pi-session-owner').map((entry) => entry.id), ['w1'], 'one owner reads only its own watches');
+      assert.deepEqual(store.watches().map((entry) => entry.id).sort(), ['w1', 'w2']);
+      harness.second().updateWatch('w1', (watch) => ({ ...watch, pluginRestarts: 1 }));
+      const changed = store.updateWatch('w1', (watch) => ({ ...watch, watchState: 'running' }));
+      assert.equal(changed?.pluginRestarts, 1, 'the change ran against the record a second writer left');
+      assert.equal(store.updateWatch('missing', (record) => record), undefined);
+      store.appendWatchEvent('w1', watchEvent('e1'), { n: 1 });
+      store.appendWatchEvent('w1', watchEvent('e2'), { n: 2 });
+      store.markWatchEventRead('w1', 'e1');
+      assert.equal(store.removeWatch('w1'), 1, 'the removal says how many unread events went with it');
+      assert.equal(store.watch('w1'), undefined);
+      assert.equal(store.watchCursor('w1'), undefined, 'the cursor went with the watch');
+      assert.deepEqual(store.watchEvents('pi-session-owner'), []);
+      assert.equal(store.removeWatch('w1'), undefined, 'a second removal finds nothing');
+    },
+  },
+  {
+    name: 'an event and its cursor commit in one call, and a duplicate id adds nothing',
+    promise: 'once',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWatch(watchRecord('w1'));
+      assert.equal(store.watchCursor('w1'), undefined, 'a new watch has committed no cursor');
+      const first = store.appendWatchEvent('w1', watchEvent('e1'), { n: 1 });
+      assert.equal(first.duplicate, false);
+      assert.equal(first.event?.ownerId, 'pi-session-owner', 'the store stamps the owner');
+      assert.equal(first.event?.watchId, 'w1');
+      assert.ok(first.event?.committedAt, 'and the commit time');
+      assert.deepEqual(store.watchCursor('w1'), { cursor: { n: 1 } });
+      const again = store.appendWatchEvent('w1', watchEvent('e1'), { n: 9 });
+      assert.equal(again.duplicate, true, 'the id is already in the inbox');
+      assert.deepEqual(store.watchCursor('w1'), { cursor: { n: 1 } }, 'a duplicate leaves the cursor where its first copy put it');
+      store.appendWatchEvent('w1', null, { n: 3 });
+      assert.deepEqual(store.watchCursor('w1'), { cursor: { n: 3 } }, 'a cursor alone moves past what the plugin filtered out');
+      store.appendWatchEvent('w1', watchEvent('h1', { origin: 'bellwether', kind: 'health' }));
+      assert.deepEqual(store.watchCursor('w1'), { cursor: { n: 3 } }, 'an event without a cursor leaves the committed one');
+      store.appendWatchEvent('w1', null, null);
+      assert.deepEqual(store.watchCursor('w1'), { cursor: null }, 'a null cursor is a committed value');
+      assert.deepEqual(eventIds(harness.second().watchEvents('pi-session-owner')), ['e1', 'h1'], 'a second reader sees both events in commit order');
+    },
+  },
+  {
+    name: 'an event with a coalesce key supersedes the unread ones that share it, and a read one stays read',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWatch(watchRecord('w1'));
+      store.appendWatchEvent('w1', watchEvent('c1', { coalesce: 'checks' }), 1);
+      store.markWatchEventRead('w1', 'c1');
+      store.appendWatchEvent('w1', watchEvent('c2', { coalesce: 'checks' }), 2);
+      store.appendWatchEvent('w1', watchEvent('m1'), 3);
+      const third = store.appendWatchEvent('w1', watchEvent('c3', { coalesce: 'checks' }), 4);
+      assert.deepEqual(third.superseded, ['c2'], 'only the unread event with the key is superseded');
+      const all = store.watchEvents('pi-session-owner');
+      assert.equal(all.find((entry) => entry.id === 'c2')?.coalescedInto, 'c3');
+      assert.equal(all.find((entry) => entry.id === 'c1')?.coalescedInto, undefined, 'the read one keeps its read');
+      assert.deepEqual(eventIds(store.watchEvents('pi-session-owner', { unread: true })), ['m1', 'c3']);
+      assert.deepEqual(store.watchInboxSize('w1'), { unread: 2, bytes: 20 });
+    },
+  },
+  {
+    name: 'a queued and a read mark persist, and only the read one leaves the unread count',
+    promise: 'visibility',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWatch(watchRecord('w1'));
+      store.putWatch(watchRecord('w2'));
+      store.appendWatchEvent('w1', watchEvent('e1'), 1);
+      store.appendWatchEvent('w2', watchEvent('f1'), 1);
+      assert.equal(store.markWatchEventQueued('w1', 'e1', '2026-01-01T00:00:01.000Z'), true);
+      assert.equal(store.watchInboxSize('w1').unread, 1, 'a queued event is still unread');
+      assert.equal(store.markWatchEventRead('w1', 'e1', '2026-01-01T00:00:02.000Z'), true);
+      assert.equal(store.markWatchEventRead('w1', 'e1'), false, 'a second read changes nothing');
+      assert.equal(store.markWatchEventRead('w1', 'missing'), false);
+      const reopened = harness.reopen();
+      const [event] = reopened.watchEvents('pi-session-owner', { watchId: 'w1' });
+      assert.equal(event?.queuedAt, '2026-01-01T00:00:01.000Z');
+      assert.equal(event?.readAt, '2026-01-01T00:00:02.000Z');
+      assert.deepEqual(eventIds(reopened.watchEvents('pi-session-owner', { unread: true })), ['f1'], 'the owner reads the other watch\'s unread event');
+    },
+  },
+  {
+    name: 'an event a crash stopped is neither in the inbox nor in the cursor, and the next commit reads whole',
+    promise: 'crash',
+    run(harness) {
+      for (const tear of [false, true]) {
+        const store = harness.fresh();
+        store.putWatch(watchRecord('w1'));
+        store.appendWatchEvent('w1', watchEvent('e1'), { n: 1 });
+        const crashing = harness.crashing(0, { tear });
+        assert.throws(() => crashing.appendWatchEvent('w1', watchEvent('e2'), { n: 2 }));
+        const next = harness.reopen();
+        assert.deepEqual(eventIds(next.watchEvents('pi-session-owner')), ['e1'], `the stopped event is not in the inbox (tear ${tear})`);
+        assert.deepEqual(next.watchCursor('w1'), { cursor: { n: 1 } }, 'and the cursor is the one before it, so the plugin sends it again');
+        assert.equal(next.appendWatchEvent('w1', watchEvent('e2'), { n: 2 }).duplicate, false, 'the plugin sends it again and it commits');
+        assert.deepEqual(eventIds(harness.reopen().watchEvents('pi-session-owner')), ['e1', 'e2'], 'a commit after a torn line reads whole');
+        assert.deepEqual(harness.reopen().watchCursor('w1'), { cursor: { n: 2 } });
+      }
+    },
+  },
+  {
+    name: 'a prune drops what was read a day ago and still refuses its id',
+    promise: 'lifecycle',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWatch(watchRecord('w1'));
+      store.appendWatchEvent('w1', watchEvent('old', { committedAt: '2026-01-01T00:00:00.000Z' }), 1);
+      store.markWatchEventRead('w1', 'old', '2026-01-01T00:00:01.000Z');
+      store.appendWatchEvent('w1', watchEvent('kept', { committedAt: '2026-01-01T00:00:00.000Z' }), 2);
+      store.pruneWatchEvents('w1', Date.parse('2026-01-03T00:00:00.000Z'));
+      assert.deepEqual(eventIds(store.watchEvents('pi-session-owner')), ['kept'], 'the unread event stays, however old');
+      assert.deepEqual(store.watchCursor('w1'), { cursor: 2 }, 'the prune keeps the cursor');
+      assert.equal(harness.reopen().appendWatchEvent('w1', watchEvent('old'), 3).duplicate, true, 'the id of a pruned event is still refused');
     },
   },
 

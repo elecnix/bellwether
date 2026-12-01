@@ -42,7 +42,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, daemonWatchRemove, drainDaemon, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -68,6 +68,10 @@ import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
 import { checkKnowledgeShape, knowledgeFindings } from './core/knowledge-shape.ts';
 import { store } from './core/store/index.ts';
+import { runWatchHost } from './core/watch-host.ts';
+import { serviceJobOf } from './daemon/service-unit.ts';
+import { watchLines } from './core/watch-report.ts';
+import { store as homeStore } from './core/store/index.ts';
 
 interface Flags {
   [key: string]: string | number | boolean | undefined;
@@ -440,6 +444,15 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const observerConnections = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.observers : undefined;
   if (!observerRecords.length) console.log('  info  observers: none; `bellwether observer add <name>` lets a person watch the topology without acting on it');
   for (const line of observerDoctorLines(observerRecords, observerConnections)) console.log(`  ${line}`);
+  // Each watch, its state and its owner, and whether anything starts the daemon that runs them after a reboot (docs/watches.md).
+  const watchRecords = homeStore().watches();
+  if (watchRecords.length) {
+    const lockRecord = readLock(bellwetherHome());
+    const unit = lockRecord && daemonLive ? Boolean(await serviceJobOf(lockRecord.pid)) : undefined;
+    const lines = watchLines({ watches: watchRecords.map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), ...(listed ? { connected } : {}), ...(unit === undefined ? {} : { serviceUnit: unit }), now: Date.now() });
+    for (const line of lines) console.log(`  ${line}`);
+    failures += lines.filter((line) => line.startsWith('fail')).length;
+  }
   // Each exited child whose relay-cleanup failed on its machine, so its claim or files stay there (issue #258).
   for (const line of cleanupPendingLines(listParents())) console.log(`  ${line}`);
   // A recent teleport, and a teleported child that has not read its notice (issue #226).
@@ -630,6 +643,19 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
   return failures;
 }
 
+/** `bellwether watch list` reads the store; `bellwether watch remove` asks the daemon, which alone stops a plugin. */
+async function watchCommand(verb: 'list' | 'remove', target: string | undefined): Promise<number> {
+  if (verb === 'list') {
+    const lines = watchLines({ watches: homeStore().watches().map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), now: Date.now() });
+    if (!lines.length) console.log('no watch on this machine');
+    for (const line of lines) console.log(line);
+    return 0;
+  }
+  if (!target) throw new Error('watch remove needs the watch id, as `bellwether watch list` prints it');
+  console.log(await daemonWatchRemove(target));
+  return 0;
+}
+
 async function main(argv: string[], options: { sessionDetail?: boolean } = {}): Promise<number> {
   const [command = 'help', ...rest] = argv;
   const { positional, flags } = parseArgs(rest);
@@ -649,6 +675,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     console.log('  spawn  --kind KIND --name NAME [--cwd DIR] [--prompt TEXT] [--model M] [--provider P] [--machine M] [--stuck-minutes N] [--inactive-minutes N] [--max-depth N] [--workspace new|ID|LABEL [--workspace-label L]] [--parent ID] [--focus]');
     console.log('         --workspace new                   start the child in a workspace of its own, on its machine, where its own children open too; Bellwether closes it once it is empty');
     console.log('  watch  [--parent ID] [--tick-ms N]      one line per child event, then keeps reading');
+    console.log('  watch list | remove ID                   the watches on this machine, and how to end one whichever session owns it');
+    console.log('  watch-host MODULE                        run a watch plugin written as a JavaScript module; a plugin manifest names it as its command');
     console.log('  list   [--parent ID]');
     console.log('  read   CHILD [--lines N]');
     console.log('  send   CHILD [--text TEXT | --keys KEY,...]');
@@ -709,6 +737,14 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     return 0;
   }
 
+  // `bellwether watch-host MODULE`: the command a plugin written as a module runs under (docs/watches.md).
+  if (command === 'watch-host') {
+    if (!positional[0]) throw new Error('watch-host needs the module to run, relative to the plugin directory');
+    await runWatchHost(positional[0]);
+    return 0;
+  }
+  // `bellwether watch list|remove`: a person's view of this machine's watches, and the way to end one.
+  if (command === 'watch' && (positional[0] === 'list' || positional[0] === 'remove')) return watchCommand(positional[0], positional[1]);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
   if (command === 'report') return report(rest);

@@ -94,6 +94,10 @@ for (const key of ['CLINE_DATA_DIR', 'CLINE_DB_DATA_DIR', 'CLINE_MCP_SETTINGS_PA
 // The routes file describes the operator's own launchers. A case that needs
 // routes writes its own file here, so none reads ~/.config/bellwether.
 process.env['BELLWETHER_ROUTES'] = path.join(ISOLATION_ROOT, 'routes.json');
+// The watch presets and the local plugins are the operator's too, so a case
+// that needs them writes its own (docs/design/watch-plugins.md).
+process.env['BELLWETHER_WATCHES'] = path.join(ISOLATION_ROOT, 'watches.json');
+process.env['BELLWETHER_PLUGINS'] = path.join(ISOLATION_ROOT, 'plugins');
 // The operator may run the suite from inside a Bellwether child. Its identity
 // must not leak into the cases or the processes they start. The route travels
 // with that identity, and a case that leaves it in the environment starts its

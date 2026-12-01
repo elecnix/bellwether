@@ -12,6 +12,7 @@ import type { SecretDelivery } from '../core/secrets.ts';
 import type { Topology, TopologyEvent } from '../core/topology.ts';
 import type { ObserverConnection } from '../core/observers.ts';
 import { isSealed } from '../core/sealed.ts';
+import type { WatchPushEvent } from '../core/watch-fence.ts';
 
 export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 
@@ -699,6 +700,47 @@ export interface MessageAckRequest {
   reason?: string;
 }
 
+/**
+ * From an adapter, about one `watch-event` push (docs/design/watch-plugins.md):
+ * `queued` once the harness holds the event, `read` once its model has it, by
+ * the same proofs a message uses. Added without a protocol bump: only a daemon
+ * that pushes watch events receives it.
+ */
+export interface WatchAckRequest {
+  type: 'watch-ack';
+  watchId: string;
+  eventId: string;
+  outcome: 'queued' | 'read';
+}
+
+/**
+ * From a parent's daemon on another machine: register a watch for a child it
+ * started there, which this machine's daemon runs and delivers to the child's
+ * session here. The answer is a result whose text is the `watch_add` reply.
+ * Added without a protocol bump: a daemon that predates it answers
+ * unknown_type, and the parent refuses the watch by name.
+ */
+export interface RelayWatchRequest {
+  type: 'relay-watch';
+  id: string;
+  parentId: string;
+  childId: string;
+  /** The arguments of the parent's `watch_add`, less `child`. */
+  args: Record<string, unknown>;
+}
+
+/**
+ * Remove a watch for a person, from `bellwether watch remove`. Needs no hello,
+ * because the person is not a session. Added without a protocol bump: a daemon
+ * that predates it answers unknown_type, and the command names the release.
+ */
+export interface WatchRemoveRequest {
+  type: 'watch-remove';
+  id: string;
+  /** The watch's id. */
+  watch: string;
+}
+
 /** The state of every connection this daemon holds to another machine. */
 export interface RelayStatusRequest {
   type: 'relay-status';
@@ -855,7 +897,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -896,6 +938,9 @@ export const REQUEST_TYPES = [
   'crossing-copy',
   'crossing-take',
   'crossing-tell',
+  'watch-ack',
+  'relay-watch',
+  'watch-remove',
 ] as const;
 
 type UnlistedRequest = Exclude<DaemonRequest['type'], (typeof REQUEST_TYPES)[number]>;
@@ -967,6 +1012,21 @@ export interface MessagePush {
   type: 'message';
   message: InboxMessage;
   /** Sent again after the session reconnected, so the adapter first checks whether the harness already has it. */
+  replay?: boolean;
+}
+
+/**
+ * Watch events for the session on this connection, oldest first within each
+ * watch, with each watch's unread count so the adapter can say how many wait
+ * beyond its per-flush cap. Sent only to a session whose hello accepts
+ * `watch`. Added without a protocol bump: an adapter that predates it never
+ * names `watch`, so the daemon keeps the events in the inbox.
+ */
+export interface WatchEventPush {
+  type: 'watch-event';
+  events: WatchPushEvent[];
+  unread: Record<string, number>;
+  /** Sent again after the session said hello, so the adapter first checks whether the harness already has each one. */
   replay?: boolean;
 }
 
@@ -1125,7 +1185,7 @@ export interface SecretRevokePush {
   reason: string;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush;
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -1589,6 +1649,27 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId || !host) throw new ProtocolError('invalid_crossing', 'a crossing-tell request needs an id, a parentId and the machine that serves it');
       const machineId = typeof servedFrom?.machineId === 'string' ? servedFrom.machineId : undefined;
       return { type: 'crossing-tell', id, parentId, servedFrom: { host, ...(machineId ? { machineId } : {}) }, ids };
+    }
+    case 'watch-ack': {
+      const watchId = text(value['watchId']);
+      const eventId = text(value['eventId']);
+      const outcome = value['outcome'];
+      if (!watchId || !eventId || (outcome !== 'queued' && outcome !== 'read')) throw new ProtocolError('invalid_ack', 'a watch acknowledgement needs a watchId, an eventId and an outcome of queued or read');
+      return { type: 'watch-ack', watchId, eventId, outcome };
+    }
+    case 'watch-remove': {
+      const id = text(value['id']);
+      const watch = text(value['watch']);
+      if (!id || !watch) throw new ProtocolError('invalid_watch_remove', 'a watch-remove request needs an id and the watch');
+      return { type: 'watch-remove', id, watch };
+    }
+    case 'relay-watch': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const args = value['args'];
+      if (!id || !parentId || !childId || !args || typeof args !== 'object' || Array.isArray(args)) throw new ProtocolError('invalid_relay_watch', 'a relay-watch request needs an id, a parentId, a childId and the watch_add arguments');
+      return { type: 'relay-watch', id, parentId, childId, args: args as Record<string, unknown> };
     }
     case 'message-ack': {
       const id = text(value['id']);

@@ -65,6 +65,11 @@ import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
+import { pruneWatches } from '../core/watches.ts';
+import type { WatchEvent } from '../core/watch-types.ts';
+import { store as homeStore } from '../core/store/index.ts';
+import { WatchSupervisor } from './watch-supervisor.ts';
+import { WatchService, ownedBy, type OwnerConnection } from './watch-service.ts';
 
 /**
  * The roster for entries about to reach a parent, when one is due. Only an
@@ -105,6 +110,8 @@ export interface DaemonOptions {
   foreground?: boolean;
   /** The process that started this daemon, which the lock records so doctor can name the session behind it (issue #131). */
   starter?: DaemonStarter;
+  /** The watch supervisor, which a test builds with its own plugin directories and waits. Default: one over this home's plugins. */
+  watchSupervisor?: (onEvent: (event: WatchEvent) => void) => WatchSupervisor;
   /** How long a drain waits for calls in flight before it closes anyway. Default 60 s. */
   drainGraceMs?: number;
   /** How often the idle tick prunes the state no live session needs, after the first prune. Default an hour; false never prunes. */
@@ -241,6 +248,28 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const paneWatches = new Map<net.Socket, (() => void)[]>();
   const attached = new Map<net.Socket, Attached>();
   const relaySockets = new Set<net.Socket>();
+  // Watches (docs/design/watch-plugins.md): the supervisor runs every plugin on
+  // this machine, and the service hands each committed event to the owner's
+  // adapters that accept `watch`.
+  let watchService: WatchService | undefined;
+  const supervisor = options.watchSupervisor ? options.watchSupervisor((event) => watchService?.deliver(event)) : new WatchSupervisor({ log, onEvent: (event) => watchService?.deliver(event) });
+  /** A connection as the watch service sees it. */
+  const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
+    push: (frame) => {
+      if (socket.writable) socket.write(formatReply(frame));
+    },
+    takesWatch: entry.parent.accepts?.includes('watch') === true,
+    ...(entry.parent.channel === undefined ? {} : { channel: entry.parent.channel }),
+  });
+  watchService = new WatchService({
+    supervisor,
+    log,
+    now,
+    connections: (owner) =>
+      [...attached]
+        .filter(([socket, entry]) => socket.writable && ownedBy(owner, { ownerId: parentIdOf(entry.parent), ...(childIdOf(entry) ? { childId: childIdOf(entry) as string } : {}) }))
+        .map(([socket, entry]) => watchConnection(socket, entry)),
+  });
   /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */
   const relayParents = new Map<net.Socket, string[]>();
   const startedAt = new Date(now()).toISOString();
@@ -1077,6 +1106,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       sessionReach,
       sessionMessages,
       secretTransport,
+      watches: watchService,
       // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
       ownRecords: (child) => ownRecordIds(child.id),
       // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
@@ -1098,6 +1128,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (closing) return closing;
     closed = true;
     if (drainTimer) clearInterval(drainTimer);
+    // Each plugin gets stop and finishes its frame in flight, and what it commits meanwhile is on disk
+    // before this daemon lets go of the lock, so the next one starts each from its cursor and never
+    // beside a plugin this one still runs.
+    await supervisor.stopAll().catch((error: Error) => log(`could not stop every watch plugin: ${error.message}`));
     const serverClosed = new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
     for (const stops of paneWatches.values()) for (const stop of stops) stop();
     paneWatches.clear();
@@ -1131,6 +1165,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     lastPrune = now();
     try {
       pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
+      for (const id of pruneWatches(homeStore(), now())) log(`watch ${id}: its source ended a day ago and its last event was read, so the prune removed it`);
     } catch (error) {
       log(`prune failed: ${(error as Error).message}`);
     }
@@ -1177,7 +1212,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     void sweepAndRetrySecrets().catch((error: Error) => log(`secret sweep failed: ${error.message}`));
     prune();
     // A report for a parent on another machine waits on disk, and that parent's daemon starts this one to collect it.
-    if (sockets.size === 0 && now() - lastActivity >= idleMs) {
+    // A daemon that runs a watch stays up, as one with a relay bridge connected does: nothing else would run its plugins.
+    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches()) {
       log('idle: closing the daemon');
       void close();
     }
@@ -1727,6 +1763,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'ancestry', id: request.id, answer: ancestry(request.agent, listParents(), { connected, watched: [...services.keys()] }) });
         return;
       }
+      if (request.type === 'watch-remove') {
+        // `bellwether watch remove`: a person ends a watch, whoever owns it.
+        const record = homeStore().watch(request.watch);
+        if (!record) {
+          reply({ type: 'result', id: request.id, error: `this machine has no watch ${request.watch}; \`bellwether watch list\` names them` });
+          return;
+        }
+        try {
+          reply({ type: 'result', id: request.id, text: await (watchService as WatchService).removeRecord(record, 'bellwether watch remove') });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
       if (request.type === 'resume') {
         // `bellwether resume`: a session whose pane is gone, brought back from its record.
         if (drainingSince !== undefined) {
@@ -2022,6 +2072,31 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         messageAck(socket, request);
         return;
       }
+      if (request.type === 'watch-ack') {
+        const entry = attached.get(socket);
+        if (!entry) return;
+        const childId = childIdOf(entry);
+        watchService?.ack({ ownerId: parentIdOf(entry.parent), ...(childId ? { childId } : {}) }, request.watchId, request.eventId, request.outcome);
+        return;
+      }
+      if (request.type === 'relay-watch') {
+        // A parent's daemon on another machine adds a watch for a child it started here. This daemon runs the plugin and delivers to the child's session.
+        const freed = freeingRefusal({ childId: request.childId }, 'a watch');
+        const record = readRelayRecord(request.childId);
+        const refused = freed ?? (!record || record.parentId !== request.parentId || record.retiredAt ? `this machine holds no running child ${request.childId} for parent ${request.parentId}` : record.adopted ? `child ${request.childId} was adopted here, so its session started under someone else's settings, and a watch would put outside text in a conversation its parent did not start` : undefined);
+        if (refused) {
+          log(`relay-watch for child ${request.childId}: refused: ${refused}`);
+          reply({ type: 'result', id: request.id, error: refused });
+          return;
+        }
+        try {
+          const text = await (watchService as WatchService).add({ ownerId: `child:${request.childId}`, ownerChildId: request.childId, registeredBy: request.parentId }, request.args);
+          reply({ type: 'result', id: request.id, text });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
       if (request.type === 'relay-secret-open') {
         // A parent's daemon on another machine wants the recipient key this child's adapter makes (issue #209).
         // A freed child's adapter makes no key for the session that freed it (issue #322).
@@ -2172,6 +2247,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         // A sealed grant whose adapter was not connected when it was recorded goes out on the hello, so no value waits forever.
         if (replayTo) replaySecrets(socket, replayTo);
+        // What the owner's watches committed while no adapter that takes them was here, oldest first (docs/design/watch-plugins.md).
+        const helloEntry = attached.get(socket);
+        if (helloEntry && request.parent.accepts?.includes('watch')) watchService?.replay({ ownerId: session.parentId, ...(replayTo ? { ownerChildId: replayTo } : {}) }, watchConnection(socket, helloEntry));
         return;
       }
       if (request.type === 'bye') {
@@ -2266,6 +2344,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   repairTools();
   // A child whose session is not connected has no watcher, so this daemon reads the panes once at its start (issue #428).
   reconcileQuiet();
+  // Every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
+  supervisor.armAll();
 
   return {
     socketPath: options.socketPath,

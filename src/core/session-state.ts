@@ -14,6 +14,8 @@ import { bellwetherHome } from './paths.ts';
 import { BELLWETHER_VERSION } from './version.ts';
 import { findLeftBehind, type LeftBehind, type LeftBehindRequest } from './move-leftovers.ts';
 import { parsePiModelList, piModelOf, claudeVersionsOf, readBrokenProbe, sha256, targetSessionLayout, type HarnessDirs, type HarnessProbe, type ModelPair, type MovableHarness } from './move-plan.ts';
+import { store } from './store/index.ts';
+import { watchesOf } from './watches.ts';
 
 /** This machine's harness directories, from its environment. */
 export function harnessDirs(): HarnessDirs {
@@ -91,6 +93,8 @@ export interface ProbeRequest {
   piSessions?: string[];
   /** A child on this machine to check for work a move would leave behind (issue #224). */
   leftBehind?: LeftBehindRequest;
+  /** A child on this machine whose watches to list, which a crossing would leave behind. */
+  watchesOf?: string;
 }
 
 export interface ProbeResult {
@@ -107,6 +111,8 @@ export interface ProbeResult {
   piSessionModels?: Record<string, ModelPair | null>;
   /** What a move of the child named in the request would leave behind here. A Bellwether before 0.1.10 leaves it out. */
   leftBehind?: LeftBehind;
+  /** The watches the child named in `watchesOf` owns on this machine. A Bellwether that predates watches leaves it out. */
+  watches?: { id: string; name: string; plugin: string }[];
 }
 
 /** What this machine offers a move: its harnesses, their versions, a directory and pi's models. An aborted signal stops the commands it runs. */
@@ -127,6 +133,7 @@ export async function probeMachine(request: ProbeRequest = {}, signal?: AbortSig
     }
   }
   if (request.leftBehind) result.leftBehind = await findLeftBehind(request.leftBehind);
+  if (request.watchesOf) result.watches = watchesOf(store(), { childId: request.watchesOf }).map((record) => ({ id: record.id, name: record.name, plugin: record.plugin }));
   if (request.piSessions?.length) {
     result.piSessionModels = {};
     for (const file of request.piSessions) {

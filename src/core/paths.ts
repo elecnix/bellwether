@@ -215,3 +215,43 @@ export function relayHostsPath(home = bellwetherHome()): string {
 export function remoteLogDir(): string {
   return path.join(bellwetherHome(), 'logs', 'ssh');
 }
+
+/** Every watch's directory: its record, its inbox, the bodies it spilled, its plugin's state and log (docs/design/watch-plugins.md). */
+export function watchesDir(home = bellwetherHome()): string {
+  return path.join(home, 'watches');
+}
+
+/** One watch's directory, mode 0700. */
+export function watchDir(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchesDir(home), slug(watchId));
+}
+
+/** The watch's record, mode 0600. */
+export function watchRecordPath(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchDir(watchId, home), 'watch.json');
+}
+
+/** The watch's inbox: one line per commit, each event with the cursor it carries. */
+export function watchInboxPath(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchDir(watchId, home), 'inbox.jsonl');
+}
+
+/** The directory the plugin keeps its own files in, which `init` hands it as `stateDir`. */
+export function watchStateDir(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchDir(watchId, home), 'state');
+}
+
+/** Where a body over the inline limit goes, one file per event, mode 0600. */
+export function watchBodiesDir(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchDir(watchId, home), 'bodies');
+}
+
+/** The plugin's standard error, capped, with every secret value replaced by its name. */
+export function watchStderrPath(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchDir(watchId, home), 'stderr.log');
+}
+
+/** The pid, start time and command of the plugin process, so a daemon after a crash ends a leftover. */
+export function watchPidPath(watchId: string, home = bellwetherHome()): string {
+  return path.join(watchDir(watchId, home), 'plugin.pid');
+}

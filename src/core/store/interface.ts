@@ -13,6 +13,7 @@ import type { ArchiveOptions, ArchivedChild } from '../archived-types.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../knowledge.ts';
+import type { WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../watch-types.ts';
 
 /** The version of the promises below. A backend that serves no promise this release knows is refused. */
 export const STORE_INTERFACE = 1;
@@ -91,6 +92,14 @@ export interface ReportsRead {
 
 export type { ArchiveOptions, ArchivedChild };
 
+/** An event as the daemon hands it to the store: what the plugin said, cleaned, before the store stamps where it stands. */
+export type WatchEventDraft = Omit<WatchEvent, 'watchId' | 'ownerId' | 'committedAt' | 'queuedAt' | 'readAt' | 'coalescedInto'> & { committedAt?: string };
+
+/** The committed cursor of a watch, wrapped so a cursor that is itself `null` still reads as committed. */
+export interface CommittedCursor {
+  cursor: WatchCursor;
+}
+
 export interface Store {
   readonly selection: StoreSelection;
 
@@ -131,6 +140,38 @@ export interface Store {
   /** Read, change and write one entry in a single step, against the entry as it stands at the call. */
   updateKnowledge(key: string, change: (entry: KnowledgeEntry) => void): KnowledgeEntry | undefined;
   removeKnowledge(key: string): boolean;
+
+  // Watches (docs/design/watch-plugins.md). One record per watch, and its
+  // inbox with the cursor committed beside each event, so a crash leaves both
+  // or neither. src/core/watches.ts is the one caller that writes them.
+  watch(id: string): WatchRecord | undefined;
+  /** Every watch on this machine, or the ones one owner holds. */
+  watches(ownerId?: string): WatchRecord[];
+  putWatch(record: WatchRecord): WatchRecord;
+  /** Read, change and write one watch in a single step, against the record as it stands at the call. */
+  updateWatch(id: string, change: (record: WatchRecord) => WatchRecord): WatchRecord | undefined;
+  /** Remove a watch with its cursor and its inbox, and answer how many unread events went with it, or undefined when there was none. */
+  removeWatch(id: string): number | undefined;
+  /**
+   * Commit an event and the cursor it carries in one call. A null event
+   * commits the cursor alone, and an undefined cursor leaves the committed
+   * one as it is. An id the inbox already holds or remembers adds nothing and
+   * answers `duplicate`, and an event with a coalesce key supersedes the
+   * unread ones that share it.
+   */
+  appendWatchEvent(watchId: string, event: WatchEventDraft | null, cursor?: WatchCursor): WatchAppend;
+  /** The cursor the last commit left, or undefined when nothing has committed one. */
+  watchCursor(watchId: string): CommittedCursor | undefined;
+  /** An owner's events, oldest commit first within a watch, from every watch it holds or from one. */
+  watchEvents(ownerId: string, options?: { watchId?: string; unread?: boolean }): WatchEvent[];
+  /** Mark an event held by the harness. */
+  markWatchEventQueued(watchId: string, eventId: string, at?: string): boolean;
+  /** Mark an event read by the model, which takes it out of the unread count. */
+  markWatchEventRead(watchId: string, eventId: string, at?: string): boolean;
+  /** The unread count and bytes of one inbox, which back-pressure reads. */
+  watchInboxSize(watchId: string): WatchInboxSize;
+  /** Drop read and superseded events older than a day, keeping the ids the dedupe needs. */
+  pruneWatchEvents(watchId: string, now?: number): void;
 
   // Outbox: one pending entry per child, where a newer state replaces an older
   // unread one, and a read receipt kept beside it.

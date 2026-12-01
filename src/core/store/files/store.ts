@@ -45,17 +45,22 @@ import {
   relayParentsDir,
   spoolDir,
   spoolPath,
+  watchDir,
+  watchesDir,
+  watchInboxPath,
+  watchRecordPath,
 } from '../../paths.ts';
 import { readPosition } from '../../spool-position.ts';
 import { migrateParent } from '../../migrate-record.ts';
 import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
-import type { MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions } from '../interface.ts';
+import type { CommittedCursor, MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions, WatchEventDraft } from '../interface.ts';
+import type { WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../../watch-types.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../../knowledge.ts';
 import { newReceipt } from '../ids.ts';
 import { onStoreChanged, storeChanged } from '../listeners.ts';
-import { archivedExpired, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale } from '../rules.ts';
+import { applyWatchLine, archivedExpired, compactWatchFold, emptyWatchFold, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale, watchMarkChanges, watchUnread, type WatchFold, type WatchLine } from '../rules.ts';
 import { systemIo, type FileIo } from './io.ts';
 
 /** How many commits `changesSince` can name before a caller has to take a snapshot instead. */
@@ -78,6 +83,8 @@ export class FilesStore implements Store {
   /** The changes this process committed, oldest first, bounded to CHANGE_LOG_LIMIT. */
   private changes: StoreChange[] = [];
   private seq = 0;
+  /** Each inbox as this process last folded it, keyed by the file's identity and size, so an append reads only what it added. */
+  private readonly inboxes = new Map<string, { identity: string; size: number; fold: WatchFold }>();
 
   constructor(options: FilesStoreOptions) {
     this.home = options.home;
@@ -239,6 +246,147 @@ export class FilesStore implements Store {
 
   removeKnowledge(key: string): boolean {
     return this.io.remove(knowledgePath(key, this.home));
+  }
+
+  // Watches: one directory per watch, mode 0700, with the record, mode 0600,
+  // and the inbox, one appended line per commit. A line holds an event with
+  // the cursor it carries, so one append commits both. A line a crash left
+  // half written parses as nothing, and the next append starts a line of its
+  // own, so the half never joins a whole line.
+
+  watch(id: string): WatchRecord | undefined {
+    const record = this.readJson<WatchRecord>(watchRecordPath(id, this.home));
+    return record && record.id === id ? record : undefined;
+  }
+
+  watches(ownerId?: string): WatchRecord[] {
+    return this.io
+      .list(watchesDir(this.home))
+      .flatMap((name) => {
+        const record = this.watch(name);
+        return record ? [record] : [];
+      })
+      .filter((record) => ownerId === undefined || record.ownerId === ownerId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  putWatch(record: WatchRecord): WatchRecord {
+    this.io.mkdirp(watchDir(record.id, this.home), 0o700);
+    this.writePrivate(watchRecordPath(record.id, this.home), record);
+    return record;
+  }
+
+  updateWatch(id: string, change: (record: WatchRecord) => WatchRecord): WatchRecord | undefined {
+    const record = this.watch(id);
+    if (!record) return undefined;
+    return this.putWatch(change(record));
+  }
+
+  removeWatch(id: string): number | undefined {
+    if (!this.watch(id) && !this.io.isDir(watchDir(id, this.home))) return undefined;
+    const unread = this.watchInboxSize(id).unread;
+    this.io.removeTree(watchDir(id, this.home));
+    this.inboxes.delete(id);
+    return unread;
+  }
+
+  appendWatchEvent(watchId: string, event: WatchEventDraft | null, cursor?: WatchCursor): WatchAppend {
+    const record = this.watch(watchId);
+    if (!record) throw new Error(`no watch ${watchId} in this store`);
+    const fold = this.foldWatch(watchId);
+    let line: WatchLine;
+    if (event === null) {
+      if (cursor === undefined) return { duplicate: false, superseded: [] };
+      line = { t: 'cursor', cursor };
+    } else {
+      if (fold.events.has(event.id) || fold.seen.has(event.id)) return { duplicate: true, superseded: [] };
+      const stored: WatchEvent = { ...event, watchId, ownerId: record.ownerId, committedAt: event.committedAt ?? new Date().toISOString() };
+      line = { t: 'event', event: stored, ...(cursor === undefined ? {} : { cursor, hasCursor: true as const }) };
+    }
+    // What the line supersedes is decided against the inbox before the append, which is the inbox the line applies to.
+    const superseded = line.t === 'event' ? applyWatchLine(copyWatchFold(fold), line).superseded : [];
+    this.appendLine(watchId, line);
+    return { ...(line.t === 'event' ? { event: line.event } : {}), duplicate: false, superseded };
+  }
+
+  watchCursor(watchId: string): CommittedCursor | undefined {
+    const cursor = this.foldWatch(watchId).cursor;
+    return cursor ? { cursor: cursor.cursor } : undefined;
+  }
+
+  watchEvents(ownerId: string, options: { watchId?: string; unread?: boolean } = {}): WatchEvent[] {
+    return this.watches(ownerId)
+      .filter((record) => options.watchId === undefined || record.id === options.watchId)
+      .flatMap((record) => [...this.foldWatch(record.id).events.values()])
+      .filter((event) => !options.unread || watchUnread(event));
+  }
+
+  markWatchEventQueued(watchId: string, eventId: string, at = new Date().toISOString()): boolean {
+    return this.markWatch(watchId, 'queued', eventId, at);
+  }
+
+  markWatchEventRead(watchId: string, eventId: string, at = new Date().toISOString()): boolean {
+    return this.markWatch(watchId, 'read', eventId, at);
+  }
+
+  watchInboxSize(watchId: string): WatchInboxSize {
+    let unread = 0;
+    let bytes = 0;
+    for (const event of this.foldWatch(watchId).events.values()) {
+      if (!watchUnread(event)) continue;
+      unread += 1;
+      bytes += event.bytes;
+    }
+    return { unread, bytes };
+  }
+
+  pruneWatchEvents(watchId: string, now = Date.now()): void {
+    if (!this.watch(watchId)) return;
+    const lines = compactWatchFold(this.foldWatch(watchId), now);
+    this.io.writeAtomic(watchInboxPath(watchId, this.home), lines.map((line) => `${JSON.stringify(line)}\n`).join(''), { mode: 0o600, dirMode: 0o700 });
+    this.inboxes.delete(watchId);
+  }
+
+  private markWatch(watchId: string, kind: 'queued' | 'read', eventId: string, at: string): boolean {
+    const fold = this.foldWatch(watchId);
+    if (!watchMarkChanges(fold, kind, eventId)) return false;
+    const line: WatchLine = { t: kind, id: eventId, at };
+    this.appendLine(watchId, line);
+    return true;
+  }
+
+  /** Append one line, starting it on a line of its own when a crash left the file without a final newline. */
+  private appendLine(watchId: string, line: WatchLine): void {
+    const file = watchInboxPath(watchId, this.home);
+    const size = this.io.size(file);
+    const last = size > 0 ? this.io.readFrom(file, size - 1) : undefined;
+    const lead = last && last.length && last[last.length - 1] !== 0x0a ? '\n' : '';
+    this.io.append(file, `${lead}${JSON.stringify(line)}\n`);
+  }
+
+  /** The inbox as its lines leave it, read forward from where this process last stood. */
+  private foldWatch(watchId: string): WatchFold {
+    const file = watchInboxPath(watchId, this.home);
+    const identity = this.io.identity(file);
+    if (identity === undefined) {
+      this.inboxes.delete(watchId);
+      return emptyWatchFold();
+    }
+    let cached = this.inboxes.get(watchId);
+    if (!cached || cached.identity !== identity || this.io.size(file) < cached.size) {
+      cached = { identity, size: 0, fold: emptyWatchFold() };
+      this.inboxes.set(watchId, cached);
+    }
+    const added = this.io.readFrom(file, cached.size);
+    if (!added || !added.length) return cached.fold;
+    const end = added.lastIndexOf(0x0a);
+    if (end < 0) return cached.fold;
+    for (const text of added.subarray(0, end).toString('utf8').split('\n')) {
+      const line = parseWatchLine(text);
+      if (line) applyWatchLine(cached.fold, line);
+    }
+    cached.size += end + 1;
+    return cached.fold;
   }
 
   // Outbox
@@ -641,4 +789,27 @@ export class FilesStore implements Store {
     if (kind === 'prune') return hygienePath(this.home);
     return relayHostsPath(this.home);
   }
+}
+
+/** A copy a dry run can change without touching the fold it came from. */
+function copyWatchFold(fold: WatchFold): WatchFold {
+  return { ...(fold.cursor ? { cursor: fold.cursor } : {}), events: new Map(fold.events), seen: new Map(fold.seen) };
+}
+
+/** One journal line, or undefined for a line a crash left half written or that no release wrote. */
+function parseWatchLine(text: string): WatchLine | undefined {
+  if (!text.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const line = parsed as { t?: unknown; event?: { id?: unknown }; id?: unknown; at?: unknown; ids?: unknown };
+  if (line.t === 'event') return line.event && typeof line.event.id === 'string' ? (parsed as WatchLine) : undefined;
+  if (line.t === 'cursor') return parsed as WatchLine;
+  if (line.t === 'queued' || line.t === 'read') return typeof line.id === 'string' && typeof line.at === 'string' ? (parsed as WatchLine) : undefined;
+  if (line.t === 'seen') return Array.isArray(line.ids) ? (parsed as WatchLine) : undefined;
+  return undefined;
 }

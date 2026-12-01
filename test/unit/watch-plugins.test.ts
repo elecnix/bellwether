@@ -1,0 +1,112 @@
+// Tier 1: what may run as a watch, and with what (docs/design/watch-plugins.md,
+// "Registration" and "Security"). A plugin is a manifest and a command from
+// the package or the local plugin directory, its parameters are checked
+// against the manifest's schema, and only a preset supplies a secret.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { findPlugin, listPlugins, readPresets, redactSecrets, resolveSecret, validateParams, WatchRefused } from '../../src/core/watch-plugins.ts';
+import { writePlugin } from '../fixtures/fake-plugin.ts';
+
+function roots(): { packaged: string; local: string; presets: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-plugins-'));
+  const packaged = path.join(root, 'packaged');
+  const local = path.join(root, 'local');
+  fs.mkdirSync(packaged, { mode: 0o700 });
+  fs.mkdirSync(local, { mode: 0o700 });
+  return { packaged, local, presets: path.join(root, 'watches.json') };
+}
+
+const refusal = (run: () => unknown): string => {
+  try {
+    run();
+  } catch (error) {
+    assert.ok(error instanceof WatchRefused, `expected a refusal, got ${(error as Error).message}`);
+    return error.message;
+  }
+  return 'accepted';
+};
+
+test('a local plugin written now is found at the next lookup, with its manifest and directory', () => {
+  const dirs = roots();
+  assert.match(refusal(() => findPlugin('example-local', dirs)), /no plugin named example-local/);
+  writePlugin(dirs.local, 'example-local', { params: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] } });
+  const plugin = findPlugin('example-local', dirs);
+  assert.equal(plugin.source, 'local');
+  assert.equal(plugin.dir, path.join(dirs.local, 'example-local'));
+  assert.equal(plugin.manifest.protocol, 'watch/1');
+  assert.equal(plugin.manifest.heartbeatSeconds, 300, 'the default heartbeat');
+  assert.deepEqual(listPlugins(dirs).map((entry) => `${entry.source}:${entry.manifest.name}`), ['local:example-local']);
+});
+
+test('a local plugin cannot take a packaged name, and another user\'s writable plugin is refused', () => {
+  const dirs = roots();
+  writePlugin(dirs.packaged, 'example-shared');
+  writePlugin(dirs.local, 'example-shared');
+  assert.equal(findPlugin('example-shared', dirs).source, 'package', 'the packaged plugin wins');
+  assert.match(refusal(() => findPlugin('example-shared', { ...dirs, preferLocal: true })), /takes the name of a packaged plugin/);
+  writePlugin(dirs.local, 'example-open');
+  fs.chmodSync(path.join(dirs.local, 'example-open', 'plugin.json'), 0o666);
+  assert.match(refusal(() => findPlugin('example-open', dirs)), /another user can write/);
+  writePlugin(dirs.local, 'example-opendir');
+  fs.chmodSync(path.join(dirs.local, 'example-opendir'), 0o777);
+  assert.match(refusal(() => findPlugin('example-opendir', dirs)), /another user can write/);
+});
+
+test('a manifest is checked field by field, and its name matches its directory', () => {
+  const dirs = roots();
+  writePlugin(dirs.local, 'example-bad', { protocol: 'watch/9' });
+  assert.match(refusal(() => findPlugin('example-bad', dirs)), /protocol is watch\/1 or lines/);
+  writePlugin(dirs.local, 'example-name', { name: 'example-other' });
+  assert.match(refusal(() => findPlugin('example-name', dirs)), /names itself example-other/);
+  writePlugin(dirs.local, 'example-lines-act', { protocol: 'lines', actions: { reply: { schema: { type: 'object' } } } });
+  assert.match(refusal(() => findPlugin('example-lines-act', dirs)), /a lines plugin takes no actions/);
+});
+
+test('parameters follow the schema, with no extra field and bounded strings, and never reach the command line', () => {
+  const dirs = roots();
+  writePlugin(dirs.local, 'example-params', { params: { type: 'object', properties: { target: { type: 'string', maxLength: 40 }, events: { type: 'array', items: { type: 'string', enum: ['comment', 'checks'] } }, quiet: { type: 'boolean' } }, required: ['target'], additionalProperties: true } });
+  const plugin = findPlugin('example-params', dirs);
+  assert.deepEqual(validateParams(plugin.manifest, { target: '--exec=rm -rf ~', events: ['comment'] }), { target: '--exec=rm -rf ~', events: ['comment'] }, 'a value that reads like a flag is only data');
+  assert.deepEqual(plugin.manifest.command, ['node', 'main.ts'], 'the command is the manifest\'s alone');
+  assert.match(refusal(() => validateParams(plugin.manifest, { target: 'x', command: 'sh' })), /params\.command is not in the plugin's schema/);
+  assert.match(refusal(() => validateParams(plugin.manifest, {})), /params\.target is required/);
+  assert.match(refusal(() => validateParams(plugin.manifest, { target: 'x'.repeat(41) })), /params\.target is longer than 40/);
+  assert.match(refusal(() => validateParams(plugin.manifest, { target: 'x', events: ['deploy'] })), /params\.events\[0\] is not one of/);
+  assert.match(refusal(() => validateParams(plugin.manifest, { target: 'x', quiet: 'yes' })), /params\.quiet is not a boolean/);
+  assert.match(refusal(() => validateParams(plugin.manifest, { target: 'y'.repeat(5000).slice(0, 40), events: Array.from({ length: 300 }, () => 'comment') })), /params\.events has more than 256 items/);
+});
+
+test('presets come from a file only its owner can write, and give plugin, parameters and secret references', () => {
+  const dirs = roots();
+  assert.deepEqual(readPresets(dirs.presets), {}, 'no file, no presets');
+  fs.writeFileSync(dirs.presets, JSON.stringify({ presets: { 'example-alerts': { plugin: 'example-channel', params: { rules: [] }, secrets: { EXAMPLE_TOKEN: 'file:/tmp/example/tokens.env#EXAMPLE_TOKEN' } } } }), { mode: 0o600 });
+  assert.deepEqual(readPresets(dirs.presets)['example-alerts'], { plugin: 'example-channel', params: { rules: [] }, secrets: { EXAMPLE_TOKEN: 'file:/tmp/example/tokens.env#EXAMPLE_TOKEN' } });
+  fs.chmodSync(dirs.presets, 0o662);
+  assert.match(refusal(() => readPresets(dirs.presets)), /another user can write/);
+});
+
+test('a secret reference reads a whole file or one line of it, and refuses a file others can read', () => {
+  const dirs = roots();
+  const whole = path.join(path.dirname(dirs.presets), 'token.txt');
+  fs.writeFileSync(whole, 'example-secret-value\n', { mode: 0o600 });
+  assert.equal(resolveSecret(`file:${whole}`), 'example-secret-value');
+  const env = path.join(path.dirname(dirs.presets), 'tokens.env');
+  fs.writeFileSync(env, '# comment\nOTHER=1\nexport EXAMPLE_TOKEN="example-quoted"\nEXAMPLE_PLAIN=example-plain\n', { mode: 0o600 });
+  assert.equal(resolveSecret(`file:${env}#EXAMPLE_TOKEN`), 'example-quoted');
+  assert.equal(resolveSecret(`file:${env}#EXAMPLE_PLAIN`), 'example-plain');
+  const missing = refusal(() => resolveSecret(`file:${env}#EXAMPLE_MISSING`));
+  assert.match(missing, /names no EXAMPLE_MISSING/);
+  assert.ok(!missing.includes('example-plain'), 'a refusal never quotes a value');
+  fs.chmodSync(env, 0o640);
+  assert.match(refusal(() => resolveSecret(`file:${env}#EXAMPLE_TOKEN`)), /a group or other users can read/);
+  assert.equal(resolveSecret('keychain:example-service/example-account', { keychain: (service, account) => `${service}:${account}:value` }), 'example-service:example-account:value');
+  assert.match(refusal(() => resolveSecret('keychain:example-service/example-account', { keychain: () => undefined })), /use a file: reference instead/);
+  assert.match(refusal(() => resolveSecret('env:EXAMPLE_TOKEN')), /file: or keychain:/);
+});
+
+test('every secret value in a log line becomes its name', () => {
+  assert.equal(redactSecrets('token example-secret-value and example-other', { EXAMPLE_TOKEN: 'example-secret-value', EXAMPLE_OTHER: 'example-other', EMPTY: '' }), 'token [EXAMPLE_TOKEN] and [EXAMPLE_OTHER]');
+});

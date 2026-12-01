@@ -31,16 +31,16 @@ Each child has one standing, read from its record:
 
 Standings label the rows, and the acts a parent requests label the columns. A "yes" records only the authority's answer, since the act's own module can still refuse, such as when the child is moving or has no recorded session.
 
-| Standing | message | restart | resume | move | teleport | retire | free |
-|---|---|---|---|---|---|---|---|
-| started | yes | yes | yes | yes | yes | yes | yes |
-| adopted | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) |
-| claimed | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) |
-| stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
-| unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
-| contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
-| replaced | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) |
-| freed | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) |
+| Standing | message | restart | resume | move | teleport | retire | free | watch |
+|---|---|---|---|---|---|---|---|---|
+| started | yes | yes | yes | yes | yes | yes | yes | yes |
+| adopted | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | no (10) |
+| claimed | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | no (10) |
+| stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
+| unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
+| contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
+| replaced | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) |
+| freed | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) |
 
 The reasons:
 
@@ -61,6 +61,8 @@ The reasons:
 8. An act goes to the child id that now stands for the session.
 
 9. This child has no holding parent. Reach it with `peer_send` at its address.
+
+10. Text from an outside source would enter the child's session, which started under someone else's settings. That session can still add its own watch with `watch_add` ([watches](watches.md)).
 
 Stale rows answer as the row for how the parent holds the child: started, adopted or claimed.
 

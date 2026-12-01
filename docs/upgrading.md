@@ -45,7 +45,7 @@ A daemon takes `HERDR_SOCKET_PATH` and `HERDR_SESSION` from the shell that start
 A swap doesn't need a moment when the machine is idle. A child in a turn keeps running, and the new daemon reads its record back.
 
 1. **Read the state.** Run `bellwether doctor` from the install you are swapping to. Note its `versions:`, `starter:` and `relay` lines, and the number of sessions it lists. Stop if a relay line shows an error you can't explain.
-2. **Install a build with a higher version,** such as the next prerelease. A hand-over then holds `daemon.starting`, so the new daemon takes its environment from your shell alone. Builds that share a version can't hand over that way, and a bare `bellwether drain` leaves the environment to whichever client reconnects first.
+2. **Install a build with a higher version,** such as the next prerelease. A hand-over then holds `daemon.starting`, so the new daemon takes its environment from your shell alone. `bellwether drain` does the same whatever the version: it starts the daemon of the install that runs it, from that shell.
 3. **Time the swap by calls, not turns.** A spawn, a move or a teleport in its first seconds needs waiting, because a drain cuts a call after 60 s. A child in a turn takes nothing from the swap.
 4. **Name the herdr server in the shell that hands over,** from any shell on the machine:
 
@@ -60,7 +60,7 @@ A swap doesn't need a moment when the machine is idle. A child in a turn keeps r
 7. **Read the quiet pass.** The new daemon's log names any `exited: this machine's herdr no longer lists pane` line. Run `herdr --session <session> agent list` to confirm that herdr no longer lists each pane.
 8. **Look for a cut call.** When step 5 reported calls in flight and the drain ran its 60 s, look in the parent records for a child with `startingUntil` set and no `harnessSeenAt`. Tell its parent before that parent spawns the child again.
 
-To roll back, install a build whose version is above the new one and repeat steps 4 to 7. A rollback through `bellwether drain` works too, and it brings back the race over the environment, so run it from a shell with no adapter from another herdr session.
+To roll back, install a build whose version is above the new one and repeat steps 4 to 7. A rollback through `bellwether drain` works too, since that drain starts a daemon from its own install. Run it in a shell where `HERDR_SESSION` names the session to read.
 
 ### A hand-over over SSH and the SSH agent
 
@@ -98,7 +98,7 @@ The first client from the new install finds the old daemon and hands it over in 
 
 An older session keeps the adapter it loaded when it started: the Pi extension or the Claude Code channel server. A live session can't swap its adapter. When the session ends, its next start loads the new one. A session that a daemon started ends only when its parent stops or restarts it.
 
-A session that runs an older install than the daemon never hands the daemon over. After `bellwether drain` it reconnects and starts a daemon from its own install again, so the old code comes back. `bellwether doctor` names that session on its `starter:` line, which gives the process that started the running daemon: end or restart it, and the next session starts the newer install's daemon.
+A session that runs an older install than the daemon never hands the daemon over on its own, so `bellwether drain` replaces the daemon for it. The drain holds `daemon.starting`, which a client of 0.1.4 or later waits on, and starts the install it records, so the session that reconnects first finds that daemon rather than starting its own. It starts it rather than leaving the start to the next client because a release before 0.1.21 doesn't read a drain record and would bring its own build back. `bellwether doctor` names that session on its `starter:` line when an older install did start a daemon, and gives the process behind the running one: end or restart it.
 
 A daemon can run from none of the three installs. A Claude Code session that started from an older plugin cache can have started the daemon from that cache, and the daemon keeps running from there after the plugin updates. The `versions:` line in `bellwether doctor` gives the running daemon's version and its entry point. An entry point under `~/.claude/plugins/cache/` with an older version in its path is such a daemon. `bellwether relay-bridge < /dev/null` from the new install replaces it.
 
@@ -204,11 +204,13 @@ Every git-URL install in [#57](https://github.com/elecnix/bellwether/issues/57) 
 
 ## If it goes wrong
 
-`bellwether drain` stops the running daemon once its calls finish, whatever its version, and writes `~/.bellwether/drained.json` with the entry point, version and build the machine should run. Each open session then reconnects, and the next client starts that entry whichever install it came from, so a session on an older install cannot bring the old daemon back. A client from a newer install writes its own entry to the record and starts that one. A daemon removes the record for its own socket when it starts, and `bellwether doctor` names a record whose entry is not the one the running daemon started from. A record whose entry no longer exists starts nothing and names the path, so run `bellwether drain` from the install that should run, then `bellwether relay-bridge < /dev/null` from it.
+`bellwether drain` replaces the running daemon once its calls finish, whatever its version, with the daemon of the install that runs the command. It holds `daemon.starting` from the drain to the new socket. So each open session reconnects to the daemon it started rather than starting one from its own install. A session on an older install cannot bring the old daemon back. The drain writes `~/.bellwether/drained.json` with the entry point, version and build it starts, so a start that runs after this process ends uses the same entry. A client from a newer install rewrites the record and starts its own. A daemon removes the record for its own socket when it starts, and `bellwether doctor` names a record whose entry is not the one the running daemon started from. A record whose entry no longer exists starts nothing and names the path, so run `bellwether drain` from the install that should run, then `bellwether relay-bridge < /dev/null` from it.
+
+`bellwether drain --stop` stops the daemon and leaves the start to the next client, which is the way to keep it stopped while a person copies the home or switches its backend. The next client starts whatever entry the record names unless it runs a newer install.
 
 Use drain when doctor shows a daemon that won't hand over, or to choose between two copies of the same release, such as a checkout and a package.
 
-To go back to the old procedure in full, run `bellwether drain`, then end and restart every Pi and Claude Code session on the machine. You shouldn't need it. It is still the answer when a session runs a release older than the daemon serves.
+To go back to the old procedure in full, run `bellwether drain --stop`, then end and restart every Pi and Claude Code session on the machine. You shouldn't need it. It is still the answer when a session runs a release older than the daemon serves.
 
 ### Roll back a release
 

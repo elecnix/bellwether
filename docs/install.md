@@ -92,4 +92,4 @@ herdr sets `HERDR_BIN_PATH` in each pane it opens, so a daemon started from a he
 
 Doctor asks the running daemon which herdr it found and where. When the daemon found none, the `daemon herdr` line fails and lists each place it looked.
 
-To fix it, set `HERDR_BIN_PATH` in the environment of the session that starts the daemon, or put herdr on your login shell's PATH. Then run `bellwether drain`, and the next session starts a daemon with the new environment.
+To fix it, set `HERDR_BIN_PATH` in the environment of the session that starts the daemon, or put herdr on your login shell's PATH. Then run `bellwether drain`, which starts a daemon from that shell, with the new environment.

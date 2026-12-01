@@ -176,14 +176,27 @@ test('a start that finds no daemon records the starter the hand-over path record
   assert.doesNotMatch(doctor.stdout, /came before that field/, doctor.stdout);
 });
 
-test('a drain leaves the entry the next client starts, and the record goes when a daemon answers', async (t) => {
+test('a drain starts this install\'s daemon and leaves no record, and --stop leaves the entry the next client starts', async (t) => {
   const machine = space(t);
   await ensureDaemon(machine.home, machine.socket);
+  const first = readLock(machine.home)?.pid;
   const drained = await run(['drain', '--socket', machine.socket], { ...process.env, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: machine.socket });
   assert.equal(drained.status, 0, drained.stderr);
-  assert.match(drained.stdout, new RegExp(`the next client starts ${escape(DAEMON_ENTRY)}`), drained.stdout);
+  // The drain starts the daemon itself, so the entry it recorded is the one that answers, and the record goes with its start.
+  assert.match(drained.stdout, new RegExp(`started Bellwether ${escape(BELLWETHER_VERSION)} \\(pid \\d+\\) from`), drained.stdout);
+  assert.equal(readDrain(machine.home), undefined, 'the daemon the drain started took the record');
+  const running = readLock(machine.home);
+  assert.notEqual(running?.pid, first, 'the drain replaced the daemon');
+  assert.equal(running?.version, BELLWETHER_VERSION);
+  assert.equal(running?.entry, DAEMON_ENTRY);
+  assert.equal(fs.statSync(daemonLogPath(machine.home)).mode & 0o777, 0o600);
+
+  // With --stop the daemon stays stopped, the record names this install's entry, and doctor says what the next start runs.
+  const stopped = await run(['drain', '--socket', machine.socket, '--stop'], { ...process.env, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: machine.socket });
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.match(stopped.stdout, new RegExp(`the next client starts ${escape(DAEMON_ENTRY)}`), stopped.stdout);
   const record = readDrain(machine.home);
-  assert.ok(record, `a drain writes ${drainPath(machine.home)}`);
+  assert.ok(record, `a drain --stop writes ${drainPath(machine.home)}`);
   assert.equal(record.entry, DAEMON_ENTRY);
   assert.equal(record.version, BELLWETHER_VERSION);
   assert.equal(record.socket, path.resolve(machine.socket));

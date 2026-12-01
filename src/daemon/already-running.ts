@@ -38,7 +38,7 @@ export class DaemonRunning extends Error {
 }
 
 /** The holder as a person names it: its version, its pid and the entry point it runs. */
-function describeHolder(holder: LockRecord, socketPath: string, home: string): string {
+function describeHolder(holder: LockRecord, home: string): string {
   const version = holder.version ? `Bellwether ${holder.version}` : `Bellwether from a release before ${FIRST_VERSIONED_LOCK}`;
   const entry = holder.entry ? ` from ${holder.entry}` : '';
   return `${version} (pid ${holder.pid})${entry} holding this home at ${lockPath(home)}`;
@@ -52,7 +52,7 @@ function describeHolder(holder: LockRecord, socketPath: string, home: string): s
  */
 export function alreadyRunningLine(error: DaemonRunning, job?: ServiceJob): string {
   const subject = job ? `${job.name} started this daemon, which` : 'this daemon';
-  const found = error.holder ? `found ${describeHolder(error.holder, error.socketPath, error.home)}` : `found a daemon answering on ${error.socketPath}, which no lock names at ${lockPath(error.home)}`;
+  const found = error.holder ? `found ${describeHolder(error.holder, error.home)}` : `found a daemon answering on ${error.socketPath}, which no lock names at ${lockPath(error.home)}`;
   return `${subject} ${found} and exits with status 0, leaving the holder running`;
 }
 

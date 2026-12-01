@@ -71,7 +71,7 @@ main().catch(async (error: Error) => {
   // as success rather than scheduling the next restart (issue #556).
   if (error instanceof DaemonRunning) {
     try {
-      // The line reaches the journal sooner than a stuck service manager can answer, and the naming of the unit is a gift rather than the fact (issue #556).
+      // The fact reaches the journal before a stalled service manager can answer, and the unit's name is an addition to it (issue #556).
       await reportAlreadyRunning(error, { timeoutMs: 2_000 });
     } catch (reporting: unknown) {
       process.stderr.write(`[bellwether-daemon] ${error.message}\n`);

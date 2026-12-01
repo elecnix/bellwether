@@ -570,8 +570,8 @@ export const CONFORMANCE: StoreCase[] = [
       assert.equal(store.watch('w1')?.name, 'watch-w1');
       assert.deepEqual(store.watches('pi-session-owner').map((entry) => entry.id), ['w1'], 'one owner reads only its own watches');
       assert.deepEqual(store.watches().map((entry) => entry.id).sort(), ['w1', 'w2']);
-      harness.second().updateWatch('w1', (record) => ({ ...record, pluginRestarts: 1 }));
-      const changed = store.updateWatch('w1', (record) => ({ ...record, watchState: 'running' }));
+      harness.second().updateWatch('w1', (watch) => ({ ...watch, pluginRestarts: 1 }));
+      const changed = store.updateWatch('w1', (watch) => ({ ...watch, watchState: 'running' }));
       assert.equal(changed?.pluginRestarts, 1, 'the change ran against the record a second writer left');
       assert.equal(store.updateWatch('missing', (record) => record), undefined);
       store.appendWatchEvent('w1', watchEvent('e1'), { n: 1 });

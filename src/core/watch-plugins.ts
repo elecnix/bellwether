@@ -67,6 +67,9 @@ export interface PluginRoots {
 const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+// A variable that carries a credential, as test/lab/credentials.ts names one: a
+// plugin receives its secrets from a preset, never from the daemon's environment.
+const CREDENTIAL_NAME = /_(?:KEY|KEY_ID|TOKEN|TOKEN_FILE|SECRET|PASSWORD|CREDENTIALS?)$|^(?:AWS|AZURE|ARM|GOOGLE_CLOUD|GCLOUD|CLOUDSDK)_/i;
 /** The longest string a schema without `maxLength` accepts. */
 export const DEFAULT_STRING_MAX = 4_096;
 /** The longest array a schema without `maxItems` accepts. */
@@ -192,6 +195,8 @@ export function checkManifest(raw: unknown, dirName: string, file: string): Plug
   if (typeof feedback !== 'boolean') return fail('feedback is true or false');
   const env = raw['env'] ?? [];
   if (!Array.isArray(env) || !env.every((entry) => typeof entry === 'string' && ENV_NAME.test(entry))) return fail('env is a list of variable names');
+  const credential = (env as string[]).find((entry) => CREDENTIAL_NAME.test(entry));
+  if (credential) return fail(`env names ${credential}, which carries a credential: a plugin takes its secrets from a preset, never from the daemon's environment`);
   const doneOnExit = raw['doneOnExit'] ?? false;
   if (typeof doneOnExit !== 'boolean') return fail('doneOnExit is true or false');
   const linesKind = raw['linesKind'] ?? 'line';

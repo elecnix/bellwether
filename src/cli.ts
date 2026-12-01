@@ -715,7 +715,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     } catch (error) {
       // A daemon a unit runs finds the holder that serves this machine as the normal case, and says so in one line whose reader is the journal (issue #556).
       if (!(error instanceof DaemonRunning)) throw error;
-      await reportAlreadyRunning(error);
+      await reportAlreadyRunning(error, { timeoutMs: 2_000 });
       return 0;
     }
     console.error(`[bellwether-daemon] listening on ${socketPath} with pid ${daemon.pid}`);

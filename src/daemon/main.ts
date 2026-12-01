@@ -71,7 +71,8 @@ main().catch(async (error: Error) => {
   // as success rather than scheduling the next restart (issue #556).
   if (error instanceof DaemonRunning) {
     try {
-      await reportAlreadyRunning(error);
+      // The line reaches the journal sooner than a stuck service manager can answer, and the naming of the unit is a gift rather than the fact (issue #556).
+      await reportAlreadyRunning(error, { timeoutMs: 2_000 });
     } catch (reporting: unknown) {
       process.stderr.write(`[bellwether-daemon] ${error.message}\n`);
       writeDaemonLog(`could not report the daemon that holds this home: ${(reporting as Error).message}`, home);

@@ -249,6 +249,8 @@ Retirement records the head SHA, the branch and the pull request number. A resum
 
 A record with no worktree of its own, such as one that ran in the shared checkout, resumes in its recorded `cwd`.
 
+A resume runs on the machine with the agent's record and its worktree, the daemon that serves that agent. A plugin connected to another machine hears `not allowed`, the same rule that each machine's daemon serves its own sessions.
+
 ### Guards
 
 - **Load.** A resume is a spawn. It runs under the machine band policy in [load](../load.md), and a machine in `high` refuses with the band and the reading.
@@ -503,7 +505,7 @@ Secret resolver file modes, a stubbed keychain and the stderr redaction. Store c
 
 **The model.** `model/check.sh` on `Plugin.tla` and the changed `Crossing.tla`, each with a configuration that breaks one invariant on purpose.
 
-**Field test.** A fresh agent with no stake in the code installs the release and registers real plugins, then reports what it observed. It uses a second Slack app, created from the manifest and scopes in the review card, so the test never touches Cookie's bot.
+**Field test.** A fresh agent with no stake in the code installs the release and registers real plugins, then reports what it observed. It uses the Slack app Cookie's bot already runs, because the operator declined a second app. The bot's token file and allow list serve the test, and a direct message to the operator exercises it.
 
 - a direct message to the bot arrives once, with the emoji added in Slack;
 - a past alert, read back with `since` from a channel the preset names, arrives once, without a post to Slack;

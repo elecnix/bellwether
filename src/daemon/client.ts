@@ -28,6 +28,30 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const START_TIMEOUT_MS = 10_000;
 const RECONNECT_DELAY_MS = 200;
 
+/**
+ * How a client that keeps trying reaches a daemon that is not up yet. A
+ * harness can start its Bellwether adapter before the daemon that serves it,
+ * and a session whose daemon is slow to start would otherwise answer
+ * "connection refused" for the rest of its life.
+ *
+ * The first delay is short, because the daemon a session started usually
+ * answers within a second, and each later one doubles to a cap so a machine
+ * that cannot run a daemon is not hammered. After the bound the client stops
+ * the timer and makes one attempt per call, so a daemon that starts later is
+ * still reached without the session being restarted.
+ */
+export const REACH_BASE_MS = 250;
+export const REACH_CAP_MS = 10_000;
+export const REACH_FOR_MS = 5 * 60_000;
+/** How long a tool call waits for a connection while the client still retries. */
+export const CALL_WAIT_MS = 5_000;
+
+/** The delay before the next attempt, from the number of attempts already made. */
+export function reachDelay(attempt: number): number {
+  const grown = REACH_BASE_MS * 2 ** Math.max(0, attempt - 1);
+  return Math.min(REACH_CAP_MS, grown);
+}
+
 export interface ConnectOptions {
   home?: string;
   socketPath?: string;
@@ -43,6 +67,12 @@ export interface ConnectOptions {
   log?: (message: string) => void;
   /** The daemon entry point, overridable so a test can point at its own. */
   entry?: string;
+  /** How long a started client keeps retrying in the background. Defaults to `REACH_FOR_MS`; a test sets it low. */
+  retryForMs?: number;
+  /** The first retry delay. Defaults to `REACH_BASE_MS`; a test sets it low. */
+  retryBaseMs?: number;
+  /** How long a tool call waits for a connection while the client retries. Defaults to `CALL_WAIT_MS`. */
+  callWaitMs?: number;
   /**
    * The version and protocol this client presents, which a test lowers to
    * play a session from an older release. A session never sets them.
@@ -189,6 +219,9 @@ export class DaemonClient {
     this.spawnAllowed = options.spawn !== false;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.handoverTimeoutMs = options.handoverTimeoutMs;
+    this.retryForMs = options.retryForMs ?? REACH_FOR_MS;
+    this.retryBaseMs = options.retryBaseMs ?? REACH_BASE_MS;
+    this.callWaitMs = options.callWaitMs ?? CALL_WAIT_MS;
     this.identity = options.identity ?? { version: BELLWETHER_VERSION, protocol: DAEMON_PROTOCOL };
     // A test that presents another release's identity presents no build.
     this.build = options.identity ? undefined : BELLWETHER_BUILD_ID;
@@ -212,6 +245,11 @@ export class DaemonClient {
   private readonly timeoutMs: number;
   /** The hand-over wait this client passes on, or undefined for the product's default. */
   private readonly handoverTimeoutMs: number | undefined;
+  /** Set by `start()`, whose client keeps reaching a daemon that is not up yet. */
+  private reaching: { since: string; until: number; attempts: number; nextAt: number; lastError: string; timer?: NodeJS.Timeout } | undefined;
+  private readonly retryForMs: number;
+  private readonly retryBaseMs: number;
+  private readonly callWaitMs: number;
 
   static async connect(parent: ParentHello, options: ConnectOptions = {}): Promise<DaemonClient> {
     const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
@@ -219,6 +257,109 @@ export class DaemonClient {
     const client = new DaemonClient(parent, home, socketPath, options);
     client.adopt(await client.establish());
     return client;
+  }
+
+  /**
+   * A client an adapter starts with, which may reach its daemon after the
+   * harness has started it. The first attempt runs at once, and a failure
+   * leaves a client whose calls wait for the retries rather than answering
+   * "connection refused" for the session's whole life. The retries stop at
+   * the bound, and each call then makes one attempt of its own.
+   */
+  static async start(parent: ParentHello, options: ConnectOptions = {}): Promise<DaemonClient> {
+    const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+    const socketPath = options.socketPath ?? defaultDaemonSocket(home);
+    const client = new DaemonClient(parent, home, socketPath, options);
+    // The first attempt is awaited, so an adapter that starts with a daemon
+    // already up has its hello before it wires anything, exactly as `connect`
+    // gave it. A failure leaves the retries running in the background.
+    await client.beginReaching();
+    return client;
+  }
+
+  /**
+   * Start the retries, from now and for the bound. A dropped connection calls
+   * this again, because a daemon that restarts is a new outage rather than
+   * the end of the one this client already gave up on.
+   */
+  private async beginReaching(): Promise<void> {
+    if (this.stopped) return;
+    if (this.reaching?.timer) clearTimeout(this.reaching.timer);
+    this.reaching = { since: new Date().toISOString(), until: Date.now() + this.retryForMs, attempts: 0, nextAt: 0, lastError: '' };
+    await this.attempt();
+    this.schedule();
+  }
+
+  /** Arm the next attempt, unless a connection exists, the loop gave up, or the client stopped. */
+  private schedule(): void {
+    const reaching = this.reaching;
+    if (!reaching || this.stopped || this.connection) return;
+    if (Date.now() >= reaching.until) return;
+    const wait = Math.max(0, reaching.nextAt - Date.now());
+    reaching.timer = setTimeout(() => {
+      if (this.reaching !== reaching || this.stopped || this.connection) return;
+      void this.attempt().then(() => this.schedule());
+    }, wait);
+    reaching.timer.unref?.();
+  }
+
+  /** What the client can say about a daemon it cannot reach, or undefined when it is connected. */
+  state(): { connected: boolean; since?: string; until?: number; attempts?: number; lastError?: string } {
+    if (this.connection) return { connected: true };
+    if (!this.reaching) return { connected: false };
+    return { connected: false, since: this.reaching.since, until: this.reaching.until, attempts: this.reaching.attempts, lastError: this.reaching.lastError };
+  }
+
+  /**
+   * One attempt, then the next one after the backoff the attempt count gives,
+   * for as long as the bound allows. The timer is unref'd, so a session that
+   * ends takes it with it.
+   */
+  private async attempt(): Promise<void> {
+    const reaching = this.reaching;
+    if (!reaching || this.stopped || this.connection) return;
+    reaching.attempts += 1;
+    try {
+      this.adopt(await this.establish());
+      this.log(`reached the daemon on ${this.socketPath} after ${reaching.attempts} attempt(s)`);
+      if (reaching.timer) clearTimeout(reaching.timer);
+      this.reaching = undefined;
+      return;
+    } catch (error) {
+      reaching.lastError = (error as Error).message;
+      reaching.nextAt = Date.now() + Math.min(this.retryBaseMs * 2 ** Math.max(0, reaching.attempts - 1), REACH_CAP_MS);
+      if (Date.now() >= reaching.until) {
+        this.log(`gave up reaching the daemon on ${this.socketPath} after ${reaching.attempts} attempt(s) within ${Math.round((reaching.until - Date.parse(reaching.since)) / 1000)} s, and tries once per call from now on: ${reaching.lastError}`);
+      }
+    }
+  }
+
+  /** The refusal a call gives while no daemon answers, naming what a person needs to act on. */
+  private outageText(): string {
+    const reaching = this.reaching;
+    const doctor = 'Run `bellwether doctor` for what the daemon and this machine show.';
+    if (!reaching) return `Bellwether could not reach its daemon on ${this.socketPath}. ${doctor}`;
+    const attempts = `${reaching.attempts} attempt${reaching.attempts === 1 ? '' : 's'}`;
+    if (Date.now() >= reaching.until) return `Bellwether has not reached its daemon on ${this.socketPath} since ${reaching.since} (${attempts}, last: ${reaching.lastError}), and it now tries once per call. ${doctor}`;
+    return `Bellwether has not reached its daemon on ${this.socketPath} since ${reaching.since} (${attempts}, last: ${reaching.lastError}); it keeps trying until ${new Date(reaching.until).toISOString()}. ${doctor}`;
+  }
+
+  /**
+   * Wait for a connection, for a client that keeps reaching its daemon: a
+   * call made while the daemon is starting waits rather than failing, and one
+   * made after the bound makes a single attempt of its own.
+   */
+  private async reach(ms: number): Promise<void> {
+    if (this.connection) return;
+    const deadline = Date.now() + ms;
+    for (;;) {
+      if (this.connection) return;
+      if (this.stopped) throw new Error('the daemon client is closed');
+      if (!this.reconnecting) await this.ensure().catch(() => undefined);
+      if (this.connection) return;
+      if (Date.now() >= deadline) throw new Error(this.outageText());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   /** Take what a hello said, and tell the adapter when the tools it offers changed. */
@@ -291,7 +432,10 @@ export class DaemonClient {
   /** Run a tool. `model` is the provider and model the session runs on now, when its harness says. */
   async tool(name: string, args: Record<string, unknown>, model?: ModelPair): Promise<string> {
     if (this.stopped) throw new Error('the daemon client is closed');
-    await this.ensure();
+    // A client an adapter started waits for its daemon, and one a caller
+    // connected with says at once why it cannot answer.
+    if (this.reaching) await this.reach(this.callWaitMs);
+    else await this.ensure();
     // An older daemon ignores an argument it does not know, so the call would
     // run without it. Refuse it here, by name, instead.
     const offer = this.offer ?? (this.daemon ? { ...this.daemon } : undefined);
@@ -690,7 +834,11 @@ export class DaemonClient {
       if (connection.abandoned) return;
       for (const waiting of this.waiting.values()) waiting.reject(new Error('the daemon connection closed'));
       this.waiting.clear();
-      if (!this.stopped) setTimeout(() => void this.ensure().catch((error: Error) => this.log(`reconnect failed: ${error.message}`)), RECONNECT_DELAY_MS).unref?.();
+      // An adapter's client keeps reaching its daemon through a restart of the
+      // daemon or of the machine, rather than giving up after one attempt. A
+      // caller that connected with `connect` keeps its single attempt.
+      if (!this.stopped && this.reaching) void this.beginReaching();
+      else if (!this.stopped) setTimeout(() => void this.ensure().catch((error: Error) => this.log(`reconnect failed: ${error.message}`)), RECONNECT_DELAY_MS).unref?.();
     });
     // The daemon that answers now may be a new one, which knows nothing of the panes this session watched.
     for (const paneId of this.paneHandlers.keys()) this.sendWatch(paneId);

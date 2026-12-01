@@ -230,7 +230,7 @@ export default function bellwether(pi: PiApi): void {
     // earlier process of the session held (issue #320).
     const instance = newAdapterInstance();
     try {
-      daemon = await DaemonClient.connect({
+      daemon = await DaemonClient.start({
         harness: 'pi',
         session: ctx.sessionManager.getSessionId(),
         cwd: ctx.sessionManager.getCwd(),

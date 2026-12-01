@@ -364,7 +364,7 @@ mcp.onclose = quit;
 await mcp.connect(new StdioServerTransport());
 ready = (async () => {
   try {
-    daemon = await DaemonClient.connect({
+    daemon = await DaemonClient.start({
       harness: 'claude-code',
       session,
       cwd,

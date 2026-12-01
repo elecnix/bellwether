@@ -247,8 +247,9 @@ test('a report written while the connection is down is delivered once on reconne
   await until(() => relayLinks.state('child-box')?.status === 'reconnecting', 'the link to say reconnecting');
   await until(() => /refused/.test(relayLinks.state('child-box')?.lastError ?? ''), 'a refused reconnect');
   const down = await doctor(w);
-  assert.match(down, /fail\s+relay child-box: reconnecting/);
-  assert.match(down, /Connection refused/);
+  // A machine ssh cannot reach at all warns rather than failing, so a laptop that is off does not stop a release (issue #511).
+  assert.match(down, /warn\s+relay child-box: unreachable[^\n]*Connection refused/);
+  assert.doesNotMatch(down, /fail\s+relay child-box/);
 
   const posted = await childReports(w, 'c-down', 'progress', 'written while nobody listened');
   assert.equal(posted.code, 0, posted.stderr);

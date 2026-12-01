@@ -119,7 +119,7 @@ interface PiTool {
 }
 
 /** The pi extension that pi's own settings load in a session Bellwether did not start: no BELLWETHER_CHILD, no BELLWETHER_PARENT. */
-async function handStartedPi(t: test.TestContext, space: Room): Promise<HandPi> {
+async function handStartedPi(t: test.TestContext, space: Room, session = PI_SESSION): Promise<HandPi> {
   const tools = new Map<string, PiTool>();
   const sent: HandPi['sent'] = [];
   const handlers = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>();
@@ -139,7 +139,7 @@ async function handStartedPi(t: test.TestContext, space: Room): Promise<HandPi> 
   });
   const { default: bellwether } = (await import('../../src/integrations/pi/extension.ts')) as { default: (pi: unknown) => void };
   bellwether(pi);
-  const ctx = { isIdle: () => true, sessionManager: { getSessionId: () => PI_SESSION, getCwd: () => space.root, getEntries: () => [] } };
+  const ctx = { isIdle: () => true, sessionManager: { getSessionId: () => session, getCwd: () => space.root, getEntries: () => [] } };
   const fire = async (event: string, payload: unknown): Promise<void> => {
     for (const handler of handlers.get(event) ?? []) await handler(payload, ctx);
   };
@@ -455,6 +455,92 @@ test('a message to an adopted session with no Bellwether adapter is typed, and t
   const reply = await space.parent.tool('agent_send', { child: 'bare-claude', text: 'Status?' });
   assert.match(reply, /^Prompted bare-claude: herdr typed message m-[0-9a-f]{8} into its pane, because bare-claude is an adopted session with no Bellwether server or extension connected to this machine's daemon, so nothing in it can take a message\./, reply);
   assert.deepEqual(typed(space.fake, BARE_PANE), ['Status?']);
+});
+
+// Issue #529: a person quits a session and starts the same one again by hand
+// in its own pane, so the adoption still holds. Claude Code's and pi's herdr
+// integrations report the session only after herdr reports the agent, and
+// comeBack gave up on an agent that named no session yet, leaving the record
+// exited and the new adapter's hello tied to nothing.
+
+/** The person quits the harness: herdr releases the agent, and the adopted record waits in its open pane. */
+async function quitInPane(space: Room, paneId: string, pi: HandPi): Promise<void> {
+  await pi.fire('session_shutdown', {});
+  noSessionInPane(space, paneId);
+  space.fake.send({ event: 'pane_agent_detected', data: { pane_id: paneId, workspace_id: 'w1', released: true } });
+  await until('the adopted record to wait for its session', () => {
+    const child = readParent(space.parentId)?.children.find((entry) => entry.paneId === paneId);
+    return child?.awaitsResume !== undefined && child?.exitedAt !== undefined;
+  });
+}
+
+/** The pane's harness is gone from herdr's view, as it is between a quit and a resume. */
+function noSessionInPane(space: Room, paneId: string): void {
+  const pane = space.world.panes.get(paneId);
+  assert.ok(pane, `pane ${paneId}`);
+  delete pane.agent;
+  delete pane.agent_session;
+  pane.agent_status = 'unknown';
+}
+
+/** The same session runs in the pane again, and only herdr's detection has arrived: it names no session yet. */
+function resumedInPane(space: Room, paneId: string): void {
+  const pane = space.world.panes.get(paneId);
+  assert.ok(pane, `pane ${paneId}`);
+  pane.agent = 'pi';
+  pane.agent_status = 'idle';
+  delete pane.agent_session;
+  space.fake.send({ event: 'pane_agent_detected', data: { pane_id: paneId, workspace_id: 'w1', agent: 'pi', final_status: 'idle' } });
+}
+
+/** An adopted pi session, adopted, then quit in its pane, which waits for it. */
+async function adoptedThenQuit(t: test.TestContext): Promise<{ space: Room; waited: ChildRecord }> {
+  const space = await room(t);
+  const first = await handStartedPi(t, space);
+  await space.parent.tool('agent_adopt', { target: PI_PANE });
+  await until('the watcher to subscribe to the pane', () => space.fake.requests.some((request) => request.method === 'events.subscribe' && JSON.stringify(request.params).includes(PI_PANE)));
+  await quitInPane(space, PI_PANE, first);
+  return { space, waited: adoptedIn(space, PI_PANE) };
+}
+
+test('an adopted session a person resumes in its own pane takes a message through its new adapter, with no second adoption (issue #529)', async (t) => {
+  const { space, waited } = await adoptedThenQuit(t);
+  // The person starts the same session again by hand in the pane. Its extension
+  // says hello, and herdr's detection of the new agent names no session yet.
+  resumedInPane(space, PI_PANE);
+  const resumed = await handStartedPi(t, space);
+
+  const reply = await space.parent.tool('agent_send', { child: waited.name, text: 'Rebase onto main before you push.' });
+  const id = /^Delivered to .*'s session as message (m-[0-9a-f]{8}), through its Bellwether pi extension; nothing was typed into its pane\./.exec(reply)?.[1];
+  assert.ok(id, reply);
+  assert.deepEqual(typed(space.fake, PI_PANE), [], 'nothing is typed into the pane of a session whose new extension took the message');
+  assert.ok(await until('the steered message in the resumed session', () => resumed.sent.find((entry) => (entry.details as { message?: string } | undefined)?.message === id)));
+  const back = readParent(space.parentId)?.children.filter((entry) => entry.paneId === PI_PANE) ?? [];
+  assert.deepEqual(back.map((entry) => entry.id), [waited.id], 'the same child, in the same pane, and no second record');
+  assert.equal(back[0]?.exitedAt, undefined, 'the record shows the child runs again');
+});
+
+test('a hello from the same pane with another session leaves the exited record as it was (issue #529)', async (t) => {
+  const { space, waited } = await adoptedThenQuit(t);
+  resumedInPane(space, PI_PANE);
+  const other = await handStartedPi(t, space, '01a2b3c4-0000-7000-8000-00000000ffee');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  const after = adoptedIn(space, PI_PANE);
+  assert.equal(after.id, waited.id, 'the pane still names one child');
+  assert.equal(after.exitedAt, waited.exitedAt, 'another session in the pane does not bring the child back');
+  assert.equal(after.awaitsResume, waited.awaitsResume, 'it still waits for its own session');
+  assert.ok(!other.tools.has('parent_report'), 'the other session is offered nothing of this child');
+});
+
+test('an adapter that says hello from the pane before herdr reports its agent brings the adopted child back too (issue #529)', async (t) => {
+  const { space, waited } = await adoptedThenQuit(t);
+  noSessionInPane(space, PI_PANE);
+  await handStartedPi(t, space);
+
+  assert.ok(await until('the child to run again', () => readParent(space.parentId)?.children.find((entry) => entry.id === waited.id && entry.exitedAt === undefined)));
+  const reply = await space.parent.tool('agent_send', { child: waited.name, text: 'Status?' });
+  assert.match(reply, /^Delivered to .*'s session as message m-[0-9a-f]{8}, through its Bellwether pi extension/, reply);
 });
 
 // Issue #149: what the parent can do for a session that holds no adapter. It

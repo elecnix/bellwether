@@ -88,6 +88,7 @@ export const claude: HarnessEntry = {
   // A parent session Bellwether restarts is not a child, so it has no server
   // of its own; the plugin is what gives it its tools.
   parentChannels: [CLAUDE_PLUGIN_CHANNEL],
+  resumesOwnSession: true,
   launchArgs({ model, extra = [], resume = [], files, channels }) {
     // A child loads its own server, which the spawn wrote. A session the
     // caller names channels for loads those instead, and a session with no

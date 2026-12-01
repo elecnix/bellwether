@@ -14,6 +14,7 @@ import type { ArchivedChild } from '../archived-types.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { Store, SpoolCursor } from './interface.ts';
 import { newKnowledgeEntry, type KnowledgeDraft, type KnowledgeEntry } from '../knowledge.ts';
+import { findKnowledge, searchKnowledge } from './rules.ts';
 import type { WatchRecord } from '../watch-types.ts';
 import type { WatchEventDraft } from './interface.ts';
 
@@ -556,6 +557,28 @@ export const CONFORMANCE: StoreCase[] = [
       assert.equal(next.knowledge('pi:session-1'), undefined, 'the crash came before the rename, so no entry exists');
       next.putKnowledge(knowledgeEntry());
       assert.equal(harness.reopen().knowledge('pi:session-1')?.key, 'pi:session-1');
+    },
+  },
+
+  {
+    name: 'a search answers from the entries a reader keeps after the record, its archive and its prune are gone',
+    promise: 'visibility',
+    run(harness) {
+      const store = harness.fresh();
+      const card = (session: string) => ({ kind: 'pi', session, host: 'example-host', cwd: '/work/bellwether', repo: 'bellwether', branch: 'main' });
+      const description = { workedOn: 'the relay', canAnswer: 'why a link waits', wouldReread: 'relay.ts', doNotResume: 'for the CLI', text: 'the relay. why a link waits. relay.ts. for the CLI.', writtenAt: '2026-01-02T00:00:00.000Z', writtenBy: 'agent' as const };
+      store.saveParent(parentRecord('p1'));
+      store.upsertChild('p1', childRecord('c1'));
+      store.putKnowledge(knowledgeEntry('pi:session-c1', { card: card('session-c1'), description, knownAsOf: '2026-01-01T00:00:00.000Z', transcript: { path: '/work/transcript.jsonl', checkedAt: '2026-01-03T00:00:00.000Z', present: true } }));
+      store.putKnowledge(knowledgeEntry('pi:session-c2', { card: card('session-c2'), knownAsOf: '2026-06-01T00:00:00.000Z' }));
+      store.archiveChild('p1', childRecord('c1', { exitedAt: '2026-01-01T00:00:00.000Z' }), { unreadBrief: false });
+      store.removeChild('p1', 'c1');
+      store.expireArchived('p1', Date.parse('2026-03-01T00:00:00.000Z'));
+      store.removeParent('p1');
+      assert.deepEqual(searchKnowledge(store.knowledgeEntries(), ['bellwether']).map((entry) => entry.key), ['pi:session-c1', 'pi:session-c2'], 'the described entry comes first, and the undescribed one is found by its repository rather than hidden');
+      assert.deepEqual(searchKnowledge(store.knowledgeEntries(), ['relay']).map((entry) => entry.key), ['pi:session-c1'], 'a term from the paragraph finds it');
+      assert.equal(findKnowledge(store.knowledgeEntries(), 'session-c2')?.key, 'pi:session-c2', 'a session id names the entry');
+      assert.deepEqual(searchKnowledge(harness.second().knowledgeEntries(), ['kubernetes']), [], 'a second reader of the same home answers the same way');
     },
   },
 

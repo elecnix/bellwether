@@ -4,6 +4,7 @@
 // backend would be inherited by the next as a workaround.
 import type { ArchivedChild } from '../archived-types.ts';
 import { byEventTime } from '../notice.ts';
+import { sessionIdentity } from '../session-identity.ts';
 import type { ChildRecord, OutboxEntry } from '../types.ts';
 import type { KnowledgeEntry } from '../knowledge.ts';
 import type { WatchCursor, WatchEvent } from '../watch-types.ts';
@@ -158,6 +159,17 @@ export function knowledgeResumable(entry: KnowledgeEntry): boolean {
 }
 
 /**
+ * Why a search marks an entry no longer resumable, in words a reader acts on,
+ * or undefined for one whose last check found the file.
+ */
+export function knowledgeUnresumable(entry: KnowledgeEntry): string | undefined {
+  if (knowledgeResumable(entry)) return undefined;
+  const check = entry.transcript;
+  if (!check?.checkedAt) return 'no check has read its transcript';
+  return `the check at ${check.checkedAt} found no transcript${check.path ? ` at ${check.path}` : ''}`;
+}
+
+/**
  * The order a search answers in: the group, then the last working turn, then
  * the description's own date, then the key. Milliseconds, so two entries
  * written the same day still sort. An agent spawned months ago that worked
@@ -174,23 +186,58 @@ export function compareKnowledge(a: KnowledgeEntry, b: KnowledgeEntry): number {
   return a.key.localeCompare(b.key);
 }
 
-/** Whether every term a caller asked for appears in what the entry says about the agent. */
+/**
+ * Whether every term a caller asked for appears in what the entry says about
+ * the agent. It reads the description's four parts, every name the agent went
+ * by, its child ids, the harness and session, the machine and its id, the
+ * repository, the branch, the folder, and each stage of its lineage, because
+ * an entry with no description is still found by where and for whom it ran.
+ */
 export function matchesKnowledge(entry: KnowledgeEntry, terms: readonly string[]): boolean {
   const haystack = [
     entry.description?.text ?? '',
     entry.description?.workedOn ?? '',
     entry.description?.canAnswer ?? '',
+    entry.description?.wouldReread ?? '',
+    entry.description?.doNotResume ?? '',
     ...entry.names,
     ...entry.childIds,
     entry.card.kind,
+    entry.card.session,
+    entry.card.host,
+    entry.card.machineId ?? '',
     entry.card.repo ?? '',
     entry.card.branch ?? '',
     entry.card.cwd,
-    ...entry.lineage.map((relation) => relation.name ?? ''),
+    ...entry.lineage.flatMap((relation) => [relation.name ?? '', relation.address, relation.host ?? '', relation.by ?? '']),
   ]
     .join('\n')
     .toLowerCase();
   return terms.every((term) => haystack.includes(term.toLowerCase()));
+}
+
+/**
+ * The entries a search answers with: every entry that matches every term, in
+ * the order `compareKnowledge` fixes. An entry nothing describes is ranked
+ * below one that does rather than hidden, because its card still says where
+ * the session ran and who held it.
+ */
+export function searchKnowledge(entries: readonly KnowledgeEntry[], terms: readonly string[]): KnowledgeEntry[] {
+  return entries.filter((entry) => matchesKnowledge(entry, terms)).sort(compareKnowledge);
+}
+
+/**
+ * The one entry a target names: its key, its session, a name the agent went
+ * by, or a child id it answered to. A name two agents went by answers with the
+ * one a search leads with, so a command line and a search agree.
+ */
+export function findKnowledge(entries: readonly KnowledgeEntry[], target: string): KnowledgeEntry | undefined {
+  const exact = entries.find((entry) => entry.key === target);
+  if (exact) return exact;
+  const session = sessionIdentity(target);
+  const named = entries.filter((entry) => entry.card.session === target || entry.card.session === session);
+  const matches = named.length ? named : entries.filter((entry) => entry.names.includes(target) || entry.childIds.includes(target));
+  return [...matches].sort(compareKnowledge)[0];
 }
 
 /** How long an inbox remembers an event id after the event itself is gone, so a replay never counts twice. */

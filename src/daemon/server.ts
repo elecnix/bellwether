@@ -54,6 +54,7 @@ import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnsw
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
 import { updateChild } from '../core/registry.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
+import { consultKnowledge } from '../core/knowledge-consult.ts';
 import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
@@ -1876,6 +1877,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const { childId, workedOn, canAnswer, wouldReread, doNotResume } = request.knowledge;
           reply({ type: 'result', id: request.id, text: writeKnowledgeByChildId(childId, { workedOn, canAnswer, wouldReread, doNotResume }) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
+      if (request.type === 'knowledge-consult') {
+        // `bellwether knowledge consult`: a retired agent comes back to answer questions, not as work.
+        if (drainingSince !== undefined) {
+          reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; run the consultation again in a moment', retry: true });
+          return;
+        }
+        inFlight += 1;
+        try {
+          const answer = await consultKnowledge(new HerdrClient({ socketPath: request.herdrSocket }), request, { log });
+          log(`knowledge-consult ${request.target}: ${answer.text.split('\n')[0]}`);
+          reply({ type: 'result', id: request.id, text: answer.text });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         } finally {

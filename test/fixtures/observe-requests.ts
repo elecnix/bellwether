@@ -19,6 +19,7 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   watch: { type: 'watch', paneId: 'w1:p1' },
   report: { type: 'report', id: 'r1', protocol: 6, report: { childId: 'c1', status: 'progress', text: 'working' } },
   knowledge: { type: 'knowledge', id: 'k1', knowledge: { childId: 'c1', workedOn: 'the relay', canAnswer: 'why a link waits', wouldReread: 'relay.ts', doNotResume: 'for the CLI' } },
+  'knowledge-consult': { type: 'knowledge-consult', id: 'k1', target: 'pi:s1', from: 'p1', paneId: 'w1:p1', herdrSocket: '/tmp/herdr.sock' },
   'relay-subscribe': { type: 'relay-subscribe', protocol: 6, parentIds: ['p1'] },
   'relay-ack': { type: 'relay-ack', receipt: 'r1' },
   'relay-forward': { type: 'relay-forward', id: 'f1', report: { receipt: 'r1', childId: 'c1', parentId: 'p1', status: 'progress', text: 'working', at: AT } },

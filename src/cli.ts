@@ -42,7 +42,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, daemonWatchRemove, drainDaemon, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonWatchRemove, drainDaemon, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -67,6 +67,8 @@ import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type Mo
 import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
 import { checkKnowledgeShape, knowledgeFindings } from './core/knowledge-shape.ts';
+import { knowledgeName, type KnowledgeEntry } from './core/knowledge.ts';
+import { knowledgeResumable, knowledgeUnresumable, searchKnowledge } from './core/store/rules.ts';
 import { store } from './core/store/index.ts';
 import { runWatchHost } from './core/watch-host.ts';
 import { serviceJobOf } from './daemon/service-unit.ts';
@@ -689,6 +691,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     console.log('  observer list | remove NAME              the observers this machine knows, and how to end one');
     console.log('  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it');
     console.log('  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]');
+    console.log('  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions');
     console.log('  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout');
     console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]');
     console.log('  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote');
@@ -909,13 +912,46 @@ const ANCESTRY_TIMEOUT_MS = 3_000;
  * daemon checks the child, and the parent when given, against its own records.
  */
 /**
+ * The lines one search result prints: what the agent says about itself first,
+ * then the facts a reader weighs beside it, then what finding it changes. An
+ * entry no check has found a transcript for promises no resume: it says so,
+ * and it prints no command that would try one.
+ */
+function knowledgeResultLines(entry: KnowledgeEntry): string[] {
+  const resumable = knowledgeResumable(entry);
+  const lines = [`${knowledgeName(entry)}  ${entry.key}  ${resumable ? 'resumable' : 'not resumable'}`];
+  lines.push(`  ${entry.description ? entry.description.text : '(no description: a search finds it by its name, its repository, its folder, its machine and its lineage)'}`);
+  const facts = [
+    entry.knownAsOf ? `last working turn ${entry.knownAsOf}` : 'no working turn recorded',
+    ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : 'the agent'}`] : []),
+    ...(entry.contextTokens === undefined ? [] : [`a resume loads about ${Math.round(entry.contextTokens / 1000)}k tokens`]),
+  ];
+  lines.push(`  ${facts.join('; ')}`);
+  const harness = `${entry.card.kind}${entry.card.route ? ` on route ${entry.card.route}` : ''}${entry.card.model ? `, ${entry.card.model.provider}/${entry.card.model.model}` : ''}`;
+  const place = [harness, ...(entry.card.repo ? [`${entry.card.repo}${entry.card.branch ? ` on ${entry.card.branch}` : ''}`] : []), ...(entry.card.host ? [`machine ${entry.card.host}`] : []), entry.card.cwd].filter(Boolean);
+  lines.push(`  ${place.join('; ')}`);
+  const newest = entry.lineage[0];
+  if (newest) {
+    const who = newest.kind === 'freed'
+      ? `answers as ${newest.address}${newest.by ? `, let go by ${newest.by}` : ''}`
+      : `${newest.name ?? newest.address} (${newest.address})`;
+    lines.push(`  ${newest.kind} at ${newest.at}${newest.host ? ` on ${newest.host}` : ''}: ${who}`);
+  }
+  lines.push(resumable ? `  consult: bellwether knowledge consult ${entry.key}` : `  not resumable: ${knowledgeUnresumable(entry)}; its paragraph still says what it knew`);
+  return lines;
+}
+
+/**
  * `bellwether knowledge write` leaves the paragraph that tells a reader when to
  * resume this session (issue #501). It is the path for a session with no
  * Bellwether adapter, which cannot call the tool: the command names the child
  * id its record goes by, and the daemon finds the session there or in this
  * machine's relay records. `bellwether knowledge check` runs the rule set over
  * every stored entry, so a paragraph that passed an older rule comes back to
- * its author, and nothing rewrites it.
+ * its author, and nothing rewrites it. `bellwether knowledge search` finds an
+ * entry by what it says and by where the agent ran. `bellwether knowledge
+ * consult` resumes a retired agent to answer questions, from the entry that
+ * outlives every record about it.
  */
 async function knowledgeCommand(verb: string | undefined, argv: string[]): Promise<number> {
   const rest = argv[0] === verb ? argv.slice(1) : argv;
@@ -935,6 +971,59 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     else console.log(`find  ${findings} finding${findings === 1 ? '' : 's'} in this machine's ${entries.length} entries. Write the paragraph again with knowledge_write or \`bellwether knowledge write\`, and nothing rewrites it for you.`);
     return findings ? 1 : 0;
   }
+  if (verb === 'search') {
+    const { positional, flags } = parseArgs(rest);
+    const limitFlag = flags['limit'];
+    const limit = limitFlag === undefined ? 10 : Number(limitFlag);
+    if (!Number.isInteger(limit) || limit < 1) throw new Error(`knowledge search --limit needs a whole number of results, and ${String(limitFlag)} is not one`);
+    const found = searchKnowledge(store().knowledgeEntries(), positional);
+    const shown = found.slice(0, limit);
+    if (flags['json'] === true) {
+      const entries = shown.map((entry) => ({
+        ...entry,
+        name: knowledgeName(entry),
+        resumable: knowledgeResumable(entry),
+        ...(knowledgeResumable(entry) ? { consult: `bellwether knowledge consult ${entry.key}` } : { unresumable: knowledgeUnresumable(entry) }),
+      }));
+      console.log(JSON.stringify({ query: positional, count: found.length, entries }, null, 2));
+      return 0;
+    }
+    if (!found.length) {
+      console.log(positional.length ? `no knowledge entry on this machine matches ${positional.map((term) => `"${term}"`).join(' ')}` : 'no knowledge entry on this machine');
+      return 0;
+    }
+    for (const entry of shown) console.log(knowledgeResultLines(entry).join('\n'));
+    if (found.length > shown.length) console.log(`${found.length - shown.length} more match; run it with --limit ${found.length}`);
+    return 0;
+  }
+  if (verb === 'consult') {
+    const { positional, flags } = parseArgs(rest);
+    const target = positional[0];
+    if (!target) throw new Error('knowledge consult needs the entry: its key, its session, a name it went by or a child id it answered to. `bellwether knowledge search` prints each key.');
+    try {
+      const from = str(flags, 'from');
+      const paneId = process.env['HERDR_PANE_ID'];
+      const childId = process.env['BELLWETHER_CHILD'];
+      const label = str(flags, 'label');
+      console.log(
+        await daemonConsult(
+          {
+            target,
+            ...(from ? { from } : {}),
+            ...(paneId ? { paneId } : {}),
+            ...(childId ? { childId } : {}),
+            herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }),
+            ...(label ? { label } : {}),
+          },
+          { log: (message) => console.error('[bellwether]', message) },
+        ),
+      );
+      return 0;
+    } catch (error) {
+      console.error(`bellwether knowledge consult: ${(error as Error).message}`);
+      return REFUSED_EXIT;
+    }
+  }
   if (verb === 'write') {
     const values = exactFlags(rest, ['child', 'worked-on', 'can-answer', 'would-reread', 'do-not-resume']);
     const childId = values['child'] ?? process.env['BELLWETHER_CHILD'];
@@ -948,9 +1037,11 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     console.log(await postKnowledge({ childId, workedOn: parts.workedOn, canAnswer: parts.canAnswer, wouldReread: parts.wouldReread, doNotResume: parts.doNotResume }));
     return 0;
   }
-  console.log('Usage: bellwether knowledge <write|check>');
+  console.log('Usage: bellwether knowledge <write|check|search|consult>');
   console.log('  write --child ID --worked-on TEXT --can-answer TEXT --would-reread TEXT --do-not-resume TEXT');
   console.log('  check                                    run the rule set over every stored description');
+  console.log('  search [TERM...] [--json] [--limit N]    the entries that match every term, a described one above one that says nothing');
+  console.log('  consult ENTRY [--from ADDRESS] [--label L]  bring a retired agent back to answer questions, from the entry that outlives every record about it');
   return 1;
 }
 

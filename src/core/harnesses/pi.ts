@@ -64,6 +64,7 @@ export const pi: HarnessEntry = {
   // with an `errorMessage`, which is where a missing key shows up (#401).
   conversation: { locate: (session) => locatePiTranscript(session), modelOf: piSessionModel, turnError: lastTurnError, lastModel: lastTranscriptModel },
   resume: { args: (session) => ['--session', session.value], fromTranscript: (file) => ({ value: file, kind: 'path' }) },
+  resumesOwnSession: true,
   classify: { status: 'herdr', dialogs: { from: 'extension' }, activity: 'transcript' },
   // pi 1.6 prints `Error: No API key found for <provider>.` for a provider it
   // has no key for, then waits at its prompt without taking the brief.

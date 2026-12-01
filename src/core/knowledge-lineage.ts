@@ -216,6 +216,22 @@ export function learnFreed(card: KnowledgeCard, freed: { peer: { address: string
 }
 
 /**
+ * Record a consultation: the agent was resumed so a session could put
+ * questions to it, not so it could take work. The relation names the session
+ * that asked, its address, its machine and the time. Nothing else on the
+ * entry changes, because a consultation reads what the agent knew and adds no
+ * work to it: the description stays as its author wrote it, and the last
+ * working turn stays where the work ended.
+ */
+export function learnConsulted(card: KnowledgeCard, who: Relater, at: string): KnowledgeEntry | undefined {
+  const key = knowledgeKey(card.kind, card.session);
+  if (!store().knowledge(key)) return undefined;
+  return store().updateKnowledge(key, (kept) => {
+    addStage(kept, relationOf('consulted', who, at));
+  });
+}
+
+/**
  * Record the transcript this machine found for the session, and whether the
  * file was there when it looked (issue #501). A search promises a resume only
  * for an entry whose last check found the file, so without this every

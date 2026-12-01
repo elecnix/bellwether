@@ -361,6 +361,13 @@ export interface HarnessEntry {
     /** The session a transcript path names, for a record written before Bellwether kept the session. */
     fromTranscript?(file: string): HarnessSession;
   };
+  /**
+   * Whether Bellwether brings a session of this harness back as a session of
+   * its own, which `bellwether resume` does and a consultation does. A parent
+   * session runs in pi or Claude Code, so only those entries set it. A harness
+   * without it still resumes as a child, through its `resume` flag.
+   */
+  resumesOwnSession?: true;
   /** The startup dialogs a spawn answers for the person, which no API reaches. */
   startup?: StartupDialogSet;
   /**

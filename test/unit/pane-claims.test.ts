@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adoptPane } from '../../src/core/adopt.ts';
 import type { HerdrClient, HerdrPane } from '../../src/core/herdr-client.ts';
-import { claimPane, decideClaim, type Claimant } from '../../src/core/pane-claims.ts';
+import { childLeft, childSaidHello, claimantOf, claimPane, decideClaim, startedHold, type Claimant } from '../../src/core/pane-claims.ts';
 import { emptyParent, saveParent } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, readRelayRecord, removeRelayRecord, saveRelayRecord, type RelayRecord } from '../../src/core/relay-records.ts';
 import { parseRequest } from '../../src/daemon/protocol.ts';
@@ -121,4 +121,21 @@ test('agent_adopt w7R:p1 with no such pane here and a saved machine labelled w7R
 test('relay-adopt parses with its claim, and refuses one without a pane', () => {
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-adopt', id: 'r1', parentId: 'p', childId: 'c', name: 'mate', kind: 'claude', paneId: 'w1:p5', session: 's1' })), { type: 'relay-adopt', id: 'r1', parentId: 'p', childId: 'c', name: 'mate', kind: 'claude', paneId: 'w1:p5', session: 's1' });
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-adopt', id: 'r1', parentId: 'p', childId: 'c', kind: 'claude' })), /a relay adopt needs/);
+});
+
+test('a pane whose child its parent freed is held by nobody, though the record stays for the pair\'s messages (issue #564)', async () => {
+  // The freed pair's record keeps the pane it ran in, because the relay link carries the pair's messages afterwards (issue #262).
+  saveRelayRecord(relay({ adopted: undefined, freed: { at: '2026-11-27T00:00:00.000Z', by: 'parent-b' } }));
+  // The child's adapter is still connected from that pane, which is what named the former parent on a live run.
+  const connection = {};
+  childSaidHello(connection, 'kid-a', 'w1:p5', { session: 's1' });
+  try {
+    assert.equal(claimantOf('w1:p5'), undefined, 'the freed record holds the pane for no parent');
+    assert.deepEqual(decideClaim({ parentId: 'parent-c', paneId: 'w1:p5', session: 's1' }, claimantOf('w1:p5')), { kind: 'take' }, 'another parent may adopt it');
+    // A parent on another machine that asks whether its started child still holds the pane hears that this machine holds no record of it there.
+    assert.equal((await startedHold({ parentId: 'parent-b', childId: 'kid-a', paneId: 'w1:p5' }, async () => ({ session: 's1' }))).state, 'unheld');
+  } finally {
+    childLeft(connection);
+    removeRelayRecord('kid-a');
+  }
 });

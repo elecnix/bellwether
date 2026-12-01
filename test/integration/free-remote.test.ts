@@ -675,3 +675,49 @@ test('a freed child whose machine its record names by label reaches its former p
   assert.match(event.text, /Green, on the far box\./);
   assert.ok(!space.links.states().some((state) => state.lastError?.includes('not on machine')), 'no spelling of the machine was refused as another');
 });
+
+test('a child freed on another machine holds its pane for nobody there, so a third session adopts it with no cleanup by hand (issue #564)', async (t) => {
+  const space = await room(t);
+  // The child's adapter stays connected from its pane after the freeing, as on the live run: its session goes on as a peer.
+  const child = await farSession(t, space);
+  assert.match(await space.parent.tool('agent_free', { child: NAME }), new RegExp(`address ${CHILD_ID}`));
+  await until('the freeing notice', () => child.messages.find((message) => /freed/.test(message.text)));
+
+  // A third session on the parent's machine adopts the freed pane on the child's machine.
+  saveParent(emptyParent('claude-code', 'the-third', '/work', { paneId: 'w1:p9', host: 'parent-box' }));
+  const thirdHello: ParentHello = { ...space.parentHello, session: 'the-third', paneId: 'w1:p9' };
+  const third = await DaemonClient.connect(thirdHello, { socketPath: space.socketPath, home: space.parentHome, spawn: false });
+  t.after(() => third.close());
+  const thirdId = parentId('claude-code', 'the-third');
+  const reply = await third.tool('agent_adopt', { target: `child-box:${PANE}` });
+  assert.match(reply, /^Adopted first-mate/, reply);
+  assert.equal(readParent(thirdId)?.children.find((entry) => entry.paneId === PANE)?.host, 'child-box', 'the third session holds the pane as a child on that machine');
+
+  // On the child's machine, the claim on the pane names the third session, and the record the freeing kept no longer holds the pane for the former parent.
+  const records = inHome(space.childHome, () => listRelayRecords());
+  assert.deepEqual(records.filter((record) => record.adopted && record.paneId === PANE).map((record) => record.parentId), [thirdId], 'the claim on the pane names the third session');
+  assert.ok(records.filter((record) => record.parentId === PARENT_ID).every((record) => record.freed && !record.adopted), 'what names the former parent there is the freed pair\'s record, which holds no pane');
+});
+
+test('a freeing whose child machine cannot be reached refuses, names that machine, and changes nothing (issue #564)', async (t) => {
+  const space = await room(t);
+  await farSession(t, space);
+  // The link to the child's machine goes down, and every reconnect is refused.
+  space.ssh.plan(Array.from({ length: 50 }, () => 'refuse' as const));
+  await space.ssh.drop();
+  await until('the link to go down', () => space.links.state(space.host)?.status !== 'connected');
+
+  const refused = await space.parent.tool('agent_free', { child: NAME }).then(
+    (text) => assert.fail(`the freeing reported success with the child's machine unreachable: ${text}`),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /machine child-box is unreachable/, refused);
+  assert.match(refused, /first-mate/, refused);
+  assert.ok(readParent(PARENT_ID)?.children.some((entry) => entry.id === CHILD_ID), 'the parent still holds the child');
+  assert.equal(readParent(PARENT_ID)?.freed, undefined, 'the parent records no freeing');
+  assert.equal(readPeerBook(PARENT_ID), undefined, 'the parent wrote no peer book');
+  assert.equal(inHome(space.childHome, () => readPeerBook(CHILD_ID)), undefined, 'the child\'s machine wrote no peer book');
+  const kept = inHome(space.childHome, () => readRelayRecord(CHILD_ID));
+  assert.equal(kept?.parentId, PARENT_ID, 'the child\'s machine still names its parent');
+  assert.equal(kept?.freed, undefined, 'and records no freeing');
+});

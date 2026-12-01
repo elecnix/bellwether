@@ -102,7 +102,7 @@ const PR_WATCHES = 539;
 const PR_PLUGIN_TOOLS = 542;
 
 /** The pull request that brought resume on request (issue #536). */
-const PR_RESUME = 0;
+const PR_RESUME = 545;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.

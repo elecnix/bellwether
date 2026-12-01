@@ -1,0 +1,7 @@
+# A block list, with a comment and a blank line between its items.
+paths_ignore:
+  # the specifications
+  - "model/**"
+
+  # vendored docs
+  - 'docs/vendor/**'

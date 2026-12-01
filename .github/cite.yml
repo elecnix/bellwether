@@ -1,0 +1,14 @@
+# What Cite reviews here.
+#
+# Cite reads this file from the pull request's base ref, so a change cannot
+# rewrite its own review, and this line has to reach main before the copied
+# rules it names.
+#
+# `.github/vale/` will hold a byte-for-byte copy of a pinned third-party
+# release, which this repository commits so that no prose check downloads a
+# rule (#543). Cite would review each copied rule as if the change that copies
+# it wrote it. In elecnix/your-attention, 62 findings on 153 copied files made
+# a payload GitHub refused, so the gate never finished posting. The copy holds
+# no code of ours, and a defect in a rule belongs to the release that published
+# it. `test/unit/cite-scope.test.ts` reads this file the way Cite does.
+paths_ignore: [".github/vale/**"]

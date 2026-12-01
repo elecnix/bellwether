@@ -135,13 +135,15 @@ The daemon checks a schema before it stores it: a top-level object, `additionalP
 
 A session's tools are Bellwether's own plus every plugin tool whose visibility includes that session. That list changes while a session runs. A plugin registers, a watch starts or stops, a grant appears, or a person revokes one.
 
-Claude Code takes the change. Its channel server answers `tools/list` and declares `tools: { listChanged: true }`, and it sends `notifications/tools/list_changed` when the list changes. Claude Code then asks again and puts the new tools in front of the model. That server already does this for a session that gains `parent_report` by adoption, and the repository's `tool-source` test covers that path. The Claude Code binary itself contains the handler this rests on.
+Claude Code takes the change. Its channel server answers `tools/list` and declares `tools: { listChanged: true }`, and it sends `notifications/tools/list_changed` when the list changes. Claude Code then asks again. Where it keeps MCP tools behind its tool search, which is the default, the model finds a new tool through a search such as `select:<plugin>__<tool>`; with tool search off, the new tool appears in the tools array. Either way the model calls it in the same session.
+
+That server already does this for a session that gains `parent_report` by adoption, and the repository's `tool-source` test covers that path.
 
 Its installed bundle has `Received tools/list_changed notification, refreshing tools` and `onToolListChanged`, along with a queue for a notification that arrives before the handler registers.
 
-Those strings show that a handler exists. They don't show that a plugin server's notification reaches the model in a session that is already running, so the design proves that by observation.
+Those strings show that a handler exists. They don't show that a plugin server's notification reaches the model in a session that is already running, so the design proved it by observation.
 
-A tier-3 lab case runs a Claude Code session and a pi session against a scripted model. It registers a tool after each session has started, then checks that the model calls the new tool in that same session. The field test repeats it with a real release and a real plugin.
+A tier-3 lab case ran a real Claude Code session and a real pi session against a scripted model and read each harness's next request. It registered a tool after each session had started. The model then called it in that same session. Claude Code did so with tool search off and with tool search on. pi did so through `registerTool`. The field test repeats it with a real release and a real plugin.
 
 pi takes the change through the extension's runtime registration. In its hello, the pi extension registers each tool, and it registers every later tool as the daemon pushes it.
 

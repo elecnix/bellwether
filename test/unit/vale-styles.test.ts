@@ -159,6 +159,14 @@ describe('the vendored copy has one pinned version and one way to refresh it', (
     }
     assert.doesNotMatch(pin, /releases\/download\/[^\s,]*noslop/, 'the refresh cannot fetch noslop, which is this repository\'s own style');
 
+    // The release is MIT, which requires its notice with every copy.
+    const notice = read(path.join('.github', 'vale', 'LICENSE-ai-tells'));
+    assert.match(notice, /^MIT License$/m, 'the vendored copy carries no license');
+    assert.match(notice, /Permission is hereby granted/, 'the notice lacks the permission text');
+    assert.match(notice, new RegExp(`tbhb/vale-ai-tells v${version.replaceAll('.', '\\.')}`), 'the notice does not name the pinned release');
+    assert.match(fs.readFileSync(REFRESH, 'utf8'), /LICENSE-ai-tells/, 'a refresh would not write the notice');
+    assert.doesNotMatch(read(path.join('.github', 'vale', 'packages.sha256')), /LICENSE/, 'the notice is not a file the release archives wrote');
+
     assert.ok(fs.existsSync(REFRESH), 'there is no script to refresh the vendored copy');
     assert.match(fs.readFileSync(REFRESH, 'utf8'), /packages\.ini/, 'the refresh does not read the pinned version');
   });

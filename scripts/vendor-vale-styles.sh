@@ -7,7 +7,10 @@
 # noslop is this repository's own style, so nothing fetches it.
 #
 # It then writes .github/vale/packages.sha256, one digest per file the release
-# put there, which scripts/check-vale-styles.sh compares against the copy.
+# put there, which scripts/check-vale-styles.sh compares against the copy, and
+# .github/vale/LICENSE-ai-tells, the release's MIT notice, which the license
+# requires with every copy. The notice sits beside the styles and has no digest,
+# because the release archives do not carry it.
 #
 # Usage: scripts/vendor-vale-styles.sh
 # Exit:  0 vale fetched the pinned release, 1 it could not.
@@ -29,5 +32,16 @@ vale --no-global --config "$pin" sync
 styles=$here/.github/vale/styles
 if command -v sha256sum >/dev/null 2>&1; then digest=(sha256sum); else digest=(shasum -a 256); fi
 (cd "$styles" && find ai-tells ai-tells-experimental config/scripts config/templates -type f | LC_ALL=C sort | xargs "${digest[@]}") >"$here/.github/vale/packages.sha256"
+
+# The notice comes from the same tag the archives come from.
+version=$(grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+/ai-tells\.zip' "$pin" | head -n 1)
+version=${version%%/*}
+{
+	printf 'The styles ai-tells and ai-tells-experimental in .github/vale/styles are\n'
+	printf 'copied from tbhb/vale-ai-tells %s, under the license below.\n\n' "$version"
+	curl -fsSL "https://raw.githubusercontent.com/tbhb/vale-ai-tells/$version/LICENSE"
+} >"$here/.github/vale/LICENSE-ai-tells.tmp"
+mv "$here/.github/vale/LICENSE-ai-tells.tmp" "$here/.github/vale/LICENSE-ai-tells"
+
 printf '\nWhat changed under .github/vale/styles:\n'
 git -C "$here" status --short -- .github/vale

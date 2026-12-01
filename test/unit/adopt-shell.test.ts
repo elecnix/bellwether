@@ -69,8 +69,10 @@ test('a child that runs on another machine keeps its registry there', (t) => {
 test('a session cannot adopt its own pane, or the pane of a session above it', (t) => {
   const { top } = tree(t);
   const adopting = adoptingSession({ childId: 'child-a', paneId: 'w1:p1' });
-  assert.match(adoptRefusal('w1:p1', adopting) ?? '', /cannot adopt it/);
+  assert.match(adoptRefusal({ paneId: 'w1:p1' }, adopting) ?? '', /cannot adopt it/);
+  // A resume by hand moves the session without moving the record, and herdr names the same session in the new pane.
+  assert.match(adoptRefusal({ paneId: 'w1:p9', agentSessionId: 'session-child-a' }, adopting) ?? '', /runs the session code-safety itself runs/);
   assert.deepEqual(panesAbove('child-a'), [{ paneId: 'w1:p0', name: top }]);
-  assert.match(adoptRefusal('w1:p0', adopting) ?? '', /would make the tree a loop/);
-  assert.equal(adoptRefusal('w1:p8', adopting), undefined, 'a pane beside the tree is open');
+  assert.match(adoptRefusal({ paneId: 'w1:p0' }, adopting) ?? '', /would make the tree a loop/);
+  assert.equal(adoptRefusal({ paneId: 'w1:p8' }, adopting), undefined, 'a pane beside the tree is open');
 });

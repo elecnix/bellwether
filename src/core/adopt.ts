@@ -79,8 +79,10 @@ export interface AdoptOptions {
   /**
    * A pane this adoption must not take, and why: a session cannot take a pane
    * above it in the tree, because that would make the tree a loop (issue #575).
+   * The pane comes with the session herdr reports in it, so a session moved by
+   * hand is still recognised as the one that runs there.
    */
-  forbid?: (paneId: string) => string | undefined;
+  forbid?: (pane: Pick<HerdrPane, 'paneId' | 'agentSessionId'>) => string | undefined;
   /**
    * For a pane on another machine: ask that machine's daemon to record the
    * adoption, which refuses a pane someone there already watches.
@@ -268,7 +270,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const entry = harnessFor(pane.agent);
   if (!entry) throw new Error(`Pane ${pane.paneId} on ${place(host)} runs ${pane.agent}, which is not an agent kind Bellwether supervises.`);
   if (host === LOCAL_HOST && pane.paneId === parent.paneId) throw new Error('A session cannot adopt its own pane.');
-  const forbidden = options.forbid?.(pane.paneId);
+  const forbidden = options.forbid?.(pane);
   if (forbidden) throw new Error(forbidden);
 
   const owner = registryHolderOf(host, pane.paneId);

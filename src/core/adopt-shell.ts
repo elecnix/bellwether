@@ -107,14 +107,17 @@ export function panesAbove(childId: string): PaneAbove[] {
   return above;
 }
 
-/** The refusal for adopting the pane of a session above the adopter, which would make the tree a loop. */
-export function adoptRefusal(paneId: string, adopting: AdoptingSession): string | undefined {
+/** The refusal for adopting a pane of the adopter itself, or of a session above it, which would make the tree a loop. */
+export function adoptRefusal(pane: { paneId: string; agentSessionId?: string }, adopting: AdoptingSession): string | undefined {
   const own = adopting.paneId ?? adopting.registry.paneId;
   const who = adopting.child.name;
-  if (own && paneId === own) return `Pane ${paneId} is the pane ${who} runs in, so it cannot adopt it: a session adopts panes other than its own.`;
-  const found = panesAbove(adopting.child.id).find((entry) => entry.paneId === paneId);
+  if (own && pane.paneId === own) return `Pane ${pane.paneId} is the pane ${who} runs in, so it cannot adopt it: a session adopts panes other than its own.`;
+  // A resume by hand leaves the record on the old pane, and herdr still knows which session runs here.
+  const session = adopting.child.session?.value;
+  if (session && pane.agentSessionId && sameSessionSpelling(session, pane.agentSessionId)) return `Pane ${pane.paneId} runs the session ${who} itself runs, so it cannot adopt it: a session adopts panes other than its own.`;
+  const found = panesAbove(adopting.child.id).find((entry) => entry.paneId === pane.paneId);
   if (!found) return undefined;
-  return `Pane ${paneId} is the pane of ${found.name}, which ${who} reports to, so adopting it would make the tree a loop: ${who} would be its parent's parent. Nothing was adopted.`;
+  return `Pane ${pane.paneId} is the pane of ${found.name}, which ${who} reports to, so adopting it would make the tree a loop: ${who} would be its parent's parent. Nothing was adopted.`;
 }
 
 /** What the shell verb needs from the daemon, so the act reads the same from a test as from the daemon. */
@@ -146,7 +149,7 @@ export async function adoptFromShell(client: HerdrClient, shell: AdoptingShell &
     ...(shell.name ? { name: shell.name } : {}),
     ...(hooks.sessionReach ? { sessionReach: hooks.sessionReach } : {}),
     ...(hooks.claim ? { claim: hooks.claim } : {}),
-    forbid: (paneId) => adoptRefusal(paneId, adopting),
+    forbid: (pane) => adoptRefusal(pane, adopting),
   });
   hooks.log?.(`adopt ${answer.child.name} (${answer.child.id}) in pane ${answer.child.paneId} of session ${adopting.registry.id}${answer.already ? ', which already held it' : ''}`);
   if (!answer.already) hooks.adopted?.(adopting.registry.id, answer.child.id);

@@ -1216,7 +1216,7 @@ export interface RelayReport {
    * text read as a request for input, so a parent's daemon that predates the
    * field shows the parent what the child asked for.
    */
-  retire?: { reason?: string; worktree?: string };
+  retire?: { reason?: string; worktree?: string; children?: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } };
   /**
    * Set on an entry that asks the parent's daemon to teleport the child, which
    * runs on the machine the entry comes from, once its turn ends (issue #226).

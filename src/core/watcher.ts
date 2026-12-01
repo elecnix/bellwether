@@ -419,6 +419,18 @@ export class Watcher {
     this.outbox.save(this.parentId);
   }
 
+  /**
+   * A child another parent handed to this session's registry: seed its state
+   * from the record and subscribe to its pane now, rather than at the next
+   * tick. The record already names the pane and the run the child is in.
+   */
+  adopted(childId: string): void {
+    if (this.stopped) return;
+    this.reset(childId);
+    this.childrenChanged?.();
+    void this.reconcileAndSubscribe();
+  }
+
   /** Forget a child whose spawn failed: no state, and no event left to send. */
   forget(childId: string): void {
     this.states.delete(childId);

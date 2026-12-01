@@ -36,7 +36,7 @@ import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild,
 import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
@@ -47,6 +47,7 @@ import type { CallerIdentity, ChildRecord, FreedChild, ParentRecord, RelayHostSt
 import type { SessionReach } from '../core/adopted-session.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import { runEnds } from '../core/incarnation.ts';
+import { disposeNow } from '../core/disposition.ts';
 import { transcriptFound } from '../core/turn.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
 import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
@@ -97,6 +98,10 @@ export interface ToolContext {
   sessionReach?: (paneId: string) => SessionReach;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
+  /** Tell a parent session's watcher that a child record this call adopted arrived in its registry. The daemon supplies it. */
+  adopted?: (parentId: string, childId: string) => void;
+  /** Tell the session whose registry a child record left to forget it. The daemon supplies it. */
+  childrenLeft?: (parentId: string, childId: string) => void;
   /**
    * The way to a child's adapter for a secret: a key request, a sealed grant,
    * a revocation. The daemon supplies it; a test passes its own, or none when
@@ -276,6 +281,7 @@ export const parentTools: ToolDefinition[] = [
       properties: {
         child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
         force: { type: 'boolean', description: 'Close the tab even while the child is working or blocked.' },
+        children: { type: 'string', description: 'Required when the child spawned children of its own: what happens to them. "adopted" takes them as your own children, "adopted:<peer address>" hands them to a peer, and "freed" frees them. Closing a child that holds children with neither is refused, with nothing written.' },
       },
       required: ['child'],
     },
@@ -516,6 +522,7 @@ export const retireTools: ToolDefinition[] = [
       properties: {
         reason: { type: 'string', description: 'Why the work is finished, kept on your record and in the retire log.' },
         worktree: { type: 'string', description: 'The absolute path of a worktree you made yourself, when the one you stand in is not yours to retire: a child spawned in the repository\'s shared checkout keeps that directory, and names the worktree it made instead. Omit it to retire the worktree its spawn declared, or the one you stand in when its spawn declared that.' },
+        children: { type: 'string', description: 'Required when this session spawned children of its own: what happens to them. "freed" frees each one, and "adopted:<target>" hands them to a parent record that outlives this retirement, where the target is "adopted" for your own parent (their grandparent), the grandparent\'s registry id, or a peer address you hold. A retirement that names neither is refused, with nothing written.' },
       },
     },
   },
@@ -905,7 +912,14 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   if (name === RETIRE_TOOL) {
     // Routed by the caller's identity and this daemon's records, like parent_report.
-    return requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']));
+    return requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
+      ...(optionalString(args['children']) === undefined ? {} : { children: optionalString(args['children']) as string }),
+      free: freeHooks(ctx),
+      ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
+      ...(ctx.adopted ? { watched: ctx.adopted } : {}),
+      ...(ctx.childrenLeft || ctx.adopted ? { forgotten: (ownerId: string, childId: string) => (ownerId === ctx.parentId ? ctx.watcher.forget(childId) : ctx.childrenLeft?.(ownerId, childId)) } : {}),
+      ...(ctx.log ? { log: ctx.log } : {}),
+    });
   }
 
   if (name === RESTART_TOOL) {
@@ -1280,6 +1294,16 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       const tail = shownScreen(await herdr.paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines: 20 }).catch(() => BLANK_SCREEN));
       return `${child.name} is ${child.lastStatus}, so agent_stop refused to close it. Pass force to close it anyway.\n${tail}`;
     }
+    // A child that spawned children of its own names what becomes of them
+    // before its tab closes, or the stop is refused with nothing written.
+    const holder = readParent(ctx.parentId);
+    if (!holder) throw new Error(`No Bellwether registry for ${ctx.parentId}, so this session holds no child to close.`);
+    const own = ownRecordsOf(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
+    const disposal = (await disposeNow(
+      { holder, retiring: child, ...(optionalString(args['children']) === undefined ? {} : { requested: optionalString(args['children']) as string }), grandparent: holder, own, asker: 'parent', ...(ctx.adopted ? { watched: ctx.adopted } : {}), ...(ctx.childrenLeft ? { forgotten: ctx.childrenLeft } : {}) },
+      freeHooks(ctx),
+      ctx.log,
+    ))?.text;
     // The stop retires the child: the intent is written before the tab closes,
     // and the daemon removes the worktree after it, never the child. Issue #143.
     const retireOps = ctx.retireOps ?? realRetireOps();
@@ -1320,7 +1344,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         return `Closed ${child.name}.${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.`;
       }
     }
-    return `Closed ${child.name}.${roomNote}${retireNote}`;
+    return `Closed ${child.name}.${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}`;
   }
 
   throw new UnknownTool(name);

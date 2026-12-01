@@ -10,22 +10,25 @@ import { spawnSync } from 'node:child_process';
 import { adoptedParentOf } from '../../src/core/adopted-session.ts';
 import { childLockPath } from '../../src/core/child-lock.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
-import { emptyParent, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
+import { emptyParent, parentId, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
 import { childOfCaller } from '../../src/core/report.ts';
 import { RETIRE_TOOL, keepRetirement, retireLogPath } from '../../src/core/retire.ts';
 import { Watcher } from '../../src/core/watcher.ts';
-import type { ChildRecord, DialogDecision } from '../../src/core/types.ts';
+import type { ChildRecord, DialogDecision, ParentRecord } from '../../src/core/types.ts';
 import { runBellwetherTool, toolsFor, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeGit, type FakeGit } from '../fixtures/fake-git.ts';
 import { runEnds, sessionSeen } from '../../src/core/incarnation.ts';
 import { backInPane } from '../../src/core/adopt.ts';
+import { addPeer } from '../../src/core/peers.ts';
 
 const WORKTREE = '/work/x/feat-x';
 const MAIN = '/work/x/main';
 const REPO = '/repos/x.git';
 const PANE = 'w1:p5';
 const TAB = 'w1:t5';
+/** The harness session the retiring child runs in, which keys its own registry. */
+const OWN_SESSION = 'session-of-c-retire';
 
 async function until<T>(what: string, check: () => T | undefined, timeoutMs = 5_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -46,6 +49,14 @@ interface World {
   watcher(): Watcher;
   ctx(watcher: Watcher): ToolContext;
   child(): ChildRecord;
+  /**
+   * The retiring child's own registry: the parent record that holds the
+   * children it spawned, keyed by its session. This is the record a
+   * disposition moves children out of.
+   */
+  own(): ParentRecord;
+  /** Save the retiring child's own registry with the children named, as a session that spawned them would. */
+  holds(ids: readonly string[]): ParentRecord;
   /** Take the pane out of herdr and send pane_exited, as herdr does when the child quits. */
   exit(): void;
   log(): Record<string, unknown>[];
@@ -78,7 +89,7 @@ async function world(t: test.TestContext, overrides: Partial<ChildRecord> = {}):
   const long = new Date(Date.now() - 60_000).toISOString();
   const parent = emptyParent('claude-code', `retire-${path.basename(home)}`, '/work', { paneId: 'w1:p1' });
   // The spawn declared the worktree, as a parent that makes one for its child does, unless a case says otherwise (issues #341, #328).
-  parent.children.push({ id: 'c-retire', name: 'feat-x', kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: TAB, host: 'local', origin: 'spawn', cwd: WORKTREE, startedAt: long, lastStatus: 'idle', statusChangedAt: long, lastBusyAt: long, depth: 1, ownsWorktree: true, ...overrides });
+  parent.children.push({ id: 'c-retire', name: 'feat-x', kind: 'claude', harness: 'claude-code', session: { kind: 'id', value: OWN_SESSION }, paneId: PANE, tabId: TAB, host: 'local', origin: 'spawn', cwd: WORKTREE, startedAt: long, lastStatus: 'idle', statusChangedAt: long, lastBusyAt: long, depth: 1, ownsWorktree: true, ...overrides });
   saveParent(parent);
   const client = new HerdrClient({ socketPath: herdr.socketPath });
   const watchers: Watcher[] = [];
@@ -102,6 +113,13 @@ async function world(t: test.TestContext, overrides: Partial<ChildRecord> = {}):
     },
     ctx: (watcher) => ({ client, clientFor: async () => client, parentId: parent.id, watcher, retireOps: git }),
     child: () => readParent(parent.id)?.children.find((entry) => entry.id === 'c-retire') as ChildRecord,
+    own: () => readParent(parentId('claude-code', OWN_SESSION)) as ParentRecord,
+    holds(ids) {
+      const own = emptyParent('claude-code', OWN_SESSION, WORKTREE, { depth: 1, childId: 'c-retire' });
+      own.children = ids.map((id) => ({ id, name: id, kind: 'claude', harness: 'claude-code', paneId: `w1:${id}`, tabId: `w1:t-${id}`, host: 'local', origin: 'spawn', cwd: WORKTREE, startedAt: long, lastStatus: 'idle', statusChangedAt: long, lastBusyAt: long, depth: 2 }));
+      saveParent(own);
+      return own;
+    },
     exit() {
       panes.delete(PANE);
       herdr.send({ event: 'pane_exited', data: { pane_id: PANE, exit_code: 0 } });
@@ -114,11 +132,11 @@ async function world(t: test.TestContext, overrides: Partial<ChildRecord> = {}):
 const caller = { childId: 'c-retire', paneId: PANE };
 
 /** Start a watcher, wait for its subscription, and have the child ask to be retired. */
-async function requested(w: World): Promise<{ watcher: Watcher; text: string }> {
+async function requested(w: World, extra: Record<string, unknown> = {}): Promise<{ watcher: Watcher; text: string }> {
   const watcher = w.watcher();
   watcher.start();
   await w.herdr.waitFor('events.subscribe');
-  const text = await runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, { reason: 'merged' }, caller);
+  const text = await runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, { reason: 'merged', ...extra }, caller);
   return { watcher, text };
 }
 
@@ -148,6 +166,118 @@ test('a clean, merged child that asks to be retired is removed once its pane is 
   assert.equal(log.length, 1);
   assert.equal(log[0]?.['outcome'], 'removed');
   assert.equal(log[0]?.['worktree'], WORKTREE);
+});
+
+
+/** The children a retirement must dispose of: two live grandchildren of this session. */
+const GRANDCHILDREN = ['gc-a', 'gc-b'];
+
+test('a retirement that would leave two children behind is refused, naming them and the two dispositions', async (t) => {
+  const w = await world(t);
+  w.holds(GRANDCHILDREN);
+  await assert.rejects(requested(w), (error: unknown) => {
+    const text = (error as Error).message;
+    assert.match(text, /feat-x holds 2 children \(gc-a \(child gc-a\), gc-b \(child gc-b\)\), and a retirement must name what happens to them/);
+    assert.match(text, new RegExp(`children: "adopted:${w.parentId}"`));
+    assert.match(text, /children: "freed"/);
+    assert.match(text, /Nothing was written/);
+    return true;
+  });
+  assert.equal(w.child().retireRequestedAt, undefined, 'nothing was written');
+  assert.deepEqual(w.own().children.map((entry) => entry.id), GRANDCHILDREN, 'both children stay where they are');
+});
+
+test('a retirement with children: "freed" frees each child, and its record says so', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  w.holds(GRANDCHILDREN);
+  const { text } = await requested(w, { children: 'freed' });
+  assert.match(text, /Its 2 children were freed: gc-a \(child gc-a\), gc-b \(child gc-b\)/);
+  const own = w.own();
+  assert.deepEqual(own.children, [], 'both left the register of children');
+  assert.deepEqual((own.freed ?? []).map((entry) => entry.id).sort(), GRANDCHILDREN, 'both are freed');
+  assert.deepEqual(w.child().childrenDisposition?.kind, 'freed');
+  assert.deepEqual(w.child().childrenDisposition?.childIds, GRANDCHILDREN);
+});
+
+test('a retirement frees a child that already exited, which no session would answer', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const own = w.holds([GRANDCHILDREN[0] as string]);
+  const gone = new Date(Date.now() - 60_000).toISOString();
+  (own.children[0] as ChildRecord).exitedAt = gone;
+  (own.children[0] as ChildRecord).paneEnd = { pane: 'w1:gc-a', how: 'exited', at: gone };
+  saveParent(own);
+  const { text } = await requested(w, { children: 'freed' });
+  assert.match(text, /Its 1 child was freed: gc-a \(child gc-a\)/);
+  assert.deepEqual(w.own().children, []);
+  assert.deepEqual((w.own().freed ?? []).map((entry) => entry.id), [GRANDCHILDREN[0]]);
+});
+
+test('a retirement with children: "adopted" hands both to the grandparent, and the tree shows them once', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  w.holds(GRANDCHILDREN);
+  const { text } = await requested(w, { children: `adopted:${w.parentId}` });
+  assert.match(text, new RegExp(`Its 2 children went to the claude-code session ${w.parentId} \\(their grandparent\\)`));
+  const grandparent = readParent(w.parentId) as ParentRecord;
+  assert.deepEqual(grandparent.children.map((entry) => entry.id).sort(), ['c-retire', ...GRANDCHILDREN].sort());
+  assert.equal(grandparent.children.filter((entry) => entry.id === 'gc-a').length, 1, 'the tree shows gc-a once');
+  assert.deepEqual(w.own().children, [], 'the retiring session holds no children after it');
+  const disposition = w.child().childrenDisposition;
+  assert.equal(disposition?.kind, 'adopted');
+  assert.equal(disposition?.kind === 'adopted' ? disposition.to : undefined, w.parentId);
+  assert.deepEqual(disposition?.childIds, GRANDCHILDREN);
+  const adopted = grandparent.children.find((entry) => entry.id === 'gc-a') as ChildRecord;
+  assert.equal(adopted.depth, 1, 'the grandparent is one generation up');
+  assert.equal(adopted.origin, 'adopt', 'the grandparent did not start it');
+});
+
+test('children: "adopted" names the grandparent, so one word accepts the default', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  w.holds(GRANDCHILDREN);
+  const { text } = await requested(w, { children: 'adopted' });
+  assert.match(text, /Its 2 children went to the claude-code session/);
+  assert.deepEqual(readParent(w.parentId)?.children.map((entry) => entry.id).sort(), ['c-retire', ...GRANDCHILDREN].sort());
+});
+
+test('an adoption to a session that has exited is refused, with the reason', async (t) => {
+  const w = await world(t);
+  w.holds(GRANDCHILDREN);
+  // A peer of the retiring child, whose own registry says its pane closed.
+  const gone = emptyParent('claude-code', 'session-gone', '/work', { paneId: 'w1:p7' });
+  gone.paneEnd = { pane: 'w1:p7', how: 'exited', at: new Date(Date.now() - 60_000).toISOString() };
+  saveParent(gone);
+  addPeer({ address: 'c-retire', name: 'feat-x' }, { address: gone.id, name: gone.id, token: 't'.repeat(64), since: new Date().toISOString(), relation: 'freed-child', host: 'local', registryId: gone.id });
+  await assert.rejects(requested(w, { children: `adopted:${gone.id}` }), (error: unknown) => {
+    const text = (error as Error).message;
+    assert.match(text, new RegExp(`${gone.id} cannot take feat-x's children: its pane w1:p7 exited at`));
+    assert.match(text, /Nothing was written/);
+    return true;
+  });
+  assert.deepEqual(w.own().children.map((entry) => entry.id), GRANDCHILDREN);
+});
+
+test('an adoption to the retiring session itself is refused, with the reason', async (t) => {
+  const w = await world(t);
+  w.holds(GRANDCHILDREN);
+  await assert.rejects(requested(w, { children: 'adopted:c-retire' }), /feat-x cannot adopt its own children: "c-retire" is the retiring session itself\. Nothing was written\./);
+  assert.deepEqual(w.own().children.map((entry) => entry.id), GRANDCHILDREN);
+});
+
+test('a children value that is neither disposition is refused, naming both', async (t) => {
+  const w = await world(t);
+  w.holds(GRANDCHILDREN);
+  await assert.rejects(requested(w, { children: 'orphaned' }), /children takes "freed", or "adopted" for your parent \(the grandparent\) or "adopted:<peer address>", and "orphaned" is none of them\. Nothing was written\./);
+});
+
+test('a retirement with no children needs no disposition', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const { text } = await requested(w);
+  assert.doesNotMatch(text, /children/);
+  assert.equal(w.child().childrenDisposition, undefined);
 });
 
 test('a pull request merged by squash counts as safe', async (t) => {
@@ -461,15 +591,45 @@ test('a child on another host cannot ask', async (t) => {
 // no daemon restart. Issue #120.
 
 /** Run agent_stop through a herdr client whose tab.close runs `after` once herdr answers. */
-async function stop(w: World, watcher: Watcher, after: () => Promise<void> | void = () => {}): Promise<string> {
+async function stop(w: World, watcher: Watcher, after: () => Promise<void> | void = () => {}, args: Record<string, unknown> = {}): Promise<string> {
   const closing = new HerdrClient({ socketPath: w.herdr.socketPath });
   const close = closing.tabClose.bind(closing);
   closing.tabClose = async (tabId) => {
     await close(tabId);
     await after();
   };
-  return runBellwetherTool({ ...w.ctx(watcher), client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x' });
+  return runBellwetherTool({ ...w.ctx(watcher), client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x', ...args });
 }
+
+test('agent_stop of a child that holds children is refused without a disposition, and closes nothing', async (t) => {
+  const w = await world(t);
+  w.holds(GRANDCHILDREN);
+  const watcher = w.watcher();
+  await assert.rejects(stop(w, watcher), (error: unknown) => {
+    const text = (error as Error).message;
+    assert.match(text, /feat-x holds 2 children \(gc-a \(child gc-a\), gc-b \(child gc-b\)\), and closing feat-x must name what happens to them/);
+    assert.match(text, /children: "adopted" to take them as your own children/);
+    assert.match(text, /children: "freed"/);
+    return true;
+  });
+  assert.equal(w.child().exitedAt, undefined, 'the child was not closed');
+  assert.equal(w.panes.has(PANE), true, 'its pane still runs');
+  assert.deepEqual(w.own().children.map((entry) => entry.id), GRANDCHILDREN, 'both children stay where they are');
+});
+
+test('agent_stop with children: "adopted" takes them as the caller\'s own children', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  w.holds(GRANDCHILDREN);
+  const watcher = w.watcher();
+  const text = await stop(w, watcher, () => {
+    w.panes.delete(PANE);
+  }, { children: 'adopted' });
+  assert.match(text, new RegExp(`Its 2 children went to the claude-code session ${w.parentId} \\(their grandparent\\)`));
+  const mine = readParent(w.parentId) as ParentRecord;
+  assert.deepEqual(mine.children.map((entry) => entry.id).sort(), ['c-retire', ...GRANDCHILDREN].sort());
+  assert.deepEqual(w.own().children, [], 'the closed child holds no children after it');
+});
 
 test('agent_stop first, pane_closed second: a child that asked to be retired is retired without a daemon restart', async (t) => {
   const w = await world(t);

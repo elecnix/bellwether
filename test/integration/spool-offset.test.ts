@@ -76,7 +76,7 @@ test('a parent that read a spool with non-ASCII text is quiet enough to prune', 
   assert.equal(parentFacts(record, new Set()).spoolUnread, false, 'the parent read every byte of its spool');
   // The watcher just wrote the record, so put its own quiet period back before the prune reads it.
   persist({ ...record, updatedAt: new Date(at).toISOString() });
-  const summary = pruneState({ connected: new Set(), now: Date.now() });
+  const summary = await pruneState({ connected: new Set(), now: Date.now() });
   assert.equal(summary.parents.removed, 1);
   assert.equal(fs.existsSync(registryPath(parent.id)), false);
 

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { keepsBriefs } from './brief-history.ts';
 import { childLockHeld } from './child-lock.ts';
 import { archiveChild, archivedChildren, expireArchived, removeArchive } from './exited.ts';
+import { freeHeldChild } from './free.ts';
 import { Outbox } from './outbox.ts';
 import { bellwetherHome, claudeSettingsDir, hygienePath, mcpDir, promptPath, promptsDir } from './paths.ts';
 import { listParents, saveParent } from './registry.ts';
@@ -68,6 +69,8 @@ export interface ChildFacts {
   unread: boolean;
   /** Whether a child lock is held, by a resume, a restart, a move or a retirement. */
   locked: boolean;
+  /** How many children the child's own registry holds that still run. Archiving it would lose their one link to a resume. */
+  children?: number;
 }
 
 /**
@@ -83,6 +86,7 @@ export function childVerdict(child: ChildRecord, facts: ChildFacts, now: number)
   if (facts.locked) return { prune: false, reason: 'a call holds its lock' };
   if (facts.waits) return { prune: false, reason: 'a retirement, a request or a crossing on it has not settled' };
   if (facts.unread) return { prune: false, reason: 'the parent has an event about it that no delivery reached' };
+  if (facts.children) return { prune: false, reason: `it holds ${facts.children} child${facts.children === 1 ? '' : 'ren'} that still run, and archiving it would leave them with no parent to resume` };
   const exited = Date.parse(child.exitedAt);
   if (!Number.isFinite(exited) || now - exited < EXITED_CHILD_GRACE_MS) return { prune: false, reason: `it exited ${duration(now - exited)}, under the ${duration(EXITED_CHILD_GRACE_MS)} its record stays` };
   const host = child.host ?? 'local';
@@ -399,8 +403,9 @@ function archiveSettledChildren(record: ParentRecord, step: ArchiveStep): string
     }
     return drained;
   };
+  const running = runningChildrenByOwner();
   const leaving = record.children.flatMap((child) => {
-    const verdict = childVerdict(child, { waits: waitsOnChild(child, now), drainedAt: drainOf(child.host ?? 'local'), unread: unread.has(child.id), locked: childLockHeld(child.id, now) }, now);
+    const verdict = childVerdict(child, { waits: waitsOnChild(child, now), drainedAt: drainOf(child.host ?? 'local'), unread: unread.has(child.id), locked: childLockHeld(child.id, now), children: runningChildrenOf(child, running) }, now);
     return verdict.prune ? [{ child, reason: verdict.reason }] : [];
   });
   if (!leaving.length) return [];
@@ -458,12 +463,64 @@ function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): str
 }
 
 /**
+ * How many children each session's own registry holds that still run, keyed by
+ * every address that session answers to. One read of the registry answers it
+ * for every child the prune judges, rather than one read per child.
+ */
+function runningChildrenByOwner(): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const record of listParents()) {
+    const live = record.children.filter((each) => !each.exitedAt).length;
+    for (const key of [record.id, record.childId, record.peerAddress, record.session]) if (key) counts.set(key, live);
+  }
+  return counts;
+}
+
+/** How many children the child's own registry holds that still run (issue #447's child rule, extended). */
+function runningChildrenOf(child: ChildRecord, running: Map<string, number>): number {
+  for (const key of [child.id, child.session?.value]) {
+    const count = key ? running.get(key) : undefined;
+    if (count !== undefined) return count;
+  }
+  return 0;
+}
+
+/**
+ * Free the children a parent record still holds, before the prune removes it.
+ * The record's session is not connected, so no one can say what becomes of
+ * them: leaving them would drop records that point at a parent that is gone,
+ * and a child that still reported would have nobody left. Each freeing goes
+ * through the path agent_free takes, so both peer books and the history are
+ * written the same way. A child that cannot be freed here keeps its parent
+ * record, and the line says why.
+ */
+async function freeChildrenForRemoval(record: ParentRecord, options: PruneOptions): Promise<{ ok: true } | { ok: false; reason: string }> {
+  for (const child of [...record.children]) {
+    try {
+      await freeHeldChild(
+        { notice: false, ...(options.log ? { log: options.log } : {}) },
+        record.id,
+        child.id,
+        'its parent record went with no session left to say what became of it',
+        record.childId,
+        child.exitedAt ? { exited: true } : {},
+      );
+    } catch (error) {
+      return { ok: false, reason: `its child ${child.name} (${child.id}) could not be freed: ${(error as Error).message.replace(/\.$/, '')}` };
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * Remove every parent record the rule condemns, with its outbox and spool,
  * then every brief and MCP configuration whose child is gone, then each
  * outbox and spool file that no record owns and that holds nothing unread.
- * It runs synchronously, so no client call interleaves with it in the daemon.
+ * Each child record still in a removed parent goes through the freeing the
+ * child lock protects, so one awaiting lock lets a client call run between
+ * two records, never inside one.
  */
-export function pruneState(options: PruneOptions): PruneSummary {
+export async function pruneState(options: PruneOptions): Promise<PruneSummary> {
   const { now, log = () => {} } = options;
   const parents = listParents();
   // The daemon's live connections answer for each machine it holds open; a doctor or a CLI reads what earlier daemons kept.
@@ -499,6 +556,21 @@ export function pruneState(options: PruneOptions): PruneSummary {
       kept.push(record);
       for (const line of archiveSettledChildren(record, { now, dryRun: Boolean(options.dryRun), drainedAt })) log(line);
       continue;
+    }
+    // A child record never leaves with its parent: every one still here is
+    // freed first, so nothing points at a record that is gone. A dry run
+    // names what it would free.
+    if (record.children.length) {
+      if (options.dryRun) {
+        for (const child of record.children) log(`prune: child ${child.name} of parent ${record.id}: would be freed, because the record it points at goes and no session of it is left`);
+      } else {
+        const freed = await freeChildrenForRemoval(record, options);
+        if (!freed.ok) {
+          log(`prune: parent ${record.id}: kept, because ${freed.reason}`);
+          kept.push(record);
+          continue;
+        }
+      }
     }
     if (options.dryRun || store().removeParent(record.id)) parentsRemoved += 1;
     if (options.dryRun ? store().hasOutbox(record.id) : store().removeOutbox(record.id)) outboxesRemoved += 1;

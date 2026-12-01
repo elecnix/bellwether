@@ -96,6 +96,13 @@ export interface FreeHooks {
    * id and its pane alone, and only the daemon holds those (issue #394).
    */
   ownRecords?: (child: ChildRecord) => readonly string[];
+  /**
+   * Skip the message to the freed child, which the prune sends to nobody: a
+   * record leaving with no session connected has no adapter to tell, and the
+   * notice would wait out the delivery bound. The pair's books and the
+   * registry's freed entry are written as for any freeing.
+   */
+  notice?: boolean;
   log?: (message: string) => void;
 }
 
@@ -228,11 +235,23 @@ function ownName(record: ParentRecord): string {
   return own ?? `${record.harness} session ${record.session}`;
 }
 
+/**
+ * A freeing the daemon makes for a record that is leaving, where the child has
+ * exited: no session is left to reach, so the pair and the history are written
+ * and the notice is skipped. Nothing else changes.
+ */
+export interface FreeHeldOptions {
+  exited?: boolean;
+}
+
 /** Why a child cannot be freed now, or undefined. `asked` words the refusal for the session that asked. */
-function refusal(child: ChildRecord, asked: FreeInitiator): string | undefined {
+function refusal(child: ChildRecord, asked: FreeInitiator, options: FreeHeldOptions = {}): string | undefined {
   // Whether this parent may free the child at all is authority's to answer (issue #279).
   const refused = authorityRefusal(child, 'free');
   if (refused) return asked === 'child' ? `${refused} A session Bellwether adopted cannot free itself, because nothing in it holds an address.` : refused;
+  // The child has exited and its record is leaving: the remaining checks read a
+  // live session's policy, which nothing can act on afterwards.
+  if (options.exited) return undefined;
   if (heldByAdoption(child) && !child.session) return `${child.name} is an adopted session whose harness session herdr has not reported, so nothing would find its peer address after the freeing. Adopt it again once herdr reports the session, and then free it.`;
   if (child.exitedAt) return asked === 'child' ? `${child.name} has exited, so there is no session left to free. Nothing changed.` : `${child.name} has exited, so there is no session for an address to reach. Resume it with agent_spawn and resume first.`;
   if (isMoving(child)) return `${child.name} is crossing to another machine. Free it once the crossing ends.`;
@@ -373,12 +392,12 @@ export function dropMirrors(session: string | undefined, addresses: readonly str
  * every record this writes keeps it, so `agent_list` and doctor say who freed
  * whom without guessing.
  */
-async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string, asked: FreeInitiator, reason: string | undefined, callerChildId?: string): Promise<string> {
+async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string, asked: FreeInitiator, reason: string | undefined, callerChildId?: string, options: FreeHeldOptions = {}): Promise<string> {
   // Read again under the lock, so a resume, restart or move that ran first is seen.
   const record = readParent(parentId);
   const child = record ? childNamed(record, childId) : undefined;
   if (!record || !child) throw new FreeRefused(`${childId} left this session's registry before the freeing could take the lock.`);
-  const why = refusal(child, asked);
+  const why = refusal(child, asked, options);
   if (why) throw new FreeRefused(why);
   const at = new Date().toISOString();
   const token = newPeerToken();
@@ -457,6 +476,7 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
     `Reach it with peer_send to ${child.id}. It reaches you at ${by}.`,
   ];
   const notice = `You were freed by ${byName} at ${at}${note}. You are no longer its child: it no longer hears your turns, holds your briefs or takes your reports, and parent_report is gone from your tools. You are a peer at address ${child.id}. Reach ${byName} with peer_send to ${by}, and it reaches you the same way.`;
+  if (hooks.notice === false || options.exited) return lines.join('\n');
   try {
     const told = await peerSend(hooks, { address: by, registryId: record.id, name: byName }, child.id, notice, 'Bellwether, for your former parent');
     lines.push(told.replace(/^Sent to [^:]+: /, 'It was told: '));
@@ -481,6 +501,24 @@ export async function freeChild(hooks: FreeHooks, parentId: string, caller: Call
     `${target.name} (child ${target.id})`,
     'free',
     () => freeUnderLock(hooks, parentId, target.id, 'parent', input.reason, caller.childId),
+    undefined,
+    undefined,
+    { action: 'freed' },
+  );
+}
+
+/**
+ * Free one child of a parent session by id, for a caller that already decided:
+ * a retirement disposing of the children it holds, or a prune whose record no
+ * session owns. It takes the child lock the other freeings take, so a resume
+ * that holds the child is never overtaken.
+ */
+export async function freeHeldChild(hooks: FreeHooks, parentId: string, childId: string, reason: string, callerChildId?: string, options: FreeHeldOptions = {}): Promise<string> {
+  return withChildLock(
+    childId,
+    childId,
+    'free',
+    () => freeUnderLock(hooks, parentId, childId, 'parent', reason, callerChildId, options),
     undefined,
     undefined,
     { action: 'freed' },

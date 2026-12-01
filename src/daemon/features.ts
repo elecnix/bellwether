@@ -421,6 +421,16 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.24', {
     knowledge: 'A session writes its knowledge entry from its shell, naming the child id its record goes by, so a session whose Bellwether adapter never loaded leaves a paragraph before its session ends.',
   }, [PR_KNOWLEDGE_WRITE]),
+  // A session that spawned children names what becomes of them when it
+  // retires, and a parent names the same when it closes such a child. An older
+  // daemon ignores the field and retires the session anyway, leaving those
+  // children reporting to a record that is gone, so the client refuses each by
+  // name before the call (the orphan rule).
+  ...brought('argument', 6, '0.1.25', {
+    'request_retirement.children': "A session that spawned children says what becomes of them when it retires: it frees them, or it hands them to its own parent or to a peer.",
+    'agent_stop.children': "A parent that closes a child holding children of its own says what becomes of them. It may free them, and it may hand them to a peer. The default takes them as its own.",
+    'relay-report.retire-children': "A retirement that crosses from the machine a child runs on carries what became of its children there, so the daemon with the record keeps it.",
+  }),
 ];
 
 /**

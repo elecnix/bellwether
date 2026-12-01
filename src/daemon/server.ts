@@ -28,7 +28,7 @@ import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
-import { learnRelayRestart, restartAgainForRelay, restartForRelay, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
+import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
@@ -1032,6 +1032,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!kept) return;
     log(`adapter process ${instance} of child ${childId} said hello here, in place of ${earlier ?? 'one that never named itself'}`);
     if (earlier) outbox.secretEnded(kept, { earlier, now: instance });
+  };
+
+  /**
+   * What a restart changed about how this session starts, said once in the
+   * session's own channel and never typed: a message the adapter puts in the
+   * session, which starts a turn on it. The record keeps it until a connection
+   * takes it, so a session whose adapter cannot take one is offered it again.
+   */
+  const tellRestartNotice = (parentId: string, socket: net.Socket): void => {
+    const record = readParent(parentId);
+    const text = record ? restartNoticeFor(record) : undefined;
+    if (!text || !socket.writable) return;
+    const message = { id: `rt_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text, at: new Date().toISOString() };
+    socket.write(formatReply({ type: 'message', message }));
+    restartNoticeTold(parentId);
+    log(`told session ${parentId} what its restart changed`);
   };
 
   const serviceFor = (parent: ParentHello): Session => {
@@ -2105,6 +2121,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         const pending = session.service.pending();
         reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
+        // A session restarted on another route or model reads what changed once, in its session.
+        if (!hello.childId && request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
         // A child's session that reconnects, after a hand-over or a restart of its server, takes again what it has not read.
         // An adopted session's adapter, which says hello without a child id, takes them by the adoption of its pane.
         const replayTo = childIdOf(attached.get(socket) as Attached);

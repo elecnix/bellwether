@@ -373,6 +373,12 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 4, '0.1.21', {
     'relay-message.hold': "A start's brief waits on a child's machine for its session when the harness is still starting there, so the keystrokes stay out of a pane that may still draw its startup screen.",
   }, [472]),
+  // A restart of a parent session takes a route and a model, as a child's does.
+  // An older daemon refuses them for a parent, and the client names the release
+  // that serves them for a session restarting itself.
+  ...brought('argument', 6, '0.1.23', {
+    'agent_restart.session_route': 'A parent session restarts itself on another route, or on none, and on another model, and the record keeps what it started on.',
+  }),
 ];
 
 /**
@@ -386,6 +392,28 @@ export function kindFeatures(entries: readonly HarnessEntry[] = harnesses()): Fe
 }
 
 export const FEATURES: readonly Feature[] = [...BASE, ...kindFeatures()];
+
+/**
+ * The argument an older daemon refuses for a session that restarts itself,
+ * or undefined when it serves it or when the call may name a child.
+ *
+ * `agent_restart.via` and its neighbours were a child's arguments before they
+ * were a parent's, so an older daemon lists them and would restart a parent
+ * under its route without a word. Only a call with no target, from a session
+ * holding no child id, is certainly a session restarting itself, and only
+ * that call is checked here; a call that names a target and turns out to be a
+ * parent is refused by the daemon's own answer.
+ */
+export function unservedSessionRestart(daemon: DaemonOffer, tool: string, args: Record<string, unknown>, childId: string | undefined): string | undefined {
+  if (tool !== 'agent_restart' || childId) return undefined;
+  if (typeof args['target'] === 'string' && args['target'].trim()) return undefined;
+  const named = ['via', 'model', 'key_file', 'provider'].some((key) => {
+    const value = args[key];
+    return typeof value === 'string' && value.trim().length > 0;
+  });
+  const feature = named ? featureNamed('agent_restart.session_route') : undefined;
+  return feature && !serves(daemon, feature) ? feature.name : undefined;
+}
 
 /**
  * The first argument of a call that the daemon would ignore or misread,

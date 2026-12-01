@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
-import { missingFeatureMessage, featureNamed, serves, unservedArgument, type DaemonOffer } from './features.ts';
+import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
@@ -295,7 +295,7 @@ export class DaemonClient {
     // An older daemon ignores an argument it does not know, so the call would
     // run without it. Refuse it here, by name, instead.
     const offer = this.offer ?? (this.daemon ? { ...this.daemon } : undefined);
-    const unserved = offer ? unservedArgument(offer, name, args) : undefined;
+    const unserved = offer ? (unservedArgument(offer, name, args) ?? unservedSessionRestart(offer, name, args, this.parent.childId)) : undefined;
     if (unserved && offer) throw new Error(missingFeatureMessage(unserved, offer));
     const id = `c${++this.sequence}`;
     // The caller identity travels with every call, so the daemon routes by its

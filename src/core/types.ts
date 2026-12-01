@@ -1114,6 +1114,36 @@ export interface ParentRecord {
   readonly restartWait?: RestartWait;
   /** Why the last self-restart gave up without acting, until the next request (issue #188). */
   readonly restartStalled?: RestartStall;
+  /**
+   * How a restart of this session changes how it starts: a route, `none` for a
+   * bare start, or a model. A self-restart records it before its turn ends, so
+   * the act runs on the change the caller's reply already named, and a daemon
+   * that stops mid-wait arms it again. Written only by `src/core/requests.ts`.
+   */
+  readonly restartRoute?: ChildRecord['restartRoute'];
+  /**
+   * The route this session last started on, or absent for a bare start. A
+   * restart writes it, and a resume that names no route keeps it. Written only
+   * by `src/core/restart.ts`.
+   */
+  route?: ChildRoute;
+  /**
+   * The provider and model this session's last start named together, for a
+   * harness that takes a pair. Written only by `src/core/restart.ts`.
+   */
+  model?: { provider: string; id: string; source: 'caller' | 'parent' | 'session' | 'saved' };
+  /**
+   * The model a bare start named, because a harness resumes a session on the
+   * model its own file saved unless its launch says otherwise. Written only by
+   * `src/core/restart.ts`.
+   */
+  bareModel?: string;
+  /**
+   * What the last restart changed about how this session starts, as the words
+   * its session reads once and never in its pane, and when that session read
+   * them. Written only by `src/core/restart.ts`.
+   */
+  restartNotice?: { at: string; text: string; toldAt?: string };
   /** When the session's last connection to the daemon closed, cleared by its next hello (issue #187). */
   disconnectedAt?: string;
   /**

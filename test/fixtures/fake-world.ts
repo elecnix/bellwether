@@ -2,7 +2,7 @@
 // puts an agent in it with a session, and the list and snapshot methods report
 // what exists. A resume flag in the start arguments becomes the pane's session,
 // the way a harness reopens the session it was asked for.
-import { launchWords, type RecordedRequest } from './fake-herdr.ts';
+import { HARNESSES, launchWords, type RecordedRequest } from './fake-herdr.ts';
 import { paneReadAnswer } from './ghost-screens.ts';
 
 export interface FakePane {
@@ -95,7 +95,6 @@ export interface FakeWorld {
   respond(request: RecordedRequest): { result: unknown } | { error: { code: string; message: string } } | undefined;
 }
 
-const HARNESSES = new Set(['claude', 'pi', 'codex', 'opencode', 'kilo', 'cline', 'omp', 'fake-agent']);
 
 /**
  * Split a line into words as a POSIX shell does for the forms a launch line

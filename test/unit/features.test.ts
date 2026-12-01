@@ -2,7 +2,7 @@
 // naming the operation and the release that brought it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FEATURES, featureNamed, missingFeatureMessage, missingFrom, serves, unknownTo, unservedArgument } from '../../src/daemon/features.ts';
+import { FEATURES, featureNamed, missingFeatureMessage, missingFrom, serves, unknownTo, unservedArgument, unservedSessionRestart } from '../../src/daemon/features.ts';
 import { refusalMessage } from '../../src/daemon/client.ts';
 import { DAEMON_PROTOCOL, MIN_CLIENT_PROTOCOL, ProtocolError, parseRequest } from '../../src/daemon/protocol.ts';
 import { daemonCallNames, toolNames } from '../../src/integrations/tools.ts';
@@ -71,6 +71,19 @@ test('an argument an older daemon would ignore is refused by name before the cal
   assert.equal(unservedArgument(beforeRoutes, 'agent_spawn', { kind: 'claude', name: 'x', key_file: '/k' }), 'agent_spawn.key_file');
   assert.equal(unservedArgument(beforeRoutes, 'agent_restart', { target: 'x', via: 'none' }), 'agent_restart.via');
   assert.equal(unservedArgument(beforeRoutes, 'agent_spawn', { kind: 'claude', name: 'x' }), undefined);
+});
+
+test('a session restarting itself is refused a route or model the daemon predates, and a call that names a target is left to that daemon', () => {
+  const older = { protocol: 6, version: '0.1.22', features: ['agent_restart.via', 'agent_restart.model'] };
+  assert.equal(unservedSessionRestart(older, 'agent_restart', { via: 'none' }, undefined), 'agent_restart.session_route');
+  assert.equal(unservedSessionRestart(older, 'agent_restart', { model: 'example-small' }, undefined), 'agent_restart.session_route');
+  // A session with a child id is a child restarting itself, which an older daemon serves.
+  assert.equal(unservedSessionRestart(older, 'agent_restart', { via: 'none' }, 'child-1'), undefined);
+  // A call that names a target may be a child's, and the daemon's own answer names a parent's refusal.
+  assert.equal(unservedSessionRestart(older, 'agent_restart', { target: 'lead', via: 'none' }, undefined), undefined);
+  assert.equal(unservedSessionRestart(older, 'agent_restart', {}, undefined), undefined);
+  const newer = { protocol: 6, version: '0.1.23', features: ['agent_restart.session_route'] };
+  assert.equal(unservedSessionRestart(newer, 'agent_restart', { via: 'none' }, undefined), undefined);
 });
 
 test('kind "opencode" is refused by name on a daemon that predates the OpenCode harness, and other kinds pass', () => {

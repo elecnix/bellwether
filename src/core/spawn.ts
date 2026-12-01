@@ -714,17 +714,44 @@ export interface NextLaunch {
 }
 
 /**
+ * What a launch is decided from: a child's record, or a parent session's, which
+ * carries the same route and model under its own id.
+ */
+export type LaunchSubject = { name: string; kind: string; route?: ChildRoute; model?: { provider?: string; id: string }; bareModel?: string };
+
+/**
+ * Whether this request leaves the route the session ran on, and so needs a
+ * model of its own: `via: none` always does, and so does any route that is not
+ * the one the record names. A harness resumes a session on the model its own
+ * file saved, and that model may be a tier only the route serves.
+ */
+function leavesRoute(child: LaunchSubject, placed: PlacedRoute, change: RouteChange): boolean {
+  if (change.via?.trim() === BARE) return true;
+  return child.route !== undefined && placed.route === undefined;
+}
+
+/**
  * The launch a placement decides, with the pi provider rules applied: on a
  * route the tier picks the model, and a pi child that leaves a route needs a
- * pair, because its session names the provider the route gave it.
+ * pair, because its session names the provider the route gave it. A harness
+ * that takes a model flag gets its entry's `bareModel` when it leaves a route
+ * without one, so the resumed session cannot keep a model only that route
+ * served.
  */
-function launchFrom(child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'>, change: RouteChange, verb: string, placed: PlacedRoute): NextLaunch {
+export function launchFor(child: LaunchSubject, change: RouteChange, verb: string, placed: PlacedRoute): NextLaunch {
   const from = { machine: placed.machine, file: placed.file };
   if (placed.route) {
     if (change.provider) throw new Error(`${child.name} was not ${verb}: provider applies to a bare pi start, and on route ${placed.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
     return { route: placed.route, config: placedConfig(placed, child.name), from };
   }
-  if (requireHarness(child.kind).chosenBy !== 'pair') return { ...(placed.harnessModel ? { harnessModel: placed.harnessModel } : {}), from };
+  const entry = requireHarness(child.kind);
+  if (entry.chosenBy !== 'pair') {
+    // The model the last start named outlives the restart that named it, so a
+    // later restart or resume that names none keeps it. A session that leaves
+    // a route takes its harness's own bare model when the record holds none.
+    const harnessModel = placed.harnessModel ?? child.bareModel ?? (leavesRoute(child, placed, change) ? entry.bareModel : undefined);
+    return { ...(harnessModel ? { harnessModel } : {}), from };
+  }
   // A pi session records its provider, so a pi child that leaves a route needs
   // a provider the bare pi can reach, and Bellwether does not guess one.
   const provider = change.provider ?? (change.model ? undefined : child.model?.provider);
@@ -737,8 +764,39 @@ function launchFrom(child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'
   return { ...(model && provider ? { harnessModel: model, provider } : {}), from };
 }
 
+/** The fields a record keeps about how its last start began, which a restart or resume reads back. */
+export interface LaunchRecord {
+  route?: ChildRoute;
+  model?: { provider: string; id: string; source: 'caller' | 'parent' | 'session' | 'saved' };
+  /** The model a bare start names, for a harness whose entry gives one: kept because the harness would otherwise resume on the model its own file saved. */
+  bareModel?: string;
+}
+
+/**
+ * Put the launch on the record, so a later restart or resume replays it: the
+ * route, the pair a harness takes together, or the single model a bare start
+ * names. Clearing the route clears the model that belonged to it.
+ */
+export function recordLaunch(entry: LaunchRecord, launch: NextLaunch, change: RouteChange): void {
+  if (launch.route) {
+    entry.route = launch.route;
+    delete entry.model;
+    delete entry.bareModel;
+    return;
+  }
+  delete entry.route;
+  if (launch.provider && launch.harnessModel) {
+    entry.model = { provider: launch.provider, id: launch.harnessModel, source: change.model || change.provider ? 'caller' : 'parent' };
+    delete entry.bareModel;
+    return;
+  }
+  delete entry.model;
+  if (launch.harnessModel) entry.bareModel = launch.harnessModel;
+  else delete entry.bareModel;
+}
+
 /** The request a resume or restart makes of the machine that runs the child. */
-function changeAsk(child: Pick<ChildRecord, 'name' | 'kind' | 'route'>, change: RouteChange, verb: string) {
+function changeAsk(child: Pick<LaunchSubject, 'name' | 'kind' | 'route'>, change: RouteChange, verb: string) {
   const via = change.via?.trim() || child.route?.name;
   const staying = via !== undefined && via === child.route?.name;
   return {
@@ -758,8 +816,8 @@ function changeAsk(child: Pick<ChildRecord, 'name' | 'kind' | 'route'>, change: 
  * name moves the child onto that route. The session stays the same either way:
  * only the launcher in front of the harness changes.
  */
-export function nextLaunch(child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'>, change: RouteChange, verb: string, machine?: string): NextLaunch {
-  return launchFrom(child, change, verb, resolveRouteHere(changeAsk(child, change, verb), machine));
+export function nextLaunch(child: LaunchSubject, change: RouteChange, verb: string, machine?: string): NextLaunch {
+  return launchFor(child, change, verb, resolveRouteHere(changeAsk(child, change, verb), machine));
 }
 
 /**
@@ -767,8 +825,8 @@ export function nextLaunch(child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 
  * resolves: its own file says which launcher runs there, and its tiers and key
  * file are its own. A refusal names the routes that machine does have.
  */
-export async function nextLaunchFor(host: string, child: Pick<ChildRecord, 'name' | 'kind' | 'route' | 'model'>, change: RouteChange, verb: string, far?: FarRoute): Promise<NextLaunch> {
-  return launchFrom(child, change, verb, await resolveRouteOn(host, changeAsk(child, change, verb), far));
+export async function nextLaunchFor(host: string, child: LaunchSubject, change: RouteChange, verb: string, far?: FarRoute): Promise<NextLaunch> {
+  return launchFor(child, change, verb, await resolveRouteOn(host, changeAsk(child, change, verb), far));
 }
 
 /** How long a start waits for herdr to detect the harness it typed. */

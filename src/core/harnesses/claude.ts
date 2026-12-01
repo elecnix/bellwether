@@ -7,13 +7,28 @@ import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
-import { lastTurnError, locateClaudeTranscript } from '../transcript.ts';
+import { lastTranscriptModel, lastTurnError, locateClaudeTranscript } from '../transcript.ts';
 import { BELLWETHER_VERSION } from '../version.ts';
 import { modelFlag } from './shared.ts';
 import type { AdapterFacts, HarnessEntry } from './types.ts';
 
-/** The flag that loads the child's server as a channel, so its events reach the session. */
-export const CLAUDE_CHANNEL_ARG = '--dangerously-load-development-channels=server:bellwether';
+/** The channel entry that loads the child's own server, so its events reach the session. */
+export const CLAUDE_CHANNEL_ENTRY = 'server:bellwether';
+
+/** The flag that loads the child's server as a channel. */
+export const CLAUDE_CHANNEL_ARG = `--dangerously-load-development-channels=${CLAUDE_CHANNEL_ENTRY}`;
+
+/** The channel entry that gives a session Bellwether's tools, as the docs start a parent session. */
+export const CLAUDE_PLUGIN_CHANNEL = 'plugin:bellwether@elecnix-plugins';
+
+/**
+ * The flags that load each channel entry, in the equals form Claude Code pins
+ * to one value: read as a list, the two-argument form swallowed the prompt
+ * that followed it.
+ */
+export function channelArgs(entries: readonly string[]): string[] {
+  return entries.map((entry) => `--dangerously-load-development-channels=${entry}`);
+}
 
 /**
  * The first Bellwether adapter whose Claude Code server carries channel
@@ -63,7 +78,18 @@ export const claude: HarnessEntry = {
   // startup dialogs, so the pane shows the task rather than a path to it.
   brief: { where: 'prompts' },
   chosenBy: 'flag',
-  launchArgs({ model, extra = [], resume = [], files }) {
+  // Claude Code resumes a session on the model its file saved, and `default`
+  // is the alias it resolves to the account's own recommendation, so a bare
+  // start that left a route cannot land on a model only that route served.
+  bareModel: 'default',
+  // A parent session Bellwether restarts is not a child, so it has no server
+  // of its own; the plugin is what gives it its tools.
+  parentChannels: [CLAUDE_PLUGIN_CHANNEL],
+  launchArgs({ model, extra = [], resume = [], files, channels }) {
+    // A child loads its own server, which the spawn wrote. A session the
+    // caller names channels for loads those instead, and a session with no
+    // Bellwether server of its own loads none.
+    const loading = channels ?? (files.mcpConfigFile ? [CLAUDE_CHANNEL_ENTRY] : []);
     return [
       ...modelFlag(model, extra),
       // --mcp-config is a list flag, so it takes the equals form.
@@ -72,10 +98,7 @@ export const claude: HarnessEntry = {
       // gains its Notification hook, loses a duplicate Bellwether plugin, and
       // keeps the rest of the operator's own settings.
       ...(files.claudeSettingsFile ? [`--settings=${files.claudeSettingsFile}`] : []),
-      // Claude Code reads this flag as a list and keeps taking values until the
-      // next flag, so the two-argument form swallowed the prompt that follows
-      // it. The equals form pins the flag to one value.
-      CLAUDE_CHANNEL_ARG,
+      ...channelArgs(loading),
       ...resume,
       ...extra,
     ];
@@ -113,7 +136,7 @@ export const claude: HarnessEntry = {
   // Claude Code writes a turn its provider could not take as a synthetic
   // assistant message flagged `isApiErrorMessage`, which is where a refused
   // credential shows up (#471).
-  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError },
+  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError, lastModel: lastTranscriptModel },
   resume: {
     args: (session) => ['--resume', session.kind === 'path' ? path.basename(session.value, '.jsonl') : session.value],
     // Claude Code names the file after the session id.

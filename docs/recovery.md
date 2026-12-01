@@ -59,6 +59,8 @@ A parent session restarts from its own record, which stores its session id, its 
 
 Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--session`. Claude Code sessions restart with `--resume` and the `plugin:bellwether@elecnix-plugins` channel flag, the one the install guide starts a parent with, so the new process loads Bellwether again. The daemon sends the accepting key to the channel question in the new pane.
 
+A parent session restarts on another route, or on another model, as a child does ([routes.md](routes.md#changing-route-on-a-live-child)). The record keeps the route and the model, and the new session reads one notice of what changed: the launch it ran on before, and the one it runs on now. That notice goes through the session's channel and never into its pane. A session whose adapter takes no message keeps the notice on the record, and reads it at its next connection.
+
 The daemon restarts a live agent outside every registry from what herdr answers for its pane. `agent_session` gives the session file, and `agent` gives the harness. It quits the harness at that pane's prompt and starts the same harness on the same session there, so the pane id and the tab id stay as they were. The act leaves every pane where it was, and the session's reports keep going where they went before.
 
 Bellwether checks the pane's session against herdr's answer before it sends a key. Herdr must report a session for the pane, and the harness entry must give both quit keys and a resume flag. The session file has to exist on this machine, and its first line has to give the same session id. Bellwether also refuses a pane whose input box holds text somebody typed. A failure in any check stops the restart with a sentence about it.

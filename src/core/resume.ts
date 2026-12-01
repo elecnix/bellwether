@@ -20,7 +20,7 @@ import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpen
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, routeSource, staleEnvNames, startHarness, type RegisterRemote } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, staleEnvNames, startHarness, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { routeLaunch, routeSettings, type FarRoute } from './routes.ts';
@@ -236,14 +236,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model } : undefined;
   // A resume that fails puts the run before it back, field for field, as an exited one.
   const previousRun = existing ? snapshotRun(existing, { exitedAt: existing.exitedAt ?? now }) : undefined;
-  // The record says how this run starts, so a later resume or restart replays it.
-  if (launch.route) {
-    child.route = launch.route;
-    delete child.model;
-  } else {
-    delete child.route;
-    if (requireHarness(kind).chosenBy === 'pair' && launch.provider && launch.harnessModel) child.model = { provider: launch.provider, id: launch.harnessModel, source: 'caller' };
-  }
+  // The record says how this run starts, so a later resume or restart replays
+  // it, including the model a bare start named.
+  recordLaunch(child, launch, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider });
 
   // 1. The record lands first, with no pane, so a crash still says what was
   // asked. Until the new tab names a pane, the run before stays ended, with

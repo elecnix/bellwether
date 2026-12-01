@@ -1,0 +1,58 @@
+// Tier 1: the launch a restart or a resume decides. A session that leaves a
+// route keeps the model its own file saved unless its launch names another, so
+// a harness whose entry gives a bare model gets that model without being asked,
+// and a tier of the route it left is refused rather than started bare. The
+// cases here are pure: a placement in, a launch out.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { requireHarness } from '../../src/core/harnesses/index.ts';
+import { launchFor, type LaunchSubject } from '../../src/core/spawn.ts';
+import { LOCAL_HOST } from '../../src/core/machine.ts';
+import type { PlacedRoute } from '../../src/core/routes.ts';
+
+const ROUTER: PlacedRoute = {
+  route: { name: 'example-router', tier: 'example-deep' },
+  config: { launcher: ['example-router', '--yes'], tiers: ['example-deep', 'example-fast'], defaultTier: 'example-deep' },
+  machine: LOCAL_HOST,
+  file: '/example/routes.json',
+  names: ['example-router'],
+};
+
+const BARE: PlacedRoute = { machine: LOCAL_HOST, file: '/example/routes.json', names: ['example-router'] };
+
+/** The model the claude entry gives a bare start, which a fixture never names itself. */
+const BARE_MODEL = requireHarness('claude').bareModel as string;
+
+function routed(): LaunchSubject {
+  return { name: 'lead', kind: 'claude', route: { name: 'example-router', tier: 'example-deep' } };
+}
+
+test('a claude session that leaves its route starts bare on its harness bare model', () => {
+  assert.deepEqual(launchFor(routed(), { via: 'none' }, 'restarted', BARE), { harnessModel: BARE_MODEL, from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});
+
+test('a model the caller names is the one a bare start gets', () => {
+  const placed: PlacedRoute = { ...BARE, harnessModel: 'example-small' };
+  assert.deepEqual(launchFor(routed(), { via: 'none', model: 'example-small' }, 'restarted', placed), { harnessModel: 'example-small', from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});
+
+test('a session that keeps its route passes the tier to the launcher and names no model', () => {
+  const launch = launchFor(routed(), {}, 'restarted', ROUTER);
+  assert.deepEqual(launch.route, { name: 'example-router', tier: 'example-deep' });
+  assert.equal(launch.harnessModel, undefined);
+});
+
+test('a bare session restarted with no change keeps naming no model, as it always has', () => {
+  assert.deepEqual(launchFor({ name: 'lead', kind: 'claude' }, {}, 'restarted', BARE), { from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});
+
+test('a harness whose entry names no bare model starts bare with no model at all', () => {
+  assert.deepEqual(launchFor({ name: 'scout', kind: 'codex', route: { name: 'example-router' } }, { via: 'none' }, 'restarted', BARE), { from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});
+
+test('a pi session that leaves a route needs the pair its bare start runs on', () => {
+  const pi: LaunchSubject = { name: 'scribe', kind: 'pi', route: { name: 'example-router', tier: 'example-deep' } };
+  assert.throws(() => launchFor(pi, { via: 'none' }, 'restarted', BARE), /its pi session names that route's provider, which a bare pi cannot reach/);
+  const placed: PlacedRoute = { ...BARE, harnessModel: 'example-model' };
+  assert.deepEqual(launchFor(pi, { via: 'none', model: 'example-model', provider: 'example-provider' }, 'restarted', placed), { harnessModel: 'example-model', provider: 'example-provider', from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});

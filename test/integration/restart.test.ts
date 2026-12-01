@@ -19,6 +19,7 @@ import { bellwetherHome, parentId as registryId } from '../../src/core/paths.ts'
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
 import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
+import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { restartFailureLines, type RestartHooks } from '../../src/core/restart.ts';
@@ -49,6 +50,9 @@ async function herdr(t: test.TestContext, options: Parameters<typeof fakeWorld>[
 function parent(session: string, extra: Partial<ParentRecord> = {}): string {
   return saveParent(emptyParent('claude-code', session, '/work', { workspaceId: 'w1', host: hostName(), ...extra })).id;
 }
+
+/** The model the claude entry gives a bare start, which a fixture never names itself. */
+const BARE_MODEL = requireHarness('claude').bareModel as string;
 
 const SESSION_1 = { agent: 'claude', kind: 'id' as const, source: 'herdr:claude', value: 'sess-1' };
 
@@ -606,6 +610,49 @@ test('a session restarting itself closes its own pane after its turn and reopens
   assert.equal(log?.['oldPane'], 'w1:p1');
   assert.equal(log?.['newPane'], newPane);
   assert.equal(log?.['sessionMatched'], true);
+});
+
+test('a session restarting itself with via none starts bare on its harness bare model, and its record and notice say what changed', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('parent-model', { paneId: 'w1:p1', route: { name: 'example-router', tier: 'example-frontier' } });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-model' } });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnClose(rig, service, { method: 'pane.close', id: 'w1:p1' });
+
+  const text = await tool('agent_restart', { via: 'none' }, { paneId: 'w1:p1' });
+  assert.match(text, /Restart requested\./);
+  assert.match(text, new RegExp(`It starts bare with --model ${BARE_MODEL}\\.`), 'the reply names the model the act will start');
+  assert.ok(readParent(id)?.restartRoute, 'the act keeps the change the caller named');
+
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w1:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+
+  const args = lastStart(rig.fake).args;
+  assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', BARE_MODEL], 'the resumed session is told which model to run');
+  assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'parent-model']);
+  const record = readParent(id);
+  assert.equal(record?.route, undefined, 'the route it left is gone from the record');
+  assert.equal(record?.bareModel, BARE_MODEL, 'the record keeps the model the bare start named');
+  const notice = record?.restartNotice?.text ?? '';
+  assert.match(notice, /it ran on route example-router at tier example-frontier/, 'the notice names what the session ran on');
+  assert.match(notice, new RegExp(`it now runs on a bare start with --model ${BARE_MODEL}`), 'the notice names what it runs on now');
+  assert.equal(record?.restartNotice?.toldAt, undefined, 'the session has not read it yet');
+  assert.equal(rig.world.panes.size, 1, 'only the new pane is left');
+});
+
+test('a restart that names a route the routes file does not define is refused before anything closes', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('caller-route');
+  const target = parent('ops-route', { paneId: 'w1:p4' });
+  rig.world.add({ pane_id: 'w1:p4', tab_id: 'w1:t4', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-route' }, screen: CLAUDE_EMPTY });
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'ops-route', via: 'example-router' }), /names a route, and the routes file .* does not exist/);
+  assert.equal(calls(rig.fake, 'pane.close').length, 0, 'nothing was closed');
+  assert.equal(rig.world.panes.has('w1:p4'), true, 'the session still runs where it was');
+  assert.equal(readParent(target)?.route, undefined);
 });
 
 test('a parent pane that now holds another session is refused, and nothing is closed or started', async (t) => {

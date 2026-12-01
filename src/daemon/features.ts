@@ -62,6 +62,9 @@ const PR_CHANNELS = 567;
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
 
+/** The pull request that let a session with no adapter adopt a pane from its own shell (issue #575). */
+const PR_ADOPT_SHELL = 578;
+
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
@@ -443,6 +446,13 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.25', {
     'knowledge-consult': 'A person resumes a retired agent as a consultation from its knowledge entry, which no prune removes, and the entry records the session that asked without changing its description.',
   }, [PR_KNOWLEDGE_CONSULT]),
+  // A session whose adapter never loaded adopts a pane from its own shell,
+  // and the daemon finds that session by the child id it reports under
+  // (issue #575). A daemon that predates the request answers unknown_type,
+  // which the command names.
+  ...brought('request', 6, '0.1.26', {
+    adopt: 'A session whose Bellwether adapter never loaded adopts a pane from its own shell, naming the child id it reports under, and the new child goes into its own registry rather than into its parent\'s.',
+  }, [PR_ADOPT_SHELL]),
   // A session that spawned children names what becomes of them when it
   // retires, and a parent names the same when it closes such a child. An older
   // daemon ignores the field and retires the session anyway, leaving those

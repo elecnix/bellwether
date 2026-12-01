@@ -44,3 +44,12 @@ export function nextStart(kind: string, session: HarnessSession | undefined, pan
 export function shellReportLine(childId: string): string {
   return `bellwether report --child ${childId} --status done --text "<what it did>"`;
 }
+
+/**
+ * The command a session with no adapter runs in its own shell to adopt a pane
+ * it started, since a tool is what it lacks: the child id it reports under is
+ * what proves which session asks (issue #575).
+ */
+export function shellAdoptLine(childId: string): string {
+  return `bellwether adopt <pane> --child ${childId}`;
+}

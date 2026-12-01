@@ -358,6 +358,35 @@ export interface KnowledgeConsultRequest {
 }
 
 /**
+ * A session whose Bellwether adapter never loaded adopts a pane from its own
+ * shell (issue #575). The child id it reports under is the proof of which
+ * session asks, as it is for `bellwether report --child`, and the new child
+ * lands in that session's own registry rather than in its parent's. Needs no
+ * hello. A daemon that predates it answers unknown_type, and the command
+ * names the release that brought it.
+ */
+export interface AdoptRequest {
+  type: 'adopt';
+  id: string;
+  adopt: {
+    /** The child id this session reports under, which proves which session ran the command. */
+    childId: string;
+    /** A pane id, or the name of a live agent, on the machine it names. */
+    target: string;
+    /** The herdr pane this shell runs in, so a child id of another session's is refused. */
+    paneId?: string;
+    /** The herdr workspace this shell runs in. */
+    workspaceId?: string;
+    /** The handle to give the child. Defaults to the agent's herdr name. */
+    name?: string;
+    /** A saved herdr machine, when the pane runs there. */
+    machine?: string;
+    /** The herdr socket of the caller's server. The daemon's default when left out. */
+    herdrSocket?: string;
+  };
+}
+
+/**
  * From a parent's daemon on another machine: send every report that waits
  * here for these parents, then each new one as it is written. A second
  * subscribe on the same connection replaces the list and sends the waiting
@@ -920,7 +949,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -939,6 +968,7 @@ export const REQUEST_TYPES = [
   'report',
   'knowledge',
   'knowledge-consult',
+  'adopt',
   'relay-subscribe',
   'relay-ack',
   'relay-forward',
@@ -1488,6 +1518,22 @@ export function parseRequest(line: string): DaemonRequest {
       const herdrSocket = text(value['herdrSocket']);
       const label = text(value['label']);
       return { type: 'knowledge-consult', id, target, ...(from ? { from } : {}), ...(paneId ? { paneId } : {}), ...(childId ? { childId } : {}), ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}) };
+    }
+    case 'adopt': {
+      const id = text(value['id']);
+      const adopt = value['adopt'];
+      if (!id) throw new ProtocolError('invalid_adopt', 'an adopt needs an id');
+      if (!isRecord(adopt)) throw new ProtocolError('invalid_adopt', 'an adopt needs an adopt object');
+      const childId = text(adopt['childId']);
+      const target = text(adopt['target']);
+      if (!childId) throw new ProtocolError('invalid_adopt', 'an adopt needs the child id of the session it stands for');
+      if (!target) throw new ProtocolError('invalid_adopt', 'an adopt needs a pane or a live agent to adopt');
+      const paneId = text(adopt['paneId']);
+      const workspaceId = text(adopt['workspaceId']);
+      const name = text(adopt['name']);
+      const machine = text(adopt['machine']);
+      const herdrSocket = text(adopt['herdrSocket']);
+      return { type: 'adopt', id, adopt: { childId, target, ...(paneId ? { paneId } : {}), ...(workspaceId ? { workspaceId } : {}), ...(name ? { name } : {}), ...(machine ? { machine } : {}), ...(herdrSocket ? { herdrSocket } : {}) } };
     }
     case 'relay-subscribe': {
       const protocol = value['protocol'];

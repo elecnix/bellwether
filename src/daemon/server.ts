@@ -55,6 +55,7 @@ import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnsw
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
 import { updateChild } from '../core/registry.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
+import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
 import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
@@ -1916,6 +1917,31 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const outcome = await postReport(request.report);
           reply({ type: 'result', id: request.id, text: outcome.text, duplicate: outcome.duplicate });
         } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
+      if (request.type === 'adopt') {
+        // `bellwether adopt`: a session whose adapter never loaded adopts a pane from its own shell, under its own registry (issue #575).
+        if (drainingSince !== undefined) {
+          reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; run the adopt again in a moment', retry: true });
+          return;
+        }
+        inFlight += 1;
+        try {
+          const text = await adoptFromShell(new HerdrClient({ socketPath: request.adopt.herdrSocket }), request.adopt, {
+            sessionReach,
+            watched: (registryId) => services.has(registryId),
+            claim: (host, claim) => links.adopt(host, claim),
+            adopted: (registryId, childId) => services.get(registryId)?.adopted?.(childId),
+            log,
+          });
+          log(`adopt from child ${request.adopt.childId}: ${text.split('\n')[0]}`);
+          reply({ type: 'result', id: request.id, text });
+        } catch (error) {
+          log(`adopt from child ${request.adopt.childId} refused: ${(error as Error).message}`);
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         } finally {
           inFlight -= 1;

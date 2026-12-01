@@ -43,7 +43,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonWatchRemove, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonWatchRemove, ensureDaemon, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -708,7 +708,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   }
 
   if (command === 'help' || command === '--help') {
-    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
+    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|adopt|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
     console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count');
     console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
     console.log('  drain  [--socket PATH] [--stop]         replace the running daemon with this install\'s once its calls finish; with --stop, leave the next client to start it');
@@ -732,6 +732,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     console.log('  observer list | remove NAME              the observers this machine knows, and how to end one');
     console.log('  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it');
     console.log('  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]');
+    console.log('  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it');
     console.log('  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions');
     console.log('  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout');
     console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]');
@@ -814,6 +815,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'resume') return resumeCommand(positional[0], flags);
   if (command === 'channels') return channelsCommand(positional[0], positional[1], bellwetherHome());
   if (command === 'report') return report(rest);
+  if (command === 'adopt') return adoptCommand(rest);
   if (command === 'knowledge') return knowledgeCommand(positional[0], rest);
   if (command === HOOK_COMMAND) return claudeHook(rest);
   if (command === 'relay-register') return farEnd(command, () => relayRegister(rest));
@@ -911,7 +913,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
       const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
       console.log(await daemon.tool('agent_restart', { target, ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}), ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}) }));
     } else {
-      console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|report|channels|parents|doctor|version>');
+      console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|report|adopt|channels|parents|doctor|version>');
       return 1;
     }
   } finally {
@@ -1112,6 +1114,41 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
   console.log('  search [TERM...] [--json] [--limit N]    the entries that match every term, a described one above one that says nothing');
   console.log('  consult ENTRY [--from ADDRESS] [--label L]  bring a retired agent back to answer questions, from the entry that outlives every record about it');
   return 1;
+}
+
+/**
+ * `bellwether adopt PANE --child ID`: a session whose Bellwether adapter never
+ * loaded adopts a pane from its own shell (issue #575). The child id it
+ * reports under proves which session asks, as it does for `bellwether report`,
+ * and the new child lands in that session's own registry, so the tree keeps
+ * its shape and the session's parent reads the child beneath it.
+ */
+async function adoptCommand(argv: string[]): Promise<number> {
+  const { positional, flags } = parseArgs(argv);
+  const named = new Set(['child', 'name', 'machine', 'herdr-socket', 'session']);
+  for (const key of Object.keys(flags)) if (!named.has(key)) throw new Error(`unknown argument --${key}; adopt takes ${[...named].map((entry) => `--${entry}`).join(', ')}`);
+  const target = positional[0];
+  if (!target) throw new Error('adopt needs a pane or a live agent, as `bellwether adopt w1:p5 --child <child id>`; --child defaults to BELLWETHER_CHILD');
+  if (positional.length > 1) throw new Error(`adopt takes one pane, and ${positional.length} were named; --name gives the handle the child goes by`);
+  const childId = str(flags, 'child') ?? process.env['BELLWETHER_CHILD'];
+  if (!childId) throw new Error('adopt needs --child, or a BELLWETHER_CHILD in the environment');
+  try {
+    const text = await postAdopt({
+      childId,
+      target,
+      ...(process.env['HERDR_PANE_ID'] ? { paneId: process.env['HERDR_PANE_ID'] } : {}),
+      ...(process.env['HERDR_WORKSPACE_ID'] ? { workspaceId: process.env['HERDR_WORKSPACE_ID'] } : {}),
+      ...(str(flags, 'name') ? { name: str(flags, 'name') as string } : {}),
+      ...(str(flags, 'machine') ? { machine: str(flags, 'machine') as string } : {}),
+      herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }),
+    });
+    console.log(text);
+    return 0;
+  } catch (error) {
+    // A refusal is final, and a caller that reads the reason changes what it does next.
+    console.error(`bellwether adopt: ${(error as Error).message}`);
+    return REFUSED_EXIT;
+  }
 }
 
 async function report(argv: string[]): Promise<number> {

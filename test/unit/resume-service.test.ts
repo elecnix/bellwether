@@ -16,6 +16,7 @@ import type { ChildRecord } from '../../src/core/types.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from '../../src/daemon/resume-service.ts';
 import type { WatchService } from '../../src/daemon/watch-service.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 const trusted: Requester = { plugin: 'example-inbox', mayResume: true, sees: () => true };
 
@@ -85,7 +86,8 @@ test('two resumes run at once, and a third waits in line, says where it stands, 
 });
 
 test('a removed worktree comes back at the head retirement recorded, and one with no head is refused by name', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-resume-wt-'));
+  // Under the preload's root, which goes when the process exits, even after a failure.
+  const root = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'resume-wt-'));
   const env = { ...process.env, GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);

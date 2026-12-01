@@ -9,9 +9,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { findPlugin, listPlugins, readPresets, redactSecrets, resolveSecret, validateParams, WatchRefused } from '../../src/core/watch-plugins.ts';
 import { writePlugin } from '../fixtures/fake-plugin.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 function roots(): { packaged: string; local: string; presets: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-plugins-'));
+  // Under the preload's root, which goes when the process exits, even after a failure.
+  const root = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'plugins-'));
   const packaged = path.join(root, 'packaged');
   const local = path.join(root, 'local');
   fs.mkdirSync(packaged, { mode: 0o700 });

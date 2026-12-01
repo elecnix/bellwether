@@ -14,11 +14,13 @@ import { addWatch, removeWatch } from '../../src/core/watches.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
 import { WatchSupervisor, endOrphan, processStartTime } from '../../src/daemon/watch-supervisor.ts';
 import { fakePluginCommand, writePlugin, type PluginOverrides } from '../fixtures/fake-plugin.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 const OWNER = 'pi-session-supervised';
 
 function setup(overrides: PluginOverrides = {}, name = 'example-fake'): { roots: { packaged: string; local: string }; presets: string; root: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-supervisor-'));
+  // Under the preload's root, which goes when the process exits, even after a failure.
+  const root = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'supervisor-'));
   const roots = { packaged: path.join(root, 'packaged'), local: path.join(root, 'local') };
   fs.mkdirSync(roots.packaged, { mode: 0o700 });
   fs.mkdirSync(roots.local, { mode: 0o700 });

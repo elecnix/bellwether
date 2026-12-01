@@ -118,6 +118,8 @@ export const LIFETIMES = {
   turnBaseline: 'child',
   turnFailed: 'child',
   lastBusyAt: 'child',
+  // The channels a session's own command line loaded, which its restarts keep (issue #517).
+  channels: 'child',
   prompt: 'child',
   decisions: 'child',
   reads: 'child',

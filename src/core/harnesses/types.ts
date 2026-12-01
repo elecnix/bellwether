@@ -315,6 +315,12 @@ export interface HarnessEntry {
   /** Refuse a spawn that cannot work, before the record is written. */
   preflight?(input: PreflightInput, hooks: HarnessHooks): Promise<void>;
   /**
+   * The channel entry that loads the server Bellwether writes for a child of
+   * this harness. A restart adds it when the child's session reported none,
+   * and keeps it beside the entries it did report (issue #517).
+   */
+  ownChannel?: string;
+  /**
    * The channel entries a session of this harness loads when Bellwether
    * restarts it and does not know what its own command line carried, such as
    * the plugin that gives a parent session its tools. A harness whose launch

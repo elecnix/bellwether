@@ -232,6 +232,15 @@ export interface ParentHello {
    */
   channel?: string | null;
   /**
+   * For a Claude Code session, every channel entry its command line loaded,
+   * in order and once each, such as `plugin:bellwether@owner` and
+   * `plugin:example-inbox@owner`. A restart rebuilds the launch line from this
+   * list, so a session that loaded more than Bellwether comes back with all of
+   * them (issue #517). Absent from an adapter that does not report it, and a
+   * daemon that predates the field ignores it.
+   */
+  channels?: string[];
+  /**
    * The adapter process behind this connection, an id it makes once. The
    * daemon keeps it with each secret request and grant, because the private
    * key that opens a grant lives in one process alone: a new instance ends
@@ -1609,12 +1618,13 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const maxDepth = typeof parent['maxDepth'] === 'number' && Number.isInteger(parent['maxDepth']) ? parent['maxDepth'] : undefined;
   const accepts = Array.isArray(parent['accepts']) ? parent['accepts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
   const channel = parent['channel'] === null ? null : optional('channel');
+  const channels = Array.isArray(parent['channels']) ? [...new Set(parent['channels'].filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim()))] : undefined;
   return {
     type: 'hello',
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(optional('instance') ? { instance: optional('instance') } : {}) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}) },
   };
 }
 

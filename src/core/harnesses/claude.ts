@@ -82,6 +82,9 @@ export const claude: HarnessEntry = {
   // is the alias it resolves to the account's own recommendation, so a bare
   // start that left a route cannot land on a model only that route served.
   bareModel: 'default',
+  // A child's restart adds this when the session reported no channel, and
+  // keeps it beside the channels the session did report (issue #517).
+  ownChannel: CLAUDE_CHANNEL_ENTRY,
   // A parent session Bellwether restarts is not a child, so it has no server
   // of its own; the plugin is what gives it its tools.
   parentChannels: [CLAUDE_PLUGIN_CHANNEL],

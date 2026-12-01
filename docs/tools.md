@@ -43,7 +43,7 @@ A child that doesn't show a status within 20 s is slow, not dead. The spawn succ
 
 With `via`, a spawn starts the child behind a route. A route is a launcher wrapper from the routes file of the machine that runs the child, so a spawn with `machine` sends only the route's name to that machine. `model` then names one of the route's tiers. `key_file` runs that launcher under the key in a file, and the record keeps only the path that machine resolved.
 
-`agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. A child on another machine resolves the route there, against its own file. A parent session takes the same `via` and `model` when it restarts itself, or when another session restarts it by id, and its record keeps both. `agent_list` shows each child's route in its `route` column, or `bare`.
+`agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. A child on another machine resolves the route there, against its own file. A parent session takes the same `via` and `model` when it restarts itself, or when another session restarts it by id, and its record keeps both. A Claude Code session also comes back with every channel entry its command line loaded, so a restart never drops a channel the session had. `agent_list` shows each child's route in its `route` column, or `bare`.
 
 [routes.md](routes.md) describes the routes file, the launch and the refusals.
 

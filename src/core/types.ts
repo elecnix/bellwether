@@ -282,8 +282,14 @@ export interface CrossingFailure {
 
 export interface RestartFailure {
   at: string;
-  /** The pane the session last ran in, now closed. */
+  /** The pane the session last ran in. */
   oldPane: string;
+  /**
+   * What became of that pane: closed with its harness, or still open with
+   * something else in the foreground. A restart that left it open says so,
+   * because a person can see that pane (issue #516).
+   */
+  pane?: 'open' | 'closed';
   /** The workspace that pane was in. */
   workspaceId?: string;
   session: string;
@@ -447,6 +453,13 @@ export interface ChildRecord {
   model?: ModelPair & { source: 'caller' | 'parent' | 'session' | 'saved'; setting?: string; over?: string };
   /** The route the child was launched through, or absent for a bare start. A restart or resume that changes route rewrites it. */
   route?: ChildRoute;
+  /**
+   * The channel entries a Claude Code child's own session reported at its
+   * hello, in the loading form the restart rebuilds. They are the session's,
+   * not Bellwether's, so an adopted child's restart carries them back. Written
+   * by the daemon from the hello.
+   */
+  channels?: string[];
   /**
    * The last turn that ended on a provider or authentication error, as the
    * child's transcript recorded it. A later turn that finished leaves the
@@ -1138,6 +1151,13 @@ export interface ParentRecord {
    * `src/core/restart.ts`.
    */
   bareModel?: string;
+  /**
+   * Every channel entry this session's command line loaded, as its adapter
+   * reported at its hello. A restart rebuilds the launch line from this list,
+   * so no channel the session loaded is lost (issue #517). Written by the
+   * daemon from the hello; an adapter that reports none leaves it unset.
+   */
+  channels?: string[];
   /**
    * What the last restart changed about how this session starts, as the words
    * its session reads once and never in its pane, and when that session read

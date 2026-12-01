@@ -61,6 +61,29 @@ export function bellwetherChannelFlag(argv: string[]): string | undefined {
 }
 
 /**
+ * Every channel entry a Claude Code command line loaded, in order and once
+ * each. A restart rebuilds its launch line from this list, so a session that
+ * loaded an inbox plugin beside Bellwether comes back with both (issue #517).
+ * Both flags count, because a `--channels` entry that loaded is the same
+ * channel as one the development flag names.
+ */
+export function channelEntries(argv: string[]): string[] {
+  const found: string[] = [];
+  let inFlag = false;
+  for (const arg of argv) {
+    if (arg === '--') break;
+    if (arg.startsWith('-')) {
+      const [flag, value] = arg.includes('=') ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)] : [arg, undefined];
+      inFlag = CHANNEL_FLAGS.includes(flag) && value === undefined;
+      if (CHANNEL_FLAGS.includes(flag) && value) for (const entry of value.split(',')) if (entry.trim()) found.push(entry.trim());
+      continue;
+    }
+    if (inFlag) for (const entry of arg.split(',')) if (entry.trim()) found.push(entry.trim());
+  }
+  return [...new Set(found)];
+}
+
+/**
  * Whether a Claude Code command line loads the Bellwether server as a
  * channel.
  */

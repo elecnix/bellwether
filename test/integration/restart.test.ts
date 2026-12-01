@@ -215,6 +215,52 @@ test('an adopted child restarts in the pane it already has, and its pane is neve
   assert.equal(pane?.cwd, '/work/repo', 'the harness runs in the child\'s directory');
 });
 
+test('an adopted child restarts with the files it names and every channel its session loaded', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-adopted-channels');
+  upsertChild(id, worker({ origin: 'adopt', channels: ['plugin:bellwether@elecnix-plugins', 'server:example-inbox'] }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  // What the record says at the moment the new harness is told to start.
+  let closingAtStart: string | undefined;
+  let filesAtStart: { config: string; settings: string } | undefined;
+  const answer = rig.world.respond.bind(rig.world);
+  rig.world.respond = (request) => {
+    if (request.method === 'pane.send_input' && String(request.params['text'] ?? '').includes('--resume')) {
+      closingAtStart = readParent(id)?.children[0]?.closing?.pane;
+      const words = String(request.params['text'] ?? '').split(' ');
+      filesAtStart = {
+        config: words.find((word) => word.startsWith('--mcp-config='))?.slice('--mcp-config='.length) ?? '',
+        settings: words.find((word) => word.startsWith('--settings='))?.slice('--settings='.length) ?? '',
+      };
+    }
+    return answer(request);
+  };
+  const watcher = new Watcher({ client: rig.client, parentId: id, onEntries: () => {}, tickMs: 60_000 });
+  t.after(() => watcher.stop());
+  watcher.start();
+
+  await context(id, rig).tool('agent_restart', { target: 'worker' });
+
+  const args = harnessStarts(rig.fake)[0]?.args ?? [];
+  const channels = args.filter((arg) => arg.startsWith('--dangerously-load-development-channels='));
+  assert.deepEqual(
+    channels,
+    ['--dangerously-load-development-channels=plugin:bellwether@elecnix-plugins', '--dangerously-load-development-channels=server:example-inbox', '--dangerously-load-development-channels=server:bellwether'],
+    'every channel the session loaded comes back once, and its own server is added',
+  );
+  assert.ok(filesAtStart?.config.endsWith('.json') && filesAtStart.settings.endsWith('.json'), 'the line names a config and a settings file');
+  assert.equal(fs.existsSync(filesAtStart?.config ?? ''), true, 'the MCP configuration the line names exists');
+  assert.equal(fs.existsSync(filesAtStart?.settings ?? ''), true, 'the settings file the line names exists');
+  assert.equal(closingAtStart, 'w1:p3', 'the record still marks the pane as closing when the new harness starts, so the watcher cannot read the release as an exit');
+  // The mark is released by the run that started, so nothing waits on it.
+  assert.equal(readParent(id)?.children[0]?.closing, undefined, 'a started run clears the closing mark with the rest of the run');
+  const child = children(id)[0];
+  assert.equal(child?.paneId, 'w1:p3', 'the record names the pane the harness runs in');
+  assert.equal(child?.restartFailed, undefined, 'and records no failed restart');
+  assert.equal(rig.world.panes.get('w1:p3')?.agent, 'claude');
+});
+
 test('an adopted child that is working, on a dialog, or holding a draft is refused before any key goes out', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
@@ -655,6 +701,25 @@ test('a restart that names a route the routes file does not define is refused be
   assert.equal(readParent(target)?.route, undefined);
 });
 
+test('a parent session comes back with every channel its command line loaded, and the Bellwether plugin among them', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('parent-channels', {
+    paneId: 'w1:p1',
+    channels: ['plugin:example-inbox@example-owner', 'plugin:bellwether@elecnix-plugins'],
+  });
+  const caller = parent('restart-channels-caller');
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-channels' }, screen: CLAUDE_EMPTY });
+
+  await context(caller, rig).tool('agent_restart', { target: 'parent-channels' });
+  const args = lastStart(rig.fake).args;
+  assert.deepEqual(
+    args.filter((arg) => arg.startsWith('--dangerously-load-development-channels=')),
+    ['--dangerously-load-development-channels=plugin:example-inbox@example-owner', '--dangerously-load-development-channels=plugin:bellwether@elecnix-plugins'],
+    'both channels come back, once each, in the loading form',
+  );
+});
+
 test('a parent pane that now holds another session is refused, and nothing is closed or started', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
@@ -713,6 +778,26 @@ test('a target with no recorded session is refused, naming the record', async (t
   await assert.rejects(context(id, rig).tool('agent_restart', { target: 'child-worker' }), /worker \(child child-worker, pane w1:p3\) has no recorded session, so agent_restart cannot reopen it/);
   assert.equal(calls(rig.fake, 'tab.close').length, 0);
   assert.equal(harnessStarts(rig.fake).length, 0);
+});
+
+test('a closing mark a dead daemon left expires, so the watcher judges the child again', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stale-mark');
+  const now = new Date();
+  // A daemon that stopped mid-act left this mark. Its bound is what keeps the
+  // watcher from skipping the child for good.
+  upsertChild(id, worker({ closing: { pane: 'w1:p3', until: new Date(now.getTime() - 1_000).toISOString() } }));
+  rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'idle', agent_session: SESSION_1 });
+  const entries: OutboxEntry[] = [];
+  const watching = new Watcher({ client: rig.client, parentId: id, onEntries: (fresh) => entries.push(...fresh), tickMs: 30, screenPollMs: 0 });
+  watching.start();
+  t.after(() => watching.stop());
+  // The pane is gone from herdr, so the child has exited, whatever the stale
+  // mark said, because a mark past its bound no longer holds the watcher off.
+  rig.world.panes.delete('w1:p3');
+  await until('the exit to be recorded', () => (children(id)[0]?.exitedAt ? true : undefined));
+  assert.ok(children(id)[0]?.exitedAt, 'the watcher records the exit once the mark has expired');
 });
 
 test('a second restart during one is refused by the lock', async (t) => {
@@ -1131,7 +1216,7 @@ test('a child restart that fails to start leaves an event for its parent, a line
   watching.start();
   t.after(() => watching.stop());
 
-  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker did not come back: .*Its old pane w1:p3 is closed/);
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker did not come back: .*Pane w1:p3 is open as it was, so bring it back/);
   const child = children(id)[0];
   assert.equal(child?.restartFailed?.oldPane, 'w1:p3');
   assert.match(child?.restartFailed?.error ?? '', /refused the start/);
@@ -1140,7 +1225,7 @@ test('a child restart that fails to start leaves an event for its parent, a line
   const event = await until('the parent\'s event', () => entries.find((entry) => entry.childId === 'child-worker' && entry.event === 'exited'));
   assert.equal(event.event, 'exited');
   assert.match(event.text, /worker \(child child-worker\) did not come back from a restart/);
-  assert.match(event.text, /last pane w1:p3/);
+  assert.match(event.text, /Pane w1:p3 is open with no harness in it/);
   assert.equal(children(id)[0]?.restartFailed?.told, true, 'the parent hears of it once');
 
   const lines = restartFailureLines(listParents());
@@ -1148,6 +1233,27 @@ test('a child restart that fails to start leaves an event for its parent, a line
   assert.match(lines[0] ?? '', /^fail +restart: worker \(child child-worker of /);
   assert.match(lines[0] ?? '', /last pane w1:p3/);
   assert.match(lines[0] ?? '', /refused the start/);
+});
+
+test('a failed start after a pane that went to another program says the pane still stands', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-fails-standing');
+  const now = new Date().toISOString();
+  upsertChild(id, worker({ startedAt: now, statusChangedAt: now, lastBusyAt: now }));
+  // The harness leaves, and its shell hands the pane to another program, so
+  // Bellwether opens a new tab and leaves that pane as it found it.
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitLeaves: 'program' });
+  refuseStarts(rig);
+
+  await assert.rejects(
+    context(id, rig).tool('agent_restart', { target: 'worker' }),
+    /worker did not come back: .*Pane w1:p3 is open with another program in the foreground and no harness in it, so bring it back/,
+  );
+  assert.equal(rig.world.panes.has('w1:p3'), true, 'the pane the person can see is still there');
+  assert.equal(children(id)[0]?.restartFailed?.oldPane, 'w1:p3');
+  // A failed act releases the mark too, so the watcher goes on watching the child.
+  assert.equal(children(id)[0]?.closing, undefined, 'a failed start clears the closing mark');
 });
 
 test('a session restart that fails to start leaves a line on its record and a doctor line naming its last pane', async (t) => {

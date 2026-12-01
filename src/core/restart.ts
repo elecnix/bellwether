@@ -607,6 +607,10 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     reportPending(entry, false);
     // A pending self-restart, if any, is now this act's: it takes the act's bound.
     restartTaken(entry, oldPane);
+    // The mark's `until` is the bound on a daemon that dies mid-act: once it
+    // passes, `closingNow` is false, so the watcher judges the child normally
+    // and records the exit. Every path that finishes the act clears it sooner,
+    // with `paneClosed` or with `runStarts` (issue #516).
     if (oldPane) closingPane(entry, { pane: oldPane, ...(oldTab ? { tab: oldTab } : {}), until: new Date(Date.now() + CLOSING_HOLD_MS).toISOString() });
     holdEvents(entry, new Date(Date.now() + STARTUP_HOLD_MS).toISOString());
   });
@@ -713,9 +717,13 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   let startup: StartupWatch | undefined;
   try {
     // The record names the pane before the harness starts, as a spawn does.
+    // It keeps the closing mark until the harness has started, because the
+    // watcher reads herdr's release of the old agent as part of this restart
+    // only while the mark is there. Without it the watcher takes the release
+    // for an exit, and removes the very start files this launch line names
+    // (issue #516). `runStarts` clears the mark with the rest of the run.
     store.update((entry) => {
       paneOpened(entry, { paneId: newPane, tabId: inPlace ? oldTab : opened?.tabId }, false);
-      paneClosed(entry);
       toolsChosen(entry, toolSource);
       if (opened) tabLanded(entry, opened);
     });
@@ -728,7 +736,8 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       // The watch opens before the start: the dialog appears with the harness.
       startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart' });
     }
-    const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider }, files, { resume, ...(child.origin ? { origin: child.origin } : {}) });
+    const channels = childChannels(child, requireHarness(child.kind).ownChannel);
+    const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(channels ? { channels } : {}) });
     const place = inPlace ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
     await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs) } : {}) });
     if (startup) {
@@ -742,11 +751,11 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     // person who opened it (issue #419).
     if (opened) await undoChildTab(client, opened);
     const message = (error as Error).message;
-    const failure: RestartFailure = { at: new Date().toISOString(), oldPane, ...(workspaceId ? { workspaceId } : {}), session: session.value, error: message, reopen: `agent_spawn and resume ${session.value}` };
+    const failure: RestartFailure = { at: new Date().toISOString(), oldPane, pane: quit?.ended === 'pane-gone' ? 'closed' : 'open', ...(workspaceId ? { workspaceId } : {}), session: session.value, error: message, reopen: `agent_spawn and resume ${session.value}` };
     store.update((entry) => markRestartFailed(entry, failure));
     hooks.log?.(`restart ${child.name} failed${inPlace ? ` in kept pane ${oldPane}` : ` after closing ${oldPane}`}: ${message}`);
     logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: message, ...(inPlace ? { keptPane: true } : {}) });
-    const where = inPlace ? `Pane ${oldPane} is open at its shell, so` : `Its old pane ${oldPane} is closed, so it is gone;`;
+    const where = paneAfterFailedStart(quit, inPlace, oldPane);
     throw new RestartRefused(`${child.name} did not come back: ${message}. ${where} bring it back with agent_spawn and resume ${session.value}.`);
   }
 
@@ -1372,12 +1381,26 @@ export function restartWaitLines(parents: ParentRecord[]): string[] {
 
 /** The text of the event a child's parent receives about a restart that left the child gone. */
 export function restartFailureText(child: Pick<ChildRecord, 'name' | 'id'>, failure: RestartFailure): string {
-  return `${child.name} (child ${child.id}) did not come back from a restart at ${failure.at}: ${failure.error}. Its last pane ${failure.oldPane || '(none)'} is closed, so it is gone; bring it back with ${failure.reopen}.`;
+  const left = failure.pane === 'open' ? `Pane ${failure.oldPane || '(none)'} is open with no harness in it` : `Its last pane ${failure.oldPane || '(none)'} is closed, so it is gone`;
+  return `${child.name} (child ${child.id}) did not come back from a restart at ${failure.at}: ${failure.error}. ${left}; bring it back with ${failure.reopen}.`;
 }
 
 /** The record's route and model after a start, which a later restart or resume replays. */
 function applyLaunch(entry: ChildRecord, launch: NextLaunch, change: RouteChange = {}): void {
   recordLaunch(entry, launch, change);
+}
+
+/**
+ * What became of the pane a failed start left, in the words a refusal uses.
+ * A pane the harness left to another program is still there, and saying it
+ * closed sends a person looking for a pane they can see (issue #516).
+ */
+function paneAfterFailedStart(quit: QuitResult | undefined, inPlace: boolean, oldPane: string): string {
+  if (inPlace) return `Pane ${oldPane} is open at its shell, so`;
+  if (quit?.ended === 'pane-gone') return `Its old pane ${oldPane} closed with its harness, so`;
+  if (quit?.ended === 'no-prompt') return `Pane ${oldPane} is open with another program in the foreground and no harness in it, so`;
+  if (quit?.ended === 'not-reusable') return `Pane ${oldPane} is open as it was, so`;
+  return oldPane ? `Its old pane ${oldPane} is closed, so it is gone;` : 'It had no pane, so';
 }
 
 /** What the reply names as the command: the harness's resume flag, behind the route's launcher when there is one. */
@@ -1416,13 +1439,35 @@ function parentLaunch(record: ParentRecord, change: RouteChange): NextLaunch {
 }
 
 /**
- * The arguments a parent session starts with: its model, the channels its
- * harness loads a parent with, and the session it resumes. A harness whose
- * launch takes no channel gets none.
+ * The channel entries a restart loads, from what the session's own command
+ * line carried: every entry it reported, and Bellwether's own added when the
+ * session reports none. A harness whose launch takes no channel gets none,
+ * and a session whose adapter never reported any falls back to the plugin its
+ * entry names, which is what a parent restart carried before (issue #517).
+ */
+function restartChannels(reported: readonly string[] | undefined, fallback: readonly string[] | undefined): string[] | undefined {
+  if (reported?.length) return [...reported];
+  return fallback ? [...fallback] : undefined;
+}
+
+/**
+ * The channels a child's restart loads: every entry its session reported,
+ * with its own server added when the session did not report it, and that
+ * server alone when the session reported none at all (issue #517).
+ */
+function childChannels(child: ChildRecord, own: string | undefined): string[] | undefined {
+  if (!own) return undefined;
+  return child.channels?.length ? [...new Set([...child.channels, own])] : [own];
+}
+
+/**
+ * The arguments a parent session starts with: its model, every channel its
+ * command line loaded, and the session it resumes. A harness whose launch
+ * takes no channel gets none.
  */
 function parentArgs(record: ParentRecord, launch: NextLaunch, resume: string[]): string[] {
   const entry = requireHarness(parentSessionPlan(record).kind);
-  const channels = entry.parentChannels;
+  const channels = restartChannels(record.channels, entry.parentChannels);
   return entry.launchArgs({ model: launch.harnessModel, provider: launch.provider, resume, files: {}, ...(channels ? { channels } : {}) });
 }
 
@@ -1710,7 +1755,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     });
     hooks.log?.(`restart of session ${record.id} failed${inPlace ? ` in kept pane ${oldPane}` : oldPane ? ` after closing ${oldPane}` : ''}: ${message}`);
     logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: message, ...(inPlace ? { keptPane: true } : {}) });
-    const closed = inPlace ? `Pane ${oldPane} is open at its shell, so` : oldPane ? `Its old pane ${oldPane} is closed, so` : 'It had no pane, so';
+    const closed = paneAfterFailedStart(quit, inPlace, oldPane);
     throw new RestartRefused(`Restarting session ${record.id} failed: ${message}. ${closed} bring it back with ${bringBack}.`);
   }
 

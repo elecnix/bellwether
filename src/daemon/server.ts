@@ -2097,6 +2097,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           delete parentRecord.paneEnd;
           delete parentRecord.disconnectedAt;
         });
+        // Every channel the session's command line loaded, which its own
+        // restarts rebuild, so no channel is lost (issue #517).
+        if (hello.channels) {
+          if (hello.childId) updateChild(session.parentId, hello.childId, (child) => { child.channels = [...hello.channels as string[]]; });
+          else mutateParent(session.parentId, (parentRecord) => { parentRecord.channels = [...hello.channels as string[]]; });
+        }
         // The hello's pane is where the adapter started, not necessarily where herdr reports the session now.
         void session.service.followPane?.();
         // A child a parent on another machine started holds the pane it says hello from while it stays connected (issue #244).

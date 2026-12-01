@@ -283,6 +283,7 @@ The daemon sends to a supervised plugin:
 | `ack` | The event with this id and its cursor are on disk |
 | `delivered`, `read` | The event arrived at the session, then the model, for a plugin with `feedback` |
 | `call` | A request id, a tool name and its arguments, already validated against the manifest |
+| `resume-result` | The answer to the plugin's `resume-request`: `queued`, then `resumed` or `refused` |
 | `pause`, `resume` | Back-pressure |
 | `stop` | Finish the frame in flight and exit within 5 seconds |
 
@@ -295,6 +296,7 @@ A supervised plugin sends:
 | `status` | `ok`, `degraded`, or `waiting`, with a reason |
 | `heartbeat` | Still alive, with nothing to say |
 | `result` | The answer to a `call`, with `ok` and a text or an error |
+| `resume-request` | `key`, `to`, `text` and an optional `card`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
 | `done` | The source ended, with a reason |
 
 A supervised plugin may have up to 32 events without an `ack` in flight, and waits once the window fills. It emits events in cursor order. It exits when its standard input closes, so a daemon that exits takes its plugins with it.
@@ -305,11 +307,12 @@ An attached plugin sends `plugin-hello` first, with `name`, `token`, `protocol`,
 | --- | --- |
 | `plugin-tools` | The full tool list again, after a change |
 | `message` | `id`, `to`, `text`, `at` and optional `meta` |
+| `resume-request` | `key`, `to`, `text` and an optional `card`: asks Bellwether to resume a retired agent |
 | `heartbeat` | Still alive |
 | `tool-result` | The answer to a `tool-call`, with `ok` and a text or an error |
 | `bye` | Closing on purpose |
 
-The daemon replies to an attached plugin with `tool-call`, `message-result` (with `ok` or a refusal and `retry_after_ms`), `event-ack` where it keeps an event, delivery and read receipts for a plugin with `feedback`, `revoked` before it closes a revoked connection, and `ping`.
+The daemon replies to an attached plugin with `tool-call`, `message-result` (with `ok` or a refusal and `retry_after_ms`), `resume-result` (with the outcome, and the pane and session when it resumed), `event-ack` where it keeps an event, delivery and read receipts for a plugin with `feedback`, `revoked` before it closes a revoked connection, and `ping`.
 
 ## Life cycle
 
@@ -348,7 +351,7 @@ An attached plugin keeps its own secrets the way it does today, and its Bellweth
 - **Owner modules.** `src/core/watches.ts` is the only writer of watch records, their cursors, their states and their inbox entries. `src/core/plugins.ts` is the only writer of attached plugin records, their tokens' hashes, their connections' state and their tool declarations. Each has a gate on the shared scan in `test/fixtures/field-owner.ts`.
 - **The store.** `src/core/store/` defines the watch group (`watches`, `putWatch`, `updateWatch`, `removeWatch`, `appendWatchEvent(watchId, event, cursor)` as one atomic call, `watchEvents`, `markWatchEventRead`, `pruneWatchEvents`) and the plugin group (`plugins`, `putPlugin`, `updatePlugin`, `removePlugin`, `pluginTools`). The conformance suite runs them on every backend.
 - **The model.** `model/Plugin.tla` checks the invariants in the verdict table, across the event path, the tools, the messages and the resume requests. Each invariant has a configuration that passes it and one that breaks it. The trace that breaks a real invariant changes this design before any code. A crossing step joins `model/Crossing.tla`.
-- **The wire.** The tools `watch_add`, `watch_list`, `watch_read`, `watch_remove`, and the `watch-event` push, the `watch-ack` request, `relay-watch`, `plugin-hello`, `plugin-tools`, `tool-call`, `tool-result`, `message` and `message-result` each get an entry in `FEATURES`. A session on a newer daemon gains the tools without a restart.
+- **The wire.** The tools `watch_add`, `watch_list`, `watch_read`, `watch_remove`, and the `watch-event` push, the `watch-ack` request, `relay-watch`, `plugin-hello`, `plugin-tools`, `tool-call`, `tool-result`, `message`, `message-result`, `resume-request` and `resume-result` each get an entry in `FEATURES`. A session on a newer daemon gains the tools without a restart.
 - **Docs.** A user topic, `docs/plugins.md`, with an entry in `PAGES`, and a release note per pull request.
 
 ## The model and its verdicts

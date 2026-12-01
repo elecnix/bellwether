@@ -45,6 +45,8 @@ export interface NewWatch {
   preset?: string;
   instance?: string;
   since: string;
+  visibility?: 'owner' | 'machine';
+  messagesFrom?: string;
 }
 
 /** Write a new watch in `starting`, with its own directory, and answer the record. */
@@ -63,14 +65,16 @@ export function addWatch(store: Store, input: NewWatch, now = Date.now(), id = n
     ...(input.preset ? { preset: input.preset } : {}),
     ...(input.instance ? { instance: input.instance } : {}),
     since: input.since,
-    watchState: 'starting',
+    ...(input.visibility === 'machine' ? { visibility: 'machine' as const } : {}),
+    ...(input.messagesFrom ? { messagesFrom: input.messagesFrom } : {}),
+    watchState: input.messagesFrom ? 'running' : 'starting',
     watchStateAt: at,
     createdAt: at,
     pluginRestarts: 0,
     pluginExits: [],
   };
   store.putWatch(record);
-  fs.mkdirSync(watchStateDir(id), { recursive: true, mode: 0o700 });
+  if (!input.messagesFrom) fs.mkdirSync(watchStateDir(id), { recursive: true, mode: 0o700 });
   return record;
 }
 
@@ -79,9 +83,21 @@ export function watchesOf(store: Store, owner: { ownerId?: string; childId?: str
   return store.watches().filter((record) => (owner.ownerId !== undefined && record.ownerId === owner.ownerId) || (owner.childId !== undefined && (record.ownerChildId === owner.childId || record.ownerId === `child:${owner.childId}`)));
 }
 
+/** The inbox that holds one attached plugin's messages to one session, made at its first message. */
+export function messageInbox(store: Store, plugin: string, owner: { ownerId: string; ownerChildId?: string }, now = Date.now()): WatchRecord {
+  const found = store.watches().find((record) => record.messagesFrom === plugin && record.ownerId === owner.ownerId);
+  if (found) return found;
+  return addWatch(store, { name: `messages-${plugin}`.slice(0, 64), ownerId: owner.ownerId, ...(owner.ownerChildId ? { ownerChildId: owner.ownerChildId } : {}), plugin, source: 'local', params: {}, since: 'now', messagesFrom: plugin }, now);
+}
+
+/** Whether a record is a watch a person or a session added, rather than a plugin's message inbox. */
+export function isWatch(record: WatchRecord): boolean {
+  return !record.messagesFrom;
+}
+
 /** A watch by id, or by name among one owner's watches. */
 export function findWatch(store: Store, target: string, owner?: { ownerId?: string; childId?: string }): WatchRecord | undefined {
-  const pool = owner ? watchesOf(store, owner) : store.watches();
+  const pool = (owner ? watchesOf(store, owner) : store.watches()).filter(isWatch);
   return pool.find((record) => record.id === target) ?? pool.find((record) => record.name === target);
 }
 

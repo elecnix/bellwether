@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { watchesDir } from '../core/paths.ts';
 import { cleanText, composeWatchEvent, pickMarker, type WatchPushEvent } from '../core/watch-fence.ts';
-import { findPlugin, listPlugins, missingBinaries, readPresets, validateParams, WatchRefused, type PluginRoots } from '../core/watch-plugins.ts';
-import { addWatch, findWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
+import { findPlugin, listPlugins, missingBinaries, readPresets, validateParams, WatchRefused, type FoundPlugin, type PluginRoots } from '../core/watch-plugins.ts';
+import { addWatch, findWatch, isWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
 import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import type { WatchEvent, WatchRecord } from '../core/watch-types.ts';
@@ -55,6 +55,12 @@ export interface WatchServiceOptions {
   presets?: string;
   log?: (message: string) => void;
   now?: () => number;
+  /** Check a plugin that declares tools before its watch is added: its namespace, and one watch of it per session. */
+  checkTools?: (found: FoundPlugin, owner: { ownerId: string; ownerChildId?: string }, visibility: 'owner' | 'machine') => void;
+  /** The model read an event: an attached plugin with feedback hears it for its message. */
+  onRead?: (record: WatchRecord, eventId: string) => void;
+  /** A watch came or went, so the plugin tools a session sees may have changed. */
+  changed?: () => void;
 }
 
 export class WatchService {
@@ -110,6 +116,7 @@ export class WatchService {
     if (changed) {
       this.options.supervisor.feedback(watchId, eventId, 'read');
       this.options.supervisor.readSome(watchId);
+      this.options.onRead?.(record, eventId);
     }
     return changed;
   }
@@ -128,12 +135,14 @@ export class WatchService {
     if (instance !== undefined && !INSTANCE.test(instance)) throw new WatchRefused('instance is letters, digits, dots, dashes and underscores, up to 64, starting with a letter or digit.');
     let pluginName: string;
     let params: Record<string, unknown>;
+    let visibility: 'owner' | 'machine' = 'owner';
     if (presetName) {
       if (args['params'] !== undefined) throw new WatchRefused(`A preset gives its own parameters, so watch_add with preset ${presetName} takes only name, since and instance.`);
       const preset = readPresets(this.options.presets)[presetName];
       if (!preset) throw new WatchRefused(`This machine's presets file has no preset named ${presetName}. watch_list names the presets it has.`);
       pluginName = preset.plugin;
       params = preset.params;
+      if (preset.visibility === 'machine') visibility = 'machine';
     } else {
       pluginName = plugin as string;
       const given = args['params'] ?? {};
@@ -154,7 +163,9 @@ export class WatchService {
     if (!WATCH_NAME.test(name)) throw new WatchRefused(`${JSON.stringify(name)} is not a watch name: letters, digits, dots, dashes and underscores, up to 64.`);
     const taken = watchesOf(store, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) }).find((record) => record.name === name);
     if (taken) throw new WatchRefused(`This session already has a watch named ${name} (${taken.id}). Give another name, or remove that one with watch_remove.`);
-    const record = addWatch(store, { name, ...owner, plugin: pluginName, source: found.source, params, ...(presetName ? { preset: presetName } : {}), ...(instance ? { instance } : {}), since }, this.now());
+    this.options.checkTools?.(found, owner, visibility);
+    const record = addWatch(store, { name, ...owner, plugin: pluginName, source: found.source, params, ...(presetName ? { preset: presetName } : {}), ...(instance ? { instance } : {}), since, visibility }, this.now());
+    this.options.changed?.();
     this.log(`watch ${record.id}: ${owner.registeredBy ? `${owner.registeredBy} added it for ${owner.ownerChildId}` : `${owner.ownerId} added it`}, plugin ${pluginName}${presetName ? ` from preset ${presetName}` : ''}`);
     this.options.supervisor.start(record.id);
     await this.options.supervisor.firstWord(record.id, FIRST_WORD_MS);
@@ -173,8 +184,8 @@ export class WatchService {
   /** `watch_list`: an owner's watches, and the plugins and presets this machine offers. */
   list(owner: { ownerId: string; ownerChildId?: string }, registeredBy?: string): string {
     const store = this.storeOf();
-    const mine = watchesOf(store, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) });
-    const forChildren = registeredBy ? store.watches().filter((record) => record.registeredBy === registeredBy && !mine.includes(record)) : [];
+    const mine = watchesOf(store, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) }).filter(isWatch);
+    const forChildren = registeredBy ? store.watches().filter((record) => isWatch(record) && record.registeredBy === registeredBy && !mine.includes(record)) : [];
     const lines: string[] = [];
     const describe = (record: WatchRecord, forWhom = ''): void => {
       const unread = store.watchInboxSize(record.id).unread;
@@ -222,6 +233,7 @@ export class WatchService {
         blocks.push(composeWatchEvent(this.pushed(record, event), this.now()));
         markEventRead(store, record.id, event.id, new Date(this.now()).toISOString());
         this.options.supervisor.feedback(record.id, event.id, 'read');
+        this.options.onRead?.(record, event.id);
       }
       this.options.supervisor.readSome(record.id);
     }
@@ -241,6 +253,7 @@ export class WatchService {
   async removeRecord(record: WatchRecord, by: string): Promise<string> {
     await this.options.supervisor.forget(record.id);
     const unread = removeWatch(this.storeOf(), record.id) ?? 0;
+    this.options.changed?.();
     this.log(`watch ${record.id}: removed by ${by}, with ${unread} unread event${unread === 1 ? '' : 's'}`);
     return `Removed watch "${record.name}" (${record.id}). ${unread} unread event${unread === 1 ? '' : 's'} went with it.`;
   }
@@ -282,6 +295,7 @@ export class WatchService {
       ...(event.bodyFile ? { bodyFile: event.bodyFile } : {}),
       ...(event.files ? { files: [...event.files] } : {}),
       marker: pickMarker(event.id, event.text, () => this.markerSuffix(record.id, event.id)),
+      ...(record.messagesFrom ? { source: 'message' as const } : {}),
     };
   }
 

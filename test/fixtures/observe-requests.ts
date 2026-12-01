@@ -47,6 +47,13 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'watch-ack': { type: 'watch-ack', watchId: 'w_1', eventId: 'e1', outcome: 'read' },
   'relay-watch': { type: 'relay-watch', id: 'w1', parentId: 'p1', childId: 'c1', args: { plugin: 'example-plugin' } },
   'watch-remove': { type: 'watch-remove', id: 'w1', watch: 'w_1' },
+  'plugin-hello': { type: 'plugin-hello', name: 'example-inbox', token: 'bwp_example', protocol: 'plugin/1' },
+  'plugin-tools': { type: 'plugin-tools', tools: {} },
+  'tool-result': { type: 'tool-result', id: 't1', ok: true, text: 'done' },
+  message: { type: 'message', id: 'm1', to: 'session:pi-s1', text: 'hello' },
+  heartbeat: { type: 'heartbeat' },
+  'plugin-grant': { type: 'plugin-grant', id: 'g1', name: 'example-inbox', visibility: 'machine', tokenSha256: 'a'.repeat(64) },
+  'plugin-revoke': { type: 'plugin-revoke', id: 'r1', name: 'example-inbox' },
 };
 
 export function requestSamples(): { type: string; request: Record<string, unknown> }[] {

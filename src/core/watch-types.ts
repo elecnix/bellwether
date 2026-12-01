@@ -60,6 +60,13 @@ export interface WatchRecord {
   readonly lastEventAt?: string;
   /** Why the source ended, once the plugin said `done`. */
   readonly doneReason?: string;
+  /** Who sees the plugin's tools: its owner, or every session here when a preset said `machine`. */
+  readonly visibility?: 'owner' | 'machine';
+  /**
+   * Set on the inbox that holds an attached plugin's messages to one session,
+   * which uses a watch's inbox, delivery and receipts but runs no process.
+   */
+  readonly messagesFrom?: string;
 }
 
 /** One event in a watch's inbox, as the store keeps it. */

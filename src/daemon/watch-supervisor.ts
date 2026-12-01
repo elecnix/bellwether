@@ -113,14 +113,14 @@ export class WatchSupervisor {
 
   /** Start every watch on this machine that is not done, as a daemon does when it starts. */
   armAll(): void {
-    for (const record of this.storeOf().watches()) if (record.watchState !== 'done') this.start(record.id);
+    for (const record of this.storeOf().watches()) if (record.watchState !== 'done' && !record.messagesFrom) this.start(record.id);
   }
 
   /** Whether any watch is armed here, which keeps the daemon from its idle exit. */
   holdsWatches(): boolean {
     return this.storeOf()
       .watches()
-      .some((record) => record.watchState !== 'done');
+      .some((record) => record.watchState !== 'done' && !record.messagesFrom);
   }
 
   /**
@@ -175,7 +175,7 @@ export class WatchSupervisor {
     const slot = this.slotFor(watchId);
     if (slot.run || slot.timer) return;
     const record = this.storeOf().watch(watchId);
-    if (!record || record.watchState === 'done') return;
+    if (!record || record.watchState === 'done' || record.messagesFrom) return;
     let plugin: FoundPlugin;
     let secrets: Record<string, string>;
     try {

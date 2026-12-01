@@ -14,7 +14,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { kiloBriefLine, type KiloProbe } from '../../src/core/harnesses/kilo-store.ts';
 import { mcpConfigPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
-import { spawnChild, type SpawnHooks } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild, type SpawnHooks } from '../../src/core/spawn.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -91,7 +91,7 @@ test('a kilo spawn starts kilo on the brief line in the working directory, and r
   assert.equal(start.kind, 'kilo');
   assert.deepEqual(start.args, ['--model', 'example/fake-model', '--prompt', kiloBriefLine(brief)]);
   assert.equal(start.args.includes('--session'), false, 'kilo refuses a session id it did not create');
-  assert.equal(fs.readFileSync(brief, 'utf8'), 'line one\nline two');
+  assert.equal(fs.readFileSync(brief, 'utf8'), spawnBrief('line one\nline two'));
   assert.equal(fs.statSync(brief).mode & 0o777, 0o600);
 
   // The tab hands kilo the child's own configuration and the store this daemon reads.

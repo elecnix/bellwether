@@ -22,7 +22,7 @@ import { RELAY_SCHEMA, listForwards, readRelayRecord, saveForward, saveRelayReco
 import { mcpConfigPath } from '../../src/core/paths.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { parseRegistration, remoteOps, type RemoteRegistration } from '../../src/core/remote.ts';
-import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import type { ChildRecord, SpoolReport } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -712,11 +712,11 @@ test('a spawn on another machine copies the brief there over ssh, and starts the
   const { child } = await spawnChild(new HerdrClient({ socketPath: herdr.socketPath }), parent, { kind: 'claude', name: 'briefed', host: 'child-box', prompt: brief, startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) });
 
   const remoteBrief = path.join(w.childHome, 'prompts', `${child.id}.md`);
-  assert.equal(fs.readFileSync(remoteBrief, 'utf8'), brief, 'the brief arrived whole on the child\'s machine');
+  assert.equal(fs.readFileSync(remoteBrief, 'utf8'), spawnBrief(brief), 'the brief arrived whole on the child\'s machine');
   assert.equal(fs.statSync(remoteBrief).mode & 0o777, 0o600);
   // The parent's machine keeps its own numbered copy, the one a later resume repeats when the child never read it (issue #132).
   const kept = path.join(w.parentHome, 'prompts', `${child.id}.md`);
-  assert.equal(fs.readFileSync(kept, 'utf8'), brief, 'the parent\'s machine keeps the brief it sent');
+  assert.equal(fs.readFileSync(kept, 'utf8'), spawnBrief(brief), 'the parent\'s machine keeps the brief it sent');
   assert.equal(fs.statSync(kept).mode & 0o777, 0o600);
   // The brief reaches the child as a message once it runs (issue #162), so the launch line points at neither copy.
   assert.ok(!startArgs(herdr).some((arg) => arg.includes(kept) || arg.includes(remoteBrief)), `the launch line points at a brief file: ${startArgs(herdr).join(' ')}`);
@@ -782,11 +782,11 @@ test("a spawn on another machine writes the brief inside the child's working dir
   const { child } = await spawnChild(new HerdrClient({ socketPath: herdr.socketPath }), parent, { kind: 'claude', name: 'in-cwd', host: 'child-box', cwd, prompt: brief, startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) });
 
   const file = path.join(cwd, '.bellwether', `brief-${child.id}.md`);
-  assert.equal(fs.readFileSync(file, 'utf8'), brief, "the brief is inside the directory the child starts in");
+  assert.equal(fs.readFileSync(file, 'utf8'), spawnBrief(brief), "the brief is inside the directory the child starts in");
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.ok(!startArgs(herdr).some((arg) => arg.includes(file)), `the launch line points at the brief file: ${startArgs(herdr).join(' ')}`);
   assert.ok(!fs.existsSync(path.join(w.childHome, 'prompts', `${child.id}.md`)), 'none went to a home-level directory, outside the child\'s working directory');
-  assert.equal(fs.readFileSync(path.join(w.parentHome, 'prompts', `${child.id}.md`), 'utf8'), brief, "the parent's machine keeps the brief it sent, for a resume (issue #132)");
+  assert.equal(fs.readFileSync(path.join(w.parentHome, 'prompts', `${child.id}.md`), 'utf8'), spawnBrief(brief), "the parent's machine keeps the brief it sent, for a resume (issue #132)");
   assert.equal(execFileSync('git', ['-C', cwd, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '', 'the worktree stays clean');
   assert.equal(inHome(w.childHome, () => readRelayRecord(child.id))?.brief, file);
 

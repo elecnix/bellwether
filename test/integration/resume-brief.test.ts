@@ -10,7 +10,7 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { promptPath, promptsDir } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
-import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -102,7 +102,7 @@ test('a child that exits before it reads its brief keeps the task through a resu
   // The harness exits at once, as pi does with a provider that has no key.
   const exited = await exitPane(space, child.paneId, child.id);
   assert.equal(exited.harnessEnded, undefined);
-  assert.equal(fs.readFileSync(first, 'utf8'), TASK, 'the exit keeps a brief nothing shows the child read');
+  assert.equal(fs.readFileSync(first, 'utf8'), spawnBrief(TASK), 'the exit keeps a brief nothing shows the child read');
 
   const reply = await runBellwetherTool(context(space), 'agent_spawn', { resume: 'keyless', prompt: 'continue' });
   assert.match(reply, /keyless resumed session/);
@@ -112,14 +112,14 @@ test('a child that exits before it reads its brief keeps the task through a resu
   const delivered = lastBriefArgument(space, child.id);
   assert.notEqual(delivered, first, 'the resume writes a file of its own');
   const text = fs.readFileSync(delivered, 'utf8');
-  const task = text.indexOf(TASK);
+  const task = text.indexOf(spawnBrief(TASK));
   const resumePrompt = text.lastIndexOf('continue');
   assert.ok(task >= 0, `the delivered file holds the task: ${text}`);
-  assert.ok(resumePrompt > task + TASK.length, `the resume's prompt comes after the task: ${text}`);
+  assert.ok(resumePrompt > task + spawnBrief(TASK).length, `the resume's prompt comes after the task: ${text}`);
   assert.equal(fs.statSync(delivered).mode & 0o777, 0o600);
 
   // A person looking at the state directory finds the task unchanged, beside the resume's file.
-  assert.equal(fs.readFileSync(first, 'utf8'), TASK);
+  assert.equal(fs.readFileSync(first, 'utf8'), spawnBrief(TASK));
   const files = fs.readdirSync(promptsDir()).filter((name) => name.startsWith(child.id)).sort();
   assert.deepEqual(files, [`${child.id}-2.md`, `${child.id}.md`].sort());
   const briefs = record(space, child.id)?.briefs ?? [];

@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 export interface ScriptedReply {
   /** The assistant text the harness receives. */
   text?: string;
-  /** A tool call the harness will try to run, such as a Bash call. */
+  /** A tool call the harness will try to run, such as a Bash call. Each call gets an id of its own. */
   tool?: { name: string; input: Record<string, unknown> };
   /** Write the headers, then hold the body until release(), as a stall does. */
   stall?: boolean;
@@ -47,7 +47,7 @@ function sse(payload: unknown): string {
 
 function anthropicBody(model: string, reply: ScriptedReply): unknown {
   const content = reply.tool
-    ? [{ type: 'tool_use', id: 'toolu_scripted', name: reply.tool.name, input: reply.tool.input }]
+    ? [{ type: 'tool_use', id: `toolu_${nextCallId()}`, name: reply.tool.name, input: reply.tool.input }]
     : [{ type: 'text', text: reply.text ?? 'ok' }];
   return {
     id: `msg_scripted_${Date.now()}`,
@@ -69,7 +69,7 @@ function anthropicStream(model: string, reply: ScriptedReply): string {
     }),
   ];
   if (reply.tool) {
-    parts.push(sse({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_scripted', name: reply.tool.name, input: {} } }));
+    parts.push(sse({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_${nextCallId()}`, name: reply.tool.name, input: {} } }));
     parts.push(sse({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(reply.tool.input) } }));
     parts.push(sse({ type: 'content_block_stop', index: 0 }));
   } else {
@@ -84,7 +84,7 @@ function anthropicStream(model: string, reply: ScriptedReply): string {
 
 function openAiBody(model: string, reply: ScriptedReply): unknown {
   const message = reply.tool
-    ? { role: 'assistant', content: null, tool_calls: [{ id: 'call_scripted', type: 'function', function: { name: reply.tool.name, arguments: JSON.stringify(reply.tool.input) } }] }
+    ? { role: 'assistant', content: null, tool_calls: [{ id: `call_${nextCallId()}`, type: 'function', function: { name: reply.tool.name, arguments: JSON.stringify(reply.tool.input) } }] }
     : { role: 'assistant', content: reply.text ?? 'ok' };
   return {
     id: `chatcmpl_scripted_${Date.now()}`,
@@ -100,7 +100,7 @@ function openAiStream(model: string, reply: ScriptedReply): string {
   const chunk = (delta: Record<string, unknown>, finish: string | null): string =>
     `data: ${JSON.stringify({ id: `chatcmpl_scripted_${Date.now()}`, object: 'chat.completion.chunk', created: 0, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
   const parts = [chunk({ role: 'assistant' }, null)];
-  if (reply.tool) parts.push(chunk({ tool_calls: [{ index: 0, id: 'call_scripted', type: 'function', function: { name: reply.tool.name, arguments: JSON.stringify(reply.tool.input) } }] }, null));
+  if (reply.tool) parts.push(chunk({ tool_calls: [{ index: 0, id: `call_${nextCallId()}`, type: 'function', function: { name: reply.tool.name, arguments: JSON.stringify(reply.tool.input) } }] }, null));
   else parts.push(chunk({ content: reply.text ?? 'ok' }, null));
   parts.push(chunk({}, reply.tool ? 'tool_calls' : 'stop'));
   parts.push('data: [DONE]\n\n');
@@ -147,7 +147,16 @@ function responsesStream(body: Record<string, unknown> | undefined, reply: Scrip
   ].join('');
 }
 
-export async function startScriptedModels(initial: ScriptedReply = {}): Promise<ScriptedModels> {
+export interface ScriptedOptions {
+  /** Choose each reply from the request itself, such as the tools it offers, in place of the one fixed reply. */
+  script?: (request: RecordedModelRequest) => ScriptedReply;
+}
+
+/** A tool call's id, new for each call, because a harness can refuse two calls that share one. */
+let callSequence = 0;
+const nextCallId = (): string => `scripted_${++callSequence}`;
+
+export async function startScriptedModels(initial: ScriptedReply = {}, options: ScriptedOptions = {}): Promise<ScriptedModels> {
   let current = initial;
   const stalled: http.ServerResponse[] = [];
   const requests: RecordedModelRequest[] = [];
@@ -171,7 +180,8 @@ export async function startScriptedModels(initial: ScriptedReply = {}): Promise<
       const path = request.url ?? '/';
       const model = typeof body?.['model'] === 'string' ? body['model'] : undefined;
       const stream = body?.['stream'] !== false;
-      requests.push({ path, model: model ?? undefined, stream, body });
+      const recorded: RecordedModelRequest = { path, model: model ?? undefined, stream, body };
+      requests.push(recorded);
 
       if (path.startsWith('/v1/messages/count_tokens')) {
         response.writeHead(200, { 'content-type': 'application/json' });
@@ -179,7 +189,7 @@ export async function startScriptedModels(initial: ScriptedReply = {}): Promise<
         return;
       }
 
-      const reply = current;
+      const reply = options.script && !path.startsWith('/v1/messages/count_tokens') ? options.script(recorded) : current;
       const anthropic = path.startsWith('/v1/messages');
 
       if (reply.stall) {

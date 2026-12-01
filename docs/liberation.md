@@ -84,7 +84,7 @@ A first authentication step, the token still leaves these gaps:
 
 Freeing ends the parent's ownership of the child. From then on, the relay connection serves the pair's messages. The parent's daemon is the only one that dials, so it keeps the SSH connection to the child's machine open while a freed child runs there.
 
-When the parent frees, its daemon sends `relay-free` over the link. That machine writes the child's record and marks its relay record freed. As before, it doesn't store an address for the parent's machine. The request lists the addresses that name the freeing session, so the child's own registry there also drops that session as a child of its own, and the notices about it stop on that machine as well. The answer lists the records it dropped there, so the parent's machine releases the adoption claims the freed session left on its own panes. A machine whose Bellwether predates that answer keeps the claims, and each pane keeps its holder as it did before.
+When the parent frees, its daemon sends `relay-free` over the link, and it reports success only once that machine answers. That machine writes the child's record and marks its relay record freed. As before, it doesn't store an address for the parent's machine. When the link is down, or that machine does not answer, the free refuses and names the machine, and this session keeps the child: it doesn't write a peer book here, and the child's turns go on starting this session's. A request the relay lost may have reached that machine all the same. Free the child again once the machine answers. A reply that reports success is what a later adoption depends on. The request lists the addresses that name the freeing session, so the child's own registry there also drops that session as a child of its own, and the notices about it stop on that machine as well. The answer lists the records it dropped there, so the parent's machine releases the adoption claims the freed session left on its own panes. A machine whose Bellwether predates that answer keeps the claims, and each pane keeps its holder as it did before.
 
 On the child's side, the machine keeps only its relay record, so it writes the request to its relay outbox as it writes a retirement request. Over the link, the daemon with the child's record collects the request. It then frees the child, writes both records and replies. A child whose own daemon never reaches the parent's daemon still gets the freeing when the link comes back, because the request waits on disk.
 
@@ -92,7 +92,7 @@ The request rides in a field of a relay entry, and an older daemon would read th
 
 Once the record shows the freeing, the link serves the pair's messages only. On the child's machine, the daemon refuses a transcript read, a restart, a retirement, a key request, a sealed grant, a revoke and a question about the child's pane for a freed child. Each refusal says when the freeing happened, and gives the child's peer address. That answer comes from the machine that stores the record, so a session that kept the link open hears it too. From its own registry, the former parent's tools refuse the same acts.
 
-Adoption is the exception. `agent_adopt` still takes a freed child's pane, under a new child id, because that starts a new relationship rather than taking the old one back, and it leaves a freed session a way back.
+Adoption is the exception. `agent_adopt` still takes a freed child's pane, under a new child id, because that starts a new relationship rather than taking the old one back, and it leaves a freed session a way back. Once a machine records the freeing, that record serves the pair's messages alone, so another session can adopt the pane without a cleanup by hand (issue [#564](https://github.com/elecnix/bellwether/issues/564)). The freed child's adapter may go on saying hello from that pane, and nothing there depends on that hello.
 
 Messages cross the link both ways. A message from the parent includes the token, and the daemon there checks it. The child's message waits in its machine's relay outbox, as a report did, and the parent's daemon checks its token on collection.
 
@@ -100,6 +100,7 @@ Messages cross the link both ways. A message from the parent includes the token,
 
 `agent_free` refuses the following children and leaves everything unchanged, whichever side asks:
 
+- a child that runs on a machine that does not answer, since Bellwether records the freeing there first. The refusal names that machine, and this session keeps the child;
 - an adopted session whose harness session herdr has not reported, because its daemon could not find a peer address for it afterwards. Bellwether frees an adopted session whose session is on record like any other, in either direction;
 - a child that has exited, since no session remains to receive messages at its address;
 - a child that is crossing to another machine;

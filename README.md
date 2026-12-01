@@ -86,6 +86,7 @@ herdr reports each agent's state, and Bellwether turns those reports into events
 - [docs/moving.md](docs/moving.md): moving a live child to another machine and back.
 - [docs/observing.md](docs/observing.md): watching the fleet change without acting on it.
 - [docs/watches.md](docs/watches.md): a session that hears from a pull request, a Slack app or another outside source.
+- [docs/plugins.md](docs/plugins.md): tools and messages a plugin gives a session while it runs.
 - [docs/upgrading.md](docs/upgrading.md): updating several machines and protocol changes.
 - [docs/releasing.md](docs/releasing.md): cutting a release, for maintainers.
 - [AGENTS.md](AGENTS.md): how the code fits together, for anyone changing it.

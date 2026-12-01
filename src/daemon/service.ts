@@ -25,6 +25,7 @@ import type { Inbox } from '../core/send.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import type { RelayRetireAsk } from '../core/retire.ts';
 import type { SecretTransport } from '../core/secrets.ts';
+import type { WatchService } from './watch-service.ts';
 
 export interface ParentService {
   /** Run one Bellwether tool for a client, and return its text. `caller` says who asked. */
@@ -95,6 +96,8 @@ export interface ServiceDeps {
    * (issue #394).
    */
   ownRecords?: (child: ChildRecord) => readonly string[];
+  /** The daemon's watches, for the watch tools and a retiring child's watches (docs/design/watch-plugins.md). */
+  watches?: WatchService;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -145,7 +148,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // While this session's own restart waits for a quiet turn end, its events
   // stay unread in the outbox: each one would start another turn (issue #188).
   let holding = false;
-  const watcher = new Watcher({ client, clientFor, parentId: record.id, onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
+  const watcher = new Watcher({ client, clientFor, parentId: record.id, onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.watches ? { removeWatches: async (child: ChildRecord) => void (await (deps.watches as WatchService).removeOwned({ childId: child.id }, `the retirement of ${child.name}`)) } : {}), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
   // A remote child's reports and reads both go over the connection the daemon holds to its machine.
   // A restart the caller asked for runs after the tool answered, and stops
   // with the service. One act per target, so a second request joins the first.
@@ -170,7 +173,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}) };
+  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args) } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by

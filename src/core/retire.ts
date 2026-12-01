@@ -666,6 +666,12 @@ export interface ReapDeps {
    * holds no relay, and each far worktree is then refused by name.
    */
   retireFar?: (host: string, ask: RelayRetireAsk) => Promise<RelayRetireAnswer>;
+  /**
+   * Remove every watch the retiring child owns (docs/design/watch-plugins.md).
+   * A removal finds nothing the second time, so a pass that stops part of the
+   * way and runs again repeats it safely.
+   */
+  removeWatches?: (child: ChildRecord) => Promise<void>;
 }
 
 /** What a parent's daemon asks the daemon on a child's far machine to retire, by the directory its record holds (issue #242). */
@@ -714,6 +720,8 @@ async function reapLocked(parentId: string, childId: string, deps: ReapDeps, log
   // Read under the lock: a caller that held it before this one may have brought the child back.
   const child = stillExited(parentId, childId);
   if (!child) return { outcome: 'skipped' };
+  // Its watches go first: they belong to the session, which has exited and asked to go, whatever becomes of its worktree.
+  if (deps.removeWatches) await deps.removeWatches(child).catch((error: Error) => log(`retire ${child.name}: its watches were not removed: ${error.message}`));
 
   const refuse = (reason: string): ReapResult => {
     finish(parentId, child, 'refused', reason);

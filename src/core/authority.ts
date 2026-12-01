@@ -67,10 +67,10 @@ export type Holding = 'started' | 'adopted' | 'claimed';
 export type Standing = Holding | 'stale' | 'unconfirmed' | 'contested' | 'replaced' | 'freed';
 
 /** The acts a parent asks for, the columns of the decision table. */
-export type Act = 'message' | 'restart' | 'resume' | 'move' | 'teleport' | 'retire' | 'free';
+export type Act = 'message' | 'restart' | 'resume' | 'move' | 'teleport' | 'retire' | 'free' | 'watch';
 
 export const STANDINGS: readonly Standing[] = ['started', 'adopted', 'claimed', 'stale', 'unconfirmed', 'contested', 'replaced', 'freed'];
-export const ACTS: readonly Act[] = ['message', 'restart', 'resume', 'move', 'teleport', 'retire', 'free'];
+export const ACTS: readonly Act[] = ['message', 'restart', 'resume', 'move', 'teleport', 'retire', 'free', 'watch'];
 
 /** What an act needs beyond the record: where a carry goes. */
 export interface ActContext {
@@ -101,6 +101,7 @@ const VERB: Record<Act, string> = {
   teleport: 'agent_teleport',
   retire: 'retirement',
   free: 'agent_free',
+  watch: 'a watch',
 };
 
 const notStarted = {
@@ -108,27 +109,28 @@ const notStarted = {
   teleport: (child: Facts, context: ActContext) =>
     `${child.name} is an adopted child. Bellwether did not start it, and its parent's record and the daemon that holds its pane can disagree about it, so a teleport would carry that disagreement to ${machine(context.target)}. Teleporting an adopted child waits on ${ADOPTED_TELEPORT_ISSUE}.`,
   retire: (child: Facts) => `${child.name} was adopted, not spawned by Bellwether, so Bellwether never removes its worktree. Remove it by hand with \`git worktree remove\` once its work is safe.`,
+  watch: (child: Facts) => `${who(child)} was adopted, so its session started under someone else's settings, and a watch would put outside text in a conversation its parent did not start. The session can add a watch of its own with watch_add.`,
 } satisfies Partial<Record<Act, Refusal>>;
 
 /** Every act refused for one reason, which names the act. */
 function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule> {
   const rule = (act: Act): Refusal => (child) => reason(child, act);
-  return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free') };
+  return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free'), watch: rule('watch') };
 }
 
 // A restart of an adopted child quits its harness in its own pane and starts
 // the session there, so it closes nothing a person opened (issue #419). A move
 // closes the pane it leaves and a retirement removes the worktree, so those
 // stay refused, as does a freeing's own pane, which it never closes.
-const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: 'permit', resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit' };
+const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: 'permit', resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit', watch: notStarted.watch };
 
 /** The decision table. A cell that refuses gives its reason, so a refusal never reads as a bug. */
 export const DECISIONS = {
-  started: { message: 'permit', restart: 'permit', resume: 'permit', move: 'permit', teleport: 'permit', retire: 'permit', free: 'permit' },
+  started: { message: 'permit', restart: 'permit', resume: 'permit', move: 'permit', teleport: 'permit', retire: 'permit', free: 'permit', watch: 'permit' },
   adopted: adoptedRow,
   claimed: adoptedRow,
   // The child's machine lost its record, as after a reboot, and nobody else holds the pane there: the parent's own record still stands.
-  stale: { message: 'as-held', restart: 'as-held', resume: 'as-held', move: 'as-held', teleport: 'as-held', retire: 'as-held', free: 'as-held' },
+  stale: { message: 'as-held', restart: 'as-held', resume: 'as-held', move: 'as-held', teleport: 'as-held', retire: 'as-held', free: 'as-held', watch: 'as-held' },
   unconfirmed: refuseAll((child, act) => {
     const doubt = child.adoptInDoubt;
     const open = child.claimUnconfirmed;

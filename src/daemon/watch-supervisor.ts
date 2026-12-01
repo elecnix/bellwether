@@ -95,6 +95,8 @@ interface Slot {
 
 export class WatchSupervisor {
   private readonly slots = new Map<string, Slot>();
+  /** Callers waiting for a watch's first word after a start: a frame, a wait, or an exit. */
+  private readonly words = new Map<string, Set<() => void>>();
   private readonly storeOf: () => Store;
   private readonly log: (message: string) => void;
   private readonly now: () => number;
@@ -120,6 +122,31 @@ export class WatchSupervisor {
     return this.storeOf()
       .watches()
       .some((record) => record.watchState !== 'done');
+  }
+
+  /**
+   * Wait until a watch's plugin says its first word after a start (a frame),
+   * or the supervisor puts it to wait, or it exits, or the bound runs out, so
+   * `watch_add` can answer with the state that followed.
+   */
+  firstWord(watchId: string, ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const set = this.words.get(watchId) ?? new Set<() => void>();
+      this.words.set(watchId, set);
+      const done = (): void => {
+        clearTimeout(timer);
+        set.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      timer.unref?.();
+      set.add(done);
+    });
+  }
+
+  private spoke(watchId: string): void {
+    for (const done of [...(this.words.get(watchId) ?? [])]) done();
+    this.words.delete(watchId);
   }
 
   /** Whether a watch's plugin process runs now. */
@@ -301,6 +328,7 @@ export class WatchSupervisor {
 
   private wait(watchId: string, reason: string): void {
     this.setState(watchId, 'waiting', reason);
+    this.spoke(watchId);
     this.log(`watch ${watchId}: waiting: ${reason}`);
     this.retryIn(watchId, this.options.backoffMaxMs ?? BACKOFF_MAX_MS);
   }
@@ -380,7 +408,10 @@ export class WatchSupervisor {
     });
     this.armStall(run);
     // A lines plugin says nothing about its health, so a start counts as running.
-    if (plugin.manifest.protocol === 'lines') this.setState(record.id, 'running');
+    if (plugin.manifest.protocol === 'lines') {
+      this.setState(record.id, 'running');
+      this.spoke(record.id);
+    }
   }
 
   private send(run: Run, frame: DaemonFrame): void {
@@ -430,6 +461,7 @@ export class WatchSupervisor {
       if (run.firstFrameAt === undefined) {
         run.firstFrameAt = run.lastFrameAt;
         if (frame.type !== 'status' && !run.paused) this.setState(run.watchId, 'running');
+        if (frame.type !== 'status') this.spoke(run.watchId);
       }
       if (run.paused && (frame.type === 'event' || frame.type === 'cursor')) {
         run.held.push(frame);
@@ -474,6 +506,7 @@ export class WatchSupervisor {
         const state: WatchState = frame.status === 'ok' ? 'running' : frame.status;
         run.pluginState = { state, ...(frame.reason ? { reason: frame.reason } : {}) };
         if (!run.paused) this.setState(run.watchId, state, frame.reason);
+        this.spoke(run.watchId);
         return;
       }
       case 'heartbeat':
@@ -562,6 +595,7 @@ export class WatchSupervisor {
     run.acts.clear();
     const slot = this.slotFor(run.watchId);
     if (slot.run === run) slot.run = undefined;
+    this.spoke(run.watchId);
     slot.stderrTail = run.stderrTail;
     fs.rmSync(watchPidPath(run.watchId), { force: true });
     if (run.plugin.manifest.exclusive === 'machine') this.startWaitingExclusive(run.plugin.manifest.name);

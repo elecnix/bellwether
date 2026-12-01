@@ -83,6 +83,9 @@ const PR_NEGOTIATION = 417;
 /** The pull request that lets a parent session teleport itself, with the destination taking its registry (issues #235, #383). */
 const PR_PARENT_TELEPORT = 389;
 
+/** The pull request that brought watch plugins: the supervisor, the store group, the tools and the push (issue #536). */
+const PR_WATCHES = 0;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -386,6 +389,23 @@ const BASE: readonly Feature[] = [
     // is dropped (issues #516, #517).
     'hello.channels': 'A session reports every channel entry its command line loaded, so a restart rebuilds all of them and keeps each channel the session had.',
   }),
+  // A session registers a watch at runtime, and each event of its plugin
+  // reaches the session through the adapter it already loaded
+  // (docs/design/watch-plugins.md, issue #536). A daemon that predates the
+  // tools does not list them, so no session is offered one; an adapter that
+  // predates the push never accepts `watch`, so the events wait in the inbox.
+  ...brought('tool', 6, '0.1.25', {
+    watch_add: 'A session starts watching an outside source, such as a pull request, a Slack app or a log query, through a plugin the daemon runs and a cursor it keeps.',
+    watch_list: "A session lists its watches with each one's state, unread count and restarts, and the plugins and presets its machine offers.",
+    watch_read: 'A session reads the events that wait in its watches, fenced as data, and marks them read.',
+    watch_remove: 'A session stops a watch and drops its cursor and unread events.',
+    watch_act: "A session acts on a watch's source, such as a reply in Slack, through an action the plugin's manifest lists.",
+  }, [PR_WATCHES]),
+  ...brought('request', 6, '0.1.25', {
+    'watch-event': "The daemon pushes a watch's events to an adapter that accepts them, which puts them in the session as data rather than typing them into a pane.",
+    'watch-ack': 'An adapter tells the daemon when the harness holds a watch event and when the model has it, which moves the inbox and lets a paused plugin resume.',
+    'relay-watch': "A parent adds a watch for a child on another machine, and that machine's daemon runs the plugin and delivers to the child there.",
+  }, [PR_WATCHES]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

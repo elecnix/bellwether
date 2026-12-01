@@ -56,6 +56,9 @@ const PR_SESSION_NAME = 421;
 /** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
 const PR_KNOWLEDGE_WRITE = 525;
 
+/** The pull request that brought the knowledge search and the consultation (issue #501). */
+const PR_KNOWLEDGE_CONSULT = 557;
+
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
@@ -426,7 +429,7 @@ const BASE: readonly Feature[] = [
   // that predates the request answers unknown_type, which the command names.
   ...brought('request', 6, '0.1.25', {
     'knowledge-consult': 'A person resumes a retired agent as a consultation from its knowledge entry, which no prune removes, and the entry records the session that asked without changing its description.',
-  }),
+  }, [PR_KNOWLEDGE_CONSULT]),
   // A session that spawned children names what becomes of them when it
   // retires, and a parent names the same when it closes such a child. An older
   // daemon ignores the field and retires the session anyway, leaving those

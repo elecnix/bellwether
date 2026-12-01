@@ -163,6 +163,7 @@ export const LIFETIMES = {
   retireOutcome: 'child',
   retireReason: 'child',
   retireProof: 'child',
+  childrenDisposition: 'child',
 } as const satisfies Record<keyof ChildRecord, Lifetime>;
 
 type FieldsWith<L extends Lifetime> = { [K in keyof typeof LIFETIMES]: (typeof LIFETIMES)[K] extends L ? K : never }[keyof typeof LIFETIMES];

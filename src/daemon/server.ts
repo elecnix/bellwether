@@ -48,6 +48,7 @@ import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.t
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
+import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
@@ -1114,6 +1115,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         services.get(owner)?.forget?.(childId);
         pushTools();
       },
+      // A retirement's hand-over moves a child record between two registries: the one it left forgets it, and the one that took it watches its pane now.
+      adopted: (owner: string, childId: string) => {
+        services.get(owner)?.adopted?.(childId);
+      },
+      childrenLeft: (owner: string, childId: string) => {
+        services.get(owner)?.forget?.(childId);
+      },
     });
     services.set(id, service);
     service.onEvents((entries) => {
@@ -1163,12 +1171,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (pruneEveryMs === false || closed || drainingSince !== undefined || now() < pruneAfter) return;
     if (lastPrune !== undefined && now() - lastPrune < pruneEveryMs) return;
     lastPrune = now();
-    try {
-      pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
-      for (const id of pruneWatches(homeStore(), now())) log(`watch ${id}: its source ended a day ago and its last event was read, so the prune removed it`);
-    } catch (error) {
-      log(`prune failed: ${(error as Error).message}`);
-    }
+    void (async (): Promise<void> => {
+      try {
+        await pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
+        for (const id of pruneWatches(homeStore(), now())) log(`watch ${id}: its source ended a day ago and its last event was read, so the prune removed it`);
+      } catch (error) {
+        log(`prune failed: ${(error as Error).message}`);
+      }
+    })();
   };
 
   /** Close what the clock closed, and hand a far child what it never took (issue #209). */
@@ -1308,9 +1318,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.adopted || record.retiredAt) return undefined;
-    const reason = typeof args['reason'] === 'string' && args['reason'].trim() ? args['reason'].trim() : undefined;
-    const worktree = typeof args['worktree'] === 'string' && args['worktree'].trim() ? args['worktree'].trim() : undefined;
-    return outbox.retire(record, reason, worktree);
+    const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
+    const worktree = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
+    // The child's own children live on this machine, in its own registry: a
+    // retirement names what becomes of them here, before the request crosses
+    // to the daemon that holds the child's record (the orphan rule). That
+    // daemon keeps the record, so this machine reports the outcome with the
+    // request and leaves the field for it to write.
+    const own = ownRecordsOf(record.session, [childId]).filter((each) => each.children.length > 0);
+    let disposed: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } | undefined;
+    if (own.length) {
+      const requested = typeof args['children'] === 'string' ? (args['children'] as string) : undefined;
+      const ask: DispositionAsk = { retiring: { id: record.childId, name: record.name, ...(record.session ? { session: { kind: 'id' as const, value: record.session } } : {}) }, ...(requested === undefined ? {} : { requested }), own, asker: 'child' };
+      const applied = await disposeNow(ask, { log }, log);
+      if (applied) {
+        const { disposition } = applied;
+        disposed = { kind: disposition.kind, ...(disposition.kind === 'adopted' ? { to: disposition.to, toName: disposition.toName } : {}), ids: disposition.childIds };
+      }
+    }
+    return outbox.retire(record, reason, worktree, disposed);
   };
 
   /**
@@ -1541,9 +1567,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
 
-  const acceptRetire = async (host: string, parentId: string, childId: string, reason: string | undefined, worktree: string | undefined): Promise<{ answer: string }> => {
+  const acceptRetire = async (host: string, parentId: string, childId: string, reason: string | undefined, worktree: string | undefined, children: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } | undefined): Promise<{ answer: string }> => {
     try {
-      const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason, worktree);
+      const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason, worktree, children);
       log(`retirement of child ${childId} requested from machine ${host} for parent ${parentId}`);
       const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
       if (child?.exitedAt && retirementPending(child)) services.get(parentId)?.retire?.(childId);
@@ -1576,7 +1602,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // Not a report: the child asks from that machine to be freed, at its own request.
     if (report.free) return acceptFree(place, route.parent.id, route.child.id, report.free.reason);
     // Not a report: the child asks from that machine to be retired.
-    if (report.retire) return acceptRetire(place, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree);
+    if (report.retire) return acceptRetire(place, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree, report.retire.children);
     // Not a report: the child asks from that machine to be teleported.
     if (report.teleport) return acceptTeleport(place, route.parent.id, route.child.id, report.teleport);
     if (report.retireAnswer) {

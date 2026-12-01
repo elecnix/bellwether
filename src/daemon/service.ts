@@ -49,6 +49,8 @@ export interface ParentService {
   teleport?(childId: string): void;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
+  /** Take up a child another parent handed to this session's registry, and watch its pane now. */
+  adopted?(childId: string): void;
   /**
    * Read this session's pane back from its own herdr and write it on the record
    * (issue #479). The daemon calls it after a hello, and the watcher when herdr
@@ -98,6 +100,10 @@ export interface ServiceDeps {
   ownRecords?: (child: ChildRecord) => readonly string[];
   /** The daemon's watches, for the watch tools and a retiring child's watches (docs/design/watch-plugins.md). */
   watches?: WatchService;
+  /** Tell the session whose registry an adopted child arrived in to watch it now (a retirement's hand-over). */
+  adopted?: (parentId: string, childId: string) => void;
+  /** Tell the session whose registry a child left to forget it (a retirement's hand-over). */
+  childrenLeft?: (parentId: string, childId: string) => void;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -173,7 +179,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args) } : {}) };
+  const context: ToolContext = { client, clientFor, parentId: record.id, watcher, remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args) } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by
@@ -253,6 +259,9 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     followPane,
     forget: (childId) => {
       watcher.forget(childId);
+    },
+    adopted: (childId) => {
+      watcher.adopted(childId);
     },
     herdrConnections: () => client.openConnections() + (clientFor.openConnections?.() ?? 0),
     watchPane: (paneId, handler) => {

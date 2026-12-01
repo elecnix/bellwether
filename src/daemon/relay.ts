@@ -333,12 +333,12 @@ export class RelayOutbox {
    * parent, whose acknowledgement carries its answer for the child. The
    * child may close its tab either way, because the request is on disk.
    */
-  async retire(record: RelayRecord, reason?: string, worktree?: string): Promise<string> {
+  async retire(record: RelayRecord, reason?: string, worktree?: string, children?: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] }): Promise<string> {
     const at = new Date(this.now()).toISOString();
     const why = reason ? ` (${reason})` : '';
     // A parent's daemon that predates `retire` takes this as a report, so its text says what the child asked.
     const text = `${record.name} asked to be retired${why} from the machine it runs on, which does not hold its record. The parent's Bellwether predates a retirement request from another machine, so nothing was retired. Close the child with agent_stop, and remove its worktree by hand once its work is safe.`;
-    const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, retire: { ...(reason ? { reason } : {}), ...(worktree ? { worktree } : {}) } };
+    const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'needs-input', text, at, retire: { ...(reason ? { reason } : {}), ...(worktree ? { worktree } : {}), ...(children ? { children } : {}) } };
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`request_retirement's reason is too long to cross to the parent's machine: as one relay line the request takes more than the ${MAX_DAEMON_FRAME_BYTES} characters a line may carry. Nothing was saved. Give a shorter reason.`);
     this.keep(entry);

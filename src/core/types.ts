@@ -851,7 +851,23 @@ export interface ChildRecord {
    * loads unchanged, and an older daemon ignores it.
    */
   readonly retireProof?: string;
+  /**
+   * What the session's retirement did with the children it held: freed them,
+   * or handed them to another parent. A retirement is refused without it when
+   * there are children, so a record that retires with children always names
+   * where they went. Written only by `src/core/disposition.ts`.
+   */
+  readonly childrenDisposition?: ChildrenDisposition;
 }
+
+/**
+ * What a retirement did with the children its session held. A retirement names
+ * one of two: the children were freed, or they moved to another parent's
+ * registry. Written only by `src/core/disposition.ts`.
+ */
+export type ChildrenDisposition =
+  | { kind: 'freed'; at: string; childIds: readonly string[] }
+  | { kind: 'adopted'; to: string; toName: string; at: string; childIds: readonly string[] };
 
 /**
  * A child's request for a deeper ceiling, kept on its record in its parent's

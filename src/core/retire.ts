@@ -25,6 +25,8 @@ import { bellwetherHome } from './paths.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { listRelayRecords } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
+import { applyDisposition, disposeChildren, recordDisposition, type DispositionAsk, type DispositionPlan } from './disposition.ts';
+import type { FreeHooks } from './free.ts';
 import { listParents, readParent, updateChild } from './registry.ts';
 import type { InFlight } from './requests.ts';
 import type { CallerIdentity, ChildRecord, FarWorktree, LeftWorktree, ParentRecord, RetireIntent } from './types.ts';
@@ -220,7 +222,21 @@ function mainRefusal(worktree: string, why: string): string {
  * alive, writes `retireRequestedAt` and the intent on the child record, and
  * returns one line per check. It removes nothing.
  */
-export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string): Promise<string> {
+export interface RetireRequestOptions {
+  /** What the caller said happens to the children this session holds: `freed`, or `adopted:<target>`. */
+  children?: string;
+  /** The free path's hooks, for a retirement that frees its children. */
+  free?: FreeHooks;
+  /** The registry ids this daemon's connections name for the session, for a record herdr reported no session for. */
+  ownRecords?: (child: ChildRecord) => readonly string[];
+  /** Tell a watcher that an adopted child arrived in a parent's registry. */
+  watched?: (targetId: string, childId: string) => void;
+  /** Tell the watcher of the registry the child left to forget it. */
+  forgotten?: (ownerId: string, childId: string) => void;
+  log?: (message: string) => void;
+}
+
+export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
   if (!caller.childId) {
     throw new RetireRefused(`${RETIRE_TOOL} needs a child id, and this session sent none: its environment carries no BELLWETHER_CHILD, so it is not a child Bellwether spawned. Nothing was written.`);
   }
@@ -240,7 +256,38 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
   // (issues #341, #328). Only a worktree it names elsewhere, or one its spawn
   // declared, is retirement's to remove.
   const ours = ownsWorktree(child) || (named !== undefined && !samePlace(named, child.cwd as string));
-  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far });
+  // A session that spawned children names what becomes of them before any of
+  // the work below writes anything: a retired parent must not leave children
+  // pointing at a session that is gone.
+  const disposal = disposalFor(parent, child, options);
+  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(disposal ? { before: () => disposal() } : {}) });
+}
+
+/**
+ * The children a retirement must dispose of, and the act that does it once the
+ * worktree checks have passed. It throws before anything is written when the
+ * child holds children and the caller named no legal disposition.
+ */
+function disposalFor(holder: ParentRecord, child: ChildRecord, options: RetireRequestOptions): (() => Promise<string>) | undefined {
+  const own = options.ownRecords?.(child).map((id) => readParent(id)).filter((record): record is ParentRecord => record !== undefined);
+  const ask: DispositionAsk = {
+    holder,
+    retiring: child,
+    ...(options.children === undefined ? {} : { requested: options.children }),
+    grandparent: holder,
+    ...(own ? { own } : {}),
+    asker: 'child',
+    ...(options.watched ? { watched: options.watched } : {}),
+    ...(options.forgotten ? { forgotten: options.forgotten } : {}),
+  };
+  let plan: DispositionPlan | undefined;
+  try {
+    plan = disposeChildren(ask, options.log);
+  } catch (error) {
+    throw error instanceof RetireRefused ? error : new RetireRefused((error as Error).message);
+  }
+  if (!plan) return undefined;
+  return async () => (await applyDisposition(plan, ask, options.free ?? {})).text;
 }
 
 /**
@@ -252,12 +299,20 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
  * Any other worktree sits where this daemon cannot look, and the request is
  * refused with nothing written.
  */
-export async function requestRetirementFromAfar(parentId: string, childId: string, host: string, ops: RetireOps, reason?: string, worktree?: string): Promise<string> {
+export async function requestRetirementFromAfar(parentId: string, childId: string, host: string, ops: RetireOps, reason?: string, worktree?: string, children?: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] }): Promise<string> {
   const parent = readParent(parentId);
   const child = parent?.children.find((entry) => entry.id === childId);
   if (!parent || !child) throw new RetireRefused(`no parent ${parentId} with child ${childId} on the parent's machine, so there is nothing to retire. Nothing was written.`);
   const refused = refusal(child, 'retire');
   if (refused) throw new RetireRefused(`${refused} Nothing was written.`);
+  // The child's own machine disposed of its children there and named the
+  // outcome, which this record keeps: a retirement that crossed the relay
+  // still says what became of them.
+  if (children) {
+    if (children.kind !== 'freed' && children.kind !== 'adopted') throw new RetireRefused(`${RETIRE_TOOL} crossed with "${String(children.kind)}" for the children ${child.name} holds, which is neither "freed" nor "adopted". Nothing was written.`);
+    if (children.kind === 'adopted' && !children.to) throw new RetireRefused(`${RETIRE_TOOL} crossed saying ${child.name}'s children were adopted, but named no parent. Nothing was written.`);
+    recordDisposition(parent, child.id, children.kind === 'freed' ? { kind: 'freed', at: new Date().toISOString(), childIds: children.ids } : { kind: 'adopted', to: children.to as string, toName: children.toName ?? (children.to as string), at: new Date().toISOString(), childIds: children.ids });
+  }
   const named = worktree?.trim();
   if (named && !path.isAbsolute(named)) throw new RetireRefused(`${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
   // Every place the child left counts, not only the last (issue #241).
@@ -325,7 +380,7 @@ function writeIntent(parentId: string, childId: string, intent: RetireIntent, go
  * write `retireRequestedAt` and the intent on the child record, and return
  * one line per check. It removes nothing.
  */
-async function recordRequest(parentId: string, child: ChildRecord, dir: string, ops: RetireOps, reason: string | undefined, extra: { ours?: boolean; movedAway?: string; lead?: string; tail?: string; left?: string[]; far?: FarWorktree[] }): Promise<string> {
+async function recordRequest(parentId: string, child: ChildRecord, dir: string, ops: RetireOps, reason: string | undefined, extra: { ours?: boolean; movedAway?: string; lead?: string; tail?: string; left?: string[]; far?: FarWorktree[]; before?: () => Promise<string> }): Promise<string> {
   const afar = extra.movedAway && extra.lead ? { movedAway: extra.movedAway, lead: extra.lead, tail: extra.tail ?? '' } : undefined;
   const yours = afar ? `The worktree you left behind, ${dir},` : `Your working directory ${dir}`;
   if (!ops.dirExists(dir)) {
@@ -345,6 +400,9 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   (others.length ? failing : passed).push(others.length ? `${describeStanding(others)} in it, and the daemon never removes a directory a live child stands in` : 'no other live child stands in it');
 
   const earlier = await leftWorktrees(child, facts.worktree, extra.left ?? [], ops);
+  // Every check passed, so the children move now, before the intent says the
+  // retirement was requested: a refused retirement leaves them where they are.
+  const disposed = extra.before ? await extra.before() : '';
   const intent: RetireIntent = { worktree: facts.worktree, repo: facts.repo, branch: facts.branch, head: facts.head, ...(facts.defaultBranch ? { defaultBranch: facts.defaultBranch } : {}), ...(reason ? { reason } : {}), ...(afar ? { movedAway: afar.movedAway } : {}), ...(earlier.left.length ? { left: earlier.left } : {}), ...(extra.far?.length ? { far: extra.far } : {}) };
   writeIntent(parentId, child.id, intent, earlier.gone);
 
@@ -353,6 +411,7 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   lines.push(`Passed now: ${passed.length ? passed.join('; ') : 'none'}.`);
   if (failing.length) lines.push(`Failing now: ${failing.join('; ')}. Fix these before you exit, or the daemon will refuse and leave everything in place.`);
   lines.push(...earlier.lines);
+  if (disposed) lines.push(disposed);
   lines.push('After your pane is gone, the daemon checks again that the pane and tab are gone, that the worktree is not a main worktree, is clean and has no stash, that the work is safe, and that no process works inside it. Only then does it remove the worktree and delete the branch.');
   if (extra.tail) lines.push(extra.tail.trim());
   if (afar) {

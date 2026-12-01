@@ -76,9 +76,9 @@ export function fakeGit(): FakeGit {
       return stashList.get(`${repo}:${branch}`) ?? [];
     },
     async safety({ repo, branch }): Promise<Safety> {
-      if (merged.has(`${repo}:${branch}`)) return { safe: true, how: `branch ${branch} is merged into origin/main` };
-      if (onRemote.has(`${repo}:${branch}`)) return { safe: true, how: `every commit on branch ${branch} is on a remote branch` };
-      if (mergedPrs.has(`${repo}:${branch}`)) return { safe: true, how: `branch ${branch} is pushed and pull request #7 is merged` };
+      if (merged.has(`${repo}:${branch}`)) return { safe: true, how: `branch ${branch} is merged into origin/main`, sha: 'abc123def456' };
+      if (onRemote.has(`${repo}:${branch}`)) return { safe: true, how: `every commit on branch ${branch} is on a remote branch`, sha: 'abc123def456' };
+      if (mergedPrs.has(`${repo}:${branch}`)) return { safe: true, how: `branch ${branch} is pushed and pull request #7 is merged`, sha: 'abc123def456', pr: 7 };
       const count = unpushed.get(`${repo}:${branch}`) ?? 1;
       return { safe: false, how: `branch ${branch} has ${count} commit(s) on no remote, is not merged into origin/main, and no merged pull request has its tip abc123def456, so its work may exist nowhere else` };
     },

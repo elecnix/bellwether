@@ -51,6 +51,10 @@ export interface Safety {
   safe: boolean;
   /** How the work is safe, or why it is not. */
   how: string;
+  /** The branch's tip, which a resume on request rebuilds the worktree at. */
+  sha?: string;
+  /** The pull request whose head is that tip, when the proof found one. */
+  pr?: number;
 }
 
 /**
@@ -486,7 +490,7 @@ export async function workChecks(ops: Pick<RetireOps, 'dirty' | 'stashes' | 'saf
 }
 
 /** The fields this module owns, which the ownership gate reads (step 5 of docs/design-matrix.md). */
-export const RETIREMENT_FIELDS = ['retireRequestedAt', 'retireIntent', 'retireStage', 'retiredAt', 'retireOutcome', 'retireReason', 'retireProof'] as const;
+export const RETIREMENT_FIELDS = ['retireRequestedAt', 'retireIntent', 'retireStage', 'retiredAt', 'retireOutcome', 'retireReason', 'retireProof', 'retireHead'] as const;
 type RetirementField = (typeof RETIREMENT_FIELDS)[number];
 
 /** The record as this module alone may write it. */
@@ -515,6 +519,7 @@ export function clearRetirement(record: ChildRecord): void {
   delete child.retireOutcome;
   delete child.retireReason;
   delete child.retireProof;
+  delete child.retireHead;
 }
 
 /** Whether retirement removed the worktree the intent names, whatever else stayed in place. */
@@ -876,9 +881,10 @@ async function reapHere(parentId: string, child: ChildRecord, intent: RetireInte
   };
   // The outcome on the record comes last, so a daemon that stops part of the
   // way through finds the retirement still pending and finishes it.
+  // The child's own worktree keeps its head on the record, which a resume on request rebuilds it from.
   const first = await retireWorktree({ ...intent, ...(child.retireStage ? { stage: child.retireStage } : {}) }, recordOf(parentId, child.id, (entry, stage) => {
     writableRetirement(entry).retireStage = stage;
-  }), deps);
+  }, true), deps);
   if (first.outcome === 'skipped') {
     log(`retire ${child.name}: the child came back while the retirement checked ${intent.worktree}, so it stays`);
     return { outcome: 'skipped' };
@@ -921,11 +927,19 @@ async function reapHere(parentId: string, child: ChildRecord, intent: RetireInte
 }
 
 /** The hooks retireWorktree needs from a child record on this machine. */
-function recordOf(parentId: string, childId: string, setStage: (entry: ChildRecord, stage: 'worktree-removed' | 'branch-deleted') => void): WorktreeHooks {
+function recordOf(parentId: string, childId: string, setStage: (entry: ChildRecord, stage: 'worktree-removed' | 'branch-deleted') => void, keepHead = false): WorktreeHooks {
   return {
     childId,
     stillGone: () => Boolean(stillExited(parentId, childId)),
     setStage: (stage) => updateChild(parentId, childId, (entry) => setStage(entry, stage)),
+    ...(keepHead
+      ? {
+          setHead: (head: { sha: string; branch: string; pr?: number }) =>
+            updateChild(parentId, childId, (entry) => {
+              writableRetirement(entry).retireHead = { ...head };
+            }),
+        }
+      : {}),
   };
 }
 
@@ -1058,6 +1072,8 @@ interface WorktreeHooks {
   childId: string;
   stillGone: () => boolean;
   setStage: (stage: 'worktree-removed' | 'branch-deleted') => void;
+  /** Keep the head the removal is about to take, before it takes it, so a resume on request can rebuild the worktree there. */
+  setHead?: (head: { sha: string; branch: string; pr?: number }) => void;
 }
 
 /**
@@ -1088,11 +1104,13 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
   // 3. The work is safe. Checked again after the worktree is gone, because the
   // branch is deleted only when it holds nothing that exists nowhere else.
   let proof: string | undefined;
+  let head: { sha: string; branch: string; pr?: number } | undefined;
   const branchLeft = intent.stage !== 'branch-deleted' && (await ops.branchExists(intent.repo, intent.branch));
   if (branchLeft) {
     const safety = await ops.safety({ repo: intent.repo, worktree: worktreeDone ? undefined : intent.worktree, branch: intent.branch, defaultBranch: intent.defaultBranch });
     if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. Push the branch or merge it, then remove the worktree and the branch by hand.`);
     proof = safety.how;
+    head = safety.sha ? { sha: safety.sha, branch: intent.branch, ...(safety.pr !== undefined ? { pr: safety.pr } : {}) } : undefined;
   }
 
   // 4. No live child stands inside the path, and no process works there. The
@@ -1122,7 +1140,9 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
   if (!hooks.stillGone()) return { outcome: 'skipped' };
 
   // 6. Remove, delete, verify. Each stage is written as it completes, so a
-  // restart skips what is done.
+  // restart skips what is done. The head goes on the record first, so a
+  // removal that stops part of the way still leaves where the work stood.
+  if (head) hooks.setHead?.(head);
   try {
     if (!worktreeDone) {
       await ops.removeWorktree(intent.repo, intent.worktree);
@@ -1318,12 +1338,12 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const base = defaultBranch ?? (await defaultBranchOf(repo));
       if (base) {
         const ancestor = await git(repo, ['merge-base', '--is-ancestor', sha, base]);
-        if (ancestor.code === 0) return { safe: true, how: `branch ${branch} is merged into ${base}` };
+        if (ancestor.code === 0) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
       }
       // Proof 2: every commit on the branch sits on a remote branch, as the last fetch saw it.
       const counted = await git(repo, ['rev-list', '--count', sha, '--not', '--remotes']);
       const unpushed = counted.code === 0 ? Number(counted.stdout.trim()) : Number.NaN;
-      if (unpushed === 0) return { safe: true, how: `every commit on branch ${branch} is on a remote branch` };
+      if (unpushed === 0) return { safe: true, how: `every commit on branch ${branch} is on a remote branch`, sha };
       const offRemote = Number.isNaN(unpushed) ? `git could not count the commits of branch ${branch} that sit on no remote` : `branch ${branch} has ${unpushed} commit(s) on no remote`;
       // Proof 3: a merged pull request whose head is the tip, as a squash merge leaves it.
       const pr = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], worktree && fs.existsSync(worktree) ? worktree : repo);
@@ -1336,7 +1356,7 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       }
       const pushed = prs.filter((entry) => entry.headRefOid === sha);
       const merged = pushed.find((entry) => entry.state === 'MERGED');
-      if (merged) return { safe: true, how: `branch ${branch} is pushed and pull request #${merged.number} is merged` };
+      if (merged) return { safe: true, how: `branch ${branch} is pushed and pull request #${merged.number} is merged`, sha, pr: merged.number };
       const open = pushed.find((entry) => entry.state === 'OPEN');
       if (open) return { safe: false, how: `${offRemote}, and pull request #${open.number} is still open` };
       const closed = pushed.find((entry) => entry.state === 'CLOSED');

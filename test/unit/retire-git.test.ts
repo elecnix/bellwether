@@ -102,10 +102,10 @@ test('safety: unmerged and unpushed is unsafe, an open pull request is unsafe, m
   const open = await ask([{ number: 4, state: 'OPEN', headRefOid: tip }]);
   assert.deepEqual(open, { safe: false, how: 'branch feat has 2 commit(s) on no remote, and pull request #4 is still open' });
   const squashed = await ask([{ number: 5, state: 'MERGED', headRefOid: tip }]);
-  assert.deepEqual(squashed, { safe: true, how: 'branch feat is pushed and pull request #5 is merged' });
+  assert.deepEqual(squashed, { safe: true, how: 'branch feat is pushed and pull request #5 is merged', sha: tip, pr: 5 }, 'the tip and the pull request go on the record, for a resume on request');
 
   git(repo, 'merge', '-q', '--ff-only', 'feat');
-  assert.deepEqual(await ask([]), { safe: true, how: 'branch feat is merged into main' });
+  assert.deepEqual(await ask([]), { safe: true, how: 'branch feat is merged into main', sha: tip });
 });
 
 test('busy names a process whose working directory is inside the worktree', async (t) => {

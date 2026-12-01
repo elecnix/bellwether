@@ -121,8 +121,21 @@ function stubService(): ParentService {
 
 const machines = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
 
-async function links(w: World): Promise<RelayLinks> {
-  return new RelayLinks({ resolve: machines, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, log: (line) => w.logs.push(line) });
+/** The parent's relay. `retryMs` spaces its attempts, so a case can hold one attempt's ending through the whole doctor run. */
+async function links(w: World, retryMs?: number): Promise<RelayLinks> {
+  return new RelayLinks({ resolve: machines, initialDelayMs: retryMs ?? 50, maxDelayMs: retryMs ?? 200, readTimeoutMs: 10_000, log: (line) => w.logs.push(line) });
+}
+
+/**
+ * The relay of the daemon that plays the child's machine. Both daemons run in
+ * this process, and the registry and the relay record follow
+ * `BELLWETHER_HOME`, which names the parent's home. A far daemon of its own
+ * would read its own registry, which holds no parent, and dial nobody, so this
+ * one never syncs: otherwise it dials the parent's machines and writes its
+ * failures into the parent's relay record (issues #550, #568).
+ */
+class FarLinks extends RelayLinks {
+  override sync(): void {}
 }
 
 /** The parent's daemon, and the child's daemon on the other machine, both in this process. */
@@ -130,7 +143,7 @@ async function daemons(w: World, relayLinks: RelayLinks): Promise<void> {
   const daemon: Daemon = await startDaemon({ socketPath: path.join(w.parentHome, 'daemon.sock'), home: w.parentHome, factory: () => stubService(), links: relayLinks, log: (line) => w.logs.push(line) });
   w.closers.push(() => daemon.close());
   const outbox = new RelayOutbox({ ackWaitMs: 200, log: (line) => w.logs.push(line) });
-  const noLinks = new RelayLinks({ resolve: async (label) => { throw new Error(`the child's daemon tried to resolve ${label}`); }, log: (line) => w.logs.push(line) });
+  const noLinks = new FarLinks({ resolve: async (label) => { throw new Error(`the child's daemon tried to resolve ${label}`); }, log: (line) => w.logs.push(line) });
   const child = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), relayOutbox: outbox, links: noLinks, log: (line) => w.logs.push(line) });
   w.closers.push(() => child.close());
 }
@@ -160,8 +173,17 @@ async function doctor(w: World, args: string[] = []): Promise<{ status: number |
   });
 }
 
+interface Fleet {
+  args?: string[];
+  /** How far apart the parent's relay tries again. */
+  retryMs?: number;
+  /** What happens once the relay has recorded its ending for away-box, before doctor runs. */
+  beforeDoctor?: (w: World) => void;
+}
+
 /** A fleet in place, its relay links settled, and the doctor run the case is about. */
-async function fleetAndDoctor(t: test.TestContext, away: Away, args: string[] = []): Promise<{ result: { status: number | null; stdout: string; stderr: string }; w: World; relayLinks: RelayLinks }> {
+async function fleetAndDoctor(t: test.TestContext, away: Away, args: string[] | Fleet = []): Promise<{ result: { status: number | null; stdout: string; stderr: string }; w: World; relayLinks: RelayLinks }> {
+  const fleet: Fleet = Array.isArray(args) ? { args } : args;
   const w = world(t, away);
   const herdr = await startFakeHerdr();
   t.after(() => herdr.stop());
@@ -178,31 +200,72 @@ async function fleetAndDoctor(t: test.TestContext, away: Away, args: string[] = 
     fs.mkdirSync(path.dirname(relayHostsPath()), { recursive: true });
     fs.writeFileSync(relayHostsPath(), `${JSON.stringify({ 'away-box': { lastConnectedAt: '2026-11-30T21:11:51.000Z', lastError: 'ssh away-box bellwether relay-bridge exited with 255: ssh: connect to host away-box port 22: No route to host' } })}\n`);
   });
-  const relayLinks = await links(w);
+  const relayLinks = await links(w, fleet.retryMs);
   await daemons(w, relayLinks);
   await until(() => relayLinks.state('child-box')?.status === 'connected', 'the relay to child-box');
   if (away === 'off') await until(() => /No route to host/.test(relayLinks.state('away-box')?.lastError ?? ''), 'the relay to away-box to record the route error');
   else await until(() => /Permission denied/.test(relayLinks.state('away-box')?.lastError ?? ''), 'the relay to away-box to record the refusal');
-  return { result: await doctor(w, args), w, relayLinks };
+  fleet.beforeDoctor?.(w);
+  return { result: await doctor(w, fleet.args ?? []), w, relayLinks };
 }
 
-const WARN_AWAY = /^ {2}warn {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last error ssh away-box bellwether relay-bridge exited with 255: ssh: connect to host away-box port 22: No route to host;/m;
+/** The relay record as a second writer leaves it: each machine's last error is one the relay writes when herdr cannot name the machine. */
+function recordResolveErrors(w: World): void {
+  inHome(w.parentHome, () => {
+    fs.writeFileSync(
+      relayHostsPath(),
+      `${JSON.stringify({
+        'away-box': { lastConnectedAt: '2026-11-30T21:11:51.000Z', lastError: 'machine away-box could not be resolved: herdr did not answer' },
+        'off-box': { lastError: 'machine off-box could not be resolved: herdr did not answer' },
+      })}\n`,
+    );
+  });
+}
+
+/** The error a doctor line printed after `last error` or `error`, up to the end of that clause. */
+function printedError(stdout: string, label: string): string | undefined {
+  const line = stdout.split('\n').find((text) => text.startsWith(`  warn  ${label}: `));
+  return line?.match(/, (?:last error|error) (.*?)(?:; (?:reconnecting|still connecting) since .*)?$/)?.[1];
+}
+
+const WARN_AWAY = /^ {2}warn {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last error .+; (?:reconnecting|still connecting) since .*, [0-9]+ attempt\(s\), 1 child\(ren\) there$/m;
 const FAIL_AWAY = /^ {2}fail {2}relay away-box: /m;
+/** What the relay writes for a machine ssh never reached: the route error, and the name herdr could not resolve. */
+const OFF_MACHINE_ERROR = /No route to host|Could not resolve hostname|could not be resolved|could not be named/i;
 
 test('a machine that is off warns with its last-seen time and last error, and the run exits zero (issue #511)', async (t) => {
   const { result } = await fleetAndDoctor(t, 'off');
   assert.equal(result.status, 0, result.stdout);
   assert.match(result.stdout, WARN_AWAY, result.stdout);
   assert.doesNotMatch(result.stdout, FAIL_AWAY, 'an absent machine is not a failure');
+  // Which error the relay wrote last depends on the attempt that ended last, so the line is held to a text an off machine gives (issues #550, #568).
+  const relayError = printedError(result.stdout, 'relay away-box');
+  assert.ok(relayError, result.stdout);
+  assert.match(relayError, OFF_MACHINE_ERROR, result.stdout);
   // The machine that answers keeps its line, so the warning did not cost the fleet's own reading.
   assert.match(result.stdout, /^ {2}ok {4}relay child-box: connected/m, result.stdout);
   // The move check names the warning instead of telling a reader to fix a machine that is off.
   assert.match(result.stdout, /^ {2}info {2}move machine away-box: not checked, because it is unreachable, and the relay line above says when it was last seen and the last error$/m, result.stdout);
   assert.doesNotMatch(result.stdout, /until this is fixed/, 'a machine that is off is not a fault to fix');
-  // One saved machine no relay reached: the move check is the only check that meets it, and it warns too.
-  assert.match(result.stdout, /^ {2}warn {2}move machine off-box: unreachable, never seen by the relay, error ssh off-box bellwether help exited with 255: ssh: connect to host off-box port 22: No route to host$/m, result.stdout);
+  // One saved machine no relay reached: the move check is the only check that meets it, and it warns too, with the error it met itself.
+  assert.match(result.stdout, /^ {2}warn {2}move machine off-box: unreachable, never seen by the relay, error /m, result.stdout);
+  const moveError = printedError(result.stdout, 'move machine off-box');
+  assert.ok(moveError, result.stdout);
+  assert.match(moveError, OFF_MACHINE_ERROR, result.stdout);
   // And one line says what a caller can do about the level.
   assert.match(result.stdout, /^ {2}info {2}unreachable: .*--unreachable fail/m, result.stdout);
+});
+
+test('another retry landing inside the doctor run leaves both warning lines quoting the error doctor judged (issues #550, #568)', async (t) => {
+  // The relay's first attempt fails within a second or two, then it waits half an hour, so the ending doctor reads is the one this case injected.
+  const { result } = await fleetAndDoctor(t, 'off', { retryMs: 30 * 60_000, beforeDoctor: recordResolveErrors });
+  assert.equal(result.status, 0, result.stdout);
+  const relayError = printedError(result.stdout, 'relay away-box');
+  assert.ok(relayError, result.stdout);
+  assert.match(relayError, /No route to host/, `the relay line quotes the ending doctor judged, not another writer's: ${result.stdout}`);
+  const moveError = printedError(result.stdout, 'move machine off-box');
+  assert.ok(moveError, result.stdout);
+  assert.match(moveError, /No route to host/, `the move line quotes the error that made it warn: ${result.stdout}`);
 });
 
 test('a machine that answers with a wrong answer stays a failure, and the run exits non-zero (issue #511)', async (t) => {

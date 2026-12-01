@@ -7,6 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { validateRequest } from './herdr-methods.ts';
 
+/** The harness names a typed line can start, which the fake world detects behind a launcher. */
+export const HARNESSES = new Set(['claude', 'pi', 'codex', 'opencode', 'kilo', 'cline', 'omp', 'fake-agent']);
+
 export interface RecordedRequest {
   id: string;
   method: string;
@@ -203,7 +206,6 @@ export function launchWords(line: string): LaunchWords {
   }
   let bare = false;
   if (words[index] === 'env') {
-    bare = true;
     index += 1;
     while (words[index] === '-u' && words[index + 1]) {
       unset.push(words[index + 1] as string);
@@ -213,6 +215,9 @@ export function launchWords(line: string): LaunchWords {
       if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index] as string)) break;
       env.push(words[index] as string);
     }
+    // `env` runs whatever follows it. A harness named first is the program,
+    // which is a bare start; a launcher named first wraps the harness.
+    bare = HARNESSES.has(words[index] ?? '');
   }
   if (words[index] === 'command' && words[index + 1]) {
     bare = true;

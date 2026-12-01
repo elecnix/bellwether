@@ -74,6 +74,12 @@ export interface LaunchInput {
    */
   origin?: ChildRecord['origin'];
   files: ChildFiles;
+  /**
+   * The channel entries this session loads, for a harness that takes channels.
+   * Absent leaves the child's own server, or none for a session with no
+   * Bellwether server of its own; an empty list loads no channel at all.
+   */
+  channels?: readonly string[];
 }
 
 /** A request to herdr on the child's machine, for a check that herdr's API answers. */
@@ -242,6 +248,11 @@ export interface Conversation {
   /** The provider and model a session file says the child runs on. */
   modelOf?(file: string): ModelPair | undefined;
   /**
+   * The model a session file says its last turn ran on, as the harness names
+   * it, for the notice a restart leaves. Undefined when the file does not say.
+   */
+  lastModel?(file: string): string | undefined;
+  /**
    * The error the last turn of a transcript ended on, or undefined when that
    * turn finished. The watcher reads it before an idle event, so a child whose
    * turns fail on its provider is never reported as healthy (#401).
@@ -294,8 +305,22 @@ export interface HarnessEntry {
    * configuration.
    */
   chosenBy: 'flag' | 'pair' | 'config';
+  /**
+   * The model a launch of this harness names when a caller leaves a route
+   * without naming one. A harness that resumes a session on the model its own
+   * file saved keeps that saved model unless its launch says otherwise, and a
+   * route's tier may name a model only the route serves.
+   */
+  bareModel?: string;
   /** Refuse a spawn that cannot work, before the record is written. */
   preflight?(input: PreflightInput, hooks: HarnessHooks): Promise<void>;
+  /**
+   * The channel entries a session of this harness loads when Bellwether
+   * restarts it and does not know what its own command line carried, such as
+   * the plugin that gives a parent session its tools. A harness whose launch
+   * takes no channel names none, and a restart carries none.
+   */
+  parentChannels?: readonly string[];
   session: SessionSource;
   reports: ReportPath;
   /**

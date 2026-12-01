@@ -17,13 +17,18 @@ import { DIALOG_NOTIFICATIONS } from '../../src/core/claude-hooks.ts';
 import { bellwetherHome, claudeSettingsPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
+import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { CallerIdentity, ChildRecord } from '../../src/core/types.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts } from '../fixtures/fake-herdr.ts';
-import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
+import { SHELL_PROMPT, fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
+
+/** The model the claude entry gives a bare start, which a fixture never names itself. */
+const BARE_MODEL = requireHarness('claude').bareModel as string;
 
 const KEY_VALUE = 'example-tenant-key-value';
 
@@ -313,6 +318,37 @@ test('a restart moves a bare child onto a route and back off it, keeping its ses
   const args = bare[0]?.args as string[];
   assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'sess-1']);
   assert.equal(started.agent_session?.value, 'sess-1');
+});
+
+test('a parent session restarts through a route, and its record keeps the route and the tier it ran', async (t) => {
+  const r = await rig(t, 'routes-parent');
+  const target = saveParent(emptyParent('claude-code', 'ops-routed', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' })).id;
+  r.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-routed' }, screen: CLAUDE_EMPTY });
+
+  const text = await r.tool('agent_restart', { target: 'ops-routed', via: 'example-router' });
+  assert.match(text, /Restarted ops: kept pane w1:p7/);
+  assert.match(text, /with example-router --yes --model example-deep claude .*--resume ops-routed/, 'the reply names the launcher that runs');
+  const record = readParent(target);
+  assert.deepEqual(record?.route, { name: 'example-router', tier: 'example-deep' });
+  assert.equal(record?.bareModel, undefined);
+  const kept = pane(r, 'w1:p7');
+  assert.deepEqual(kept.launcher, ['example-router', '--yes', '--model', 'example-deep']);
+  assert.deepEqual(kept.assignments, ['BELLWETHER_ROUTE=example-router', 'BELLWETHER_ROUTE_TIER=example-deep'], 'the kept pane carries the route its session reports');
+  assert.equal(kept.agent_session?.value, 'ops-routed');
+});
+
+test('a parent session leaving a route keeps the model its bare start names', async (t) => {
+  const r = await rig(t, 'routes-parent-off');
+  const target = saveParent(emptyParent('claude-code', 'ops-leaving', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', route: { name: 'example-router', tier: 'example-deep' } })).id;
+  r.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-leaving' }, screen: CLAUDE_EMPTY });
+
+  const text = await r.tool('agent_restart', { target: 'ops-leaving', via: 'none' });
+  assert.match(text, new RegExp(`It starts bare with --model ${BARE_MODEL}\\.`));
+  const record = readParent(target);
+  assert.equal(record?.route, undefined);
+  assert.equal(record?.bareModel, BARE_MODEL);
+  assert.equal(pane(r, 'w1:p7').launcher, undefined, 'a bare restart types no launcher');
+  assert.deepEqual(pane(r, 'w1:p7').assignments, [], 'a session that left a route no longer reports one');
 });
 
 test('a self restart onto a route is kept on the record until the daemon acts', async (t) => {

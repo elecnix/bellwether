@@ -4,6 +4,13 @@
 \* the reap under the child lock after #225, and the workspace turn after #225.
 \* Invariants 3, 4 and 7 of the fleet brief. The three parts share no variable, so
 \* each counterexample stays in one part.
+\*
+\* A parent session's restart on another route or model alters no
+\* interleaving here: it writes `route`, `model` and `restartNotice` on the
+\* same record, before the start and under the same act, and its notice is a
+\* push at the session's hello. The act still closes or keeps one pane, starts
+\* one harness, and records one outcome, in the order this spec's restart part
+\* already allows, so no variable and no transition changes.
 EXTENDS Naturals
 
 CONSTANTS HerdrKeepsEmpty,   \* herdr leaves a workspace in place when its last tab closes

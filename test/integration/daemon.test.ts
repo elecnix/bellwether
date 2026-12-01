@@ -16,6 +16,9 @@ import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { canConnect, startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import type { CallerIdentity, OutboxEntry } from '../../src/core/types.ts';
+import type { InboxMessage } from '../../src/daemon/protocol.ts';
+import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { parentId as registryId } from '../../src/core/paths.ts';
 
 interface FakeService extends ParentService {
   emit(entries: OutboxEntry[]): void;
@@ -157,6 +160,34 @@ test('an event reaches every client of the parent, and a receipt marks it read',
   first.receipts(['bw-c1-idle']);
   await until(() => fake.services[0]?.read.includes('bw-c1-idle') === true);
   await first.close();
+  await second.close();
+  await daemon.close();
+  space.cleanup();
+});
+
+test('a session restarted on another launch reads what changed once, in its session', async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  // The record is what a restart leaves its notice on, and the hello reads it.
+  const id = registryId('pi', 'restarted-session');
+  saveParent({ ...emptyParent('pi', 'restarted-session', '/tmp', { host: 'machine' }), restartNotice: { at: new Date().toISOString(), text: 'Bellwether restarted this session on a different launch: it ran on route example-router at tier example-frontier, and it now runs on a bare start with --model example-small. Its conversation, its children and its record are unchanged.' } });
+  const hello = { ...parent('restarted-session'), accepts: ['message', 'tools'] };
+
+  const seen: InboxMessage[] = [];
+  const first = await DaemonClient.connect(hello, { home: space.home, spawn: false });
+  assert.equal(first.parentId, id);
+  first.onMessage((message) => seen.push(message));
+  await until(() => seen.length === 1);
+  assert.match(seen[0]?.text ?? '', /it ran on route example-router at tier example-frontier, and it now runs on a bare start with --model example-small/);
+  assert.equal(seen[0]?.from, 'Bellwether');
+  assert.ok(readParent(id)?.restartNotice?.toldAt, 'the record says the session read it');
+  await first.close();
+
+  const second = await DaemonClient.connect(hello, { home: space.home, spawn: false });
+  second.onMessage((message) => seen.push(message));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(seen.length, 1, 'a later connection is not told again');
   await second.close();
   await daemon.close();
   space.cleanup();

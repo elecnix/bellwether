@@ -258,6 +258,45 @@ export function lastTurnError(file: string): TurnError | undefined {
 }
 
 /**
+ * The model a Pi or Claude Code transcript's newest turn asked, as the harness
+ * wrote it. A Claude Code entry names it on the assistant message, and a pi
+ * entry names its provider beside it. Undefined when no turn names a model,
+ * or when the model is the harness's own synthetic name such as `<synthetic>`.
+ */
+export function lastTranscriptModel(file: string): string | undefined {
+  let content: string;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const lines = content.split('\n');
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (!line?.trim()) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    // A subagent's turn names the subagent's model, not the session's.
+    if (record['isSidechain'] === true) continue;
+    const message = record['message'];
+    const role = record['type'] === 'assistant' ? 'assistant' : typeof message === 'object' && message !== null ? (message as Record<string, unknown>)['role'] : undefined;
+    if (role !== 'assistant') continue;
+    const body = (typeof message === 'object' && message !== null ? message : record) as Record<string, unknown>;
+    const model = typeof body['model'] === 'string' ? body['model'] : undefined;
+    if (!model || model.startsWith('<')) continue;
+    const provider = typeof body['provider'] === 'string' ? body['provider'] : undefined;
+    return provider ? `${provider}/${model}` : model;
+  }
+  return undefined;
+}
+
+/**
  * The last assistant message in a Pi or Claude Code transcript, which is where
  * a finished child's answer sits. Undefined when the file is missing or holds none.
  */

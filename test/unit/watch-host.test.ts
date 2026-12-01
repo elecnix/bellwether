@@ -1,4 +1,4 @@
-// Tier 1: `bellwether watch-host` speaks watch/1 for a plugin written as a
+// Tier 1: `bellwether watch-host` speaks plugin/1 for a plugin written as a
 // module (docs/design/watch-plugins.md): emit waits for the ack, act gets a
 // result, and done ends the run.
 import assert from 'node:assert/strict';
@@ -9,11 +9,11 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runWatchHost } from '../../src/core/watch-host.ts';
 
-test('a module emits through the host, which waits for each ack, answers an act and ends on done', async () => {
+test('a module emits through the host, which waits for each ack, answers a call and ends on done', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-host-'));
   const module = path.join(dir, 'main.mjs');
   fs.writeFileSync(module, `export default async function (host) {
-    host.onAct(async (action, args) => ({ ok: true, text: action + ':' + args.text }));
+    host.onCall(async (tool, args, caller) => ({ ok: true, text: tool + ':' + args.text + ':' + caller.session }));
     await host.emit({ id: 'm1', kind: 'example', text: 'from ' + host.init.params.target, cursor: { n: 1 } });
     host.cursor({ n: 2 });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -30,7 +30,7 @@ test('a module emits through the host, which waits for each ack, answers an act 
       buffered = buffered.slice(end + 1);
       frames.push(frame);
       if (frame['type'] === 'event') {
-        input.write(`${JSON.stringify({ type: 'act', request: 'r1', action: 'echo', args: { text: 'hi' } })}\n`);
+        input.write(`${JSON.stringify({ type: 'call', request: 'r1', tool: 'echo', args: { text: 'hi' }, caller: { session: 'pi-example' } })}\n`);
         input.write(`${JSON.stringify({ type: 'ack', id: frame['id'] })}\n`);
       }
     }
@@ -43,6 +43,6 @@ test('a module emits through the host, which waits for each ack, answers an act 
   const kinds = frames.map((frame) => frame['type']);
   assert.deepEqual(kinds.filter((kind) => kind !== 'heartbeat'), ['event', 'result', 'cursor', 'done']);
   assert.deepEqual(frames.find((frame) => frame['type'] === 'event'), { type: 'event', at: (frames.find((frame) => frame['type'] === 'event') as { at: string }).at, id: 'm1', kind: 'example', text: 'from example/repo#1', cursor: { n: 1 } });
-  assert.deepEqual(frames.find((frame) => frame['type'] === 'result'), { type: 'result', request: 'r1', ok: true, text: 'echo:hi' });
+  assert.deepEqual(frames.find((frame) => frame['type'] === 'result'), { type: 'result', request: 'r1', ok: true, text: 'echo:hi:pi-example' });
   assert.equal(exited, 0);
 });

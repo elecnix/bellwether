@@ -92,7 +92,7 @@ export function composeWatchEvent(event: WatchPushEvent, now = Date.now()): stri
     `<<<${event.marker}`,
     event.text,
     `${event.marker}>>>${file}${files}`,
-    'Read more with watch_read. Act on the source with watch_act.',
+    "Read more with watch_read. Act on the source through the plugin's own tools, when it declares any.",
   ].join('\n');
 }
 

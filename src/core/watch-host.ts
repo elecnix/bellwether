@@ -1,5 +1,5 @@
 // `bellwether watch-host <module>`: a plugin written as a JavaScript module
-// runs under this small host, which speaks watch/1 for it on standard input
+// runs under this small host, which speaks plugin/1 for it on standard input
 // and output (docs/design/watch-plugins.md, "A plugin is a command with a
 // manifest"). The module never runs inside the daemon: the host is a process
 // of its own, which the supervisor starts like any other plugin command.
@@ -8,6 +8,7 @@
 // nothing more to say:
 //
 //   export default async function plugin(host) {
+//     host.onCall(async (tool, args, caller) => ({ ok: true, text: `${tool} for ${caller.session}` }));
 //     for await (const item of source(host.init.params, host.init.cursor)) {
 //       await host.emit({ id: item.id, kind: 'comment', text: item.body, cursor: item.cursor });
 //     }
@@ -21,6 +22,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { WatchCursor } from './watch-types.ts';
+import type { ToolCaller } from './watch-protocol.ts';
 
 export interface HostInit {
   watch: { id: string; name: string };
@@ -53,7 +55,8 @@ export interface WatchHost {
   status(status: 'ok' | 'degraded' | 'waiting', reason?: string): void;
   /** The source ended. The host exits once the frame is out. */
   done(reason: string): void;
-  onAct(handler: (action: string, args: Record<string, unknown>) => Promise<{ ok: boolean; text?: string; error?: string }>): void;
+  /** Answer a session's call to one of the tools the manifest declares, with the caller's identity. */
+  onCall(handler: (tool: string, args: Record<string, unknown>, caller: ToolCaller) => Promise<{ ok: boolean; text?: string; error?: string }>): void;
   onFeedback(handler: (kind: 'delivered' | 'read', id: string) => void): void;
   /** Aborted when the daemon sends stop or closes standard input. */
   signal: AbortSignal;
@@ -71,7 +74,7 @@ export async function runWatchHost(modulePath: string, io: { input: NodeJS.Reada
   let paused = false;
   const resumeWaiters: (() => void)[] = [];
   const windowWaiters: (() => void)[] = [];
-  let actHandler: Parameters<WatchHost['onAct']>[0] | undefined;
+  let callHandler: Parameters<WatchHost['onCall']>[0] | undefined;
   let feedbackHandler: Parameters<WatchHost['onFeedback']>[0] | undefined;
   let resolveInit: (init: HostInit) => void = () => {};
   const initialized = new Promise<HostInit>((resolve) => {
@@ -84,7 +87,7 @@ export async function runWatchHost(modulePath: string, io: { input: NodeJS.Reada
     for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
       const line = buffered.slice(0, end);
       buffered = buffered.slice(end + 1);
-      let frame: { type?: string; id?: string; request?: string; action?: string; args?: Record<string, unknown> } & Partial<HostInit>;
+      let frame: { type?: string; id?: string; request?: string; tool?: string; args?: Record<string, unknown>; caller?: ToolCaller } & Partial<HostInit>;
       try {
         frame = JSON.parse(line);
       } catch {
@@ -100,12 +103,12 @@ export async function runWatchHost(modulePath: string, io: { input: NodeJS.Reada
         paused = false;
         for (const wake of resumeWaiters.splice(0)) wake();
       } else if ((frame.type === 'delivered' || frame.type === 'read') && frame.id) feedbackHandler?.(frame.type, frame.id);
-      else if (frame.type === 'act' && frame.request) {
+      else if (frame.type === 'call' && frame.request) {
         const request = frame.request;
-        const handler = actHandler;
-        if (!handler) write({ type: 'result', request, ok: false, error: 'this plugin takes no act' });
+        const handler = callHandler;
+        if (!handler) write({ type: 'result', request, ok: false, error: 'this plugin answers no call' });
         else
-          void handler(frame.action ?? '', frame.args ?? {})
+          void handler(frame.tool ?? '', frame.args ?? {}, frame.caller ?? { session: '' })
             .then((result) => write({ type: 'result', request, ...result }))
             .catch((error: Error) => write({ type: 'result', request, ok: false, error: error.message }));
       } else if (frame.type === 'stop') stop.abort();
@@ -138,8 +141,8 @@ export async function runWatchHost(modulePath: string, io: { input: NodeJS.Reada
       write({ type: 'done', reason });
       stop.abort();
     },
-    onAct(handler) {
-      actHandler = handler;
+    onCall(handler) {
+      callHandler = handler;
     },
     onFeedback(handler) {
       feedbackHandler = handler;

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { PluginSource } from './watch-types.ts';
+import { checkNamespace, checkTools, type ToolSpec } from './plugin-tools.ts';
 
 /** A refusal a person or a model reads: what was refused, and why, never a secret value. */
 export class WatchRefused extends Error {
@@ -20,21 +21,20 @@ export class WatchRefused extends Error {
   }
 }
 
-export interface ActionSpec {
-  description?: string;
-  schema: JsonSchema;
-}
-
 export interface PluginManifest {
   name: string;
   description: string;
   /** The program and its arguments, run from the plugin's directory. */
   command: string[];
-  protocol: 'watch/1' | 'lines';
+  /** `plugin/1`, the frames of the design, or `lines`. A manifest that says `watch/1` reads as `plugin/1`. */
+  protocol: 'plugin/1' | 'lines';
+  /** A shorter name for the namespace its tools go under, when the plugin's own name would make a tool name too long. */
+  alias?: string;
   params: JsonSchema;
   /** The secret names the plugin needs, which only a preset supplies. */
   secrets: string[];
-  actions: Record<string, ActionSpec>;
+  /** The tools the plugin declares, by their part after the namespace. */
+  tools: Record<string, ToolSpec>;
   /** Binaries that must be on the daemon's PATH. */
   requires: string[];
   /** `machine` allows one watch of this plugin per machine. */
@@ -170,21 +170,24 @@ export function checkManifest(raw: unknown, dirName: string, file: string): Plug
   if (name !== dirName) return fail(`it names itself ${name}, and its directory is ${dirName}`);
   const command = raw['command'];
   if (!Array.isArray(command) || !command.length || !command.every((part) => typeof part === 'string' && part.length > 0)) return fail('command is a list of strings, the program first');
-  const protocol = raw['protocol'];
-  if (protocol !== 'watch/1' && protocol !== 'lines') return fail('protocol is watch/1 or lines');
+  const declared = raw['protocol'];
+  if (declared !== 'plugin/1' && declared !== 'watch/1' && declared !== 'lines') return fail('protocol is plugin/1 or lines');
+  const protocol = declared === 'lines' ? 'lines' : 'plugin/1';
   const params = raw['params'] ?? { type: 'object', properties: {} };
   if (!isRecord(params) || params['type'] !== 'object') return fail('params is a JSON Schema of type object');
   const secrets = raw['secrets'] ?? [];
   if (!Array.isArray(secrets) || !secrets.every((entry) => typeof entry === 'string' && SECRET_NAME.test(entry))) return fail('secrets is a list of variable names');
-  const actions = raw['actions'] ?? {};
-  if (!isRecord(actions)) return fail('actions is an object of action names');
-  const checkedActions: Record<string, ActionSpec> = {};
-  for (const [action, spec] of Object.entries(actions)) {
-    if (!/^[a-z][a-z0-9_]{0,31}$/.test(action)) return fail(`the action ${JSON.stringify(action)} is not a name of lower case letters, digits and underscores`);
-    if (!isRecord(spec) || !isRecord(spec['schema']) || spec['schema']['type'] !== 'object') return fail(`the action ${action} needs a schema of type object`);
-    checkedActions[action] = { ...(typeof spec['description'] === 'string' ? { description: spec['description'] } : {}), schema: spec['schema'] as JsonSchema };
+  const alias = raw['alias'];
+  if (alias !== undefined && typeof alias !== 'string') return fail('alias is a string');
+  if ('actions' in raw) return fail('actions became tools: declare each as a tool with a description and a schema');
+  let tools: { tool: string; spec: ToolSpec }[];
+  try {
+    checkNamespace({ name, ...(alias ? { alias } : {}) });
+    tools = checkTools({ name, ...(alias ? { alias } : {}) }, raw['tools'] ?? {});
+  } catch (error) {
+    return fail((error as Error).message.replace(/\.$/, ''));
   }
-  if (protocol === 'lines' && Object.keys(checkedActions).length) return fail('a lines plugin takes no actions, because it reads no frames');
+  if (protocol === 'lines' && tools.length) return fail('a lines plugin declares no tools, because it reads no frames');
   const requires = raw['requires'] ?? [];
   if (!Array.isArray(requires) || !requires.every((entry) => typeof entry === 'string' && /^[A-Za-z0-9._+-]{1,64}$/.test(entry))) return fail('requires is a list of binary names');
   const exclusive = raw['exclusive'] ?? null;
@@ -208,7 +211,8 @@ export function checkManifest(raw: unknown, dirName: string, file: string): Plug
     protocol,
     params: params as JsonSchema,
     secrets: secrets as string[],
-    actions: checkedActions,
+    ...(alias ? { alias } : {}),
+    tools: Object.fromEntries(tools.map((entry) => [entry.tool, entry.spec])),
     requires: requires as string[],
     exclusive,
     heartbeatSeconds: heartbeat,

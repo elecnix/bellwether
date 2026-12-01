@@ -121,7 +121,7 @@ test('the channel declares claude/channel and registers the Bellwether tools', a
   try {
     assert.deepEqual(client.getServerCapabilities()?.experimental?.['claude/channel'], {});
     const listed = await client.listTools();
-    assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ['agent_adopt', 'agent_free', 'agent_grant_depth', 'agent_list', 'agent_move', 'agent_read', 'agent_restart', 'agent_send', 'agent_spawn', 'agent_stop', 'agent_teleport', 'agent_watch', 'knowledge_write', 'peer_send', 'secret_grant', 'secret_recipient', 'secret_revoke', 'watch_act', 'watch_add', 'watch_list', 'watch_read', 'watch_remove']);
+    assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ['agent_adopt', 'agent_free', 'agent_grant_depth', 'agent_list', 'agent_move', 'agent_read', 'agent_restart', 'agent_send', 'agent_spawn', 'agent_stop', 'agent_teleport', 'agent_watch', 'knowledge_write', 'peer_send', 'secret_grant', 'secret_recipient', 'secret_revoke', 'watch_add', 'watch_list', 'watch_read', 'watch_remove']);
     const spawn = listed.tools.find((tool) => tool.name === 'agent_spawn');
     assert.ok(spawn?.inputSchema.properties?.['kind']);
     const list = await client.callTool({ name: 'agent_list', arguments: {} });

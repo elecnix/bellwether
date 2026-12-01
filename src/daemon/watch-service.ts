@@ -20,8 +20,7 @@ export const WATCH_ADD_TOOL = 'watch_add';
 export const WATCH_LIST_TOOL = 'watch_list';
 export const WATCH_READ_TOOL = 'watch_read';
 export const WATCH_REMOVE_TOOL = 'watch_remove';
-export const WATCH_ACT_TOOL = 'watch_act';
-export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_ACT_TOOL] as const;
+export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL] as const;
 
 /** How many events `watch_read` returns at most, and by default. */
 const READ_MAX = 100;
@@ -254,20 +253,6 @@ export class WatchService {
       removed.push(record.id);
     }
     return removed;
-  }
-
-  /** `watch_act`: one action on the source, checked against the manifest and sent to that watch's plugin alone. */
-  async act(owner: { ownerId: string; ownerChildId?: string }, args: Record<string, unknown>): Promise<string> {
-    const target = optionalString(args['watch']);
-    const action = optionalString(args['action']);
-    if (!target || !action) throw new WatchRefused('watch_act needs watch and action.');
-    const record = this.ownedWatch(owner, target);
-    const given = args['args'] ?? {};
-    if (!given || typeof given !== 'object' || Array.isArray(given)) throw new WatchRefused('args is an object.');
-    const result = await this.options.supervisor.act(record.id, action, given as Record<string, unknown>);
-    const body = cleanText(result.ok ? (result.text ?? '') : (result.error ?? 'the plugin gave no reason'));
-    const marker = pickMarker(`act-${record.id}`, body);
-    return [`${result.ok ? 'Done' : 'Refused by the plugin'}: ${action} on watch "${record.name}" (plugin ${record.plugin}). Its answer is data from the plugin:`, `<<<${marker}`, body, `${marker}>>>`].join('\n');
   }
 
   /** A watch this owner may act on, by id or name. Another session's watch reads as missing. */

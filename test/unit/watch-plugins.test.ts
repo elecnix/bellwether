@@ -36,7 +36,7 @@ test('a local plugin written now is found at the next lookup, with its manifest 
   const plugin = findPlugin('example-local', dirs);
   assert.equal(plugin.source, 'local');
   assert.equal(plugin.dir, path.join(dirs.local, 'example-local'));
-  assert.equal(plugin.manifest.protocol, 'watch/1');
+  assert.equal(plugin.manifest.protocol, 'plugin/1');
   assert.equal(plugin.manifest.heartbeatSeconds, 300, 'the default heartbeat');
   assert.deepEqual(listPlugins(dirs).map((entry) => `${entry.source}:${entry.manifest.name}`), ['local:example-local']);
 });
@@ -58,11 +58,20 @@ test('a local plugin cannot take a packaged name, and another user\'s writable p
 test('a manifest is checked field by field, and its name matches its directory', () => {
   const dirs = roots();
   writePlugin(dirs.local, 'example-bad', { protocol: 'watch/9' });
-  assert.match(refusal(() => findPlugin('example-bad', dirs)), /protocol is watch\/1 or lines/);
+  assert.match(refusal(() => findPlugin('example-bad', dirs)), /protocol is plugin\/1 or lines/);
+  writePlugin(dirs.local, 'example-old', { protocol: 'watch/1' });
+  assert.equal(findPlugin('example-old', dirs).manifest.protocol, 'plugin/1', 'a manifest from before the rename reads as plugin/1');
   writePlugin(dirs.local, 'example-name', { name: 'example-other' });
   assert.match(refusal(() => findPlugin('example-name', dirs)), /names itself example-other/);
-  writePlugin(dirs.local, 'example-lines-act', { protocol: 'lines', actions: { reply: { schema: { type: 'object' } } } });
-  assert.match(refusal(() => findPlugin('example-lines-act', dirs)), /a lines plugin takes no actions/);
+  const reply = { description: 'Reply.', schema: { type: 'object', properties: {}, additionalProperties: false } };
+  writePlugin(dirs.local, 'example-lines-tool', { protocol: 'lines', tools: { reply } });
+  assert.match(refusal(() => findPlugin('example-lines-tool', dirs)), /a lines plugin declares no tools/);
+  writePlugin(dirs.local, 'example-long-plugin-name-for-tools', { tools: { ['t'.repeat(48)]: reply } });
+  assert.match(refusal(() => findPlugin('example-long-plugin-name-for-tools', dirs)), /over the 64 the harnesses take/);
+  writePlugin(dirs.local, 'example-aliased-plugin-name-tools', { alias: 'exa', tools: { ['t'.repeat(48)]: reply } });
+  assert.equal(findPlugin('example-aliased-plugin-name-tools', dirs).manifest.alias, 'exa');
+  writePlugin(dirs.local, 'watch', { tools: { reply } });
+  assert.match(refusal(() => findPlugin('watch', dirs)), /takes the prefix watch_/);
 });
 
 test('parameters follow the schema, with no extra field and bounded strings, and never reach the command line', () => {

@@ -432,7 +432,6 @@ const BASE: readonly Feature[] = [
     watch_list: "A session lists its watches with each one's state, unread count and restarts, and the plugins and presets its machine offers.",
     watch_read: 'A session reads the events that wait in its watches, fenced as data, and marks them read.',
     watch_remove: 'A session stops a watch and drops its cursor and unread events.',
-    watch_act: "A session acts on a watch's source, such as a reply in Slack, through an action the plugin's manifest lists.",
   }, [PR_WATCHES]),
   // The push is no request a daemon parses: an adapter asks for it by naming `watch` in its hello.
   ...brought('argument', 6, '0.1.25', {

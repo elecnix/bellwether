@@ -13,6 +13,7 @@
 // never mistakes one skipped file for an empty scope.
 import fs from 'node:fs';
 import path from 'node:path';
+import { runsAsScript } from './entry.ts';
 
 /** The directory of `.github/cite.yml` these settings come from, and the patterns Cite adds to its built-in skip list. */
 export interface CiteScope {
@@ -157,8 +158,7 @@ export function reviewable(files: string[], ignore: string[]): string[] {
   return files.filter((file) => skipPattern(file, ignore) === undefined);
 }
 
-const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
-if (isMain) {
+if (runsAsScript(import.meta.url)) {
   const argv = process.argv.slice(2);
   const root = path.resolve(import.meta.dirname, '..');
   let config = path.join(root, '.github', 'cite.yml');

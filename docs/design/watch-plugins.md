@@ -4,8 +4,6 @@ Today an agent that waits on an outside source needs a channel or an extension b
 
 Bellwether already runs a channel into every session it serves: the Claude Code channel server and the pi extension. This design makes that channel deliver events from any source. With a tool call, an agent registers a watch at runtime. The daemon starts that watch's plugin and keeps its cursor, and each event then goes to the session through the adapter that session already loaded. No new channel, extension or restart enters the picture.
 
-The design is out for review, and the code does not exist yet.
-
 ## Terms
 
 - **Plugin.** An installed kind of source, with a manifest and a command. `gh-monitor` and `slack-bot` are plugins.
@@ -27,11 +25,15 @@ When a message arrives at the session, the bot reacts with an emoji, and posts a
 
 Inside a `Monitor` that expires, the agent runs the script and re-arms it every 30 minutes.
 
+**The log watch.** Another Python script polls a Datadog log query every 30 seconds and prints one line for each new log pattern that falls outside its filters, and one for a filter that passes its hourly limit. It keeps its pattern state and a heartbeat in a local state directory.
+
+Every call exits on its first event or at a 30-minute deadline, so the agent calls it again, and a missed call is the same silent gap as the alert script's.
+
 **gh monitor.** `gh monitor <pr> --instance <name>` streams one NDJSON event per change of a pull request: comments, review threads, checks, conflicts, commits, a merge or a close. A named instance keeps a cursor under `~/.config/gh-monitor/instances/`, so a restart re-diffs from the last snapshot it delivered and replays nothing.
 
 A cursor advances when `gh monitor` writes the event, not when a reader confirms it. The watch exits on its own when the pull request merges or closes. The `claude-gh-monitor` channel plugin wraps it, and drops `first-poll`, repeated `degraded` events and repeated `new-commit` events.
 
-All three lose events in some failure. Socket Mode drops what arrives while the session is down. The script misses whatever lands while its `Monitor` is unarmed. The cursor moves past a `gh monitor` line before its reader has read it, so that line goes missing.
+Each of the four loses events in some failure. Socket Mode drops what arrives while the session is down, and both scripts miss whatever lands while their `Monitor` is unarmed. The cursor moves past a `gh monitor` line before its reader has read it, so that line goes missing.
 
 ## Registration
 
@@ -67,7 +69,9 @@ Bellwether never runs a plugin inside the daemon. Only the daemon has state, and
 - `heartbeatSeconds` sets how often the plugin must emit a frame. Silence for three times that long counts as a stall.
 - `feedback: true` asks the daemon to tell the plugin when an event arrives at the session and when the model reads it.
 
-Bellwether looks for plugins in two places. Its package includes the generic ones under `plugins/`. A person adds local ones under `~/.config/bellwether/plugins/<name>/`, or in the directory that `BELLWETHER_PLUGINS` designates. A local plugin cannot take the name of a packaged one, and the daemon refuses a local plugin directory or manifest that another user can write.
+Bellwether looks for plugins in two places. Its package includes the generic ones under `plugins/`, and an agent or a person adds local ones under `~/.config/bellwether/plugins/<name>/`, or in the directory that `BELLWETHER_PLUGINS` designates.
+
+An agent writes a local plugin the way it writes any other file. The daemon reads the plugin directory at each `watch_add`, so a plugin written in the same session registers with no daemon restart, and an edited manifest takes effect at its watch's next start. A local plugin cannot take the name of a packaged one, and the daemon refuses a local plugin directory or manifest that another user can write.
 
 ### A watch belongs to one session
 
@@ -251,7 +255,11 @@ A plugin cannot call a Bellwether tool. Its only way back into the session is an
 
 ### What may run
 
-A tool call designates a plugin and parameters, never a command. Plugins come from the package or from the local plugin directory, which another user cannot write. Parameters travel in the `init` frame, so none of them can become a command-line flag. Bellwether doesn't install a plugin from the network. A person puts a local plugin in place.
+A tool call designates a plugin and parameters, never a command.
+
+- **Sources.** Plugins come from the package or from the local plugin directory, which another user cannot write. Bellwether doesn't install a plugin from the network, because a plugin the network supplied would be code the machine never chose to run.
+- **Parameters.** They travel in the `init` frame, so none of them can become a command-line flag.
+- **Authorship.** An agent or a person writes a local plugin in place.
 
 Plugins run as the user, without an OS sandbox in this version. The scrubbed environment withholds the daemon's inherited keys, and a plugin receives only the secrets listed in its preset.
 
@@ -292,9 +300,15 @@ Its actions are `reply` and `react`. With `feedback`, it adds the emoji on `deli
 
 **`slack-channel`.** This plugin reads the history of a list of channels every 60 seconds and emits one event per post that matches a rule.
 
-Each rule specifies a channel, an optional author or bot name, a pattern, a kind, and a title template that picks groups out of the pattern. One cursor per channel sits inside the watch's cursor. A token from the preset reads it through the Slack Web API, and a read that fails twice in a row gets `degraded`.
+Each rule specifies a channel, an optional author or bot name, a pattern, a kind, and a title template that picks groups out of the pattern. One cursor per channel sits inside the watch's cursor. A bot token from the preset reads it through the Slack Web API. The app holds the `channels:history` and `groups:history` scopes, and the bot joins each channel it reads. A read that fails twice in a row gets `degraded`.
 
 The alert script's five kinds become five rules in a local preset.
+
+## The Datadog log watch
+
+The log watch becomes a local `lines` plugin, with no change to the script. Its manifest runs the script in a loop that starts it again at each deadline, with its state directory inside the watch's `stateDir`, so the pattern state and the heartbeat stay with the watch.
+
+The preset supplies the query and the filters, which stay out of this repository. Each line the script prints becomes an event, and a `WATCHER-ERROR` or `SSO-EXPIRED` line arrives like any other. The script keeps its own cursor, so a restart resumes from its state rather than replaying the day.
 
 ## Cookie migration
 
@@ -304,9 +318,9 @@ Cookie runs today with the Slack bot channel, the gh-monitor channel or `gh moni
 
 2. **Plugins.** Next, the packaged plugins merge in pull requests stacked on the core where they share files.
 
-3. **Presets.** On the MacBook, `~/.config/bellwether/watches.json` gets three presets. One is the Slack bot, with its token file and its allow list. Another holds the alert rules, translated from the script's constants and patterns. `gh-monitor` gets none, because it doesn't need a secret.
+3. **Presets.** On the MacBook, `~/.config/bellwether/watches.json` gets four presets. One is the Slack bot, with its token file and its allow list. Another holds the alert rules, translated from the script's constants and patterns. A third is the Datadog log watch, a `lines` plugin with its query and filters. `gh-monitor` gets none, because it doesn't need a secret.
 
-   The alert preset's cursors start from the script's own state file, so the switch neither replays nor skips an alert. None of this enters the repository.
+   The alert preset's cursors start from the script's own state file, and the log watch keeps its own state in its `stateDir`, so the switch neither replays nor skips a line. None of this enters the repository.
 
 4. **Release.** The release script cuts 0.1.25 or later, and a person approves it on npm.
 
@@ -316,9 +330,9 @@ Cookie runs today with the Slack bot channel, the gh-monitor channel or `gh moni
 
 7. **The restart.** Cookie restarts once on its current session, with Bellwether's channel and without the Slack bot channel or the gh-monitor channel. That relaunch is a launch line of its own, because `agent_restart` rebuilds every channel the session loaded (issue #517) and would bring the old ones back.
 
-   Cookie's first prompt tells it to add the `slack-bot` and alert watches by preset, and one `gh-monitor` watch per open pull request with the instance name its `Monitor` used, so the new watch resumes from the old cursor. The old Slack channel server exits with the old process, and the `slack-bot` watch takes the lock and connects. A history read at start brings any direct message sent during the restart.
+   Cookie's first prompt tells it to add the `slack-bot`, alert and log watches by preset. It also adds one `gh-monitor` watch per open pull request, with the instance name its `Monitor` used, so the new watch resumes from the old cursor. The old Slack channel server exits with the old process, and the `slack-bot` watch takes the lock and connects. A history read at start brings any direct message sent during the restart.
 
-8. **After.** After that, Cookie stops re-arming the `Monitor`, and the local skill text that tells it to arm one changes to say the watch replaces it.
+8. **After.** After that, Cookie stops re-arming both `Monitor`s, and the local skill text that tells it to arm one changes to say the watch replaces it.
 
 To roll back, relaunch with the old line and remove the watches. Keep the old plugins installed until the watches have run a week without a fault.
 
@@ -336,6 +350,7 @@ File modes get a test in the secret resolver, along with a stubbed keychain and 
 - a crash, with the health events, the backoff and the restart from the cursor;
 - a stall, and a flood that pauses the plugin at the cap and resumes it after a `watch_read`;
 - a `done` that ends the watch with its last event;
+- a plugin directory written during the case, then `watch_add` of it in the same session, with no daemon restart;
 - a hand-over between two releases, as `test/integration/handover.test.ts` runs them, with the plugin started again from its cursor and no event lost or doubled;
 - `agent_restart` of the owner, which keeps its watches;
 - a parent's watch on a child on another machine, through the fake ssh;
@@ -347,11 +362,12 @@ File modes get a test in the secret resolver, along with a stubbed keychain and 
 
 **The model.** `model/check.sh` on `Watch.tla` and the changed `Crossing.tla`, each with a configuration that breaks one invariant on purpose.
 
-**Field test.** A fresh agent with no stake in the code installs the release and registers real watches on a test session, then reports what it observed:
+**Field test.** A fresh agent with no stake in the code installs the release and registers real watches on a test session, then reports what it observed. It uses a second Slack app, created from the manifest and scopes in the review card, so the test never touches Cookie's bot.
 
 - a direct message to the bot arrives once, with the emoji added in Slack;
 - a past alert, read back with `since` from a channel the preset names, arrives once, without a post to Slack;
-- a comment on a test pull request arrives as a `gh-monitor` event;
+- a line from the Datadog log watch arrives once, and the watch's next start resumes from its own state rather than replaying the day;
+- a comment on a pull request in this repository that the lane opened, such as one of the plugin pull requests, arrives as a `gh-monitor` event;
 - after `kill -9` on a plugin, a health event arrives, the plugin restarts, and a message sent while it was down arrives once;
 - after `bellwether drain`, the new daemon runs the watches, and an event from the drain window arrives once;
 - after `agent_restart` of the test session, the unread events arrive once.
@@ -364,16 +380,5 @@ For each, the report gives the event ids, the `watch_list` and `bellwether docto
 - Forwarding events from a plugin on one machine to an owner on another.
 - An HTTP listener for webhooks. A plugin may run one, and Bellwether doesn't.
 - Plugins inside the daemon process, an OS sandbox for plugins, and installing a plugin from the network.
-- Slack's tool-approval relay. Bellwether reports a dialog and never answers one, so the `slack-bot` plugin doesn't take approvals over Slack.
+- Slack's tool-approval relay. Bellwether reports a dialog to the parent and never answers one, so the `slack-bot` plugin doesn't take approvals over Slack.
 - Replacing the existing channel plugins for sessions that run without Bellwether.
-- The Datadog log-pattern watch, which the agent runs separately from the alert script. It can become a `lines` plugin later.
-
-## Questions for review
-
-1. **The Slack app for the field test.** Cookie holds the bot's one connection. The field test needs a second Slack app with its own tokens, or a window right after Cookie's restart. A second app keeps the test off Cookie.
-
-2. **Tool approvals over Slack.** The current bot relays them, and the plugin won't. Does Cookie rely on that?
-
-3. **The reader for alert channels.** The script reads them through the Slack MCP with a user's login. The plugin reads them with a token, and a bot token sees only channels the bot joined. Which token should the alert preset use?
-
-4. **A test pull request.** The field test needs a pull request it may comment on, in a scratch public repository.

@@ -493,7 +493,7 @@ function resumedInPane(space: Room, paneId: string): void {
   space.fake.send({ event: 'pane_agent_detected', data: { pane_id: paneId, workspace_id: 'w1', agent: 'pi', final_status: 'idle' } });
 }
 
-/** An adopted pi session, adopted, then quit in its pane, which waits for it. */
+/** A room whose adopted pi session quit in its pane, and that record, which waits there for it. */
 async function adoptedThenQuit(t: test.TestContext): Promise<{ space: Room; waited: ChildRecord }> {
   const space = await room(t);
   const first = await handStartedPi(t, space);

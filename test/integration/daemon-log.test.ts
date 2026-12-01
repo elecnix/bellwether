@@ -278,6 +278,12 @@ test('doctor names a drain record the running daemon does not run', async (t) =>
   const machine = space(t);
   await ensureDaemon(machine.home, machine.socket);
   assert.equal(readLock(machine.home)?.entry, DAEMON_ENTRY);
+  // A start returns as soon as the socket answers, and the daemon clears the drain
+  // record for its own socket only after that, so a record written here first is
+  // the one its start removes (issue #502). The listening line this waits for is
+  // written after that clear, so the write below lands after it whichever order
+  // the two processes were scheduled in.
+  await until(() => (fs.existsSync(daemonLogPath(machine.home)) && logText(machine).includes('listening on') ? true : undefined), 'the daemon log to say it listens');
   // A start that lost the socket race left a record naming another install while this daemon answers.
   const other = path.join(machine.root, 'other-install', 'dist', 'daemon', 'main.js');
   fs.mkdirSync(path.dirname(other), { recursive: true });

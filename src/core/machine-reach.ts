@@ -36,12 +36,16 @@ export interface MachineRecord {
 
 /**
  * The detail doctor gives about a machine it cannot reach: when the relay last
- * saw it and the last error that relay met, from the relay's own record, so
- * doctor and the relay cannot disagree about either. With no record, the error
- * doctor met is the only one there is, and the line says the relay never saw it.
+ * saw it, and the error the line is about.
+ *
+ * The error is the one the caller judged and decided on, never a field it reads
+ * back later. The relay record has a second writer, its own retry, so a field
+ * read after the judgement can hold a newer attempt's wording, and the line
+ * would then quote an error nobody weighed (issues #550, #568). The caller names
+ * the field, because a relay line quotes what the relay recorded, while a move
+ * line quotes the probe it ran itself.
  */
-export function machineReachDetail(known: MachineRecord | undefined, observed: string | undefined): string {
-  const seen = known?.lastConnectedAt ? `last seen ${known.lastConnectedAt}` : 'never seen by the relay';
-  const error = known?.lastError ?? observed;
-  return `${seen}, ${error ? `${known?.lastError ? 'last error' : 'error'} ${error}` : 'and no error recorded'}`;
+export function machineReachDetail(lastSeen: string | undefined, error: string | undefined, field: 'last error' | 'error'): string {
+  const seen = lastSeen ? `last seen ${lastSeen}` : 'never seen by the relay';
+  return `${seen}, ${error ? `${field} ${error}` : 'and no error recorded'}`;
 }

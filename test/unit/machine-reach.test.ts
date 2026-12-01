@@ -44,24 +44,20 @@ test('a far command that failed after it ran is its own fault, even when its own
   }
 });
 
-test('the detail names when the machine was last seen and the last error, from the relay record', () => {
-  const known = {
-    lastConnectedAt: '2026-11-30T21:11:51.000Z',
-    lastError: 'ssh vandenberg bellwether relay-bridge exited with 255: ssh: connect to host 192.168.2.45 port 22: No route to host',
-  };
+test('the detail names when the machine was last seen and the error the line judged', () => {
   assert.equal(
-    machineReachDetail(known, 'ssh vandenberg bellwether help exited with 255: ssh: connect to host 192.168.2.45 port 22: No route to host'),
+    machineReachDetail('2026-11-30T21:11:51.000Z', 'ssh vandenberg bellwether relay-bridge exited with 255: ssh: connect to host 192.168.2.45 port 22: No route to host', 'last error'),
     'last seen 2026-11-30T21:11:51.000Z, last error ssh vandenberg bellwether relay-bridge exited with 255: ssh: connect to host 192.168.2.45 port 22: No route to host',
   );
 });
 
-test('a machine the relay never saw reports the error doctor just met, and says it was never seen', () => {
+test('a move line quotes the probe it ran, and says never seen when the relay recorded no time', () => {
   assert.equal(
-    machineReachDetail(undefined, 'ssh far bellwether help exited with 255: ssh: connect to host far port 22: No route to host'),
+    machineReachDetail(undefined, 'ssh far bellwether help exited with 255: ssh: connect to host far port 22: No route to host', 'error'),
     'never seen by the relay, error ssh far bellwether help exited with 255: ssh: connect to host far port 22: No route to host',
   );
 });
 
-test('a relay record with a time but no error still gives the time, and says no error was recorded', () => {
-  assert.equal(machineReachDetail({ lastConnectedAt: '2026-11-30T21:11:51.000Z' }, undefined), 'last seen 2026-11-30T21:11:51.000Z, and no error recorded');
+test('a time with no error still gives the time, and says no error was recorded', () => {
+  assert.equal(machineReachDetail('2026-11-30T21:11:51.000Z', undefined, 'last error'), 'last seen 2026-11-30T21:11:51.000Z, and no error recorded');
 });

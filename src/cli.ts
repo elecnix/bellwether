@@ -601,7 +601,7 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
           console.log(`  info  move ${machineLabel(host)}: not checked, because it is unreachable, and the relay line above says when it was last seen and the last error`);
         } else {
           warned.add(host);
-          const detail = `unreachable, ${machineReachDetail(record, failure.message)}`;
+          const detail = `unreachable, ${machineReachDetail(record?.lastConnectedAt, failure.message, 'error')}`;
           if (unreachable === 'fail') {
             bad(`move ${machineLabel(host)}`, detail);
             failures += 1;
@@ -1466,9 +1466,11 @@ function relayProgress(state: RelayHostState): string {
  * The relay, from both ends: each remote host this machine's daemon connects
  * to, and the reports that wait on this machine for a parent elsewhere.
  *
- * A machine ssh never reached warns instead of failing, with the last-seen
- * time and the last error the relay recorded for it, because the fleet cannot
- * read such a machine to find a fault (issue #511). Every other failure keeps
+ * A machine ssh never reached warns instead of failing, with when the relay
+ * last saw it and the error this run judged, because the fleet cannot read such
+ * a machine to find a fault (issue #511). The error is the ending the line
+ * decided on, never the record read again, because the relay's own retry writes
+ * that record while doctor runs (issues #550, #568). Every other failure keeps
  * the level it had.
  */
 async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable: UnreachableLevel, warned: Set<string>): Promise<number> {
@@ -1484,9 +1486,11 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
         else if (sshNeverConnected(endingOf(state)?.text ?? '')) {
           // Both spellings a machine answers to, so the move check below knows it has said its piece about it (issue #396).
           for (const spelling of new Set([state.host, state.target ?? state.host])) warned.add(spelling);
-          const record: MachineRecord | undefined = known[state.host] ?? known[state.target ?? ''];
+          // The ending this line judged, not the record read again: a retry can write the record while doctor runs, and the
+          // line must quote the error it decided on (issues #550, #568). The last-seen time has no live source, so it stays there.
           const why = endingOf(state)?.text;
-          const detail = `unreachable, ${machineReachDetail(record, why)}${relayProgress(state)}`;
+          const seen = state.lastConnectedAt ?? (known[state.host] ?? known[state.target ?? ''])?.lastConnectedAt;
+          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error')}${relayProgress(state)}`;
           if (unreachable === 'fail') {
             bad(line.label, detail);
             failures += 1;

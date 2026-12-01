@@ -23,6 +23,8 @@
 \*   ResumeDedupe     one request key resumes one session           OneResumePerRequest
 \*   LiveCheck        a resume never starts a second live copy      OneLiveCopy
 \*   AnswerRefusal    a refused request is always answered          RefusedRequestAnswered
+\*   RecoverWorktree  a fetchable SHA comes back from its branch or PR ref
+\*                                                                  RecoverableResumes
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Sessions, Supervised, Attached, Plugins, Collide,
@@ -30,11 +32,13 @@ CONSTANTS Sessions, Supervised, Attached, Plugins, Collide,
           AtomicCommit, Dedupe, NamespacedTools, CheckVisibility, TokenCheck,
           OnlyWhileConnected, RefuseOnDeath, RateLimit, MessageDedupe, SplitCursor,
           SingleRunner, ToolListPush, StopOnHandover, HealthOnDeath, UniqueAnswer,
-          Targets, MaxKeys, ResumeCap, Resumers, ResumeDedupe, LiveCheck, AnswerRefusal, WorktreeGone, ParentGone, KeepStored
+          Targets, MaxKeys, ResumeCap, Resumers, ResumeDedupe, LiveCheck, AnswerRefusal,
+          WorktreeMissing, Fetchable, RecoverWorktree, ParentGone, KeepStored
 
 ASSUME Supervised \subseteq Plugins /\ Attached \subseteq Plugins
        /\ Supervised \cap Attached = {}
        /\ Plugins # {} /\ Sessions # {}
+       /\ Fetchable \subseteq WorktreeMissing
 
 VARIABLES
   registered, removed, granted, authed, connected, running, owner, vis, visList, health, done,
@@ -67,6 +71,9 @@ Alive(p) == (p \in Supervised /\ running[p] > 0 /\ daemon # "down") \/ Live(p)
 CanEmit(p) == Alive(p) \/ (p \in Attached /\ ~OnlyWhileConnected /\ registered[p])
 
 StoredOf(p) == {ev \in stored : ev.watch = p}
+\* Retirement removed the target's worktree. A fetchable head SHA comes back from
+\* the branch, or from the pull request's ref when the branch is gone.
+Recoverable(t) == t \notin WorktreeMissing \/ (RecoverWorktree /\ t \in Fetchable)
 StoredMax(p) == LET c == {ev.cursor : ev \in StoredOf(p)}
                 IN IF c = {} THEN 0 ELSE CHOOSE n \in c : \A m \in c : m <= n
 ReadAll == {id \in Ids : \E s \in Sessions : reads[s][id] > 0}
@@ -473,25 +480,27 @@ RequestResume(p, k) ==
   /\ ResumeDedupe => ~\E r \in requests : r.key = k
   /\ \E t \in Targets :
        /\ requests' = requests \cup {[key |-> k, p |-> p, target |-> t, state |-> "requested",
-                                     answered |-> FALSE, reason |-> "none"]}
+                                     answered |-> FALSE, reason |-> "none", worktree |-> "kept"]}
   /\ UNCHANGED <<reg, life, evs, msgv, toolv, sess, daemon, live, dropped>>
 
 RunResume ==
   /\ \E r \in {q \in requests : q.state = "requested"} :
-       /\ ~WorktreeGone /\ ~ParentGone
+       /\ Recoverable(r.target) /\ ~ParentGone
        /\ LiveCheck => live[r.target] = 0
        /\ Cardinality({q \in requests : q.state = "resumed"}) < ResumeCap
-       /\ requests' = requests \ {r} \cup {[r EXCEPT !.state = "resumed"]}
+       /\ requests' = requests \ {r} \cup
+            {[r EXCEPT !.state = "resumed",
+                      !.worktree = IF r.target \in WorktreeMissing THEN "recreated" ELSE "kept"]}
        /\ live' = [live EXCEPT ![r.target] = @ + 1]
   /\ UNCHANGED <<reg, life, evs, msgv, toolv, sess, daemon, dropped>>
 
 RefuseResume ==
   /\ \E r \in {q \in requests : q.state = "requested"} :
-       /\ WorktreeGone \/ ParentGone \/ (LiveCheck /\ live[r.target] > 0)
+       /\ ~Recoverable(r.target) \/ ParentGone \/ (LiveCheck /\ live[r.target] > 0)
           \/ Cardinality({q \in requests : q.state = "resumed"}) >= ResumeCap
        /\ requests' = requests \ {r} \cup
             {[r EXCEPT !.state = "refused",
-                      !.reason = IF WorktreeGone THEN "worktree gone"
+                      !.reason = IF ~Recoverable(r.target) THEN "worktree unrecoverable"
                                  ELSE IF ParentGone THEN "no parent record"
                                  ELSE IF LiveCheck /\ live[r.target] > 0 THEN "already live"
                                  ELSE "machine busy"]}
@@ -516,7 +525,8 @@ RepeatRequest(p, k) ==
   /\ p \in Resumers /\ registered[p] /\ k \in 1..MaxKeys
   /\ \E r \in requests : r.key = k
   /\ requests' = requests \cup {[key |-> k, p |-> p, target |-> (CHOOSE t \in Targets : TRUE),
-                                 state |-> "requested", answered |-> FALSE, reason |-> "none"]}
+                                 state |-> "requested", answered |-> FALSE, reason |-> "none",
+                                 worktree |-> "kept"]}
   /\ UNCHANGED <<reg, life, evs, msgv, toolv, sess, daemon, live, dropped>>
 
 EndResume(t) ==
@@ -578,6 +588,8 @@ OneResumePerRequest == \A k \in 1..MaxKeys :
   Cardinality({r \in requests : r.key = k /\ r.state = "resumed"}) <= 1
 OneLiveCopy == \A t \in Targets : live[t] <= 1
 RefusedRequestAnswered == dropped = {}
+RecoverableResumes == \A r \in requests :
+  r.reason = "worktree unrecoverable" => r.target \notin Fetchable
 
 \* ---- liveness -----------------------------------------------------------
 

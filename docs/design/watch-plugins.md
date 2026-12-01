@@ -121,7 +121,13 @@ A watch stays until something removes it, and time alone never does. `watch_remo
 
 A plugin declares each tool with a JSON Schema, in its manifest or in its `plugin-tools` frame. Every tool a session sees appears under the name `<plugin>__<tool>`, with two underscore characters between the namespace and the name. So the inbox offers `your-attention__card_post`, and no plugin can take `card_post` away from another.
 
-A tool name inside its namespace matches `[a-z0-9_-]{1,48}`. Its whole name fits in 64 characters, the longest tool name the harnesses take. Bellwether refuses a declaration that breaks either rule, and it refuses a namespace that belongs to a Bellwether built-in (`agent_`, `watch_`, `secret_`, `peer_`, `plugin_`, `parent_`) or to another registered plugin.
+A tool name inside its namespace matches `[a-z0-9_-]{1,48}`. The whole name, `<plugin>__<tool>`, stays within 64 characters, the tightest of the bounds it meets:
+
+- The Messages API takes a tool name matching `^[a-zA-Z0-9_-]{1,128}$`.
+- Claude Code 2.1.332 sends an MCP tool to the model only when its whole name is at most 128 characters, and drops a longer one with a `tool_name_too_long` log that gives the count. Claude Code prefixes every MCP name with the server's name, `mcp__plugin_bellwether_bellwether__`, which is 35 characters, so a 64-character `<plugin>__<tool>` comes to 99.
+- pi's MCP client caps a tool name at 64 characters and truncates a longer one with a hash, and the providers pi runs on, such as OpenAI, cap a function name at 64.
+
+A plugin whose name would push a tool past the bound declares an alias: 1 to 32 characters of `[a-z0-9-]`, unique among plugins and clear of the built-in prefixes. Bellwether refuses a declaration that breaks any rule, and it refuses a namespace that belongs to a Bellwether built-in (`agent_`, `watch_`, `secret_`, `peer_`, `plugin_`, `parent_`) or to another registered plugin.
 
 The daemon checks a schema before it stores it: a top-level object, `additionalProperties: false`, every string bounded, and a depth limit of four. It validates each call against the schema before the call goes to the plugin, and a bad call returns the schema's error to the model without touching the plugin.
 
@@ -133,7 +139,9 @@ Claude Code takes the change. Its channel server answers `tools/list` and declar
 
 Its installed bundle has `Received tools/list_changed notification, refreshing tools` and `onToolListChanged`, along with a queue for a notification that arrives before the handler registers.
 
-Reading those strings from the installed `@anthropic-ai/claude-code` binary proves that Claude Code honors the notification, and a probe is unnecessary.
+Those strings show that a handler exists. They don't show that a plugin server's notification reaches the model in a session that is already running, so the design proves that by observation.
+
+A tier-3 lab case runs a Claude Code session and a pi session against a scripted model. It registers a tool after each session has started, then checks that the model calls the new tool in that same session. The field test repeats it with a real release and a real plugin.
 
 pi takes the change through the extension's runtime registration. In its hello, the pi extension registers each tool, and it registers every later tool as the daemon pushes it.
 
@@ -229,9 +237,13 @@ Resolution reads the daemon's registry, its archive of exited children, the pare
 
 Only a plugin a person trusted may ask. The daemon accepts a resume request from a granted attached plugin, and from a supervised plugin whose preset sets `mayResume: true`. A watch an agent registered during its own session cannot resume another agent, and no plugin can resume a session whose visibility does not include it.
 
-A resume brings back the same harness session under the parent that owned it. The daemon finds the child's record and its parent, and runs the resume as that parent's act, the path `bellwether resume` takes today. It never creates a new parent, and it never moves the agent under the requesting plugin.
+A resume brings back the same harness session under the parent that owned it. The daemon finds the child's record and its parent, and runs the resume as that parent's act, the path `bellwether resume` takes today. When the record specifies an adopter, because the parent retired and a peer or the parent's own parent adopted the session, the resume runs as the adopter's act. It never creates a parent, and it never moves the agent under the requesting plugin.
 
-Both refusals come from that rule. When the parent record is missing, the daemon refuses the request with `no parent record`. That answer stays with the plugin, which can post a card for a person or ask a new parent. When the worktree removed at retirement no longer exists, the daemon refuses with `worktree gone: <path>`, because a recreated tree would not hold what the agent left behind.
+One refusal comes from that rule. When the record names neither a parent nor an adopter, the daemon refuses with `no parent record`. That answer stays with the plugin, which can post a card for a person or ask a new parent.
+
+Retirement removes a worktree only after proving the work is on a remote branch or in a merged pull request, so a retired agent that gets a card answer usually has no worktree. Refusing then would make resume useless in its main case.
+
+Retirement records the head SHA, the branch and the pull request number. A resume recreates the worktree at that SHA: it fetches the branch when the branch still exists, and otherwise `refs/pull/<n>/head`. It creates a fresh local branch named after the old one, because the remote may have deleted it. The daemon refuses with `worktree unrecoverable: <sha>` only when neither the branch nor the pull request ref holds the SHA.
 
 A record with no worktree of its own, such as one that ran in the shared checkout, resumes in its recorded `cwd`.
 
@@ -241,7 +253,7 @@ A record with no worktree of its own, such as one that ran in the shared checkou
 - **Cap.** At most two resumes run at once on one machine (`RESUME_CAP`). A request over the cap queues, and it says where it stands.
 - **One live copy.** A resume never starts a second copy of a session that still runs. The daemon checks the registry, the pane named on the record, and the harness's own session store before it starts anything.
 - **Dedupe.** Each request has a key, which the plugin sets from the card id and the answer's id. The daemon keeps the last 1,000 keys or a day, whichever is longer, and a repeated key returns the first outcome instead of resuming again. When two answers arrive for one card, the agent resumes once.
-- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree gone`, `machine busy`, `no parent record`, `already live` or `not allowed`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it.
+- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live` or `not allowed`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it.
 
 ### The resumed message
 
@@ -339,7 +351,7 @@ An attached plugin keeps its own secrets the way it does today, and its Bellweth
 
 ## The model and its verdicts
 
-`model/Plugin.tla` covers the whole design. The model includes both plugin kinds, registration and authentication, and the event path with its cursor. It also includes tools with their list changes and calls in flight, messages with their cap, and the drain with its crash, the orphan check, a teleport, an owner restart and a resume request.
+`model/Plugin.tla` covers the whole design. The model includes both plugin kinds, registration and authentication, and the event path with its cursor. It also includes tools with their list changes and calls in flight, messages with their cap, and the drain with its crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA.
 
 Each design condition is a constant a configuration turns off to model a rejected alternative or a defect. Every invariant comes with a configuration that passes it and one that breaks it on purpose. `model/check.sh` runs every configuration under the memory ceiling and `model/run-all.sh` prints one line per configuration.
 
@@ -364,10 +376,22 @@ Each design condition is a constant a configuration turns off to model a rejecte
 | `OneResumePerRequest` | One request key resumes at most one session | `Plugin-OneResumePerRequest`, exit 0, 6,300 states, depth 18 | `PluginDoubleResume-OneResumePerRequest`, exit 12, 1,649 states, depth 8, trace `GrantAttached` -> `RequestResume` -> `RunResume` -> `RequestResume` -> `TellRequest` -> `EndResume` -> `RunResume` |
 | `OneLiveCopy` | A resume never makes a second live copy of a session | `Plugin-OneLiveCopy`, exit 0, 6,300 states, depth 18 | `PluginSecondCopy-OneLiveCopy`, exit 12, 447 states, depth 6, trace `GrantAttached` -> `RequestResume` -> `RunResume` -> `RequestResume` -> `RunResume` |
 | `RefusedRequestAnswered` | The daemon always returns a reason for a refused request | `Plugin-RefusedRequestAnswered`, exit 0, 4,284 states, depth 17 | `PluginSilentRefusal-RefusedRequestAnswered`, exit 12, 200 states, depth 5, trace `GrantAttached` -> `RequestResume` -> `RefuseResume` -> `DropRefusal` |
+| `RecoverableResumes` | A resume never refuses a target with a head SHA the daemon can fetch | `Plugin-ResumeRecovers`, exit 0, 6,300 states, depth 18 | `PluginNoRecovery-ResumeRecovers`, exit 12, 75 states, depth 4, trace `GrantAttached` -> `RequestResume` -> `RefuseResume` |
 
 The liveness properties hold in their configurations: `PluginLiveness-EventsSettle` at 37,536 states, `PluginLiveness-CallsSettle` at 6,780, `PluginLiveness-WatchesRecover` at 1,260, `PluginLiveness-MessagesSettle` at 267,812 and `PluginLiveness-ResumesSettle` at 6,300. `CallsSettle` also has a configuration that breaks it: `PluginNoRefusal-CallsSettle`, exit 13 at 7,444 states, where a call whose plugin stops stays pending with nothing to settle it.
 
-A configuration declares its bound in its file, over sessions, events, calls, messages and request keys. The table gives the distinct states each run reached under the 4G ceiling. `Plugin.cfg` runs two sessions and passes that ceiling, so each verdict here comes from the one-session configuration identified in its row. A trace that breaks a real invariant changes this design before any code.
+A configuration declares its bound in its file, over sessions, events, calls, messages and request keys. The table gives the distinct states each run reached under the 4G ceiling. `Plugin.cfg` runs two sessions at bounds that pass that ceiling, so each verdict in this table comes from the one-session configuration its row names.
+
+Four of the invariants hold between sessions, so each also has a two-session pair at a smaller bound, run under a 10G ceiling on a 12-core Linux machine:
+
+| Invariant | Holds in | Breaks in, with the first actions |
+| --- | --- | --- |
+| `VisibilityHonored` | `Plugin-TwoSession-VisibilityHonored`, exit 0, 483,344 states, depth 22 | `Plugin-TwoSessionNoVisibility-VisibilityHonored`, exit 12, 2,226 states, depth 6, trace `GrantAttached` -> `Attach` -> `Hello` -> `Teleport` -> `CallTool` |
+| `MessageAddressed` | `Plugin-TwoSession-MessageAddressed`, exit 0, 175,312 states, depth 19 | `Plugin-TwoSessionNoVisibility-MessageAddressed`, exit 12, 21 states, depth 3, trace `RegisterSupervised` -> `SendMsg` |
+| `OneLiveCopy` | `Plugin-TwoSession-OneLiveCopy`, exit 0, 1,062,864 states, depth 24 | `Plugin-TwoSessionSecondCopy-OneLiveCopy`, exit 12, 2,642 states, depth 6, trace `GrantAttached` -> `RequestResume` -> `RequestResume` -> `RunResume` -> `RunResume` |
+| `OneResumePerRequest` | `Plugin-TwoSession-OneResumePerRequest`, exit 0, 87,120 states, depth 20 | `Plugin-TwoSessionDoubleResume-OneResumePerRequest`, exit 12, 1,922 states, depth 6, trace `GrantAttached` -> `RequestResume` -> `RequestResume` -> `RunResume` -> `RunResume` |
+
+Each pair stands beside the one-session row for the same invariant, which still runs at its own bound. A trace that breaks a real invariant changes this design before any code.
 
 ### Rejected alternatives and their traces
 
@@ -378,8 +402,8 @@ Each alternative below is a constant a configuration turns off, and its trace ex
 - **No dedupe** (`Dedupe = FALSE`): a lost ack makes the plugin resend, and the session reads one event twice. `PluginNoDedupe-OnceRead`.
 - **A daemon that drops an unread event** (`KeepStored = FALSE`): the event leaves the inbox before anything reads it or supersedes it. `PluginDropEvent-NoReadLost`.
 - **Un-namespaced tools** (`NamespacedTools = FALSE`, `Collide = TRUE`): two plugins expose one name, and the daemon cannot say which answers. `PluginCollide-ToolNameUnique`.
-- **A call path without a visibility check** (`CheckVisibility = FALSE`): a session calls a plugin its visibility never covered. `PluginNoVisibility-VisibilityHonored`.
-- **A message path without a visibility check** (`CheckVisibility = FALSE`): a message arrives at a session the plugin could not address. `PluginNoVisibility-MessageAddressed`.
+- **A call path without a visibility check** (`CheckVisibility = FALSE`): a session calls a plugin its visibility never covered. `PluginNoVisibility-VisibilityHonored`, and with two sessions present `Plugin-TwoSessionNoVisibility-VisibilityHonored`.
+- **A message path without a visibility check** (`CheckVisibility = FALSE`): a message arrives at a session the plugin could not address. `PluginNoVisibility-MessageAddressed`, and with two sessions present `Plugin-TwoSessionNoVisibility-MessageAddressed`.
 - **No token check** (`TokenCheck = FALSE`): a process that never had the grant's token gets that plugin's tools. `PluginNoToken-AuthSound`.
 - **Events after a disconnect** (`OnlyWhileConnected = FALSE`): a service that lost its connection keeps pushing. `PluginOfflineEvents-NoEventsAfterDisconnect`.
 - **No refusal for a call in flight** (`RefuseOnDeath = FALSE`): the call hangs forever. `PluginNoRefusal-NoSilentCallLoss`.
@@ -390,8 +414,9 @@ Each alternative below is a constant a configuration turns off, and its trace ex
 - **A drain that stops nothing** (`StopOnHandover = FALSE`): the new daemon starts a second process beside the orphan. `PluginNoDrainStop-OneRunner`.
 - **A crash with no health event** (`HealthOnDeath = FALSE`): the watch stops with no health event. `PluginNoHealth-NeverSilent`.
 - **An answer recorded twice** (`UniqueAnswer = FALSE`): a second answer arrives for one call. `PluginAnswerTwice-CallAtMostOnce`.
-- **No resume dedupe** (`ResumeDedupe = FALSE`): two answers to one card resume one agent twice. `PluginDoubleResume-OneResumePerRequest`.
-- **No live check** (`LiveCheck = FALSE`): a resume starts a second copy of a session that still runs. `PluginSecondCopy-OneLiveCopy`.
+- **No resume dedupe** (`ResumeDedupe = FALSE`): two answers to one card resume one agent twice. `PluginDoubleResume-OneResumePerRequest`, and with two sessions present `Plugin-TwoSessionDoubleResume-OneResumePerRequest`.
+- **No live check** (`LiveCheck = FALSE`): a resume starts a second copy of a session that still runs. `PluginSecondCopy-OneLiveCopy`, and with two sessions present `Plugin-TwoSessionSecondCopy-OneLiveCopy`.
+- **A refusal whenever retirement removed the worktree** (`RecoverWorktree = FALSE`): the daemon loses the card answer for a retired agent in the case that produces it. `PluginNoRecovery-ResumeRecovers`.
 - **A dropped refusal** (`AnswerRefusal = FALSE`): a plugin asks and hears nothing. `PluginSilentRefusal-RefusedRequestAnswered`.
 
 ## Migration
@@ -466,6 +491,7 @@ Secret resolver file modes, a stubbed keychain and the stderr redaction. Store c
 - `agent_restart` of the owner, which keeps its watches;
 - a parent's watch on a child on another machine, through the fake ssh;
 - a teleport preflight that refuses a watch the destination cannot run, and a crossing that takes one along;
+- a resume whose worktree retirement removed, rebuilt at the recorded SHA from the branch, from `refs/pull/<n>/head` when the remote deleted the branch, and refused with `worktree unrecoverable: <sha>` when neither holds it;
 - refusals that leave every pane untouched.
 
 **Tier 3, lab.** A real herdr and a scripted model. A watch event to an idle Claude Code session starts a turn. A tool declared after the session started appears to a real Claude Code session through `tools/list_changed` and to a real pi session through `registerTool`, and each calls it. A plugin message to a busy pi session arrives before its next model call.
@@ -479,8 +505,9 @@ Secret resolver file modes, a stubbed keychain and the stderr redaction. Store c
 - a line from the Datadog log watch arrives once, and the watch's next start resumes from its own state rather than replaying the day;
 - a comment on a pull request in this repository that the lane opened arrives as a `gh-monitor` event;
 - the inbox service, attached under its grant, has its card tools in a fresh session's list with no channel plugin or pi extension loaded; someone answers a posted card once, and the answer arrives after a session restart;
-- an answer to a card whose session has retired resumes that session under its original parent, and it resumes once for two answers to the same card. The resumed session reads the answer first;
+- an answer to a card whose session has retired resumes that session under its original parent or its adopter. When retirement removed the agent's worktree, the resume rebuilds it at the agent's last commit. A second answer to the same card resumes nothing more, and the resumed session reads the answer first;
 - a tool call through an attached plugin returns its result, and the daemon refuses a wrong token;
+- a tool a plugin registers while the session runs: the model calls it in that same session, on Claude Code and on pi;
 - after `kill -9` on a supervised plugin, a health event arrives, the plugin restarts, and a message sent while it was down arrives once;
 - after `bellwether drain`, the new daemon runs the watches and accepts the attached plugin again, and an event from the drain window arrives once;
 - after `agent_restart` of the test session, the unread events arrive once.

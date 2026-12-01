@@ -98,23 +98,48 @@ export function timedOutRules(output: string): string[] {
 }
 
 /**
- * A Vale run that stopped a script rule at its time limit twice. It fails
- * the gate, because a run that did not finish never looked at the prose, and
- * its message says so, because it says nothing about the prose either.
+ * A Vale run that stopped a script rule at its time limit twice. `lint`
+ * reports it as a run that did not finish instead of throwing, so the runs
+ * after it still read their own prose, and the command fails with this once
+ * their alerts are out (issue #527). A run that did not finish never looked
+ * at the prose, and the message says so.
  */
 export class ValeUnfinished extends Error {
   readonly rules: string[];
 
   constructor(rules: string[]) {
-    super(`vale stopped ${rules.join(', ')} at its time limit on two runs in a row, so the linter did not finish; this says nothing about the prose. Vale gives a script rule 2 s, which a machine under load can miss. Run the check again when the machine is less busy.`);
+    const named = [...new Set(rules)];
+    super(`vale stopped ${named.join(', ')} at its time limit on two runs in a row, so the linter did not finish; this says nothing about the prose. Any alert printed above came from a run that did finish. Vale gives a script rule 2 s, which a machine under load can miss. Run the check again when the machine is less busy.`);
     this.name = 'ValeUnfinished';
-    this.rules = rules;
+    this.rules = named;
   }
 }
 
-function vale(root: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
+/** What one run of Vale reported. */
+export interface ValeOutput {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+/**
+ * One call to the binary. A case that has to decide what a loaded machine
+ * does passes its own, so the clock never decides the case (issue #527).
+ */
+export type ValeRun = (root: string, args: string[]) => ValeOutput;
+
+/** The Vale on PATH, which is the binary CI pins. */
+export const spawnVale: ValeRun = (root, args) => spawnSync('vale', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
+/**
+ * One Vale run, tried once more when its only error is a script rule that ran
+ * out of time (issue #249). The retry is the gate's own answer to a busy
+ * machine, and nothing here bounds how long the binary may take.
+ */
+export function vale(root: string, args: string[], run: ValeRun = spawnVale): ValeOutput {
   for (let attempt = 1; ; attempt++) {
-    const result = spawnSync('vale', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const result = run(root, args);
     if (result.error) throw new Error(`vale did not run (${result.error.message}). Install Vale 3.20.0, the version CI pins, then run the check again in ${root}. The styles are in the checkout, so nothing else needs fetching.`);
     // Vale exits 1 when it reports an error-level alert, and 2 when it cannot run or a script rule ran out of time.
     if (result.status === 0 || result.status === 1) return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -125,10 +150,28 @@ function vale(root: string, args: string[]): { status: number | null; stdout: st
   }
 }
 
-/** Every alert at warning level or above, one per line, in the pages and in each release description. */
-export function lint(root: string): string[] {
-  const pages = vale(root, ['--output=line', '--minAlertLevel=warning', ...PROSE_PATHS]).stdout.split('\n').filter(Boolean);
-  return [...pages, ...releaseBodyAlerts(root), ...signatureFindings(root)];
+/**
+ * Every alert at warning level or above, one per line, in the pages and in
+ * each release description, and which runs did not finish. One run that did
+ * not finish never stops the runs that follow it: an alert the gate can
+ * still read is reported, and the pages it could not read are named apart
+ * (issue #527).
+ */
+export function lint(root: string, run: ValeRun = spawnVale): { alerts: string[]; unfinished: string[] } {
+  const alerts: string[] = [];
+  const unfinished: string[] = [];
+  const collect = (read: () => string[]) => {
+    try {
+      alerts.push(...read());
+    } catch (error) {
+      if (!(error instanceof ValeUnfinished)) throw error;
+      unfinished.push(...error.rules);
+    }
+  };
+  collect(() => vale(root, ['--output=line', '--minAlertLevel=warning', ...PROSE_PATHS], run).stdout.split('\n').filter(Boolean));
+  collect(() => releaseBodyAlerts(root, run));
+  collect(() => signatureFindings(root, undefined, run));
+  return { alerts, unfinished };
 }
 
 const BODY = 'One change, and the test that covers it.\n\n';
@@ -159,7 +202,7 @@ export const SIGNATURE_CASES: Record<string, { body: string; passes: boolean }> 
  * Each signature case the configuration at `config` judges wrongly: a
  * signature it rejects, or a line of prose whose em dash it lets through.
  */
-export function signatureFindings(root: string, config = path.join(root, '.vale.ini')): string[] {
+export function signatureFindings(root: string, config = path.join(root, '.vale.ini'), run: ValeRun = spawnVale): string[] {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-signature-'));
   try {
     const files = Object.entries(SIGNATURE_CASES).map(([name, { body }]) => {
@@ -167,7 +210,7 @@ export function signatureFindings(root: string, config = path.join(root, '.vale.
       fs.writeFileSync(file, body);
       return file;
     });
-    const { stdout } = vale(root, ['--no-global', `--config=${config}`, '--output=JSON', '--minAlertLevel=warning', ...files]);
+    const { stdout } = vale(root, ['--no-global', `--config=${config}`, '--output=JSON', '--minAlertLevel=warning', ...files], run);
     const alerts = JSON.parse(stdout || '{}') as Record<string, Array<{ Check: string; Line: number }>>;
     const flagged = new Map(Object.entries(alerts).map(([file, list]) => [path.basename(file), list]));
     const findings: string[] = [];
@@ -196,7 +239,7 @@ export const RELEASE_BODIES: Record<string, string> = {
  * as the pr-body check checks one: a copy named *.md, with the repository's
  * .vale.ini and no global configuration.
  */
-export function releaseBodyAlerts(root: string): string[] {
+export function releaseBodyAlerts(root: string, run: ValeRun = spawnVale): string[] {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-release-body-'));
   try {
     const files = Object.entries(RELEASE_BODIES).map(([name, body]) => {
@@ -204,7 +247,7 @@ export function releaseBodyAlerts(root: string): string[] {
       fs.writeFileSync(file, body);
       return file;
     });
-    const { stdout } = vale(root, ['--no-global', `--config=${path.join(root, '.vale.ini')}`, '--output=line', '--minAlertLevel=warning', ...files]);
+    const { stdout } = vale(root, ['--no-global', `--config=${path.join(root, '.vale.ini')}`, '--output=line', '--minAlertLevel=warning', ...files], run);
     return stdout.split('\n').filter(Boolean).map((line) => line.split(scratch + path.sep).join('scripts/release.ts prBody: '));
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -212,7 +255,7 @@ export function releaseBodyAlerts(root: string): string[] {
 }
 
 /** The pages Vale read with the repository's configuration, and the tracked pages it did not read. */
-export function coverage(root: string): { checked: string[]; missing: string[] } {
+export function coverage(root: string, run: ValeRun = spawnVale): { checked: string[]; missing: string[] } {
   const ini = fs.readFileSync(path.join(root, '.vale.ini'), 'utf8');
   const stylesPath = path.resolve(root, /^\s*StylesPath\s*=\s*(.+?)\s*$/m.exec(ini)?.[1] ?? 'styles');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-prose-'));
@@ -224,7 +267,7 @@ export function coverage(root: string): { checked: string[]; missing: string[] }
     const config = path.join(scratch, '.vale.ini');
     fs.writeFileSync(config, coverageConfig(ini, styles));
 
-    const { stdout } = vale(root, [`--config=${config}`, '--output=JSON', '--minAlertLevel=suggestion', ...PROSE_PATHS.filter((entry) => fs.existsSync(path.join(root, entry)))]);
+    const { stdout } = vale(root, [`--config=${config}`, '--output=JSON', '--minAlertLevel=suggestion', ...PROSE_PATHS.filter((entry) => fs.existsSync(path.join(root, entry)))], run);
     const alerts = JSON.parse(stdout || '{}') as Record<string, Array<{ Check: string }>>;
     const checked = Object.entries(alerts)
       .filter(([, list]) => list.some((alert) => alert.Check === COVERAGE_RULE))
@@ -240,8 +283,11 @@ export function coverage(root: string): { checked: string[]; missing: string[] }
 function main(mode: string | undefined): number {
   const root = path.resolve(import.meta.dirname, '..');
   if (mode === 'lint') {
-    const alerts = lint(root);
+    const { alerts, unfinished } = lint(root);
     for (const alert of alerts) console.log(alert);
+    // The alert the gate did read is reported above; a run that did not
+    // finish is still its own failure, and says nothing about the prose.
+    if (unfinished.length > 0) throw new ValeUnfinished(unfinished);
     if (alerts.length > 0) {
       console.error(`vale: ${alerts.length} alerts at warning level or above in ${PROSE_PATHS.join(', ')} and the release descriptions. Fix the prose; the level stays at warning.`);
       return 1;

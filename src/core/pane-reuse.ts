@@ -19,8 +19,10 @@
 // something else is left open as it was.
 import { HerdrApiError, type HerdrClient, type HerdrEvent } from './herdr-client.ts';
 import { detectModal } from './modal.ts';
-import { harnessFor } from './harnesses/index.ts';
+import { harnessFor, type HarnessEntry } from './harnesses/index.ts';
 import { processInfoOf } from './start-check.ts';
+import type { Screen } from './screen.ts';
+import { keepKey, listedRows } from './startup-dialogs.ts';
 
 /** How long a harness gets to leave its prompt after its keys go out. */
 export const QUIT_TIMEOUT_MS = 20_000;
@@ -30,6 +32,16 @@ export const SHELL_TIMEOUT_MS = 5_000;
 
 /** How often that wait reads the pane's foreground, which herdr sends no event for. */
 const SHELL_POLL_MS = 250;
+
+/**
+ * How often a quit watches for the question a harness asks instead of leaving
+ * while work it started still runs, which herdr sends no event for either
+ * (issue #573).
+ */
+const QUESTION_POLL_MS = 400;
+
+/** How long that question gets to leave the screen once it has been answered. */
+const QUESTION_CLEAR_MS = 2_000;
 
 /**
  * What became of a harness a restart asked to leave its pane:
@@ -47,11 +59,12 @@ export type QuitResult =
       reason: string;
       quiet?: boolean;
       /**
-       * Text somebody typed into the input box and never sent, which quitting
-       * would throw away. A restart refuses to close that pane whoever opened
-       * it, so this says which refusal the caller gives (issue #423).
+       * What stopping the quit was about, when a caller refuses differently for
+       * it: text somebody typed into the input box and never sent, which
+       * quitting would throw away (issue #423), or work the session still runs
+       * in the background, which quitting could stop or detach (issue #573).
        */
-      holds?: 'draft';
+      holds?: 'draft' | 'background-work';
     };
 
 export interface QuitOptions {
@@ -67,6 +80,11 @@ export interface QuitOptions {
    * waits on a question, and so does a dialog or a draft on the screen.
    */
   allowMidTurn?: boolean;
+  /** The session's transcript, when the caller already knows where it is. */
+  transcript?: string;
+  /** The harness session and directory, for a harness whose transcript the caller has not located. */
+  session?: string;
+  cwd?: string;
 }
 
 function paneNotThere(error: unknown): boolean {
@@ -100,6 +118,54 @@ async function statusOf(client: HerdrClient, paneId: string, signal?: AbortSigna
     if (paneNotThere(error)) return undefined;
     throw error;
   }
+}
+
+/** A pane's screen, or undefined when herdr cannot read it, which is nothing to read rather than a failed act. */
+async function readScreen(client: HerdrClient, paneId: string, signal?: AbortSignal): Promise<Screen | undefined> {
+  try {
+    // TODO(api): herdr reports a pane's status and the agent in it, but not the
+    // question a harness draws instead of leaving while work it started still
+    // runs. A `pane.pending_question` field, or an agent status that counted a
+    // session's background work, would retire this read.
+    return await client.paneRead({ paneId, source: 'visible', lines: 40 }, signal);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The work a session reports it still runs in the background, as a count: read
+ * from the transcript its harness keeps, which is where the session names each
+ * task it starts and hears when one ends. Undefined when the harness reports
+ * no such thing, when the caller passed none, and when the file cannot be
+ * read, because a missing transcript is not a session with nothing running.
+ */
+function reportedBackground(entry: HarnessEntry, options: QuitOptions): number | undefined {
+  const read = entry.conversation?.backgroundWork;
+  if (!read) return undefined;
+  const located = options.transcript ?? (options.session === undefined ? undefined : entry.conversation?.locate(options.session, options.cwd).path);
+  if (!located) return undefined;
+  return read(located)?.length;
+}
+
+/**
+ * The sentence a restart gives for a session that still runs work in the
+ * background: what stopping it would lose, and what the person does first
+ * (issue #573). The count is what the session reported, or what the harness's
+ * own question listed.
+ */
+function backgroundSentence(name: string, tasks: number | undefined): string {
+  if (tasks === undefined || tasks < 1) return `${name} still has background work running, and quitting it would stop that work. Stop it in the session first, then restart it.`;
+  const one = tasks === 1;
+  return `${name} has ${tasks} background ${one ? 'task' : 'tasks'} still running, and quitting it would stop that work. Stop ${one ? 'it' : 'them'} in the session first, then restart it.`;
+}
+
+/** A pause whose timer never holds the process open. */
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 }
 
 /**
@@ -147,6 +213,15 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
     // The advice belongs to the restart's refusal, on either origin (issue #423).
     return { ended: 'not-reusable', holds: 'draft', reason: `${name}'s input box in pane ${paneId} holds text nobody sent, and quitting would throw it away.` };
   }
+  // Last before any key: the work the session itself reports it still runs in
+  // the background. The quit keys of such a session bring up a question, and
+  // two of its three options lose that work, so the restart refuses here,
+  // with the count and the way out (issue #573).
+  const reported = reportedBackground(entry, options);
+  if (reported !== undefined && reported > 0) {
+    return { ended: 'not-reusable', holds: 'background-work', reason: backgroundSentence(name, reported) };
+  }
+  const question = entry.quit.background;
 
   const timeoutMs = options.timeoutMs ?? QUIT_TIMEOUT_MS;
   const controller = new AbortController();
@@ -189,12 +264,12 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
 
   let timedOut = false;
   let sendError: string | undefined;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    woke();
+  }, timeoutMs);
+  timer.unref?.();
   try {
-    const timer = setTimeout(() => {
-      timedOut = true;
-      woke();
-    }, timeoutMs);
-    timer.unref?.();
     // Pane feature: a parent asked the restart to keep the child's pane
     // (issue #420), and the only way a harness leaves its prompt is its own
     // quit keys. One call, because a harness that asks for two presses needs
@@ -205,9 +280,46 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
     await client.sendKeys(paneId, [...entry.quit.keys], options.signal).catch((error: unknown) => {
       sendError = (error as Error).message;
     });
+    if (sendError === undefined && question) {
+      // A harness with work still running draws its question instead of
+      // leaving, and waits there while herdr reports nothing. Watch the screen
+      // for it, so the act answers it rather than waits out its bound
+      // (issue #573).
+      let listed: number | undefined;
+      for (;;) {
+        await Promise.race([changed, pause(QUESTION_POLL_MS)]);
+        if (left !== undefined || timedOut) break;
+        const shown = await readScreen(client, paneId, options.signal);
+        if (!shown || !question.asks.test(shown.plain)) continue;
+        const rows = listedRows(shown, question.asks);
+        // A question still drawing its options is not answered yet: the read
+        // must show the block before any key goes out.
+        if (!rows) continue;
+        listed = rows.rows.length + rows.hidden;
+        // The option that keeps the work, read by its label: the option that
+        // detaches it is one position away and is never chosen (issue #573).
+        const kept = keepKey(shown, question.keep, question.asks);
+        // TODO(api): a key typed into the pane answers a question no API
+        // reaches. A herdr call that answered a harness's question by the
+        // option's meaning, or a Claude Code setting that refused to stop a
+        // session with background work, would retire these keys.
+        await client.sendKeys(paneId, [kept], options.signal).catch((error: unknown) => options.log?.(`pane ${paneId}: herdr answered an error to ${kept}: ${(error as Error).message}`));
+        const deadline = Date.now() + QUESTION_CLEAR_MS;
+        for (;;) {
+          const after = await readScreen(client, paneId, options.signal);
+          if (!after || !question.asks.test(after.plain)) break;
+          if (Date.now() >= deadline) {
+            return notReusable(`${backgroundSentence(name, listed ?? reportedBackground(entry, options))} ${name} still shows the question in pane ${paneId}, so a person has to answer it.`);
+          }
+          await pause(QUESTION_POLL_MS / 4);
+        }
+        const tasks = listed ?? reportedBackground(entry, options);
+        return { ended: 'not-reusable', holds: 'background-work', reason: `${backgroundSentence(name, tasks)} Bellwether answered the question the quit keys brought up with ${question.keep}, so the session is where it was.` };
+      }
+    }
     if (sendError === undefined) await changed;
-    clearTimeout(timer);
   } finally {
+    clearTimeout(timer);
     subscription?.close();
     controller.abort();
     options.signal?.removeEventListener('abort', relay);

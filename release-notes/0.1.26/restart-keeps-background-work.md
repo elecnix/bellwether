@@ -1,0 +1,4 @@
+---
+prs: [574]
+---
+A restart no longer leaves Claude Code's background-work question on a child's screen. The restart used to send the harness's quit keys, meet the question instead of an exit, wait out its twenty-second bound, and leave the question for a person to clear. Bellwether now reads the session's transcript, where the harness records each background task the session starts and each report that one ended, and refuses before it sends a key. The refusal gives the number of tasks and tells the person to stop them in the session first. Where that record misses one, the question still arrives, and the restart answers it with Stay and reports the same sentence, so the session stays where it was. Bellwether never chooses the option that moves a session's tasks to the background, because detaching work to make a restart succeed turns a restart into a loss; the restart picks the answer by the option's label, so an order Claude Code changes cannot select it.

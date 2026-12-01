@@ -661,11 +661,18 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   let quit: QuitResult | undefined;
   if (oldPane) {
     try {
-      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log });
+      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
     } catch (error) {
       release();
       throw new RestartRefused(`${child.name} was not restarted: ${(error as Error).message}`);
     }
+  }
+  // A session that still runs work in the background is refused whatever its
+  // origin: quitting it would stop that work, and detaching it to make the
+  // restart succeed is a loss (issue #573).
+  if (quit?.ended === 'not-reusable' && quit.holds === 'background-work') {
+    release();
+    throw new RestartRefused(`${child.name} (child ${child.id}) was not restarted, and pane ${oldPane} still runs its session: ${quit.reason}`);
   }
   if (quit?.ended === 'not-reusable' && (quit.holds === 'draft' || adopted)) {
     release();
@@ -1727,7 +1734,12 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // cleanly, so the tab keeps its id, its place and its label (issue #420).
   let quit: QuitResult | undefined;
   if (live) {
-    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
+    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, session: record.session, cwd: record.cwd }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
+  }
+  // Work a session still runs in the background stops the restart here too,
+  // and its pane keeps running (issue #573).
+  if (quit?.ended === 'not-reusable' && quit.holds === 'background-work') {
+    throw new RestartRefused(`session ${record.id} was not restarted: ${quit.reason}`);
   }
   // Text nobody sent stops the restart here too: the operator's own draft is
   // as much theirs as a child's (issue #423).

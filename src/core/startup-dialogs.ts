@@ -325,6 +325,61 @@ export function answerKey(screen: ModalView, wanted: string, shows: RegExp): str
   return block.options.find((option) => option.label.startsWith(wanted))?.digit ?? keyToward(screen, wanted, shows);
 }
 
+/**
+ * The key that answers a dialog whose own line matches `shows` with the
+ * option that keeps what the dialog asks about, and never with one that would
+ * lose it (issue #573). It is the digit of the option whose label starts with
+ * `keep`, the arrow that walks to it, or Enter once it is selected. A question
+ * the screen draws without a readable selection is answered with Escape, which
+ * such a question declines with, because a digit or an Enter there would be a
+ * guess.
+ */
+export function keepKey(screen: ModalView, keep: string, shows: RegExp): string {
+  return answerKey(screen, keep, shows) ?? 'Escape';
+}
+
+/**
+ * What a dialog lists above its options, and the count of the rows it had no
+ * room to draw. Claude Code's background-work question names the tasks that
+ * would stop, one row each, over three options (issue #573).
+ *
+ * The list is read by the screen's structure and never by its wording: the
+ * dialog's own line (optionBlock's anchor), the subtitle under it, then a row
+ * per item, then a blank line and the options. A row drawn only faint is not
+ * an item, because a dialog dims the summary that counts the rows it left out,
+ * and a line that ends with a colon above the first item is its subtitle.
+ * Undefined when the screen shows no such block.
+ */
+export function listedRows(screen: ModalView, shows: RegExp): { rows: string[]; hidden: number } | undefined {
+  const block = optionBlock(screen, shows);
+  const first = block?.options[0]?.line;
+  if (!block || first === undefined) return undefined;
+  const { plain, content } = views(screen);
+  const lines = plain.split('\n');
+  const solid = content.split('\n');
+  const anchor = lines.findLastIndex((line) => shows.test(line));
+  if (anchor < 0) return undefined;
+  const rows: string[] = [];
+  let hidden = 0;
+  let subtitle = true;
+  for (let index = anchor + 1; index < first; index += 1) {
+    const line = (lines[index] ?? '').trim();
+    if (!line) continue;
+    if (!(solid[index] ?? '').trim()) {
+      const more = /^(\d+)\s+items?$/u.exec(line);
+      if (more) hidden += Number(more[1]);
+      continue;
+    }
+    if (subtitle && line.endsWith(':')) {
+      subtitle = false;
+      continue;
+    }
+    subtitle = false;
+    rows.push(line);
+  }
+  return { rows, hidden };
+}
+
 /** Both views of a screen; a bare string is both. */
 function views(screen: ModalView): { plain: string; content: string } {
   return typeof screen === 'string' ? { plain: screen, content: screen } : screen;

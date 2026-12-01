@@ -205,8 +205,7 @@ test('a retirement frees a child that already exited, which no session would ans
   w.git.merged.add(`${REPO}:feat/x`);
   const own = w.holds([GRANDCHILDREN[0] as string]);
   const gone = new Date(Date.now() - 60_000).toISOString();
-  (own.children[0] as ChildRecord).exitedAt = gone;
-  (own.children[0] as ChildRecord).paneEnd = { pane: 'w1:gc-a', how: 'exited', at: gone };
+  own.children[0] = { ...(own.children[0] as ChildRecord), exitedAt: gone, paneEnd: { pane: 'w1:gc-a', how: 'exited', at: gone } };
   saveParent(own);
   const { text } = await requested(w, { children: 'freed' });
   assert.match(text, /Its 1 child was freed: gc-a \(child gc-a\)/);

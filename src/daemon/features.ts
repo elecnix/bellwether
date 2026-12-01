@@ -430,7 +430,7 @@ const BASE: readonly Feature[] = [
     'request_retirement.children': "A session that spawned children says what becomes of them when it retires: it frees them, or it hands them to its own parent or to a peer.",
     'agent_stop.children': "A parent that closes a child holding children of its own says what becomes of them. It may free them, and it may hand them to a peer. The default takes them as its own.",
     'relay-report.retire-children': "A retirement that crosses from the machine a child runs on carries what became of its children there, so the daemon with the record keeps it.",
-  }),
+  }, [541]),
 ];
 
 /**

@@ -1,4 +1,4 @@
 ---
-prs: [0]
+prs: [541]
 ---
 A retirement now says what happens to the children its session spawned. When a session that spawned children names nothing, the daemon refuses the retirement without changing anything. `children: "freed"` frees each child through the path `agent_free` takes. `children: "adopted"` hands them to the retiring session's own parent, the grandparent of those children. The value `adopted:<target>` names that parent's registry id or the address of one of the session's peers, and `agent_stop` takes the same field, where the default is the parent that closes the child. The refusal gives the grandparent's id, so the caller accepts that default in one word. An adoption writes the child record into the target's registry, then drops it from the registry it leaves, so the child keeps its id and its run and the tree shows it once. Before it removes a parent record, the prune frees the children that record still keeps. It also leaves an exited child unarchived while that child's own registry keeps live children.

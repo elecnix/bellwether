@@ -38,12 +38,12 @@ import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade, herdrConne
 import { describeState } from './core/hygiene.ts';
 import { outboxReportLines } from './core/outbox-report.ts';
 import { quietParentNote } from './core/quiet-parent.ts';
-import { drainPath, recordDrain } from './core/daemon-record.ts';
+import { daemonEntry, drainPath } from './core/daemon-record.ts';
 import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonWatchRemove, drainDaemon, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonWatchRemove, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -56,6 +56,7 @@ import { toolFileLines } from './core/tool-files.ts';
 import { DAEMON_ENTRY, lockPath, readLock } from './daemon/lock.ts';
 import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from './core/version.ts';
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
+import { DaemonRunning, reportAlreadyRunning } from './daemon/already-running.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from './core/machine.ts';
 import { sameMachine } from './core/machine-identity.ts';
@@ -710,7 +711,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
     console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count');
     console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
-    console.log('  drain  [--socket PATH]                   stop the running daemon once its calls finish, so the next session starts the installed one');
+    console.log('  drain  [--socket PATH] [--stop]         replace the running daemon with this install\'s once its calls finish; with --stop, leave the next client to start it');
     console.log('  version                                  print the installed version and the commit it was built from (also --version), without asking the daemon');
     console.log('  spawn  --kind KIND --name NAME [--cwd DIR] [--prompt TEXT] [--model M] [--provider P] [--machine M] [--stuck-minutes N] [--inactive-minutes N] [--max-depth N] [--workspace new|ID|LABEL [--workspace-label L]] [--parent ID] [--focus]');
     console.log('         --workspace new                   start the child in a workspace of its own, on its machine, where its own children open too; Bellwether closes it once it is empty');
@@ -747,7 +748,16 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'daemon') {
     const socketPath = str(flags, 'socket') ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(bellwetherHome(), 'daemon.sock');
     // The lock names this install's daemon entry point, so doctor can say which install a hand-started daemon runs.
-    const daemon = await startDaemon({ socketPath, home: bellwetherHome(), entry: DAEMON_ENTRY, foreground: true, log: (message) => console.error('[bellwether-daemon]', message) });
+    const home = bellwetherHome();
+    let daemon: Awaited<ReturnType<typeof startDaemon>>;
+    try {
+      daemon = await startDaemon({ socketPath, home, entry: DAEMON_ENTRY, foreground: true, log: (message) => console.error('[bellwether-daemon]', message) });
+    } catch (error) {
+      // A daemon a unit runs finds the holder that serves this machine as the normal case, and says so in one line whose reader is the journal (issue #556).
+      if (!(error instanceof DaemonRunning)) throw error;
+      await reportAlreadyRunning(error, { timeoutMs: 2_000 });
+      return 0;
+    }
     console.error(`[bellwether-daemon] listening on ${socketPath} with pid ${daemon.pid}`);
     const stop = (): void => void daemon.close().then(() => process.exit(0));
     process.on('SIGTERM', stop);
@@ -761,14 +771,26 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     // The daemon that answers on a socket keeps its lock beside it, whatever BELLWETHER_HOME says.
     const lockHome = path.dirname(path.resolve(socketPath));
     const lock = readLock(lockHome);
-    if (!(await drainDaemon(socketPath))) {
+    const log = (message: string): void => console.error('[bellwether]', message);
+    const described = lock ? `${lock.version ?? 'from a release before 0.1.5'} on protocol ${lock.protocol} (pid ${lock.pid}), as its lock ${lockPath(lockHome)} records` : `on ${socketPath}, whose version is unknown because no lock sits beside it at ${lockPath(lockHome)}`;
+    if (flags['stop'] === true) {
+      // The record names this install's entry for the next client, and nothing starts a daemon now.
+      if (!(await stopDaemon(socketPath))) {
+        console.log(`no daemon answers on ${socketPath}; the next session starts one from its own install`);
+        return 0;
+      }
+      console.log(`drained the daemon ${described}; it stays stopped, and the next client starts ${daemonEntry()}, as ${drainPath(lockHome)} records`);
+      return 0;
+    }
+    // The drain holds daemon.starting and starts this install's daemon, so the code that runs next is not the first session's own (issue #555).
+    const { drained } = await drainAndStart(lockHome, socketPath, log);
+    if (!drained) {
       console.log(`no daemon answers on ${socketPath}; the next session starts one from its own install`);
       return 0;
     }
-    const described = lock ? `${lock.version ?? 'from a release before 0.1.5'} on protocol ${lock.protocol} (pid ${lock.pid}), as its lock ${lockPath(lockHome)} records` : `on ${socketPath}, whose version is unknown because no lock sits beside it at ${lockPath(lockHome)}`;
-    // The next client starts this install's entry, not whichever install reconnects first (issue #427).
-    const drained = recordDrain(lockHome, socketPath);
-    console.log(`drained the daemon ${described}; the next client starts ${drained.entry}, as ${drainPath(lockHome)} records`);
+    const started = readLock(lockHome);
+    const running = started ? `Bellwether ${started.version ?? 'from a release before 0.1.5'} (pid ${started.pid}) from ${started.entry ?? 'an entry point its lock does not name'}` : `an unrecorded daemon from ${daemonEntry()}`;
+    console.log(`drained the daemon ${described}; started ${running}, and a client of an older install that reconnects finds it instead of starting its own. The drain record ${drainPath(lockHome)} goes once a daemon answers`);
     return 0;
   }
 

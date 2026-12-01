@@ -27,6 +27,7 @@ import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
+import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
@@ -38,7 +39,7 @@ import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
 import { readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
-import { adoptedInboxGap, adoptedParentOf, type SessionReach } from '../core/adopted-session.ts';
+import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
 import { clearDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -237,9 +238,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   links.onConnected(() => handOverWaiting());
   const retireOps = options.retireOps ?? realRetireOps();
 
-  if (await canConnect(options.socketPath)) throw new Error(`a daemon already listens on ${options.socketPath}`);
+  // A daemon that answers on this socket serves every session, so a second start
+  // is not an error a caller repairs: it names the holder and leaves, which is
+  // what a unit that runs the entry reads as success (issue #556).
+  if (await canConnect(options.socketPath)) throw new DaemonRunning(options.socketPath, home, readLock(home));
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
-  if (lock.kind === 'held' && lock.record.pid !== pid) throw new Error(`a daemon with pid ${lock.record.pid} holds this home`);
+  if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
   fs.rmSync(options.socketPath, { force: true });
@@ -2268,6 +2272,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             delete child.noAdapter;
           });
         }
+        // A session a person resumed by hand in its own pane says hello from that
+        // pane and names its session. herdr reported the agent before the harness
+        // reported the session, so the event that named the agent carried none to
+        // compare, and the record stayed exited with the adapter that ended. The
+        // hello is what brings it back, with no second adoption (issue #529).
+        const resumedHere = resumedChildFor(request.parent);
+        if (resumedHere && hello.paneId && hello.session) await services.get(resumedHere.parentId)?.sessionSaidHello?.(hello.paneId, hello.session);
         const pending = session.service.pending();
         reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
         // A session restarted on another route or model reads what changed once, in its session.

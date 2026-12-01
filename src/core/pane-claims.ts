@@ -93,6 +93,8 @@ export async function startedHold(ask: StartedAsk, readPane: PaneSessionReader):
   const pane = `pane ${ask.paneId}`;
   const record = readRelayRecord(ask.childId);
   if (!record || record.retiredAt || record.adopted || record.parentId !== ask.parentId) return { state: 'unheld', reason: `this machine holds no record of child ${ask.childId} for parent ${ask.parentId}` };
+  // A freed child holds its pane for nobody, whatever its adapter still says from there (issue #564).
+  if (record.freed) return { state: 'unheld', reason: `parent ${record.parentId} freed child ${ask.childId} at ${record.freed.at}, so this machine holds no running child under that id` };
   if ([...startedPanes.values()].some((entry) => entry.childId === ask.childId && entry.paneId === ask.paneId)) return { state: 'running' };
   // The child's own adapter is not connected, so its relay record no longer holds the pane, and any other holder does.
   let holder: Claimant | undefined;
@@ -147,7 +149,10 @@ export function registryHolderOf(host: string, paneId: string): { parent: Parent
  * and this throws AuthorityConflict with both named (issue #279).
  */
 export function claimantOf(paneId: string): Claimant | undefined {
-  const records = listRelayRecords().filter((entry) => !entry.retiredAt);
+  // A freed child's record stays for the pair's messages, and the pane it ran in
+  // is held by nobody: its former parent no longer supervises it, and its adapter
+  // may go on saying hello from that pane (issue #564).
+  const records = listRelayRecords().filter((entry) => !entry.retiredAt && !entry.freed);
   // A child a parent on another machine started holds its pane as an adopted one does (issue #244).
   const live = new Set([...startedPanes.values()].filter((entry) => entry.paneId === paneId).map((entry) => entry.childId));
   const started = records.filter((entry) => !entry.adopted && live.has(entry.childId));

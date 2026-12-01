@@ -3,8 +3,9 @@
 // or a launchd job runs the daemon entry directly instead, so such a lock names
 // no client and `bellwether doctor` had no way to say what starts the daemon
 // again (issue #505). Doctor asks the service manager the machine has, matching
-// the lock's pid against the job's main process. The check reads only, and
-// doctor calls it when it prints the starter line, never on a daemon's hot path.
+// the lock's pid against the job's main process, and so does a daemon that finds
+// the home already served, which names the unit that started it (issue #556).
+// The check reads only, and neither caller runs it on a daemon's hot path.
 import { execFile } from 'node:child_process';
 
 /** The service manager that runs a daemon, and the job it names. */
@@ -20,10 +21,13 @@ export interface ServiceJob {
 /** Runs a command and resolves its standard output, or undefined when it cannot run. */
 export type CommandRunner = (file: string, args: readonly string[]) => Promise<string | undefined>;
 
-const run: CommandRunner = (file, args) =>
-  new Promise((resolve) => {
-    execFile(file, [...args], { timeout: 5_000, encoding: 'utf8' }, (error, stdout) => resolve(error ? undefined : String(stdout)));
-  });
+/** A runner that gives each command its own deadline, and answers nothing when it cannot run. */
+export function commandRunner(timeoutMs = 5_000): CommandRunner {
+  return (file, args) =>
+    new Promise((resolve) => {
+      execFile(file, [...args], { timeout: timeoutMs, encoding: 'utf8' }, (error, stdout) => resolve(error ? undefined : String(stdout)));
+    });
+}
 
 /**
  * The service manager job whose main process is this pid, if a machine runs one
@@ -31,10 +35,10 @@ const run: CommandRunner = (file, args) =>
  * daemon, and the answer is undefined when the machine has no service manager
  * that names the pid, which leaves doctor's line as it was.
  */
-export async function serviceJobOf(pid: number, options: { platform?: NodeJS.Platform; exec?: CommandRunner; uid?: number } = {}): Promise<ServiceJob | undefined> {
+export async function serviceJobOf(pid: number, options: { platform?: NodeJS.Platform; exec?: CommandRunner; uid?: number; timeoutMs?: number } = {}): Promise<ServiceJob | undefined> {
   if (!Number.isInteger(pid) || pid <= 1) return undefined;
   const platform = options.platform ?? process.platform;
-  const exec = options.exec ?? run;
+  const exec = options.exec ?? commandRunner(options.timeoutMs);
   // The machine's own manager is asked first, and the other only when the first
   // doesn't name the pid: a machine can run either, the platform says which one
   // to trust first, and a manager that is absent answers nothing at all.

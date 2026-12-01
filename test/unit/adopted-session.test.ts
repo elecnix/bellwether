@@ -2,7 +2,7 @@
 // parent adopts its pane, and when a reused pane id answers to nobody.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { adoptedParentOf, sameSession } from '../../src/core/adopted-session.ts';
+import { adoptedParentOf, resumedChildFor, sameSession } from '../../src/core/adopted-session.ts';
 import { emptyParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
@@ -38,4 +38,35 @@ test('a session answers to the parent that adopted its pane here, then to one on
   assert.equal(adoptedParentOf({ paneId: 'w1:p6', session: 'sess-spawned' }), undefined, 'a spawned child gets its parent from its start, not from its pane');
   assert.equal(adoptedParentOf({ paneId: 'w1:p3', session: 'sess-here', childId: 'its-own' }), undefined, 'a session with a child id keeps it');
   assert.equal(adoptedParentOf({ session: 'sess-here' }), undefined, 'a session outside herdr has no pane to be adopted in');
+});
+
+test('the record a hello brings back is the adopted child that waits in that pane for that session, and nothing else (issue #529)', (t) => {
+  isolate(t, 'bellwether-resumed-unit-');
+  const here = saveParent(emptyParent('claude-code', 'here', '/w', { paneId: 'w1:p0' })).id;
+  const at = new Date().toISOString();
+  upsertChild(here, adopted('kid-waits', 'w1:p3', '/s/x_sess-waits.jsonl', { exitedAt: at, awaitsResume: at }));
+  upsertChild(here, adopted('kid-live', 'w1:p4', '/s/x_sess-live.jsonl'));
+  upsertChild(here, adopted('kid-ended', 'w1:p5', '/s/x_sess-ended.jsonl', { exitedAt: at }));
+  upsertChild(here, adopted('kid-far', 'w1:p6', '/s/x_sess-far.jsonl', { host: 'child-box', exitedAt: at, awaitsResume: at }));
+
+  const found = resumedChildFor({ paneId: 'w1:p3', session: 'sess-waits' });
+  assert.equal(found?.parentId, here);
+  assert.equal(found?.child.id, 'kid-waits');
+  assert.equal(resumedChildFor({ paneId: 'w1:p3', session: 'sess-waits' })?.child.session?.value, '/s/x_sess-waits.jsonl', 'a pi session file matches the id the adapter names');
+  assert.equal(resumedChildFor({ paneId: 'w1:p3', session: 'sess-other' }), undefined, 'another session in the pane is another agent');
+  assert.equal(resumedChildFor({ paneId: 'w1:p4', session: 'sess-live' }), undefined, 'a live child needs no hello to bring it back');
+  assert.equal(resumedChildFor({ paneId: 'w1:p5', session: 'sess-ended' }), undefined, 'a child that ended without waiting for its session stays ended');
+  assert.equal(resumedChildFor({ paneId: 'w1:p6', session: 'sess-far' }), undefined, 'a child on another machine answers on its own daemon');
+  assert.equal(resumedChildFor({ paneId: 'w1:p3', session: 'sess-waits', childId: 'its-own' }), undefined, 'a child that carries an id keeps it');
+  assert.equal(resumedChildFor({ session: 'sess-waits' }), undefined, 'a session outside herdr has no pane to come back in');
+});
+
+test('two records that answer a hello leave it to neither, because nothing says which one the session is (issue #529)', (t) => {
+  isolate(t, 'bellwether-resumed-both-');
+  const at = new Date().toISOString();
+  const first = saveParent(emptyParent('claude-code', 'first', '/w', { paneId: 'w1:p0' })).id;
+  const second = saveParent(emptyParent('claude-code', 'second', '/w', { paneId: 'w2:p0' })).id;
+  upsertChild(first, adopted('kid-one', 'w1:p3', '/s/x_sess-both.jsonl', { exitedAt: at, awaitsResume: at }));
+  upsertChild(second, adopted('kid-two', 'w1:p3', '/s/x_sess-both.jsonl', { exitedAt: at, awaitsResume: at }));
+  assert.equal(resumedChildFor({ paneId: 'w1:p3', session: 'sess-both' }), undefined);
 });

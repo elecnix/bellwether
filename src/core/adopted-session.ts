@@ -16,6 +16,7 @@ import type { AdapterFacts } from './harnesses/types.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { claimantOf } from './pane-claims.ts';
 import { listParents } from './registry.ts';
+import type { ChildRecord } from './types.ts';
 
 /**
  * How an adopted session can reach the parent that adopted it: `tools` when a
@@ -80,6 +81,35 @@ export function adoptedParentOf(hello: SessionHello): AdoptedParent | undefined 
   if (holder?.where !== 'away' || !holder.record.adopted) return undefined;
   if (!sameSession(hello.session, holder.record.session)) return undefined;
   return { parentId: holder.record.parentId, childId: holder.record.childId, name: holder.record.name, where: 'away' };
+}
+
+/**
+ * The child record an adapter's hello proves runs again: one this machine's
+ * parent holds by adoption, in that pane, with that session, that exited there
+ * and waits for its session (issue #529). herdr reports an agent before its
+ * harness's integration reports the session, so the event that named the agent
+ * arrived with nothing to compare, and the record stayed exited with the
+ * adapter that ended. The hello names both the pane and the session, so it ties
+ * the new adapter to the record.
+ *
+ * Both must match, and the pane alone never decides: herdr reuses a pane id for
+ * another agent, and a session herdr moved keeps its old pane in its own
+ * environment (issue #479). Undefined when two records answer, because nothing
+ * then says which one the session is.
+ */
+export function resumedChildFor(hello: SessionHello): { parentId: string; child: ChildRecord } | undefined {
+  if (hello.childId || hello.reportsTo || !hello.paneId || !hello.session) return undefined;
+  const found: { parentId: string; child: ChildRecord }[] = [];
+  for (const parent of listParents()) {
+    for (const child of parent.children) {
+      if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST) continue;
+      if (child.paneId !== hello.paneId || child.exitedAt === undefined || !child.awaitsResume) continue;
+      const recorded = child.session?.value;
+      if (!recorded || !sameSession(hello.session, recorded)) continue;
+      found.push({ parentId: parent.id, child });
+    }
+  }
+  return found.length === 1 ? found[0] : undefined;
 }
 
 /**

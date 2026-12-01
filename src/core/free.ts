@@ -417,7 +417,14 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
     addPeer({ address: child.id, name: child.name }, { address: by, name: byName, token, since: at, relation: 'former-parent', host: LOCAL_HOST, registryId: record.id, ...marker }, { at, by, byName, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.session ? { session: child.session.value } : {}), ...(child.briefs?.length ? { briefs: child.briefs } : {}) });
   } else {
     if (!hooks.relayFree) throw new FreeRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the freeing there.`);
-    farDropped = await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}), byAddresses: party.addresses, ...(party.session ? { bySession: party.session } : {}) });
+    try {
+      farDropped = await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}), byAddresses: party.addresses, ...(party.session ? { bySession: party.session } : {}) });
+    } catch (error) {
+      // The child's machine records the freeing before this one does, because a reply that
+      // reports success is what a later adoption depends on (issue #564). A request the relay
+      // lost may have landed there, so the refusal claims nothing about that machine.
+      throw new FreeRefused(`Freeing ${child.name} stopped before this session changed anything: ${(error as Error).message.replace(/\.$/, '')}. This session still holds ${child.name}, and a free once the machine answers finishes the job.`);
+    }
   }
   // The parent's entry for its former child.
   addPeer({ address: by, name: byName }, { address: child.id, name: child.name, token, since: at, relation: 'freed-child', host, kind: child.kind, ...marker });

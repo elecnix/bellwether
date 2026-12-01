@@ -13,7 +13,7 @@ import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatReq
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
-import { clearDrain, daemonEntry, missingDrainEntry, openDaemonLog, startEntry, writeDaemonLog } from '../core/daemon-record.ts';
+import { clearDrain, daemonEntry, missingDrainEntry, openDaemonLog, recordDrain, startEntry, writeDaemonLog } from '../core/daemon-record.ts';
 import { STARTER_VARIABLE, describeSelf, type StarterDescription } from './starter.ts';
 import { HANDOVER_TIMEOUT_MS, decideHandOver, type DaemonIdentity } from './handover.ts';
 import { canConnect } from './server.ts';
@@ -1139,6 +1139,19 @@ export interface HandOverOptions {
   starter?: DaemonStarter;
   /** Why this client replaced the daemon, which its log records beside the lines the new one writes (issue #427). */
   reason?: string;
+  /**
+   * Take the marker even when another client holds it, by waiting for that
+   * client to let go, rather than leaving that client's decision to the
+   * caller's next handshake. A drain takes it, so the daemon it starts is the
+   * one every client meets afterwards (issue #555).
+   */
+  insist?: boolean;
+  /**
+   * Record what this drain leaves, once the marker is this client's and before
+   * the daemon stops, so a client that reads the record after this process dies
+   * still starts the recorded entry (issue #427).
+   */
+  record?: () => void;
 }
 
 /** What a hand-over that started a daemon has to tell its caller. */
@@ -1159,7 +1172,7 @@ export interface HandOverResult {
  * which is what keeps two daemons from ever owning the same children, then
  * starts its own. When another client already holds the marker, this one
  * waits for that hand-over to finish and leaves the decision to its caller's
- * next handshake.
+ * next handshake, unless its caller insists, as a drain does (issue #555).
  *
  * A crash on either side leaves nothing that blocks the next attempt: an old
  * daemon that dies drops its lock with its pid, and a marker whose writer
@@ -1169,14 +1182,22 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
   fs.mkdirSync(home, { recursive: true });
   const marker = startingMarker(home);
   const timeoutMs = options.timeoutMs ?? HANDOVER_TIMEOUT_MS;
-  const token = takeStartingMarker(marker);
+  let token = takeStartingMarker(marker);
   if (token === undefined) {
+    if (!options.insist) {
+      await waitWhileMarkerHeld(marker, Date.now() + timeoutMs);
+      return {};
+    }
+    // Another client is starting or handing over a daemon. Wait for it, then take the marker and replace what it started.
     await waitWhileMarkerHeld(marker, Date.now() + timeoutMs);
-    return {};
+    token = takeStartingMarker(marker);
+    if (token === undefined) throw new Error(`${marker} is held after ${Math.round(timeoutMs / 1000)} s, and another client is still starting a daemon on ${socketPath}`);
   }
   const refresh = setInterval(() => refreshMarker(marker, token), 5_000);
   refresh.unref?.();
   try {
+    // A drain records the entry it starts before the daemon stops, so a record a reader finds names it even if this process ends now.
+    options.record?.();
     const old = readLock(home);
     // What this client says about itself, and what the new daemon says, are the lines a reader follows the hand-over by.
     if (options.reason) writeDaemonLog(`handing over: ${options.reason}`, home);
@@ -1686,13 +1707,56 @@ export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_
   throw new Error(`the daemon answered ${reply.type} to a relay status request`);
 }
 
+/** What `bellwether drain` found, and what it left running. */
+export interface DrainResult {
+  /** Whether a daemon was answering when the drain began. */
+  drained: boolean;
+}
+
+/**
+ * Drain the daemon on a socket, if one answers, and start this install's daemon
+ * in its place while holding `daemon.starting`, as a hand-over does.
+ *
+ * A drain that only stopped the daemon left the next start to whichever
+ * session reconnected first, and a session that had run for hours brought the
+ * install it loaded at its start, so a home with several installs flapped back
+ * to an older build (issue #555). Every client back to 0.1.4 waits while
+ * `daemon.starting` is held, and clients before 0.1.21 never read the record a
+ * drain leaves, so the drain holds the marker itself and starts the entry it
+ * records. A client of a newer install still replaces that daemon by version,
+ * as it does any other.
+ */
+export async function drainAndStart(home: string, socketPath: string, log?: (message: string) => void): Promise<DrainResult> {
+  if (!(await canConnect(socketPath))) return { drained: false };
+  const record = (): void => {
+    const written = recordDrain(home, socketPath);
+    log?.(`the drain records ${written.entry} as the entry this machine runs next`);
+  };
+  await handOverDaemon(home, socketPath, { entry: daemonEntry(), log, reason: 'bellwether drain stops this daemon and starts the entry it records (issue #555)', insist: true, record });
+  return { drained: true };
+}
+
 /**
  * Drain the daemon on a socket, if one answers, and wait until it stops. Each
  * connected session reconnects and starts a daemon from its own install, so
- * the code that runs next is that of the first session to reconnect.
+ * the code that runs next is that of the first session to reconnect. A test
+ * and a diagnostic use this; `bellwether drain` runs `drainAndStart`.
  */
 export async function drainDaemon(socketPath: string): Promise<boolean> {
   if (!(await canConnect(socketPath))) return false;
+  await drainSocket(socketPath);
+  return true;
+}
+
+/**
+ * Stop the daemon on a socket and leave the record that names this install's
+ * entry for the next client, which is `bellwether drain --stop`. The daemon
+ * stays stopped until a client starts one again, and that client starts the
+ * entry the record names unless it runs a newer install (issue #427).
+ */
+export async function stopDaemon(socketPath: string): Promise<boolean> {
+  if (!(await canConnect(socketPath))) return false;
+  recordDrain(path.dirname(path.resolve(socketPath)), socketPath);
   await drainSocket(socketPath);
   return true;
 }

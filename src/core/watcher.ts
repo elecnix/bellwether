@@ -28,6 +28,7 @@ import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
 import { reportViaLine } from './report.ts';
 import { sameSession } from './pane-fate.ts';
+import { resumedChildFor } from './adopted-session.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
 import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, RelayHostState, ReportVia, SpoolReport } from './types.ts';
@@ -150,6 +151,13 @@ export const START_CONFIRM_MS = 20_000;
  * record an exit for a child that just started.
  */
 export const PANE_GRACE_MS = 15_000;
+
+/**
+ * How long a hello waits for a resumed child to come back before its reply goes
+ * (issue #529). herdr answers a local socket in milliseconds, so this is only a
+ * backstop for a herdr that has stopped answering; the pass finishes after it.
+ */
+const HELLO_REBIND_WAIT_MS = 1_500;
 
 /** A child a pass recorded as exited because this machine's herdr no longer lists its pane, for the daemon to log. */
 export interface MissingExit {
@@ -689,26 +697,72 @@ export class Watcher {
   }
 
   /**
+   * A connected adapter said hello from a pane and named its session (issue
+   * #529). A child this parent holds by adoption that exited there and waits
+   * for that session may come back on the hello alone: herdr reports an agent
+   * before its harness reports the session, so the event that named the agent
+   * carried none to compare, and nothing else would ever bring it back.
+   */
+  async helloInPane(paneId: string, session: string): Promise<void> {
+    if (this.stopped) return;
+    const resumed = resumedChildFor({ paneId, session });
+    if (!resumed || resumed.parentId !== this.parentId) return;
+    const back = this.comeBack(hostOf(resumed.child), resumed.child, undefined, session).catch((error: unknown) => {
+      this.log(`could not bring ${resumed.child.name} back on its hello in pane ${paneId}: ${(error as Error).message}`);
+    });
+    // The hello's reply waits for the record, so this daemon finds the new
+    // adapter the moment the session is connected, and a parent that speaks to
+    // it at once is not typed into its pane. What herdr has to say about the
+    // pane may take longer than that, and the pass goes on after the reply.
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, HELLO_REBIND_WAIT_MS);
+      timer.unref?.();
+      void back.finally(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  /**
    * An agent in the pane of an adopted child whose harness ended there. The
    * same session is the same child, which comes back under its id: its claim
    * on its machine is made again, and the watcher follows its status again.
    * Another session in the pane is another agent, and the wait ends (issue #191).
+   *
+   * herdr may name the agent but not its session yet, because a harness's
+   * integration reports the session after herdr detects the agent. A connected
+   * adapter's hello that names this pane and this session is then the proof
+   * (issue #529): two facts instead of one, and herdr must not name the session
+   * in another pane, because a session herdr moved keeps its old pane in its
+   * own environment (issue #479).
    */
-  private async comeBack(host: string, child: ChildRecord, seen: HerdrPane | undefined): Promise<void> {
+  private async comeBack(host: string, child: ChildRecord, seen: HerdrPane | undefined, hello?: string): Promise<void> {
     let agent = seen;
     if (!agent?.agentSessionId) {
       try {
         // The event did not carry the session, so herdr's agent.get answers for it.
         agent = parsePane(await (await this.clientFor(host)).request('agent.get', { target: child.paneId }, { signal: this.controller?.signal }).then((result) => (isRecord(result) && isRecord(result['agent']) ? result['agent'] : result))) ?? agent;
       } catch {
-        return;
+        // herdr shows no agent in the pane yet, which does not rule one out.
       }
     }
-    if (!agent?.agent || !agent.agentSessionId) return;
-    if (agent.agentSessionId !== child.session?.value) {
+    if (agent?.agentSessionId && agent.agentSessionId !== child.session?.value) {
       this.stopAwaiting(child, `pane ${child.paneId} now runs session ${agent.agentSessionId}, not ${child.session?.value ?? 'an unrecorded one'}`);
       return;
     }
+    const session = agent?.agentSessionId ?? (hello && sameSession(hello, child.session?.value ?? '') ? hello : undefined);
+    if (!session) return;
+    if (!agent?.agentSessionId) {
+      if (await this.sessionInAnotherPane(host, session, child.paneId)) {
+        this.log(`${child.name} waits in pane ${child.paneId} for session ${session}, and an adapter there named it, but herdr runs it in another pane: not bringing it back`);
+        return;
+      }
+      // herdr knows no agent in the pane, so the hello and the record are what the
+      // start records: nothing else of the pane is known, and the next pass fills it.
+      agent = { paneId: child.paneId, workspaceId: child.workspaceId ?? '', tabId: child.tabId ?? '', terminalId: '', focused: false, revision: 0, ...(child.cwd ? { cwd: child.cwd } : {}), agent: child.kind, agentStatus: child.lastStatus, agentSessionId: session };
+    }
+    if (!agent.agent) return;
     if (hostOf(child) === LOCAL_HOST) {
       // A parent on another machine may have adopted the pane before this
       // watcher heard the session come back. Its claim stands, as a far
@@ -751,6 +805,23 @@ export class Watcher {
     this.childrenChanged?.();
     this.dropLink(host);
     void this.reconcileAndSubscribe();
+  }
+
+  /**
+   * Whether herdr runs a session in a pane other than this one. A hello names
+   * the pane its adapter started in, which a session herdr moved keeps from
+   * before the move (issue #479), so the hello is proof only when herdr does
+   * not place the same session elsewhere. An answer herdr cannot give counts as
+   * no other pane, because the pane's own agent, when there is one, has already
+   * answered.
+   */
+  private async sessionInAnotherPane(host: string, session: string, paneId: string): Promise<boolean> {
+    try {
+      const agents = await (await this.clientFor(host)).agentList(this.controller?.signal);
+      return agents.some((pane) => pane.paneId !== paneId && pane.agentSessionId === session);
+    } catch {
+      return false;
+    }
   }
 
   private markExited(child: ChildRecord, code: number | undefined, ended?: 'in-pane', how: PaneEnd['how'] = ended ? 'harness-ended' : 'closed', detail: Pick<PaneEnd, 'session' | 'reason'> = {}): void {

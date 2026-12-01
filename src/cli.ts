@@ -40,6 +40,7 @@ import { quietParentNote } from './core/quiet-parent.ts';
 import { drainPath, recordDrain } from './core/daemon-record.ts';
 import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
+import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
 import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
@@ -55,7 +56,7 @@ import { DAEMON_ENTRY, lockPath, readLock } from './daemon/lock.ts';
 import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from './core/version.ts';
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
-import { LOCAL_HOST, hostOf, knownHosts, machineClients } from './core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from './core/machine.ts';
 import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
@@ -328,12 +329,23 @@ async function observeCommand(flags: Flags): Promise<number> {
   }
 }
 
-async function doctor(options: { sessionDetail?: boolean } = {}): Promise<number> {
+/**
+ * Which level a machine doctor cannot connect to takes (issue #511). A machine
+ * that is off has no wrong answer to find, so it warns, and a machine the
+ * fleet reads and finds wrong still fails. A caller that wants the older,
+ * stricter answer passes `--unreachable fail`.
+ */
+type UnreachableLevel = 'warn' | 'fail';
+
+async function doctor(options: { sessionDetail?: boolean; unreachable?: UnreachableLevel } = {}): Promise<number> {
+  const unreachable: UnreachableLevel = options.unreachable ?? 'warn';
   let failures = 0;
   // The versions line in the upgrade report names this install's build, so the header does not repeat it.
   console.log(`bellwether home  ${bellwetherHome()}`);
   const daemonSocket = path.join(bellwetherHome(), 'daemon.sock');
   const daemonLive = daemonIsLive(bellwetherHome());
+  // A machine doctor cannot connect to, by the name the relay and the move check both use.
+  const warned = new Set<string>();
   // The upgrade report: which code the daemon and each session run, and whether a hand-over has finished.
   const upgrade = await gatherUpgrade(bellwetherHome(), daemonSocket);
   const upgradeReport = describeUpgrade(upgrade, options);
@@ -351,7 +363,7 @@ async function doctor(options: { sessionDetail?: boolean } = {}): Promise<number
   failures += checkToolSources();
   // Each tool file that names, or named, an install path an upgrade deleted (issue #266).
   for (const line of toolFileLines()) console.log(`  ${line}`);
-  failures += await checkRelay(daemonLive, daemonSocket);
+  failures += await checkRelay(daemonLive, daemonSocket, unreachable, warned);
   // The daemon's open herdr connections, per session and in total: a watcher
   // that leaks one per reconcile held thousands before herdr ran out of file
   // handles (issue #407).
@@ -440,8 +452,22 @@ async function doctor(options: { sessionDetail?: boolean } = {}): Promise<number
     const gone = goneSessionLines(listParents(), view, { connected, now: Date.now(), isLocal: (record) => sameMachine(record, here) });
     for (const line of gone) console.log(`  ${line}`);
   }
-  await checkMoves(socket);
+  failures += await checkMoves(socket, unreachable, warned);
+  // One line for the whole run, so each warning above stays about its machine.
+  if (warned.size && unreachable === 'warn') console.log(`  info  unreachable: a machine doctor cannot connect to is a warning, because the fleet cannot read it to find a fault; pass --unreachable fail to count it`);
   return failures;
+}
+
+/**
+ * Which level an unreachable machine takes, from `--unreachable` (issue #511).
+ * Doctor warns by default, so a machine that is off leaves the run at zero,
+ * and `fail` keeps the answer a caller had before this release.
+ */
+function unreachableLevel(flags: Flags): UnreachableLevel {
+  const level = str(flags, 'unreachable');
+  if (level === undefined) return 'warn';
+  if (level === 'warn' || level === 'fail') return level;
+  throw new Error(`--unreachable takes warn or fail, not ${level}: warn leaves a machine doctor cannot connect to out of the exit code, and fail counts it`);
 }
 
 /**
@@ -500,9 +526,12 @@ function unreadMachine(failure: Error | undefined): string {
  * and pi's models, then for each live claude or pi child, whether each other
  * machine could take it. These are information, not failures: a machine that
  * cannot take a child only refuses a move to it. The whole check runs within
- * MOVE_CHECK_BUDGET_MS.
+ * MOVE_CHECK_BUDGET_MS. A machine ssh never reached warns, as the relay line
+ * for it does, and the relay's own line carries the detail once it printed
+ * one (issue #511).
  */
-async function checkMoves(herdrSocket: string): Promise<void> {
+async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, warned: Set<string>): Promise<number> {
+  let failures = 0;
   const budgetMs = MOVE_CHECK_BUDGET_MS;
   const signal = AbortSignal.timeout(budgetMs);
   let hosts: string[];
@@ -541,7 +570,22 @@ async function checkMoves(herdrSocket: string): Promise<void> {
   for (const host of hosts) {
     const probe = probes.get(host);
     if (!probe || probe instanceof Error) {
-      console.log(`  info  move ${machineLabel(host)}: ${unreadMachine(probe)}`);
+      const failure = probe instanceof Error ? probe : undefined;
+      if (failure && sshNeverConnected(failure.message)) {
+        const record: MachineRecord | undefined = readMemory()[host];
+        if ([...warned].some((name) => machineNames.same(name, host))) {
+          console.log(`  info  move ${machineLabel(host)}: not checked, because it is unreachable, and the relay line above says when it was last seen and the last error`);
+        } else {
+          warned.add(host);
+          const detail = `unreachable, ${machineReachDetail(record, failure.message)}`;
+          if (unreachable === 'fail') {
+            bad(`move ${machineLabel(host)}`, detail);
+            failures += 1;
+          } else console.log(`  warn  move ${machineLabel(host)}: ${detail}`);
+        }
+      } else {
+        console.log(`  info  move ${machineLabel(host)}: ${unreadMachine(failure)}`);
+      }
       continue;
     }
     const models = describePiModels(probe.piModels, probe.piModelsError);
@@ -580,6 +624,7 @@ async function checkMoves(herdrSocket: string): Promise<void> {
       else console.log(`  ok    move ${about}: the harness and its version${child.harness === 'pi' ? ', and the provider and model,' : ''} are there. The working directory is checked when the move runs.`);
     }
   }
+  return failures;
 }
 
 async function main(argv: string[], options: { sessionDetail?: boolean } = {}): Promise<number> {
@@ -608,6 +653,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     console.log('  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation');
     console.log('  resume SESSION [--label L]               bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane');
     console.log('  ancestry AGENT [--json] [--socket PATH]  the agent\'s ancestors, nearest first, and which still run; AGENT is <harness>:<session>, such as claude:<id> or pi:<id>');
+    console.log('  doctor [--unreachable warn|fail] [--debug]  what this machine and its machines look like; a machine ssh cannot reach warns, and --unreachable fail counts it');
     console.log('  observer add NAME [--out FILE]           make an observer credential, printed once, or written to FILE with mode 0600');
     console.log('  observer list | remove NAME              the observers this machine knows, and how to end one');
     console.log('  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it');
@@ -622,7 +668,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     return 0;
   }
 
-  if (command === 'doctor') return doctor(options);
+  if (command === 'doctor') return doctor({ ...options, unreachable: unreachableLevel(flags) });
 
   if (command === 'daemon') {
     const socketPath = str(flags, 'socket') ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(bellwetherHome(), 'daemon.sock');
@@ -1164,12 +1210,24 @@ export function describeRelayHost(state: RelayHostState): { ok: boolean; label: 
   return { ok: false, stopped: ending?.stopped === true, label, detail: `${state.status} since ${state.since}${as}, ${state.attempts} attempt(s)${next}, ${heard}${drain}, ${children}, ${why}` };
 }
 
+/** Where the link to one machine stands, after the last-seen time and error that lead its warning. */
+function relayProgress(state: RelayHostState): string {
+  const next = state.nextAttemptAt ? `, next attempt ${state.nextAttemptAt}` : '';
+  return `; ${state.status === 'reconnecting' ? 'reconnecting' : 'still connecting'} since ${state.since}${next}, ${state.attempts} attempt(s), ${state.children.length} child(ren) there`;
+}
+
 /**
  * The relay, from both ends: each remote host this machine's daemon connects
  * to, and the reports that wait on this machine for a parent elsewhere.
+ *
+ * A machine ssh never reached warns instead of failing, with the last-seen
+ * time and the last error the relay recorded for it, because the fleet cannot
+ * read such a machine to find a fault (issue #511). Every other failure keeps
+ * the level it had.
  */
-async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<number> {
+async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable: UnreachableLevel, warned: Set<string>): Promise<number> {
   let failures = 0;
+  const known = readMemory();
   if (daemonLive) {
     try {
       for (const state of await relayStatus(daemonSocket)) {
@@ -1177,7 +1235,17 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<nu
         if (line.ok) ok(line.label, line.detail);
         // A machine whose connection stopped is one that works: it answers again on its own, so this is no failure to fix (issue #432).
         else if (line.stopped) console.log(`  info  ${line.label}: ${line.detail}`);
-        else {
+        else if (sshNeverConnected(endingOf(state)?.text ?? '')) {
+          // Both spellings a machine answers to, so the move check below knows it has said its piece about it (issue #396).
+          for (const spelling of new Set([state.host, state.target ?? state.host])) warned.add(spelling);
+          const record: MachineRecord | undefined = known[state.host] ?? known[state.target ?? ''];
+          const why = endingOf(state)?.text;
+          const detail = `unreachable, ${machineReachDetail(record, why)}${relayProgress(state)}`;
+          if (unreachable === 'fail') {
+            bad(line.label, detail);
+            failures += 1;
+          } else console.log(`  warn  ${line.label}: ${detail}`);
+        } else {
           bad(line.label, line.detail);
           failures += 1;
           // A public-key refusal never says the daemon's ssh had no agent; this line does (issue #245).
@@ -1189,10 +1257,10 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string): Promise<nu
       console.log(`  info  relay: the running daemon did not report its connections (${(error as Error).message}); bellwether drain replaces it with this install's`);
     }
   } else {
-    for (const [host, known] of Object.entries(readMemory())) {
-      const ending = endingOf(known);
+    for (const [host, record] of Object.entries(known)) {
+      const ending = endingOf(record);
       const last = ending ? (ending.stopped ? `, last ${ending.text}` : `, last error ${ending.text}`) : '';
-      console.log(`  info  relay ${host}: no daemon runs, so no connection; last drain ${known.lastDrainAt ?? 'never'}${last}`);
+      console.log(`  info  relay ${host}: no daemon runs, so no connection; last drain ${record.lastDrainAt ?? 'never'}${last}`);
     }
   }
   const waiting = listForwards();

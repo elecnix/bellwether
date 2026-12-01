@@ -1,0 +1,231 @@
+// `bellwether doctor` against a fleet with a machine switched off (issue #511).
+// The release gate stopped on `npm run doctor` exiting 1 because a laptop was
+// off, which is not a fault the fleet can find. A machine ssh cannot reach now
+// warns, with the last-seen time and the last error from the relay's own
+// record, and the run exits 0. A machine that answers and is wrong stays a
+// failure, and `--unreachable fail` counts an absent machine too.
+//
+// ssh comes from the fake-ssh fixture: `child-box` answers, `away-box` is down
+// exactly as vandenberg was, and `off-box` is a saved machine no child ran on.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { relayHostsPath } from '../../src/core/paths.ts';
+import type { ChildRecord } from '../../src/core/types.ts';
+import { startDaemon, type Daemon, type ParentService } from '../../src/daemon/server.ts';
+import { RelayLinks } from '../../src/daemon/relay-links.ts';
+import { RelayOutbox } from '../../src/daemon/relay.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
+import { isolate } from '../fixtures/isolated.ts';
+import { tree } from '../fixtures/tree.ts';
+
+const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
+const PARENT_ID = 'claude-code-the-parent';
+
+/** How `away-box` answers: nothing at all, as a laptop that is off, or a public-key refusal from a machine that is up. */
+type Away = 'off' | 'deny';
+
+interface World {
+  root: string;
+  parentHome: string;
+  childHome: string;
+  ssh: FakeSsh;
+  logs: string[];
+  closers: (() => Promise<void> | void)[];
+  herdrSocket: string;
+  bin: string;
+}
+
+function inHome<T>(home: string, fn: () => T): T {
+  const previous = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = home;
+  try {
+    return fn();
+  } finally {
+    process.env['BELLWETHER_HOME'] = previous;
+  }
+}
+
+/**
+ * Two homes and three saved machines. `child-box` answers, `away-box` holds a
+ * child and answers as the case says, and `off-box` is a saved machine nobody
+ * ever ran a child on, so no relay link names it and only the move check can
+ * say ssh cannot reach it.
+ */
+function world(t: test.TestContext, away: Away): World {
+  // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
+  const root = fs.mkdtempSync('/tmp/bw-doctor-reach-');
+  tree(t, root);
+  const parentHome = path.join(root, 'parent', '.bellwether');
+  const childHome = path.join(root, 'child', '.bellwether');
+  const awayHome = path.join(root, 'away', '.bellwether');
+  const offHome = path.join(root, 'off', '.bellwether');
+  for (const home of [parentHome, childHome, awayHome, offHome]) fs.mkdirSync(home, { recursive: true });
+  const ssh = installFakeSsh(t, root, {
+    'child-box': { home: childHome, userHome: path.dirname(childHome) },
+    'away-box': { home: awayHome, userHome: path.dirname(awayHome), ...(away === 'off' ? { down: 'No route to host' } : { denyKey: true }) },
+    'off-box': { home: offHome, userHome: path.dirname(offHome), down: 'No route to host' },
+  });
+  // The saved machines doctor lists, and asks each one for its herdr integrations. HERDR_BIN_PATH names
+  // this one in the doctor run, so no case reads the operator's own herdr.
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const profiles = ['child-box', 'away-box', 'off-box'].map((label) => ({ id: label, label, target: label, session: 'default', enabled: true }));
+  fs.writeFileSync(path.join(bin, 'herdr'), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(profiles)}'\n`, { mode: 0o755 });
+  process.env['PATH'] = `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`;
+  process.env['HERDR_BIN_PATH'] = path.join(bin, 'herdr');
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
+  process.env['BELLWETHER_HOME'] = parentHome;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
+  const closers: (() => Promise<void> | void)[] = [];
+  t.after(async () => {
+    for (const close of closers.reverse()) await close();
+    await stopDaemonsUnder(root, childHome);
+    await ssh.drop();
+    process.env['BELLWETHER_HOME'] = saved.home;
+    process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
+  });
+  return { root, parentHome, childHome, ssh, logs: [], closers, herdrSocket: '', bin };
+}
+
+function childRecord(id: string, host: string): ChildRecord {
+  const at = new Date().toISOString();
+  return { id, name: `child-${id}`, kind: 'claude', harness: 'claude-code', paneId: 'w1:p5', host, startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1 };
+}
+
+/** The parent's registry holds a child on each box, and the child's machine holds the relay record a spawn writes. */
+function parentHolds(w: World, childId: string, host: string): void {
+  inHome(w.parentHome, () => {
+    if (!readParent(PARENT_ID)) saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
+    upsertChild(PARENT_ID, childRecord(childId, host));
+  });
+}
+
+/** A session service the relay answers before: no case here sends a tool call to it. */
+function stubService(): ParentService {
+  return {
+    tool: async (name) => `the session service ran ${name}`,
+    markRead: () => {},
+    onEvents: () => {},
+    pending: () => [],
+    watchPane: () => () => {},
+    stop: () => {},
+  };
+}
+
+const machines = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
+
+async function links(w: World): Promise<RelayLinks> {
+  return new RelayLinks({ resolve: machines, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, log: (line) => w.logs.push(line) });
+}
+
+/** The parent's daemon, and the child's daemon on the other machine, both in this process. */
+async function daemons(w: World, relayLinks: RelayLinks): Promise<void> {
+  const daemon: Daemon = await startDaemon({ socketPath: path.join(w.parentHome, 'daemon.sock'), home: w.parentHome, factory: () => stubService(), links: relayLinks, log: (line) => w.logs.push(line) });
+  w.closers.push(() => daemon.close());
+  const outbox = new RelayOutbox({ ackWaitMs: 200, log: (line) => w.logs.push(line) });
+  const noLinks = new RelayLinks({ resolve: async (label) => { throw new Error(`the child's daemon tried to resolve ${label}`); }, log: (line) => w.logs.push(line) });
+  const child = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), relayOutbox: outbox, links: noLinks, log: (line) => w.logs.push(line) });
+  w.closers.push(() => child.close());
+}
+
+/** Wait for `check`. A timeout names what it waited for. */
+async function until(check: () => boolean, what: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await delay(25);
+  }
+}
+
+async function doctor(w: World, args: string[] = []): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    BELLWETHER_HOME: w.parentHome,
+    BELLWETHER_DAEMON_SOCKET: path.join(w.parentHome, 'daemon.sock'),
+    HERDR_SOCKET_PATH: w.herdrSocket,
+    HERDR_BIN_PATH: path.join(w.bin, 'herdr'),
+    PATH: `${w.bin}${path.delimiter}${process.env['PATH'] ?? ''}`,
+  };
+  return new Promise((resolve) => {
+    execFile(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, 'doctor', ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve({ status: error ? (typeof (error as { code?: unknown }).code === 'number' ? ((error as { code: number }).code) : 1) : 0, stdout, stderr });
+    });
+  });
+}
+
+/** A fleet in place, its relay links settled, and the doctor run the case is about. */
+async function fleetAndDoctor(t: test.TestContext, away: Away, args: string[] = []): Promise<{ result: { status: number | null; stdout: string; stderr: string }; w: World; relayLinks: RelayLinks }> {
+  const w = world(t, away);
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  w.herdrSocket = herdr.socketPath;
+  // The daemon the relay starts on child-box dials this case's fake herdr, never the operator's.
+  const machinesFile = path.join(w.ssh.dir, 'machines.json');
+  const machinesOnDisk = JSON.parse(fs.readFileSync(machinesFile, 'utf8')) as Record<string, { env?: Record<string, string> }>;
+  machinesOnDisk['child-box'] = { ...machinesOnDisk['child-box'], env: { HERDR_SOCKET_PATH: herdr.socketPath } };
+  fs.writeFileSync(machinesFile, JSON.stringify(machinesOnDisk));
+  parentHolds(w, 'c-away', 'away-box');
+  parentHolds(w, 'c-live', 'child-box');
+  // What the relay already recorded about a machine it reached before it went away.
+  inHome(w.parentHome, () => {
+    fs.mkdirSync(path.dirname(relayHostsPath()), { recursive: true });
+    fs.writeFileSync(relayHostsPath(), `${JSON.stringify({ 'away-box': { lastConnectedAt: '2026-11-30T21:11:51.000Z', lastError: 'ssh away-box bellwether relay-bridge exited with 255: ssh: connect to host away-box port 22: No route to host' } })}\n`);
+  });
+  const relayLinks = await links(w);
+  await daemons(w, relayLinks);
+  await until(() => relayLinks.state('child-box')?.status === 'connected', 'the relay to child-box');
+  if (away === 'off') await until(() => /No route to host/.test(relayLinks.state('away-box')?.lastError ?? ''), 'the relay to away-box to record the route error');
+  else await until(() => /Permission denied/.test(relayLinks.state('away-box')?.lastError ?? ''), 'the relay to away-box to record the refusal');
+  return { result: await doctor(w, args), w, relayLinks };
+}
+
+const WARN_AWAY = /^ {2}warn {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last error ssh away-box bellwether relay-bridge exited with 255: ssh: connect to host away-box port 22: No route to host;/m;
+const FAIL_AWAY = /^ {2}fail {2}relay away-box: /m;
+
+test('a machine that is off warns with its last-seen time and last error, and the run exits zero (issue #511)', async (t) => {
+  const { result } = await fleetAndDoctor(t, 'off');
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, WARN_AWAY, result.stdout);
+  assert.doesNotMatch(result.stdout, FAIL_AWAY, 'an absent machine is not a failure');
+  // The machine that answers keeps its line, so the warning did not cost the fleet's own reading.
+  assert.match(result.stdout, /^ {2}ok {4}relay child-box: connected/m, result.stdout);
+  // The move check names the warning instead of telling a reader to fix a machine that is off.
+  assert.match(result.stdout, /^ {2}info {2}move machine away-box: not checked, because it is unreachable, and the relay line above says when it was last seen and the last error$/m, result.stdout);
+  assert.doesNotMatch(result.stdout, /until this is fixed/, 'a machine that is off is not a fault to fix');
+  // One saved machine no relay reached: the move check is the only check that meets it, and it warns too.
+  assert.match(result.stdout, /^ {2}warn {2}move machine off-box: unreachable, never seen by the relay, error ssh off-box bellwether help exited with 255: ssh: connect to host off-box port 22: No route to host$/m, result.stdout);
+  // And one line says what a caller can do about the level.
+  assert.match(result.stdout, /^ {2}info {2}unreachable: .*--unreachable fail/m, result.stdout);
+});
+
+test('a machine that answers with a wrong answer stays a failure, and the run exits non-zero (issue #511)', async (t) => {
+  const { result } = await fleetAndDoctor(t, 'deny');
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stdout, /^ {2}fail {2}relay away-box: reconnecting[^\n]*Permission denied \(publickey/m, result.stdout);
+  assert.doesNotMatch(result.stdout, /^ {2}warn {2}relay away-box:/m, 'a machine that refuses a key is one the fleet can read, and it is wrong');
+});
+
+test('--unreachable fail counts an absent machine, so a caller can keep the strict answer (issue #511)', async (t) => {
+  const { result } = await fleetAndDoctor(t, 'off', ['--unreachable', 'fail']);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stdout, /^ {2}fail {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last error /m, result.stdout);
+  assert.match(result.stdout, /^ {2}fail {2}move machine off-box: unreachable, never seen by the relay, error /m, result.stdout);
+  assert.doesNotMatch(result.stdout, /^ {2}warn {2}relay away-box:/m, 'the strict answer has no warning to read');
+});
+
+test('an unknown --unreachable level is refused by name, before any check runs', async (t) => {
+  const w = world(t, 'off');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  w.herdrSocket = herdr.socketPath;
+  const result = await doctor(w, ['--unreachable', 'sometimes']);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /--unreachable/);
+});

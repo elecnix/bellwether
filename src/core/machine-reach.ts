@@ -1,0 +1,47 @@
+// Whether ssh ever reached a machine, and what doctor says about one it could
+// not (issue #511). A release gate stopped because a laptop was switched off,
+// and its absence read like a fault: the machine the fleet cannot read has no
+// wrong answer to find, so it warns, and only a machine that answers and is
+// wrong fails. The wording and the test of what counts as unreachable live
+// here, so doctor and its cases agree on both.
+
+/**
+ * What ssh prints when it never reached the far end: a connect that failed, a
+ * name it could not resolve, or a host that answered nothing before the ssh
+ * handshake. None of these says anything about the machine's own answer, so
+ * doctor cannot find a fault there.
+ *
+ * Both halves must hold. ssh exits with 255 when its own connect fails, and a
+ * far command can also exit 255 with its own words, so a line about a
+ * connection is not enough on its own: `EXIT_255_NOTE` in `ssh.ts` keeps those
+ * two apart. A public-key refusal is left out on purpose: ssh reached that
+ * machine and it answered, and a key it does not accept is a fault an operator
+ * can fix (issue #245). So is a link that went down after the handshake, which
+ * a person or a daemon may have closed.
+ */
+export function sshNeverConnected(text: string): boolean {
+  const sshFailed = /\bexited with 255\b/.test(text);
+  const neverConnected =
+    /connect to host .* port \d+: (No route to host|Connection refused|Connection timed out|Host is down|Network is unreachable)/i.test(text) ||
+    /Could not resolve hostname/i.test(text) ||
+    /Connection timed out during banner exchange/i.test(text);
+  return sshFailed && neverConnected;
+}
+
+/** What the relay recorded about one machine, as `~/.bellwether/relay/hosts.json` keeps it. */
+export interface MachineRecord {
+  lastConnectedAt?: string;
+  lastError?: string;
+}
+
+/**
+ * The detail doctor gives about a machine it cannot reach: when the relay last
+ * saw it and the last error that relay met, from the relay's own record, so
+ * doctor and the relay cannot disagree about either. With no record, the error
+ * doctor met is the only one there is, and the line says the relay never saw it.
+ */
+export function machineReachDetail(known: MachineRecord | undefined, observed: string | undefined): string {
+  const seen = known?.lastConnectedAt ? `last seen ${known.lastConnectedAt}` : 'never seen by the relay';
+  const error = known?.lastError ?? observed;
+  return `${seen}, ${error ? `${known?.lastError ? 'last error' : 'error'} ${error}` : 'and no error recorded'}`;
+}

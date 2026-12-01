@@ -31,6 +31,17 @@ export interface FakeMachine {
    * NODE_OPTIONS that loads a harness entry only that machine knows.
    */
   env?: Record<string, string>;
+  /**
+   * Why ssh never reaches this machine, as ssh words it after `connect to host
+   * <target> port 22:`, such as `No route to host` for a laptop that is off.
+   * Every call to it exits 255 with that line and runs nothing, whatever the plan says.
+   */
+  down?: string;
+  /**
+   * That ssh reaches this machine and it refuses the key, as a host does when
+   * no offered key is one it accepts. A machine that answers is not absent.
+   */
+  denyKey?: boolean;
 }
 
 /**
@@ -138,6 +149,8 @@ if (step === 'deny') { process.stderr.write('someone@' + target + ': Permission 
 const machines = JSON.parse(fs.readFileSync(path.join(dir, 'machines.json'), 'utf8'));
 const machine = machines[target];
 if (!machine) { process.stderr.write('ssh: Could not resolve hostname ' + target + '\\n'); process.exit(255); }
+if (machine.down) { process.stderr.write('ssh: connect to host ' + target + ' port 22: ' + machine.down + '\\n'); process.exit(255); }
+if (machine.denyKey) { process.stderr.write('someone@' + target + ': Permission denied (publickey,password,keyboard-interactive).\\n'); process.exit(255); }
 // A real ssh carries none of the parent's harness directories to the other machine.
 const inherited = { ...process.env };
 for (const key of ['CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR']) delete inherited[key];

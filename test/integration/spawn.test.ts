@@ -15,7 +15,7 @@ import { mcpConfigPath, promptPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
-import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import type { ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, takesTypedLine, type FakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart, prompted } from '../fixtures/fake-herdr.ts';
 import { FAKE_KIND } from '../fixtures/fake-harness.ts';
@@ -85,11 +85,11 @@ test('a multi-line prompt stays in a private file, and Claude Code starts with n
     assert.ok(!args.some((arg) => arg.includes(file) || arg.startsWith('@')), `the launch line points at the brief: ${JSON.stringify(args)}`);
     assert.ok(!args.some((arg) => arg.includes('Publish the package')), 'the prompt text reached the command line');
     // No daemon carries this call, so the brief is typed, whole, and the record says why.
-    assert.deepEqual(prompted(space.herdr, child.paneId), [brief]);
+    assert.deepEqual(prompted(space.herdr, child.paneId), [spawnBrief(brief)]);
     const delivery = readParent(space.parent.id)?.children.find((entry) => entry.id === child.id)?.briefs?.[0]?.delivery;
     assert.equal(delivery?.path, 'keystrokes');
     assert.match(delivery?.reason ?? '', /no Bellwether daemon carries this call/);
-    assert.equal(fs.readFileSync(file, 'utf8'), brief);
+    assert.equal(fs.readFileSync(file, 'utf8'), spawnBrief(brief));
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
   } finally {
@@ -102,11 +102,11 @@ test('Pi and a harness with no adapter start with no brief on the launch line, a
   try {
     const { child: pi } = await spawnChild(space.client, space.parent, { kind: 'pi', name: 'pi-child', prompt: brief });
     assert.ok(!startArgs(space.herdr).some((arg) => arg.includes(promptPath(pi.id))), 'pi was pointed at its brief file');
-    assert.deepEqual(prompted(space.herdr, pi.paneId), [brief]);
+    assert.deepEqual(prompted(space.herdr, pi.paneId), [spawnBrief(brief)]);
     space.herdr.requests.length = 0;
     const { child: other } = await spawnChild(space.client, readParent(space.parent.id) ?? space.parent, { kind: FAKE_KIND, name: 'other-child', prompt: brief });
     assert.deepEqual(startArgs(space.herdr), [`--mcp-config=${mcpConfigPath(other.id)}`]);
-    assert.deepEqual(prompted(space.herdr, other.paneId), [brief]);
+    assert.deepEqual(prompted(space.herdr, other.paneId), [spawnBrief(brief)]);
     const delivery = readParent(space.parent.id)?.children.find((entry) => entry.id === other.id)?.briefs?.[0]?.delivery;
     assert.equal(delivery?.path, 'keystrokes');
     assert.match(delivery?.reason ?? '', /fake-agent is a test harness with no inbound path/);

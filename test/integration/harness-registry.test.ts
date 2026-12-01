@@ -14,7 +14,7 @@ import { agentKinds, harnessFor, registerHarness, type HarnessEntry } from '../.
 import { mcpConfigPath, promptPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { resumeArgs } from '../../src/core/resume.ts';
-import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { FEATURES, kindFeatures, missingFeatureMessage, unservedArgument } from '../../src/daemon/features.ts';
 import { parentTools, runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -71,13 +71,13 @@ test('the fourth entry spawns with its own launch line and MCP config, gets its 
   assert.equal(child.harness, 'fake-agent');
   assert.deepEqual(startArgs(space.fake), ['--model', 'example-model', `--mcp-config=${mcpConfigPath(child.id)}`]);
   // The entry has no launch prompt and no inbox, so the brief is typed once the harness runs.
-  assert.deepEqual(prompted(space.fake, child.paneId), ['report back']);
+  assert.deepEqual(prompted(space.fake, child.paneId), [spawnBrief('report back')]);
   const start = harnessStarts(space.fake)[0];
   assert.equal(start?.kind, FAKE_KIND);
   // The child's own server carries its child id, so its parent_report reaches this parent.
   const config = JSON.parse(fs.readFileSync(mcpConfigPath(child.id), 'utf8')) as { mcpServers: Record<string, { args: string[] }> };
   assert.ok(Object.values(config.mcpServers).some((server) => server.args.includes(child.id)), 'the MCP config does not name the child');
-  assert.equal(fs.readFileSync(promptPath(child.id), 'utf8'), 'report back');
+  assert.equal(fs.readFileSync(promptPath(child.id), 'utf8'), spawnBrief('report back'));
 
   const saved = readParent(space.parentId)?.children.find((entry) => entry.id === child.id);
   assert.deepEqual(saved?.session, { kind: 'path', value: file });

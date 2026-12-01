@@ -42,7 +42,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postReport, relayStatus } from './daemon/client.ts';
+import { DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCrossing, daemonResume, drainDaemon, ensureDaemon, observeDaemon, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -65,6 +65,9 @@ import { runRemoteBellwether } from './core/ssh.ts';
 import { resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
+import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
+import { checkKnowledgeShape, knowledgeFindings } from './core/knowledge-shape.ts';
+import { store } from './core/store/index.ts';
 
 interface Flags {
   [key: string]: string | number | boolean | undefined;
@@ -638,7 +641,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   }
 
   if (command === 'help' || command === '--help') {
-    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|resume|report|parents|ancestry|observer|observe|doctor|version> [--debug]');
+    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|resume|report|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
     console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count');
     console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
     console.log('  drain  [--socket PATH]                   stop the running daemon once its calls finish, so the next session starts the installed one');
@@ -709,6 +712,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
   if (command === 'report') return report(rest);
+  if (command === 'knowledge') return knowledgeCommand(positional[0], rest);
   if (command === HOOK_COMMAND) return claudeHook(rest);
   if (command === 'relay-register') return farEnd(command, () => relayRegister(rest));
   if (command === 'relay-cleanup') return farEnd(command, () => relayCleanup(rest));
@@ -868,6 +872,52 @@ const ANCESTRY_TIMEOUT_MS = 3_000;
  * --child, which then comes from the BELLWETHER_CHILD its tab carries. The
  * daemon checks the child, and the parent when given, against its own records.
  */
+/**
+ * `bellwether knowledge write` leaves the paragraph that tells a reader when to
+ * resume this session (issue #501). It is the path for a session with no
+ * Bellwether adapter, which cannot call the tool: the command names the child
+ * id its record goes by, and the daemon finds the session there or in this
+ * machine's relay records. `bellwether knowledge check` runs the rule set over
+ * every stored entry, so a paragraph that passed an older rule comes back to
+ * its author, and nothing rewrites it.
+ */
+async function knowledgeCommand(verb: string | undefined, argv: string[]): Promise<number> {
+  const rest = argv[0] === verb ? argv.slice(1) : argv;
+  if (verb === 'check') {
+    exactFlags(rest, []);
+    const entries = store().knowledgeEntries().sort((a, b) => a.key.localeCompare(b.key));
+    let findings = 0;
+    for (const entry of entries) {
+      if (!entry.description) continue;
+      const found = knowledgeFindings(entry.key, entry.description);
+      if (!found.length) continue;
+      findings += found.length;
+      for (const finding of found) console.log(`find  ${entry.key}  ${finding.message}`);
+    }
+    const described = entries.filter((entry) => entry.description).length;
+    if (!findings) console.log(`ok    ${described} of ${entries.length} entries carry a description, and each passes every rule; nothing rewrites a paragraph on its own`);
+    else console.log(`find  ${findings} finding${findings === 1 ? '' : 's'} in this machine's ${entries.length} entries. Write the paragraph again with knowledge_write or \`bellwether knowledge write\`, and nothing rewrites it for you.`);
+    return findings ? 1 : 0;
+  }
+  if (verb === 'write') {
+    const values = exactFlags(rest, ['child', 'worked-on', 'can-answer', 'would-reread', 'do-not-resume']);
+    const childId = values['child'] ?? process.env['BELLWETHER_CHILD'];
+    if (!childId) throw new Error('knowledge write needs --child, or a BELLWETHER_CHILD in the environment');
+    const parts = knowledgePartsOfFlags({ worked_on: values['worked-on'], can_answer: values['can-answer'], would_reread: values['would-reread'], do_not_resume: values['do-not-resume'] });
+    const findings = checkKnowledgeShape(parts);
+    if (findings.length) {
+      for (const finding of findings) console.error(`bellwether knowledge write: ${finding.message}`);
+      return REFUSED_EXIT;
+    }
+    console.log(await postKnowledge({ childId, workedOn: parts.workedOn, canAnswer: parts.canAnswer, wouldReread: parts.wouldReread, doNotResume: parts.doNotResume }));
+    return 0;
+  }
+  console.log('Usage: bellwether knowledge <write|check>');
+  console.log('  write --child ID --worked-on TEXT --can-answer TEXT --would-reread TEXT --do-not-resume TEXT');
+  console.log('  check                                    run the rule set over every stored description');
+  return 1;
+}
+
 async function report(argv: string[]): Promise<number> {
   const values = exactFlags(argv, ['parent', 'child', 'receipt', 'status', 'text']);
   const childId = values['child'] ?? process.env['BELLWETHER_CHILD'];

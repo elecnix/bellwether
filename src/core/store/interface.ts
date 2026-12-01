@@ -12,7 +12,7 @@
 import type { ArchiveOptions, ArchivedChild } from '../archived-types.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
-import type { KnowledgeEntry } from '../knowledge.ts';
+import type { KnowledgeDraft, KnowledgeEntry } from '../knowledge.ts';
 
 /** The version of the promises below. A backend that serves no promise this release knows is refused. */
 export const STORE_INTERFACE = 1;
@@ -126,7 +126,8 @@ export interface Store {
   // parent record, its archive and its worktree have gone.
   knowledge(key: string): KnowledgeEntry | undefined;
   knowledgeEntries(): KnowledgeEntry[];
-  putKnowledge(entry: KnowledgeEntry): KnowledgeEntry;
+  /** Write one entry, stamping `updatedAt` itself: a caller never writes that field. */
+  putKnowledge(entry: KnowledgeDraft): KnowledgeEntry;
   /** Read, change and write one entry in a single step, against the entry as it stands at the call. */
   updateKnowledge(key: string, change: (entry: KnowledgeEntry) => void): KnowledgeEntry | undefined;
   removeKnowledge(key: string): boolean;

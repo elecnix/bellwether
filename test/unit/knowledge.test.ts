@@ -21,8 +21,8 @@ import { compareKnowledge, knowledgeGroup, knowledgeResumable, matchesKnowledge 
 
 function entry(key: string, extra: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   const parsed = parseKnowledgeKey(key) as { kind: string; session: string };
-  const built = newKnowledgeEntry({ kind: parsed.kind, session: parsed.session, host: 'local', cwd: '/work/repo' }, '2026-01-01T00:00:00.000Z');
-  return { ...built, ...extra };
+  const built = newKnowledgeEntry({ kind: parsed.kind, session: parsed.session, host: 'local', cwd: '/work/repo' });
+  return { ...built, updatedAt: '2026-01-01T00:00:00.000Z', ...extra };
 }
 
 function described(at: string, text = 'the daemon. why a restart waits. the restart code. for a release.'): KnowledgeEntry['description'] {

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import type { ArchivedChild } from '../archived-types.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { Store, SpoolCursor } from './interface.ts';
-import { newKnowledgeEntry, type KnowledgeEntry } from '../knowledge.ts';
+import { newKnowledgeEntry, type KnowledgeDraft, type KnowledgeEntry } from '../knowledge.ts';
 
 /** The promises of docs/storage.md, as the suite names them. */
 export type PromiseName = 'ordering' | 'atomicity' | 'visibility' | 'crash' | 'once' | 'no-stale-write' | 'groups' | 'lifecycle';
@@ -84,9 +84,9 @@ function report(parentId: string, receipt?: string, text = 'a report'): Omit<Spo
 }
 
 /** One entry, as the daemon writes it when it first learns a session. */
-export function knowledgeEntry(key = 'pi:session-1', extra: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
+export function knowledgeEntry(key = 'pi:session-1', extra: Partial<KnowledgeEntry> = {}): KnowledgeDraft {
   const [kind, session] = key.split(':') as [string, string];
-  const entry = newKnowledgeEntry({ kind, session, host: 'local', cwd: '/tmp/work' }, '2026-01-01T00:00:00.000Z');
+  const entry = newKnowledgeEntry({ kind, session, host: 'local', cwd: '/tmp/work' });
   return { ...entry, ...extra };
 }
 
@@ -494,6 +494,21 @@ export const CONFORMANCE: StoreCase[] = [
       assert.equal(changed?.description?.workedOn, 'a');
       assert.equal(store.updateKnowledge('pi:missing', () => undefined), undefined, 'a change to nothing writes nothing');
       assert.equal(store.knowledgeEntries().length, 1, 'writing one entry twice leaves one');
+    },
+  },
+  {
+    name: 'the store stamps updatedAt itself, whatever a caller passes',
+    promise: 'no-stale-write',
+    run(harness) {
+      const store = harness.fresh();
+      const before = Date.now();
+      const written = store.putKnowledge({ ...knowledgeEntry(), updatedAt: '1999-01-01T00:00:00.000Z' });
+      assert.ok(Date.parse(written.updatedAt) >= before, 'the store wrote the time, not the caller');
+      assert.equal(store.knowledge('pi:session-1')?.updatedAt, written.updatedAt);
+      const later = store.updateKnowledge('pi:session-1', (entry) => {
+        entry.names.push('renamed');
+      });
+      assert.ok(later && Date.parse(later.updatedAt) >= Date.parse(written.updatedAt), 'a change stamps the entry too');
     },
   },
   {

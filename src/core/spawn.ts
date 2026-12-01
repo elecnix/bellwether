@@ -11,6 +11,8 @@ import { missingIntegration, noSessionWarning } from './herdr-integration.ts';
 import { newChildId } from './outbox.ts';
 import { PI_EXTENSION_ENV } from './pi-extension.ts';
 import { writeBrief, writeBriefIn } from './brief.ts';
+import { learnChild } from './knowledge-lineage.ts';
+import { KNOWLEDGE_BRIEF_LINE } from './knowledge.ts';
 import { briefHoldMs, deliverBrief, deliveryNote } from './brief-delivery.ts';
 import type { Inbox } from './send.ts';
 import { promptPath } from './paths.ts';
@@ -437,6 +439,9 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     // A harness that takes a session id on its launch line gets one minted here.
     ...(store ? { store: store.storePath(harnessHooks, { id }) } : {}),
   };
+  // The child is asked for its knowledge entry in the brief itself, so most
+  // entries exist without anyone remembering to write one (issue #501).
+  const prompt = options.prompt === undefined ? undefined : spawnBrief(options.prompt);
   // 1. The record lands before herdr is asked for anything.
   upsertChild(parent.id, child);
 
@@ -448,7 +453,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
   try {
-    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, options.prompt || undefined, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind));
+    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, prompt, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind));
     const { briefFile } = files;
     registered = there;
     envNote = droppedNote(child.name, host, envDropped);
@@ -545,14 +550,14 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   // before it takes the brief fails the spawn. The watcher holds the child's
   // events meanwhile, so a child idle at its prompt is not reported as done.
   const first = child.briefs?.find((brief) => brief.n === 1);
-  if (options.prompt && first && !entry.brief.launch) {
+  if (prompt && first && !entry.brief.launch) {
     const held = new Date(Date.now() + briefHoldMs(hooks.inbox)).toISOString();
     holdEvents(child, held);
     updateChild(parent.id, child.id, (record) => {
       holdEvents(record, held);
     });
     try {
-      const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, brief: first, text: options.prompt, from: hooks.from ?? parent.id, inbox: hooks.inbox, fatal: entry.startupFatal, signal });
+      const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, brief: first, text: prompt, from: hooks.from ?? parent.id, inbox: hooks.inbox, fatal: entry.startupFatal, signal });
       briefDelivered(first, handed.delivery);
       briefNote = handed.note;
     } catch (error) {
@@ -605,6 +610,10 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     releaseEvents(entry);
   });
 
+  // The child's entry exists from the session herdr reports, so a reader finds
+  // it months after this parent, its archive and its worktree have gone
+  // (issue #501). A far child's entry is its own machine's to write.
+  if (child.session) learnChild(parent, child);
   const note = modelNote(child);
   const harnessNote = entry.spawnNote?.(child, options.args ?? []);
   const decisions = startup?.decisions.length ? startup.decisions : undefined;
@@ -612,6 +621,14 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
   const routeNote = routeSource(child.route, resolved);
   return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}) };
+}
+
+/**
+ * A spawn's prompt as the child receives it: the task, then the one line that
+ * asks for its knowledge entry. A test that compares a brief compares this.
+ */
+export function spawnBrief(prompt: string): string {
+  return `${prompt.trimEnd()}\n\n${KNOWLEDGE_BRIEF_LINE}`;
 }
 
 /**

@@ -315,6 +315,25 @@ export interface ReportRequest {
 }
 
 /**
+ * A session writes its knowledge entry from its shell (issue #501): the
+ * command names the child id its record goes by, and this machine's registry
+ * or relay record names the session. It is how a session with no Bellwether
+ * adapter leaves a paragraph before it is retired. A daemon that predates it
+ * answers unknown_type, and the command names the release that brought it.
+ */
+export interface KnowledgeRequest {
+  type: 'knowledge';
+  id: string;
+  knowledge: {
+    childId: string;
+    workedOn: string;
+    canAnswer: string;
+    wouldReread: string;
+    doNotResume: string;
+  };
+}
+
+/**
  * From a parent's daemon on another machine: send every report that waits
  * here for these parents, then each new one as it is written. A second
  * subscribe on the same connection replaces the list and sends the waiting
@@ -836,7 +855,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -853,6 +872,7 @@ export const REQUEST_TYPES = [
   'drain',
   'watch',
   'report',
+  'knowledge',
   'relay-subscribe',
   'relay-ack',
   'relay-forward',
@@ -1346,6 +1366,16 @@ export function parseRequest(line: string): DaemonRequest {
       const receipt = text(report['receipt']);
       const via = report['via'];
       return { type: 'report', id, protocol, report: { childId, status, text: body, ...(parentId ? { parentId } : {}), ...(receipt ? { receipt } : {}), ...(via === 'tool' || via === 'shell' ? { via } : {}) } };
+    }
+    case 'knowledge': {
+      const id = text(value['id']);
+      const knowledge = value['knowledge'];
+      if (!id) throw new ProtocolError('invalid_knowledge', 'a knowledge write needs an id');
+      if (!isRecord(knowledge)) throw new ProtocolError('invalid_knowledge', 'a knowledge write needs a knowledge object');
+      const childId = text(knowledge['childId']);
+      if (!childId) throw new ProtocolError('invalid_knowledge', 'a knowledge write needs a child id');
+      const part = (name: string): string => (typeof knowledge[name] === 'string' ? (knowledge[name] as string) : '');
+      return { type: 'knowledge', id, knowledge: { childId, workedOn: part('workedOn'), canAnswer: part('canAnswer'), wouldReread: part('wouldReread'), doNotResume: part('doNotResume') } };
     }
     case 'relay-subscribe': {
       const protocol = value['protocol'];

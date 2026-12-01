@@ -17,6 +17,7 @@ import { ClaimRefused, claimantOf, decideClaim, registryHolderOf, type PaneClaim
 import { RelayAnswerLost } from './relay-answer.ts';
 import { removeRelayRecord } from './relay-records.ts';
 import { readParent, updateChild, upsertChild } from './registry.ts';
+import { learnChild } from './knowledge-lineage.ts';
 import { clearRetirement } from './retire.ts';
 import { herdrLink } from './spawn.ts';
 import { harnessFor } from './harnesses/index.ts';
@@ -253,6 +254,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       else if (reach !== undefined) delete entry.noAdapter;
     });
     const child = readParent(parent.id)?.children.find((entry) => entry.id === earlier.id) ?? earlier;
+    learnChild(parent, child);
     return { child, link: herdrLink('pane', child.paneId), already: false, revived: true, ...(from ? { from } : {}), ...extra, ...doubtful };
   }
   // The pane's machine holds the session under an id of its own, which stands for it from now on.
@@ -285,5 +287,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     ...(reach === 'none' && next ? { noAdapter: noAdapterEntry(host, now, next) } : {}),
   };
   upsertChild(parent.id, child);
+  // The adoption is the first stage of the entry, which then outlives the record (issue #501).
+  learnChild(parent, child);
   return { child, link: herdrLink('pane', child.paneId), already: false, ...extra, ...(replaced ? { replaced } : {}), ...doubtful };
 }

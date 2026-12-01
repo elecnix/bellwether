@@ -15,7 +15,7 @@ import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.
 import { promptPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { resumeArgs } from '../../src/core/resume.ts';
-import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { FEATURES } from '../../src/daemon/features.ts';
@@ -122,7 +122,7 @@ test('an omp spawn loads the pi extension with -e, starts with no brief on its l
   assert.deepEqual(startArgs(space.fake), ['--model', 'example-provider/example-model', '-e', extension]);
   const start = harnessStarts(space.fake)[0];
   assert.equal(start?.kind, 'omp', 'herdr starts the kind its omp integration reports');
-  assert.equal(fs.readFileSync(promptPath(child.id), 'utf8'), 'report back');
+  assert.equal(fs.readFileSync(promptPath(child.id), 'utf8'), spawnBrief('report back'));
   const env = tabEnv(space.fake);
   assert.equal(env[PI_EXTENSION_ENV], extension, 'a second copy of the extension stands down');
   assert.equal(env[OMP_SKIP_SETUP], '1');

@@ -15,7 +15,7 @@ import { clineDataDir } from '../../src/core/paths.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { mcpConfigPath, promptPath, spoolPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import { spawnChild } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import type { SpoolReport } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -199,7 +199,7 @@ test('with -y the child also runs in benchmark mode, and the reply lists the cos
 
   const start = harnessStarts(space.fake)[0];
   assert.deepEqual(start?.args, ['--model', 'example-model', '-i', `Your task is in ${promptPath(child.id)}. Read it, then do what it says.`, '-y']);
-  assert.equal(fs.readFileSync(promptPath(child.id), 'utf8'), 'report back');
+  assert.equal(fs.readFileSync(promptPath(child.id), 'utf8'), spawnBrief('report back'));
   const env = lastTabEnv(space);
   assert.equal(env['CLINE_SANDBOX_DATA_DIR'], clineDataDir(child.id));
   assert.equal(env['CLINE_MCP_SETTINGS_PATH'], mcpConfigPath(child.id));

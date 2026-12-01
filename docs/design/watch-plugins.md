@@ -501,11 +501,15 @@ Secret resolver file modes, a stubbed keychain and the stderr redaction. Store c
 - a resume whose worktree retirement removed, rebuilt at the recorded SHA from the branch, from `refs/pull/<n>/head` when the remote deleted the branch, and refused with `worktree unrecoverable: <sha>` when neither holds it;
 - refusals that leave every pane untouched.
 
-**Tier 3, lab.** A real herdr and a scripted model. A watch event to an idle Claude Code session starts a turn. A tool declared after the session started appears to a real Claude Code session through `tools/list_changed` and to a real pi session through `registerTool`, and each calls it. A plugin message to a busy pi session arrives before its next model call.
+**Tier 3, lab.** A real herdr and a scripted model. A watch event to an idle Claude Code session starts a turn. A tool declared after the session started appears to a real Claude Code session through `tools/list_changed` and to a real pi session through `registerTool`, and each calls it. The lab reads each harness's next request to the scripted endpoint. A plugin message to a busy pi session arrives before its next model call.
 
 **The model.** `model/check.sh` on `Plugin.tla` and the changed `Crossing.tla`, each with a configuration that breaks one invariant on purpose.
 
 **Field test.** A fresh agent with no stake in the code installs the release and registers real plugins, then reports what it observed. It uses the Slack app Cookie's bot already runs, because the operator declined a second app. The bot's token file and allow list serve the test, and a direct message to the operator exercises it.
+
+Slack spreads an app's events across every connection the app has open, so a second Socket Mode connection takes some messages from the first without saying so. The plugin takes the bot through the claim that the channel server already offers. The test session claims the bot, which ends any other connection. The plugin starts only while its owner holds the claim, and a start that finds another holder stays disconnected. The report gives `claim_status` at both ends.
+
+During the test, Cookie's alerts come through the alert preset, which uses the Slack MCP rather than the bot. Afterwards the plugin releases the claim and Cookie's channel takes it back.
 
 - a direct message to the bot arrives once, with the emoji added in Slack;
 - a past alert, read back with `since` from a channel the preset names, arrives once, without a post to Slack;

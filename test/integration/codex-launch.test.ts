@@ -14,7 +14,7 @@ import { briefSentence } from '../../src/core/harnesses/shared.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { promptPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
-import { spawnChild, type SpawnHooks } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild, type SpawnHooks } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { writeRollout } from '../fixtures/codex-rollout.ts';
@@ -74,7 +74,7 @@ test('a codex spawn starts Codex with its own server and trust on the launch lin
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'codex', name: 'cx', prompt: 'line one\nline two', cwd: space.cwd }, undefined, hooks(space));
 
   const brief = promptPath(child.id);
-  assert.equal(fs.readFileSync(brief, 'utf8'), 'line one\nline two');
+  assert.equal(fs.readFileSync(brief, 'utf8'), spawnBrief('line one\nline two'));
   assert.deepEqual(startArgs(space.fake), ['-a', 'never', '-s', 'workspace-write', '-c', codexTrustOverride(space.cwd), '-c', codexServerOverride(child.id), briefSentence(brief)]);
   const create = space.fake.requests.find((request) => request.method === 'tab.create' || request.method === 'workspace.create');
   const env = (create?.params['env'] ?? {}) as Record<string, string>;

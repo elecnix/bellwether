@@ -44,6 +44,7 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'crossing-tell': { type: 'crossing-tell', id: 'c1', parentId: 'p1', servedFrom: { host: 'here' }, ids: ['c1'] },
   'watch-ack': { type: 'watch-ack', watchId: 'w_1', eventId: 'e1', outcome: 'read' },
   'relay-watch': { type: 'relay-watch', id: 'w1', parentId: 'p1', childId: 'c1', args: { plugin: 'example-plugin' } },
+  'watch-remove': { type: 'watch-remove', id: 'w1', watch: 'w_1' },
 };
 
 export function requestSamples(): { type: string; request: Record<string, unknown> }[] {

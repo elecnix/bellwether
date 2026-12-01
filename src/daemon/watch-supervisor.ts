@@ -322,6 +322,7 @@ export class WatchSupervisor {
       env['BELLWETHER_WATCH_ID'] = record.id;
       env['BELLWETHER_WATCH_STATE_DIR'] = watchStateDir(record.id);
       env['BELLWETHER_WATCH_INSTANCE'] = instanceOf(record);
+      env['BELLWETHER_WATCH_HEARTBEAT_SECONDS'] = String(plugin.manifest.heartbeatSeconds);
     }
     return env;
   }

@@ -405,6 +405,7 @@ const BASE: readonly Feature[] = [
     'watch-event': "The daemon pushes a watch's events to an adapter that accepts them, which puts them in the session as data rather than typing them into a pane.",
     'watch-ack': 'An adapter tells the daemon when the harness holds a watch event and when the model has it, which moves the inbox and lets a paused plugin resume.',
     'relay-watch': "A parent adds a watch for a child on another machine, and that machine's daemon runs the plugin and delivers to the child there.",
+    'watch-remove': '`bellwether watch remove` ends a watch for a person, whichever session owns it.',
   }, [PR_WATCHES]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it

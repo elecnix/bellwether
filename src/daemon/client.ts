@@ -1470,6 +1470,28 @@ export async function daemonAncestry(socketPath: string, agent: string, timeoutM
   throw new Error(`the daemon answered ${reply.type} to an ancestry request`);
 }
 
+/**
+ * Remove a watch through this machine's daemon, for `bellwether watch remove`,
+ * starting the daemon first as a report does. A daemon that predates the
+ * request is refused by name.
+ */
+export async function daemonWatchRemove(watch: string, options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  const reply = await askOnce(socketPath, formatRequest({ type: 'watch-remove', id: 'wr1', watch }), options.timeoutMs ?? START_TIMEOUT_MS * 2);
+  if (reply.type === 'result') {
+    if (reply.error !== undefined) throw new Error(reply.error);
+    return reply.text ?? '';
+  }
+  if (reply.type === 'error' && reply.code === 'unknown_type') {
+    const lock = readLock(home);
+    throw new Error(missingFeatureMessage('watch-remove', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+  }
+  if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+  throw new Error(`the daemon answered ${reply.type} to a watch removal`);
+}
+
 /** How long `bellwether resume` waits: a tab, the harness start and its startup dialog. */
 export const RESUME_TIMEOUT_MS = 90_000;
 

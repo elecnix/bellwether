@@ -1764,6 +1764,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'ancestry', id: request.id, answer: ancestry(request.agent, listParents(), { connected, watched: [...services.keys()] }) });
         return;
       }
+      if (request.type === 'watch-remove') {
+        // `bellwether watch remove`: a person ends a watch, whoever owns it.
+        const record = homeStore().watch(request.watch);
+        if (!record) {
+          reply({ type: 'result', id: request.id, error: `this machine has no watch ${request.watch}; \`bellwether watch list\` names them` });
+          return;
+        }
+        try {
+          reply({ type: 'result', id: request.id, text: await (watchService as WatchService).removeRecord(record, 'bellwether watch remove') });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
       if (request.type === 'resume') {
         // `bellwether resume`: a session whose pane is gone, brought back from its record.
         if (drainingSince !== undefined) {

@@ -729,6 +729,18 @@ export interface RelayWatchRequest {
   args: Record<string, unknown>;
 }
 
+/**
+ * Remove a watch for a person, from `bellwether watch remove`. Needs no hello,
+ * because the person is not a session. Added without a protocol bump: a daemon
+ * that predates it answers unknown_type, and the command names the release.
+ */
+export interface WatchRemoveRequest {
+  type: 'watch-remove';
+  id: string;
+  /** The watch's id. */
+  watch: string;
+}
+
 /** The state of every connection this daemon holds to another machine. */
 export interface RelayStatusRequest {
   type: 'relay-status';
@@ -885,7 +897,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -928,6 +940,7 @@ export const REQUEST_TYPES = [
   'crossing-tell',
   'watch-ack',
   'relay-watch',
+  'watch-remove',
 ] as const;
 
 type UnlistedRequest = Exclude<DaemonRequest['type'], (typeof REQUEST_TYPES)[number]>;
@@ -1643,6 +1656,12 @@ export function parseRequest(line: string): DaemonRequest {
       const outcome = value['outcome'];
       if (!watchId || !eventId || (outcome !== 'queued' && outcome !== 'read')) throw new ProtocolError('invalid_ack', 'a watch acknowledgement needs a watchId, an eventId and an outcome of queued or read');
       return { type: 'watch-ack', watchId, eventId, outcome };
+    }
+    case 'watch-remove': {
+      const id = text(value['id']);
+      const watch = text(value['watch']);
+      if (!id || !watch) throw new ProtocolError('invalid_watch_remove', 'a watch-remove request needs an id and the watch');
+      return { type: 'watch-remove', id, watch };
     }
     case 'relay-watch': {
       const id = text(value['id']);

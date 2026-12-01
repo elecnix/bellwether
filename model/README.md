@@ -34,6 +34,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
+| `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request |
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
 | `Subscribe.tla` | What a parent's daemon puts on the relay wire (issue #465): the child list in its registry, the list the link recorded as sent, the list the other machine keeps, the subscribe in flight, the link's three states, and the reconcile a change and a hello each ask for |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
@@ -106,8 +107,29 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `HelloDoesNotUndo` | A hello still naming the pane the record left does not write it back | **Holds** at 497bfd8, 75 states; breaks `Move, PassRead, PassWrite, Hello` with `HelloGuard` off |
 | `EndedSettled` | A session herdr reports in no pane, with no connection open, is recorded as ended | **Holds** at 497bfd8, 75 states; breaks `Leave, Disconnect, PassRead, PassWrite` with `RecordsEnd` off |
 | `ConnectedNeverEnded` | An open connection keeps a session from reading as ended | **Holds** at 497bfd8, 75 states |
+| `NoLoss` | A plugin's position never passes the last event on disk, plus the events in flight | **Holds**, 8,456 states; breaks in `PluginSplitCommit-NoLoss`, 117 states |
+| `CursorBehind` | The committed cursor never runs ahead of the events on disk | **Holds**, 8,456 states; breaks in `PluginSplitCursor-CursorBehind`, 37 states |
+| `OnceRead` | A session reads an event id at most once | **Holds**, 37,536 states; breaks in `PluginNoDedupe-OnceRead`, 681 states |
+| `NoReadLost` | A stored event is in an inbox, read, or superseded | **Holds**, 37,536 states; breaks in `PluginDropEvent-NoReadLost`, 116 states |
+| `OneRunner` | At most one process runs a supervised watch | **Holds**, 1,260 states; breaks in `PluginNoSingleRunner-OneRunner`, 37 states |
+| `NeverSilent` | A registered watch runs, or its owner has an unread health event, or it ended | **Holds**, 1,260 states; breaks in `PluginNoHealth-NeverSilent`, 40 states |
+| `NoGhostTool` | A listed tool belongs to a registered plugin the session may see | **Holds**, 1,260 states; breaks in `PluginNoListPush-NoGhostTool`, 69 states |
+| `VisibilityHonored` | An accepted call went to a plugin the caller could see | **Holds**, 6,780 states; breaks in `PluginNoVisibility-VisibilityHonored`, 562 states |
+| `AuthSound` | Only an authenticated connection pushes an event or returns a tool result | **Holds**, 8,456 states; breaks in `PluginNoToken-AuthSound`, 67 states |
+| `NoEventsAfterDisconnect` | A disconnected attached plugin's events stop | **Holds**, 8,456 states; breaks in `PluginOfflineEvents-NoEventsAfterDisconnect`, 18 states |
+| `ToolNameUnique` | An exposed name identifies exactly one plugin | **Holds**, 1,260 states; breaks in `PluginCollide-ToolNameUnique`, 8 states |
+| `NoSilentCallLoss` | A pending call's plugin is alive | **Holds**, 6,780 states; breaks in `PluginNoRefusal-NoSilentCallLoss`, 131 states |
+| `CallAtMostOnce` | A plugin returns at most one result for a call | **Holds**, 6,780 states; breaks in `PluginAnswerTwice-CallAtMostOnce`, 374 states |
+| `MessageAddressed` | A delivered message went to a session the plugin could address | **Holds**, 267,812 states; breaks in `PluginNoVisibility-MessageAddressed`, 135 states |
+| `MessageRateBounded` | A plugin sends no more than the cap in one window | **Holds**, 267,812 states; breaks in `PluginNoRateLimit-MessageRateBounded`, 100 states |
+| `MessageOnceDelivered` | A session reads a message id once | **Holds**, 267,812 states; breaks in `PluginNoMessageDedupe-MessageOnceDelivered`, 101 states |
+| `OneResumePerRequest` | One request key resumes at most one session | **Holds**, 6,300 states; breaks in `PluginDoubleResume-OneResumePerRequest`, 1,649 states |
+| `OneLiveCopy` | A resume never makes a second live copy of a session | **Holds**, 6,300 states; breaks in `PluginSecondCopy-OneLiveCopy`, 447 states |
+| `RefusedRequestAnswered` | The daemon always returns a reason for a refused request | **Holds**, 4,284 states; breaks in `PluginSilentRefusal-RefusedRequestAnswered`, 200 states |
 
-Seventy-nine configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
+The `Plugin` liveness properties hold in their configurations: `EventsSettle` at 37,536 states, `CallsSettle` at 6,780, `WatchesRecover` at 1,260, `MessagesSettle` at 267,812 and `ResumesSettle` at 6,300. `CallsSettle` breaks in `PluginNoRefusal-CallsSettle`, exit 13: a call whose plugin stops stays pending. Each run is the one-session bound its configuration declares, through `check.sh` under `EVERYSTATE_MEMORY`.
+
+Ninety-seven configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
 
 - `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
@@ -124,6 +146,7 @@ Seventy-nine configurations hold, and three more run past the 4G ceiling without
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
 - `Observer-NoActingObserver.cfg`, `Observer-SeenOnce.cfg`, `Observer-SeenAll.cfg` and `Observer-RevokeEndsStream.cfg` hold on the spec as written, at one connection, one observer name, three changes and three record generations. Each one's calibration turns off the condition the code keeps: `Observer-NoActingObserverUngated.cfg` reads the role after the act, `Observer-SeenOnceUnflushed.cfg` attaches ahead of the pending read, and `Observer-RevokeEndsStreamUnchecked.cfg` trusts the record it read at attach.
 - `PaneFollow-SettledNamesHerdr.cfg`, `PaneFollow-HelloDoesNotUndo.cfg`, `PaneFollow-EndedSettled.cfg` and `PaneFollow-ConnectedNeverEnded.cfg` hold on the spec as written, at 290 generated and 75 distinct states. Each calibration turns one guard off: `PaneFollowSilentMove` has herdr move a session without reporting it, `PaneFollowHelloNoGuard` writes a stale hello back, `PaneFollowRecordsNoEnd` keeps a record at a pane that closed, and `PaneFollowPassFails` asks a herdr that does not answer.
+- `Plugin-<Invariant>.cfg` holds on the spec as written at the one-session bound its file declares, and each breaking configuration turns one design condition off: a split commit, a missing dedupe, a stale list, a dropped refusal or a second resume. The liveness ones run `SPECIFICATION FairSpec`, and `PluginNoRefusal-CallsSettle.cfg` breaks `CallsSettle` at exit 13.
 - `Ownership-ForeignWorktreeKept.cfg`, `Ownership-OwnWorktreeRetired.cfg` and `Ownership-MainKept.cfg` hold on the spec as written. `OwnershipParentMisdeclares-OwnWorktreeRetired.cfg` and `OwnershipChildNamesOther-OwnWorktreeRetired.cfg` hold too: a parent that claims its own directory, or a child that names one, does not change which worktree the one it made is.
 
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.

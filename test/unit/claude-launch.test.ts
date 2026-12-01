@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { currentClaudeSession, loadsBellwetherChannel } from '../../src/integrations/claude/launch.ts';
+import { channelEntries, currentClaudeSession, loadsBellwetherChannel } from '../../src/integrations/claude/launch.ts';
 
 test('the session a Claude Code process shows now comes from its sessions file, and the environment only stands in for a missing one', (t) => {
   const config = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-launch-'));
@@ -42,4 +42,18 @@ test('Claude Code loads the Bellwether server as a channel only when a channel f
   ];
   for (const argv of yes) assert.equal(loadsBellwetherChannel(argv), true, argv.join(' '));
   for (const argv of no) assert.equal(loadsBellwetherChannel(argv), false, argv.join(' '));
+});
+
+test('every channel entry a command line loaded is reported, in order and once each', () => {
+  const argv = ['claude', '--model', 'example-small', '--dangerously-load-development-channels=plugin:bellwether@example-owner,plugin:example-inbox@example-owner', '--channels', 'plugin:example-extra@example-owner', '--resume', 'example-session'];
+  assert.deepEqual(channelEntries(argv), [
+    'plugin:bellwether@example-owner',
+    'plugin:example-inbox@example-owner',
+    'plugin:example-extra@example-owner',
+  ]);
+  // The same entry under both flags loads once.
+  assert.deepEqual(channelEntries(['claude', '--channels=plugin:example-inbox@example-owner', '--dangerously-load-development-channels', 'plugin:example-inbox@example-owner']), ['plugin:example-inbox@example-owner']);
+  // Nothing after `--` is a flag, and a command line with no channel flag loads none.
+  assert.deepEqual(channelEntries(['claude', '--', '--channels=plugin:example-inbox@example-owner']), []);
+  assert.deepEqual(channelEntries(['claude', '--resume', 'example-session']), []);
 });

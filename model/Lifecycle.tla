@@ -11,6 +11,12 @@
 \* push at the session's hello. The act still closes or keeps one pane, starts
 \* one harness, and records one outcome, in the order this spec's restart part
 \* already allows, so no variable and no transition changes.
+\*
+\* The restart keeps its `closing` mark until the run starts (issue #516),
+\* which removes one interleaving: while the mark stands, the watcher cannot
+\* record `exitSeen` for the agent herdr releases, so the files the launch line
+\* names survive. This spec allows both orders, and the change allows fewer
+\* than before, so every invariant it checks still holds.
 EXTENDS Naturals
 
 CONSTANTS HerdrKeepsEmpty,   \* herdr leaves a workspace in place when its last tab closes

@@ -378,6 +378,10 @@ const BASE: readonly Feature[] = [
   // that serves them for a session restarting itself.
   ...brought('argument', 6, '0.1.23', {
     'agent_restart.session_route': 'A parent session restarts itself on another route, or on none, and on another model, and the record keeps what it started on.',
+    // An older daemon ignores the list, and the restart it serves carries only
+    // Bellwether's own channel entry, so every other channel a session loaded
+    // is dropped (issues #516, #517).
+    'hello.channels': 'A session reports every channel entry its command line loaded, so a restart rebuilds all of them and keeps each channel the session had.',
   }),
 ];
 

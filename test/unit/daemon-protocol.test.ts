@@ -13,6 +13,24 @@ const hello: HelloRequest = {
   parent: { harness: 'pi', session: 'session-1', cwd: '/tmp', host: 'machine', depth: 0, herdrSocket: '/tmp/herdr.sock' },
 };
 
+test('a hello carries every channel entry its command line loaded, once each, and one that names none leaves the list out', () => {
+  const hello = (parent: Record<string, unknown>): Record<string, unknown> => ({
+    type: 'hello' as const,
+    protocol: 6,
+    parent: { harness: 'claude-code', session: 's1', cwd: '/work', host: 'machine', herdrSocket: '/tmp/h.sock', ...parent },
+  });
+  const parsed = parseRequest(JSON.stringify(hello({ channels: ['plugin:example-a@example-owner', 'plugin:example-a@example-owner', 'plugin:example-b@example-owner', ' '] })));
+  assert.equal(parsed.type, 'hello');
+  if (parsed.type !== 'hello') return;
+  assert.deepEqual(parsed.parent.channels, ['plugin:example-a@example-owner', 'plugin:example-b@example-owner']);
+  const none = parseRequest(JSON.stringify(hello({})));
+  if (none.type !== 'hello') throw new Error('a hello parses as a hello');
+  assert.equal(none.parent.channels, undefined);
+  const guessed = parseRequest(JSON.stringify(hello({ channels: 'example-one' })));
+  if (guessed.type !== 'hello') throw new Error('a hello parses as a hello');
+  assert.equal(guessed.parent.channels, undefined, 'a list that is not a list is left out rather than guessed');
+});
+
 test('a hello parses with its parent fields', () => {
   const parsed = parseRequest(JSON.stringify(hello));
   assert.equal(parsed.type, 'hello');

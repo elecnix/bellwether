@@ -31,7 +31,7 @@ import { BELLWETHER_VERSION } from '../../core/version.ts';
 import { fallbackTools } from '../tools.ts';
 import { SecretAdapter, isSecretTool, newAdapterInstance } from '../secret-tools.ts';
 import { ReceiptScan, claudeConfigDir } from './transcript.ts';
-import { bellwetherChannelFlag, currentClaudeSession, processArgv } from './launch.ts';
+import { bellwetherChannelFlag, channelEntries, currentClaudeSession, processArgv } from './launch.ts';
 
 const log = (...args: unknown[]): void => console.error('[bellwether]', ...args);
 
@@ -54,6 +54,9 @@ let session = currentClaudeSession(claudeConfigDir(), process.ppid, startedAs);
 // in the hello, so the daemon can name it when the session takes no message
 // (issue #308).
 const channelFlag = bellwetherChannelFlag(processArgv(process.ppid));
+// Every channel the session loaded, so a restart rebuilds all of them and not
+// only Bellwether's own (issue #517).
+const channels = channelEntries(processArgv(process.ppid));
 const asChannel = channelFlag !== undefined;
 const pane = process.env['HERDR_PANE_ID'];
 const workspace = process.env['HERDR_WORKSPACE_ID'];
@@ -381,6 +384,7 @@ ready = (async () => {
       // it found (issue #308).
       accepts: childId || asChannel ? ['message', 'tools'] : ['tools'],
       channel: channelFlag ?? null,
+      ...(channels.length ? { channels } : {}),
       // One id for this server's process, so the daemon can end what an
       // earlier process of the session held (issue #320).
       instance: newAdapterInstance(),

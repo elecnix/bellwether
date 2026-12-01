@@ -143,7 +143,7 @@ export const STARTUP_TIMEOUT_MS = 30_000;
  * gets one line that points at the brief file; any other gets no brief on its
  * launch line, and the start sends the brief as a message once it runs.
  */
-export function childArgs(kind: string, options: Pick<SpawnOptions, 'model' | 'provider' | 'args'>, files: ChildFiles = {}, extra: { session?: ChildRecord['session']; resume?: string[]; origin?: ChildRecord['origin'] } = {}): string[] {
+export function childArgs(kind: string, options: Pick<SpawnOptions, 'model' | 'provider' | 'args'>, files: ChildFiles = {}, extra: { session?: ChildRecord['session']; resume?: string[]; origin?: ChildRecord['origin']; channels?: readonly string[] } = {}): string[] {
   const entry = requireHarness(kind);
   const { briefFile: _brief, ...withoutBrief } = files;
   return entry.launchArgs({ model: options.model, provider: options.provider, extra: options.args, files: entry.brief.launch ? files : withoutBrief, ...extra });

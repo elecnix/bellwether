@@ -49,7 +49,7 @@ The reply says whether the session kept its pane. A new tab follows when the pan
 
 When a new tab does follow, it opens before the old pane closes, and the harness starts in it only after that close, so one process holds the session at a time and you have no old pane to close. Should herdr have closed the old pane already, its workspace going with it, the session opens a new workspace under the old label.
 
-Either way the child keeps its child id and gains `restartedAt`, so its history, receipts and retire state continue. A Claude Code child gets its MCP configuration written again, and Bellwether answers the startup dialogs as it does at spawn.
+Either way the child keeps its child id and gains `restartedAt`, so its history, receipts and retire state continue. A Claude Code child gets its MCP configuration and its settings file written again, and the record keeps the pane marked as closing until the harness has started, so the watcher reads the old harness leaving as part of the restart, not as an exit. When the start fails anyway, the refusal says what became of the old pane: closed with its harness, or still standing with something else in the foreground. Bellwether answers the startup dialogs as it does at spawn.
 
 Bellwether restarts a child a parent adopted, and it never closes a pane a person opened ([#419](https://github.com/elecnix/bellwether/issues/419)). When it can't quit that pane cleanly, Bellwether declines, gives the reason, and leaves the child where it ran. When it can, the restart runs in the pane, and the child keeps its adopted standing, so `agent_stop`, `agent_move` and a retirement go on treating the pane as one Bellwether did not start.
 
@@ -57,7 +57,7 @@ One JSON line goes to `~/.bellwether/restart.log`. It records what it stopped an
 
 A parent session restarts from its own record, which stores its session id, its working directory and its pane. The daemon closes that pane only when herdr reports the same session id there. When herdr reports another session or another harness in it, the daemon refuses and leaves it open. A session that is itself a child restarts as that child, under its child id.
 
-Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--session`. Claude Code sessions restart with `--resume` and the `plugin:bellwether@elecnix-plugins` channel flag, the one the install guide starts a parent with, so the new process loads Bellwether again. The daemon sends the accepting key to the channel question in the new pane.
+Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--session`. Claude Code sessions restart with `--resume`, and with every channel entry the session's own command line loaded, so a session that loaded an inbox plugin beside Bellwether comes back with both. A session Bellwether never started reports its channels at its first connection. One whose adapter reports none gets the `plugin:bellwether@elecnix-plugins` flag the install guide starts a parent with. The daemon sends the accepting key to the channel question in the new pane.
 
 A parent session restarts on another route, or on another model, as a child does ([routes.md](routes.md#changing-route-on-a-live-child)). The record keeps the route and the model, and the new session reads one notice of what changed: the launch it ran on before, and the one it runs on now. That notice goes through the session's channel and never into its pane. A session whose adapter takes no message keeps the notice on the record, and reads it at its next connection.
 

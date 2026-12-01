@@ -43,7 +43,6 @@ export interface OwnerConnection {
   push(frame: WatchEventPush): void;
   /** Whether its hello accepts `watch`. */
   takesWatch: boolean;
-  harness: string;
   /** For Claude Code: the channel entry that loaded Bellwether, null for none, undefined when the adapter did not say. */
   channel?: string | null;
 }
@@ -335,8 +334,8 @@ export class WatchService {
     const connections = this.options.connections(record);
     if (connections.some((connection) => connection.takesWatch)) return undefined;
     if (!connections.length) return 'No adapter of the owner is connected to this machine\'s daemon now, so the events wait in the inbox until one says hello.';
-    const claude = connections.find((connection) => connection.harness === 'claude-code');
-    if (claude && claude.channel === null) return 'This Claude Code session loaded Bellwether as a server and not as a channel, so its events wait in the inbox. watch_read returns them, and a session started with Bellwether\'s channel flag receives them as they arrive.';
+    // Only a Claude Code adapter reports its channel entry, and null says Bellwether loaded as a server alone.
+    if (connections.some((connection) => connection.channel === null)) return 'This Claude Code session loaded Bellwether as a server and not as a channel, so its events wait in the inbox. watch_read returns them, and a session started with Bellwether\'s channel flag receives them as they arrive.';
     return 'The owner\'s Bellwether adapter predates watch events, so they wait in the inbox. watch_read returns them, and an adapter from this release receives them as they arrive.';
   }
 }

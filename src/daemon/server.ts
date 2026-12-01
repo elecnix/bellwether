@@ -259,7 +259,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (socket.writable) socket.write(formatReply(frame));
     },
     takesWatch: entry.parent.accepts?.includes('watch') === true,
-    harness: entry.parent.harness,
     ...(entry.parent.channel === undefined ? {} : { channel: entry.parent.channel }),
   });
   watchService = new WatchService({

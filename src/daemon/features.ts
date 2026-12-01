@@ -401,8 +401,11 @@ const BASE: readonly Feature[] = [
     watch_remove: 'A session stops a watch and drops its cursor and unread events.',
     watch_act: "A session acts on a watch's source, such as a reply in Slack, through an action the plugin's manifest lists.",
   }, [PR_WATCHES]),
+  // The push is no request a daemon parses: an adapter asks for it by naming `watch` in its hello.
+  ...brought('argument', 6, '0.1.25', {
+    'hello.accepts=watch': "The daemon pushes a watch's events, as `watch-event`, to an adapter that accepts them, which puts them in the session as data rather than typing them into a pane.",
+  }, [PR_WATCHES]),
   ...brought('request', 6, '0.1.25', {
-    'watch-event': "The daemon pushes a watch's events to an adapter that accepts them, which puts them in the session as data rather than typing them into a pane.",
     'watch-ack': 'An adapter tells the daemon when the harness holds a watch event and when the model has it, which moves the inbox and lets a paused plugin resume.',
     'relay-watch': "A parent adds a watch for a child on another machine, and that machine's daemon runs the plugin and delivers to the child there.",
     'watch-remove': '`bellwether watch remove` ends a watch for a person, whichever session owns it.',

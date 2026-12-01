@@ -50,7 +50,7 @@ export class FrameError extends Error {
  * cannot grow the daemon's memory.
  */
 export class FrameSplitter {
-  private held: Buffer[] = [];
+  private pending: Buffer[] = [];
   private heldBytes = 0;
   private skipping = false;
 
@@ -61,8 +61,8 @@ export class FrameSplitter {
     for (let at = chunk.indexOf(0x0a); at >= 0; at = chunk.indexOf(0x0a, start)) {
       const piece = chunk.subarray(start, at);
       if (this.skipping || this.heldBytes + piece.length > FRAME_MAX_BYTES) oversize += 1;
-      else lines.push(Buffer.concat([...this.held, piece]).toString('utf8').replace(/\r$/, ''));
-      this.held = [];
+      else lines.push(Buffer.concat([...this.pending, piece]).toString('utf8').replace(/\r$/, ''));
+      this.pending = [];
       this.heldBytes = 0;
       this.skipping = false;
       start = at + 1;
@@ -70,11 +70,11 @@ export class FrameSplitter {
     const rest = chunk.subarray(start);
     if (rest.length && !this.skipping) {
       if (this.heldBytes + rest.length > FRAME_MAX_BYTES) {
-        this.held = [];
+        this.pending = [];
         this.heldBytes = 0;
         this.skipping = true;
       } else {
-        this.held.push(Buffer.from(rest));
+        this.pending.push(Buffer.from(rest));
         this.heldBytes += rest.length;
       }
     }

@@ -31,6 +31,12 @@ Without that proof, the new file places the unread brief first and the prompt af
 
 The reply to such a resume gives the path of the file with the first brief. Any brief the child hasn't read stays on disk after the child exits or `agent_stop` closes it, and the prune keeps it too. Once the child has read its newest brief, its exit removes all the briefs, and the session transcript keeps the text.
 
+## A session that starts before its daemon
+
+Claude Code starts its MCP servers before it resumes a session, and a pi extension loads at the session's start, so either can reach the daemon before the machine has one. The daemon starts on the first connection that needs it, and it can lose that race. An adapter used to try once, then answer every tool call with the connection error for the rest of the session, which read as "could not reach its daemon" while the socket accepted connections.
+
+Each adapter now keeps reaching its daemon. It retries over five minutes, with a delay that starts at a quarter of a second and doubles to ten seconds, and it logs a daemon that answers after a slow start. A call made during that time waits up to five seconds for a connection instead of failing at once, and then answers with the socket path, when the attempts began, how many there were, the last error, and the end of the retries, along with `bellwether doctor`. After five minutes the timer stops and each call makes one attempt of its own, so a daemon that starts later still serves the session, without a restart. A dropped connection starts the same retries again.
+
 ## Restarting an agent
 
 `agent_restart` restarts a session and keeps it. Its harness, session id and working directory stay the same, and the conversation continues in a new process. It takes an optional target, and with no target it restarts the session that called it. A target is a child's name, id or pane, or another session by its parent id, session id or pane. A live agent outside every registry is a target too, by its pane id, its herdr name or its session id, and it restarts in the pane it already has.

@@ -229,6 +229,32 @@ test('a channel delivery in the transcript marks the event read, and a tool resu
   }
 });
 
+test('a channel server that starts before its daemon keeps reaching it, and never answers a refused connection for good', async () => {
+  const room = lab();
+  // The Bellwether home is a file, so neither the connection nor a daemon the
+  // server tries to start can work: the session is up before its daemon is.
+  fs.writeFileSync(room.home, 'not a directory');
+  const { client } = await connect(room.env);
+  try {
+    const refused = await client.callTool({ name: 'agent_list', arguments: {} });
+    const text = JSON.stringify(refused.content);
+    assert.match(text, /has not reached its daemon on .*daemon\.sock/, `the call says which socket has no daemon: ${text}`);
+    assert.match(text, /bellwether doctor/, 'and what a person can read');
+    // With a home of its own, the server reaches a daemon it starts, without a restart.
+    fs.rmSync(room.home);
+    fs.mkdirSync(room.home);
+    const listed = await until('the server to reach a daemon', async () => {
+      const answer = await client.callTool({ name: 'agent_list', arguments: {} });
+      const body = JSON.stringify(answer.content);
+      return /No children yet/.test(body) ? body : undefined;
+    }, 60_000);
+    assert.match(listed ?? '', /No children yet/);
+  } finally {
+    await client.close();
+    await closeLab(room);
+  }
+});
+
 test('a receipt already in the transcript is not pushed a second time', async () => {
   const room = lab();
   seed(room, entry('bw-0123456789ab'));

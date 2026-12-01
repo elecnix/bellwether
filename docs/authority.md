@@ -62,7 +62,7 @@ The reasons:
 
 9. This child has no holding parent. Reach it with `peer_send` at its address.
 
-10. A watch puts text from an outside source in the child's session, and an adopted session started under someone else's settings. The session can add a watch of its own with `watch_add` ([watches](watches.md)).
+10. Text from an outside source would enter the child's session, which started under someone else's settings. That session can still add its own watch with `watch_add` ([watches](watches.md)).
 
 Stale rows answer as the row for how the parent holds the child: started, adopted or claimed.
 

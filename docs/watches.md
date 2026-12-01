@@ -174,6 +174,8 @@ WantedBy=default.target
 
 Keep `Restart=no`. A newer session hands the machine over by draining the daemon and starting its own. A unit that restarted the daemon would race that session, as [the daemon swap page](daemon-swap.md) explains.
 
+A session's adapter usually starts the daemon before the unit does, so the unit's process finds the home already served. That process writes one line giving the holder's pid, version and entry point, and giving the unit that started it, then exits with status 0, which `Restart=on-failure` reads as success. The journal keeps one line instead of a restart counter that climbs. A lock whose process has ended still starts the daemon.
+
 ## Watches and other machines
 
 A watch runs on the machine where its owner runs. In this release, a child with a watch registered under its id can't move or teleport, and `agent_move` and `agent_teleport` refuse it by name and list each watch. Remove each watch first, with `watch_remove` from the child or `bellwether watch remove <id>` on its machine, and add it again once the child arrives.

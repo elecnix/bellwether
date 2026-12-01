@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type AdoptRequest, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
@@ -1615,6 +1615,39 @@ export async function postKnowledge(knowledge: KnowledgeRequest['knowledge'], op
     throw new Error(`the daemon answered ${reply.type} to a knowledge write`);
   }
   throw new Error(`the daemon on ${socketPath} did not take the knowledge write`);
+}
+
+/**
+ * Adopt a pane for the session a shell stands for (issue #575). The command
+ * names the child id the session reports under, and the daemon on this
+ * machine finds that session in its registry or its relay records, so the new
+ * child lands in the session's own registry. Needs no session of its own, as
+ * `bellwether report` does. Resolves with the daemon's answer, which names the
+ * child and the registry it went into.
+ */
+export async function postAdopt(adopt: AdoptRequest['adopt'], options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  const line = formatRequest({ type: 'adopt', id: 'a1', adopt });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reply = await askOnce(socketPath, line, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (reply.type === 'result' && reply.retry) {
+      await waitWhileMarkerHeld(startingMarker(home), Date.now() + HANDOVER_TIMEOUT_MS);
+      continue;
+    }
+    if (reply.type === 'result') {
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.text ?? '';
+    }
+    if (reply.type === 'error' && reply.code === 'unknown_type') {
+      const lock = readLock(home);
+      throw new Error(missingFeatureMessage('adopt', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    }
+    if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+    throw new Error(`the daemon answered ${reply.type} to an adopt`);
+  }
+  throw new Error(`the daemon on ${socketPath} did not take the adopt`);
 }
 
 /**

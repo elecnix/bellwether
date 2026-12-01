@@ -5,20 +5,22 @@ import { childPaneEnd, herdrView, type HerdrView } from '../core/pane-fate.ts';
 import os from 'node:os';
 import type { HerdrClient } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
-import { shellReportLine } from '../core/next-start.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
 import { GRANT_DEPTH_TOOL, REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, describeDepth, grantDepth, raiseTree, requestDepth } from '../core/depth.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { PROMPT_NOTICE, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
-import { childById, describeDecisions, mutateParent, readParent, updateChild } from '../core/registry.ts';
+import { childById, describeDecisions, mutateParent, parentId, readParent, updateChild } from '../core/registry.ts';
+import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
 import { archivedByAgentName } from '../core/exited.ts';
 import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
 import { checkChannelChange } from '../core/channels.ts';
-import { adoptPane } from '../core/adopt.ts';
+import { adoptPane, adoptTarget, adoptedReach, type AdoptTarget } from '../core/adopt.ts';
+// A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
+export { adoptTarget, type AdoptTarget } from '../core/adopt.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineNames, type ClientFor } from '../core/machine.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
@@ -618,87 +620,6 @@ function resolve(record: ReturnType<typeof readParent>, child: string): ChildRec
 }
 
 /**
- * The end of the adoption's sentence about a session that now reports: what a
- * message from agent_send does in it (issue #168). Unknown, as from a far
- * daemon that predates the answer, promises nothing.
- */
-function adoptedMessages(messages: boolean | undefined, kind: string): string {
-  if (messages === true) return ', and a message from agent_send enters its session.';
-  if (messages === undefined) return '.';
-  const inbox = harnessFor(kind)?.inbox;
-  return `. ${inbox && inbox.via !== 'none' ? inbox.adopted.reply : 'Its Bellwether adapter takes no messages, so agent_send types into its pane.'}`;
-}
-
-/**
- * What an adoption gives the parent, in one paragraph: whether the adopted
- * session can report, from the daemon where its pane runs, which knows which
- * Bellwether adapters are connected there.
- */
-export function adoptedReach(reach: SessionReach | undefined, host: string, messages?: boolean, kind = '', child?: ChildRecord): string {
-  const daemon = host === LOCAL_HOST ? "this machine's daemon" : `the daemon on machine ${host}`;
-  if (reach === 'tools') return `Its session holds a Bellwether server or extension, connected to ${daemon}, which now offers it parent_report: a report from it reaches this session${adoptedMessages(messages, kind)}`;
-  if (reach === 'older') return `Its session holds a Bellwether server or extension, connected to ${daemon}, from a release before 0.1.7, which takes no new tool list while it runs. It gains parent_report the next time it connects to the daemon, as after an upgrade hands the daemon over. Until then, its status changes start your turns.`;
-  if (reach === 'none') return adoptedWithout(daemon, child);
-  if (host !== LOCAL_HOST) return `Bellwether on machine ${host} predates 0.1.7, so it routes no report from an adopted session there: this child cannot call parent_report until that machine runs 0.1.7 or later. Its status changes still start your turns.`;
-  return 'This daemon cannot see which Bellwether adapters are connected, so whether this child can call parent_report is unknown. Its status changes still start your turns.';
-}
-
-/**
- * What an adoption gives a parent whose session holds no Bellwether adapter
- * (issue #149). Nothing Bellwether does while that session runs adds one, so
- * the answer is what the parent has meanwhile, and the two starts that give
- * the session one: a resume Bellwether opens, and the person's own line in the
- * pane, which the record kept.
- */
-export function adoptedWithout(daemon: string, child?: Pick<ChildRecord, 'id' | 'name' | 'paneId' | 'noAdapter'>): string {
-  const plain = `Its session holds no Bellwether server or extension connected to ${daemon}, so it cannot call parent_report while this run of its harness lasts: a harness loads a Bellwether server or extension only at its start. Its status changes still start your turns, and agent_send types into its pane.`;
-  if (!child) return plain;
-  const shell = `Until then it can report from its shell, with Bellwether's command on its PATH: \`${shellReportLine(child.id)}\`. Ask it to report through agent_send.`;
-  const resume = `Once the person quits its harness, agent_spawn with resume: "${child.name}" starts the same session in a tab Bellwether opens, under child id ${child.id}.`;
-  const next = child.noAdapter?.nextStart;
-  const start = next?.line
-    ? `Its next start gives it an adapter. ${resume} Or the person starts it again in pane ${child.paneId} with \`${next.line}\`, and it stays there as this child, with parent_report.`
-    : next?.gap
-      ? `Its next start gives it an adapter. ${resume} Bellwether has no line for the person to start it in its pane: ${next.gap}.`
-      : `Its next start gives it an adapter. ${resume}`;
-  return [plain, shell, start].join(' ');
-}
-
-/** A herdr workspace id: `w` and letters or digits, as w1, w32 or w7R once herdr has made more than a hundred workspaces (issue #233). */
-const WORKSPACE_ID = /^w[0-9A-Za-z]+$/;
-/** The pane half of a herdr pane id, as p1 or pB. */
-const PANE_PART = /^p[0-9A-Za-z]+$/;
-
-/** The machine and pane an adoption names, and the other way to read it, when there is one. */
-export interface AdoptTarget {
-  host: string;
-  target: string;
-  /** For a pane id on this machine, as w7R:p1: the agent its second half names on a saved machine its first half names. */
-  otherReading?: { host: string; target: string };
-}
-
-/**
- * The machine and pane an adoption names. A pane id is a workspace id and a
- * pane, as w1:p5 or w7R:p1, and reads as a pane on this machine, or on the
- * machine the call names. A target with two colons names its machine first,
- * as child-box:w7R:p1, and so does one whose halves are not a pane id, as
- * child-box:first-mate. The shape decides, never a lookup: w7R:p1 is a pane
- * id, and `otherReading` keeps the agent p1 on a machine labelled w7R, which
- * the caller names only when this machine has no such pane and that machine
- * is saved.
- */
-export function adoptTarget(target: string, machine?: string): AdoptTarget {
-  const colon = target.indexOf(':');
-  const prefix = colon > 0 ? target.slice(0, colon) : '';
-  const rest = colon > 0 ? target.slice(colon + 1) : '';
-  const paneId = Boolean(prefix && rest) && WORKSPACE_ID.test(prefix) && PANE_PART.test(rest);
-  const prefixed = Boolean(prefix && rest) && !paneId;
-  if (!prefixed) return { host: machine ?? LOCAL_HOST, target, ...(paneId && !machine ? { otherReading: { host: prefix, target: rest } } : {}) };
-  if (machine && machine !== prefix) throw new Error(`agent_adopt names machine ${machine}, but its target ${target} names machine ${prefix}. Name one.`);
-  return { host: prefix, target: rest };
-}
-
-/**
  * The refusal for a pane id that this machine lacks while a saved machine
  * carries its first half as a label: the target reads two ways, and the
  * caller names which (issue #233).
@@ -725,6 +646,27 @@ function hostColumn(child: ChildRecord, relayState: ToolContext['relayState']): 
   return `${host} (not heard from: ${state.status}${ending ? `, ${ending.text}` : ''})`;
 }
 
+/**
+ * The children a child of this session holds, read from that child's own
+ * registry on this machine (issue #575). A session that adopted a pane or
+ * spawned a child keeps it in a registry of its own, keyed by its harness and
+ * session, so this daemon reads the grandchildren it holds even while no
+ * adapter of that session is connected. A child on another machine keeps its
+ * registry there, and this daemon reads only its own.
+ */
+function describeGrandchildren(children: readonly ChildRecord[]): string[] {
+  const rows: string[] = [];
+  for (const child of children) {
+    if (hostOf(child) !== LOCAL_HOST || !child.session) continue;
+    const own = readParent(parentId(child.harness, sessionIdentity(child.session.value)));
+    for (const held of own?.children ?? []) {
+      const state = held.exitedAt ? `exited${held.exitCode === undefined ? '' : ` (${held.exitCode})`}` : held.lastStatus;
+      rows.push(`${child.name}\t${held.name}\t${held.kind}\t${state}\t${held.paneId}\t${held.depth}/${ceilingOf(held)}\t${held.cwd ?? ''}`);
+    }
+  }
+  return rows;
+}
+
 function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolContext['relayState'], view?: HerdrView): string {
   const unread = watcher.outboxEntries().filter((entry) => !entry.read && entry.childId === child.id).length;
   const age = Math.max(0, Math.round((Date.now() - Date.parse(child.startedAt)) / 1000));
@@ -749,8 +691,7 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   return `${name}\t${kind}\t${routeLabel(child.route)}\t${state}\t${age}s\t${hostColumn(child, relayState)}\t${workspaceColumn(child)}\t${child.paneId}\t${child.depth}/${ceilingOf(child)}\tunread ${unread}\t${child.cwd ?? ''}\t${ended}`;
 }
 
-/** Each child a teleport runs on a pair other than the one its session used, with when and by whom. */
-function describeModelChanges(children: readonly ChildRecord[]): string[] {
+/** Each child a teleport runs on a pair other than the one its session used, with when and by whom. */function describeModelChanges(children: readonly ChildRecord[]): string[] {
   return children.flatMap((child) => (child.modelChanges ?? []).map((change) => `${child.name} ran on ${change.from} and a teleport put it on ${change.to} at ${change.at}, asked by ${change.by}.`));
 }
 
@@ -1166,7 +1107,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const reports = describeLastReports(record.children);
     const adapters = describeNoAdapter(record.children);
     const watch = describeWatch(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    // A child that adopted or spawned children of its own holds them in a registry of its own, which this machine keeps (issue #575).
+    const grandchildren = describeGrandchildren(record.children);
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === FREE_TOOL) {

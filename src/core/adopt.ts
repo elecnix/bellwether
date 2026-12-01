@@ -12,7 +12,7 @@ import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { LOCAL_HOST, machineNames } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, resumesAdoption } from './authority.ts';
-import { nextStart, type NextStart } from './next-start.ts';
+import { nextStart, shellAdoptLine, shellReportLine, type NextStart } from './next-start.ts';
 import { ClaimRefused, claimantOf, decideClaim, registryHolderOf, type PaneClaim } from './pane-claims.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { removeRelayRecord } from './relay-records.ts';
@@ -27,6 +27,38 @@ import type { SessionReach } from './adopted-session.ts';
 import { firstRun, runStarts, stopAwaiting } from './incarnation.ts';
 import { firstPlacement, workspaceSeen } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, turnsAlreadyDone } from './turn.ts';
+
+/** The machine and pane an adoption names, and the other way to read it, when there is one. */
+export interface AdoptTarget {
+  host: string;
+  target: string;
+  /** For a pane id on this machine, as w7R:p1: the agent its second half names on a saved machine its first half names. */
+  otherReading?: { host: string; target: string };
+}
+
+const WORKSPACE_ID = /^w[0-9A-Za-z]+$/;
+const PANE_PART = /^p[0-9A-Za-z]+$/;
+
+/**
+ * The machine and pane an adoption names. A pane id is a workspace id and a
+ * pane, as w1:p5 or w7R:p1, and reads as a pane on this machine, or on the
+ * machine the call names. A target with two colons names its machine first,
+ * as child-box:w7R:p1, and so does one whose halves are not a pane id, as
+ * child-box:first-mate. The shape decides, never a lookup: w7R:p1 is a pane
+ * id, and `otherReading` keeps the agent p1 on a machine labelled w7R, which
+ * the caller names only when this machine has no such pane and that machine
+ * is saved.
+ */
+export function adoptTarget(target: string, machine?: string): AdoptTarget {
+  const colon = target.indexOf(':');
+  const prefix = colon > 0 ? target.slice(0, colon) : '';
+  const rest = colon > 0 ? target.slice(colon + 1) : '';
+  const paneId = Boolean(prefix && rest) && WORKSPACE_ID.test(prefix) && PANE_PART.test(rest);
+  const prefixed = Boolean(prefix && rest) && !paneId;
+  if (!prefixed) return { host: machine ?? LOCAL_HOST, target, ...(paneId && !machine ? { otherReading: { host: prefix, target: rest } } : {}) };
+  if (machine && machine !== prefix) throw new Error(`The call names machine ${machine}, but its target ${target} names machine ${prefix}. Name one.`);
+  return { host: prefix, target: rest };
+}
 
 export interface AdoptOptions {
   /** A pane id, or the name of a live agent, on the host. */
@@ -44,6 +76,11 @@ export interface AdoptOptions {
   stuckMinutes?: number;
   /** The child's inactivity threshold, in minutes. Clamped by resolveInactiveMs, as a spawn's is. */
   inactiveMinutes?: number;
+  /**
+   * A pane this adoption must not take, and why: a session cannot take a pane
+   * above it in the tree, because that would make the tree a loop (issue #575).
+   */
+  forbid?: (paneId: string) => string | undefined;
   /**
    * For a pane on another machine: ask that machine's daemon to record the
    * adoption, which refuses a pane someone there already watches.
@@ -152,6 +189,55 @@ function place(host: string): string {
   return host === LOCAL_HOST ? 'local' : `machine ${host}`;
 }
 
+/**
+ * The end of the adoption's sentence about a session that now reports: what a
+ * message from agent_send does in it (issue #168). Unknown, as from a far
+ * daemon that predates the answer, promises nothing.
+ */
+function adoptedMessages(messages: boolean | undefined, kind: string): string {
+  if (messages === true) return ', and a message from agent_send enters its session.';
+  if (messages === undefined) return '.';
+  const inbox = harnessFor(kind)?.inbox;
+  return `. ${inbox && inbox.via !== 'none' ? inbox.adopted.reply : 'Its Bellwether adapter takes no messages, so agent_send types into its pane.'}`;
+}
+
+/**
+ * What an adoption gives the parent, in one paragraph: whether the adopted
+ * session can report, from the daemon where its pane runs, which knows which
+ * Bellwether adapters are connected there.
+ */
+export function adoptedReach(reach: SessionReach | undefined, host: string, messages?: boolean, kind = '', child?: ChildRecord): string {
+  const daemon = host === LOCAL_HOST ? "this machine's daemon" : `the daemon on machine ${host}`;
+  if (reach === 'tools') return `Its session holds a Bellwether server or extension, connected to ${daemon}, which now offers it parent_report: a report from it reaches this session${adoptedMessages(messages, kind)}`;
+  if (reach === 'older') return `Its session holds a Bellwether server or extension, connected to ${daemon}, from a release before 0.1.7, which takes no new tool list while it runs. It gains parent_report the next time it connects to the daemon, as after an upgrade hands the daemon over. Until then, its status changes start your turns.`;
+  if (reach === 'none') return adoptedWithout(daemon, child);
+  if (host !== LOCAL_HOST) return `Bellwether on machine ${host} predates 0.1.7, so it routes no report from an adopted session there: this child cannot call parent_report until that machine runs 0.1.7 or later. Its status changes still start your turns.`;
+  return 'This daemon cannot see which Bellwether adapters are connected, so whether this child can call parent_report is unknown. Its status changes still start your turns.';
+}
+
+/**
+ * What an adoption gives a parent whose session holds no Bellwether adapter
+ * (issue #149). Nothing Bellwether does while that session runs adds one, so
+ * the answer is what the parent has meanwhile, and the two starts that give
+ * the session one: a resume Bellwether opens, and the person's own line in the
+ * pane, which the record kept.
+ */
+export function adoptedWithout(daemon: string, child?: Pick<ChildRecord, 'id' | 'name' | 'paneId' | 'noAdapter'>): string {
+  const plain = `Its session holds no Bellwether server or extension connected to ${daemon}, so it cannot call parent_report while this run of its harness lasts: a harness loads a Bellwether server or extension only at its start. Its status changes still start your turns, and agent_send types into its pane.`;
+  if (!child) return plain;
+  const shell = `Until then it can report from its shell, with Bellwether's command on its PATH: \`${shellReportLine(child.id)}\`. Ask it to report through agent_send.`;
+  const resume = `Once the person quits its harness, agent_spawn with resume: "${child.name}" starts the same session in a tab Bellwether opens, under child id ${child.id}.`;
+  const next = child.noAdapter?.nextStart;
+  const start = next?.line
+    ? `Its next start gives it an adapter. ${resume} Or the person starts it again in pane ${child.paneId} with \`${next.line}\`, and it stays there as this child, with parent_report.`
+    : next?.gap
+      ? `Its next start gives it an adapter. ${resume} Bellwether has no line for the person to start it in its pane: ${next.gap}.`
+      : `Its next start gives it an adapter. ${resume}`;
+  // A session with no adapter is the one case that cannot adopt a pane it starts itself (issue #575).
+  const adopt = `It can still adopt the panes it starts itself, from its own shell: \`${shellAdoptLine(child.id)}\`.`;
+  return [plain, shell, adopt, start].join(' ');
+}
+
 /** Why an adopted child's record says it has no adapter, until one says hello from its pane or the child reports (issue #149). */
 function noAdapterReason(host: string): string {
   const daemon = host === LOCAL_HOST ? "this machine's daemon" : `the daemon on machine ${host}`;
@@ -182,6 +268,8 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const entry = harnessFor(pane.agent);
   if (!entry) throw new Error(`Pane ${pane.paneId} on ${place(host)} runs ${pane.agent}, which is not an agent kind Bellwether supervises.`);
   if (host === LOCAL_HOST && pane.paneId === parent.paneId) throw new Error('A session cannot adopt its own pane.');
+  const forbidden = options.forbid?.(pane.paneId);
+  if (forbidden) throw new Error(forbidden);
 
   const owner = registryHolderOf(host, pane.paneId);
   if (owner && owner.parent.id === parent.id) return confirmHeld(parent.id, owner.child, host, options.claim);

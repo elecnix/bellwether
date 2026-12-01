@@ -95,6 +95,14 @@ The reply says what the parent can do meanwhile, and the record keeps it:
 
 `agent_list` lists both under `Adopted without a Bellwether adapter`, so a later turn still reads them. When its record has no line, as when herdr never reported a harness session in the pane, the reply and the list say why.
 
+### A session with no adapter that starts its own children
+
+A session holds the tools it loaded at its start, so one that began before its settings loaded Bellwether's adapter never gains `agent_adopt`. Its own shell can still adopt a pane. `bellwether adopt <pane> --child <child id>` takes the session's own child id. That id proves which session asked, as it does for `bellwether report`, and a command that gives another session's id goes no further. A session's own children belong in its own registry, not in its parent's, so the tree keeps the parents it had, and the parent reads the new child beneath it in `agent_list`, under `Children of your children`. `bellwether list --parent <registry id>` shows that registry from any shell.
+
+No watcher covers the new child until the session's own adapter connects, because a watcher belongs to a session connected to the daemon. Its record stands either way. The reply says so rather than promise events that never arrive.
+
+The verb works where the session runs, because its own registry is there. A session that runs on another machine has its registry there too, and the command refuses it by name: run the adopt on that machine.
+
 ## Messages to a child
 
 `agent_send` with `text` puts the message into the child's session when the child's harness offers a way in. When it offers none, Bellwether types the message into the child's pane. A spawn with `resume` that finds its child alive takes the same path, and so does a depth grant. Bellwether writes the grant to the child's record before the child hears of it. So the delivery path changes how the child learns of a grant, not what the grant means.

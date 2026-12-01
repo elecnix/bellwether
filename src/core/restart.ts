@@ -496,6 +496,12 @@ export interface RestartOptions {
    * start neither closes it nor reads it as the session.
    */
   paneGone?: boolean;
+  /**
+   * For a consultation: the session comes back to answer questions, not as
+   * the work it was retired from, so it reads no notice about a launch nobody
+   * changed, and nothing on its record reads as a restart.
+   */
+  consult?: boolean;
 }
 
 /**
@@ -1639,7 +1645,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const change = options.change ?? {};
   const launch = parentLaunch(record, change);
   const args = parentArgs(record, launch, plan.resume);
-  const notice = launchNotice(record, launch);
+  const notice = options.consult ? undefined : launchNotice(record, launch);
   const reopen = `${plan.kind} ${args.join(' ')}`;
   const bringBack = `\`bellwether resume ${record.id}\`, or by hand with \`${reopen}\` in ${record.cwd}`;
   // Keep the pane the session already has when its harness can leave it

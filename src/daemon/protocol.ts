@@ -335,6 +335,29 @@ export interface KnowledgeRequest {
 }
 
 /**
+ * Resume a retired agent as a consultation, from its knowledge entry (issue
+ * #501). The entry outlives every record about the agent, so the card holds
+ * what a resume needs. Needs no hello. A daemon that predates it answers
+ * unknown_type, and the command names the release that brought it.
+ */
+export interface KnowledgeConsultRequest {
+  type: 'knowledge-consult';
+  id: string;
+  /** The entry, by key, session, a name the agent went by or a child id it answered to. */
+  target: string;
+  /** The session that consults it: a registry id, a session id, a child id or a pane. */
+  from?: string;
+  /** The herdr pane this shell runs in, when it has one. */
+  paneId?: string;
+  /** The child id this shell's tab carries, when it has one. */
+  childId?: string;
+  /** The herdr socket of the caller's server. The daemon's default when left out. */
+  herdrSocket?: string;
+  /** The tab label, when the card's folder names none. */
+  label?: string;
+}
+
+/**
  * From a parent's daemon on another machine: send every report that waits
  * here for these parents, then each new one as it is written. A second
  * subscribe on the same connection replaces the list and sends the waiting
@@ -897,7 +920,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -915,6 +938,7 @@ export const REQUEST_TYPES = [
   'watch',
   'report',
   'knowledge',
+  'knowledge-consult',
   'relay-subscribe',
   'relay-ack',
   'relay-forward',
@@ -1436,6 +1460,17 @@ export function parseRequest(line: string): DaemonRequest {
       if (!childId) throw new ProtocolError('invalid_knowledge', 'a knowledge write needs a child id');
       const part = (name: string): string => (typeof knowledge[name] === 'string' ? (knowledge[name] as string) : '');
       return { type: 'knowledge', id, knowledge: { childId, workedOn: part('workedOn'), canAnswer: part('canAnswer'), wouldReread: part('wouldReread'), doNotResume: part('doNotResume') } };
+    }
+    case 'knowledge-consult': {
+      const id = text(value['id']);
+      const target = text(value['target']);
+      if (!id || !target) throw new ProtocolError('invalid_knowledge', 'a knowledge consultation needs an id and a target');
+      const from = text(value['from']);
+      const paneId = text(value['paneId']);
+      const childId = text(value['childId']);
+      const herdrSocket = text(value['herdrSocket']);
+      const label = text(value['label']);
+      return { type: 'knowledge-consult', id, target, ...(from ? { from } : {}), ...(paneId ? { paneId } : {}), ...(childId ? { childId } : {}), ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}) };
     }
     case 'relay-subscribe': {
       const protocol = value['protocol'];

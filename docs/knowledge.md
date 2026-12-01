@@ -85,6 +85,36 @@ A freeing adds the peer address the agent answers to afterwards, so a reader can
 
 The entry keeps the ten newest, and a hello that repeats a stage fills no slot.
 
+## Search
+
+`bellwether knowledge search` answers with the entries that contain every term it receives. Matching ignores case.
+
+The command looks for a term in the four parts of the description, every name the agent went by, its child ids, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
+
+With no term it lists every entry. `--json` prints the entries themselves, and `--limit` caps how many the text form shows.
+
+A result leads with the paragraph. It then gives the date of the last working turn, the date and writer of the description, the context a resume would load, the harness with its route and model pair, the repository and branch, the machine, the newest stage of the lineage, and the command that resumes the agent.
+
+The store keeps the ranking, not a backend, so every reader of a home's entries answers alike.
+
+A described entry whose transcript a check found comes first. Next comes a described entry whose transcript has gone. An entry nothing describes comes last, whatever its date: a paragraph that says when to skip an agent helps a reader more than a recent session that states nothing. Inside a group, the newest working turn comes first, then the newest description, then the key.
+
+Search prints an entry whose transcript has gone as not resumable, and it leaves out the command that would resume it. A search promises only what a check found.
+
+The paragraph still tells a reader what that agent knew.
+
+## A consultation
+
+A consultation resumes a retired agent so a session can put questions to it. `bellwether knowledge consult` takes the key a search printed, or the session, a name the agent went by, or a child id it answered to. It starts the harness on the session in a tab of its own, in the card's folder, on the route and model the card keeps.
+
+The entry records one more stage, `consulted`, with the address of the session that asked, its machine and the time. That stage tells a reader how a consultation differs from a normal resume of the same session. A resume brings the agent back as a child of the session that resumes it and records `resumed`. A consultation starts a session that reports to nobody, and records `consulted`.
+
+A consultation changes nothing else on the entry.
+
+The description stays as its author wrote it, and the last working turn stays where the work ended: the answers an agent gives now are not the work a reader wants.
+
+Bellwether refuses such a start for a session that already runs. It also refuses a machine other than this one, a folder that no longer exists, a harness other than pi or claude, and a transcript that no check has found.
+
 ## Storage
 
 An entry goes through the store interface in `src/core/store/interface.ts`.

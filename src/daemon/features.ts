@@ -421,6 +421,12 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.24', {
     knowledge: 'A session writes its knowledge entry from its shell, naming the child id its record goes by, so a session whose Bellwether adapter never loaded leaves a paragraph before its session ends.',
   }, [PR_KNOWLEDGE_WRITE]),
+  // A retired agent comes back to answer questions from the entry that
+  // outlives every record about it, and the entry records the stage. A daemon
+  // that predates the request answers unknown_type, which the command names.
+  ...brought('request', 6, '0.1.25', {
+    'knowledge-consult': 'A person resumes a retired agent as a consultation from its knowledge entry, which no prune removes, and the entry records the session that asked without changing its description.',
+  }),
   // A session that spawned children names what becomes of them when it
   // retires, and a parent names the same when it closes such a child. An older
   // daemon ignores the field and retires the session anyway, leaving those

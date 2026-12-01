@@ -1526,6 +1526,46 @@ export async function daemonResume(request: { target: string; herdrSocket?: stri
 }
 
 /**
+ * Resume a retired agent as a consultation, through this machine's daemon
+ * (issue #501). The entry outlives every record about the agent, so the card
+ * is what a resume reads. Resolves with the daemon's answer, and throws its
+ * refusal as the error's message.
+ */
+export async function daemonConsult(request: { target: string; from?: string; paneId?: string; childId?: string; herdrSocket?: string; label?: string }, options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  const line = formatRequest({
+    type: 'knowledge-consult',
+    id: 'consult1',
+    target: request.target,
+    ...(request.from ? { from: request.from } : {}),
+    ...(request.paneId ? { paneId: request.paneId } : {}),
+    ...(request.childId ? { childId: request.childId } : {}),
+    ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}),
+    ...(request.label ? { label: request.label } : {}),
+  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reply = await askOnce(socketPath, line, options.timeoutMs ?? RESUME_TIMEOUT_MS);
+    if (reply.type === 'result' && reply.retry) {
+      await waitWhileMarkerHeld(startingMarker(home), Date.now() + HANDOVER_TIMEOUT_MS);
+      continue;
+    }
+    if (reply.type === 'result') {
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.text ?? '';
+    }
+    if (reply.type === 'error' && reply.code === 'unknown_type') {
+      const lock = readLock(home);
+      throw new Error(missingFeatureMessage('knowledge-consult', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    }
+    if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+    throw new Error(`the daemon answered ${reply.type} to a knowledge consultation`);
+  }
+  throw new Error(`the daemon on ${socketPath} did not take the knowledge consultation`);
+}
+
+/**
  * Write a session's knowledge entry from its shell (issue #501). The command
  * names the child id the record goes by, and the daemon on this machine finds
  * the session in its registry or its relay records. Resolves with the daemon's

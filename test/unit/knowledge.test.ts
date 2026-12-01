@@ -17,7 +17,7 @@ import {
   rememberName,
   type KnowledgeEntry,
 } from '../../src/core/knowledge.ts';
-import { compareKnowledge, knowledgeGroup, knowledgeResumable, matchesKnowledge } from '../../src/core/store/rules.ts';
+import { compareKnowledge, findKnowledge, knowledgeGroup, knowledgeResumable, matchesKnowledge, searchKnowledge } from '../../src/core/store/rules.ts';
 
 function entry(key: string, extra: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   const parsed = parseKnowledgeKey(key) as { kind: string; session: string };
@@ -97,6 +97,47 @@ test('lineage keeps the newest ten stages, and a repeated stage is not added twi
   const before = built.lineage.length;
   addRelation(built, built.lineage[0] as KnowledgeEntry['lineage'][number]);
   assert.equal(built.lineage.length, before, 'the stage the entry already holds as newest is not added again');
+});
+
+test('a search answers with every entry a term matches, a described one above an undescribed one', () => {
+  const card = { kind: 'pi', session: 'a', host: 'example-host', cwd: '/work/bellwether', repo: 'bellwether', branch: 'main' };
+  const paragraph = entry('pi:a', { description: described('2026-01-02T00:00:00.000Z'), knownAsOf: '2026-01-01T00:00:00.000Z', card });
+  const silent = entry('pi:b', { knownAsOf: '2026-06-01T00:00:00.000Z', card: { ...card, session: 'b' } });
+  assert.deepEqual(searchKnowledge([silent, paragraph], ['bellwether']).map((each) => each.key), ['pi:a', 'pi:b'], 'the paragraph outranks the newer session that says nothing');
+  assert.deepEqual(searchKnowledge([silent], ['kubernetes']), [], 'an entry that matches no term is left out');
+  assert.deepEqual(searchKnowledge([silent, paragraph], []).map((each) => each.key), ['pi:a', 'pi:b'], 'no term lists every entry in the order a search answers');
+});
+
+test('a search finds an entry by its machine, its folder and a stage of its lineage, not only by its description', () => {
+  const found = entry('pi:a', {
+    description: described('2026-01-02T00:00:00.000Z'),
+    card: { kind: 'pi', session: 'a', host: 'hawthorne', machineId: 'machine-7', cwd: '/work/relay', repo: 'bellwether', branch: 'feat/relay' },
+    lineage: [{ kind: 'spawned', address: 'parent-9', name: 'lead', host: 'hawthorne', by: 'peer-4', at: '2026-01-01T00:00:00.000Z' }],
+  });
+  assert.equal(matchesKnowledge(found, ['hawthorne']), true, 'the machine finds it');
+  assert.equal(matchesKnowledge(found, ['machine-7']), true, 'the machine id finds it');
+  assert.equal(matchesKnowledge(found, ['/work/relay']), true, 'the folder finds it');
+  assert.equal(matchesKnowledge(found, ['parent-9']), true, "a stage's address finds it");
+  assert.equal(matchesKnowledge(found, ['peer-4']), true, 'the session that freed it finds it');
+  assert.equal(matchesKnowledge(found, ['nowhere']), false);
+});
+
+test('a target names one entry by its key, its session, a name it went by or a child id it answered to', () => {
+  const one = entry('pi:a', { names: ['writer'], childIds: ['c-one'], knownAsOf: '2026-01-01T00:00:00.000Z' });
+  const two = entry('pi:b', { names: ['reviewer'], childIds: ['c-two'], knownAsOf: '2026-02-01T00:00:00.000Z' });
+  const entries = [one, two];
+  assert.equal(findKnowledge(entries, 'pi:a')?.key, 'pi:a');
+  assert.equal(findKnowledge(entries, 'a')?.key, 'pi:a', 'a session id names it');
+  assert.equal(findKnowledge(entries, 'reviewer')?.key, 'pi:b');
+  assert.equal(findKnowledge(entries, 'c-two')?.key, 'pi:b');
+  assert.equal(findKnowledge(entries, 'writer')?.key, 'pi:a');
+  assert.equal(findKnowledge(entries, 'missing'), undefined);
+});
+
+test('a name two agents went by names the one a search leads with', () => {
+  const older = entry('pi:a', { names: ['writer'], knownAsOf: '2026-01-01T00:00:00.000Z' });
+  const newer = entry('pi:b', { names: ['writer'], knownAsOf: '2026-02-01T00:00:00.000Z' });
+  assert.equal(findKnowledge([older, newer], 'writer')?.key, 'pi:b');
 });
 
 test('a name and a child id are kept newest first, once each', () => {

@@ -10,6 +10,7 @@ import { listRelayRecords } from './core/relay-records.ts';
 import { describeRoutes, readRoutes, resolveRouteHere, routeSettingsFrom } from './core/routes.ts';
 import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
+import { addChannelEntry, channelsPath, describeChannels, readChannelList, removeChannelEntry } from './core/channels.ts';
 import { workspaceColumn } from './core/workspace.ts';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -417,6 +418,10 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const routeLines = describeRoutes(() => readRoutes(), listParents().flatMap((parent) => parent.children).filter((child) => !child.exitedAt).map((child) => ({ name: child.name, ...(child.host ? { host: child.host } : {}), ...(child.route ? { route: child.route } : {}) })));
   for (const line of routeLines) console.log(`  ${line}`);
   failures += routeLines.filter((line) => line.startsWith('fail')).length;
+  // The channels every session loads, and the file a person edits to change them (issue #561).
+  const channelLines = describeChannels();
+  for (const line of channelLines) console.log(`  ${line}`);
+  failures += channelLines.filter((line) => line.startsWith('fail')).length;
   // A restart that closed a session's pane and never brought it back (issue #185).
   const lostRestarts = restartFailureLines(listParents());
   // A session this machine handed to another one (issue #383): an info line once it runs there, and a fail line while the crossing is unfinished.
@@ -659,6 +664,39 @@ async function watchCommand(verb: 'list' | 'remove', target: string | undefined)
   return 0;
 }
 
+/**
+ * `bellwether channels [list]`, `add ENTRY` and `remove ENTRY`: the user-level
+ * list of channels every session Bellwether starts or restarts loads (issue
+ * #561). It prints the file it read, so a person can edit it by hand.
+ */
+function channelsCommand(verb: string | undefined, entry: string | undefined, home: string): number {
+  if (!verb || verb === 'list') {
+    const list = readChannelList(home);
+    if (list.missing) {
+      console.log(`${list.file} does not exist, so every session loads the channels its own launch line names. \`bellwether channels add <entry>\` writes it.`);
+      return 0;
+    }
+    console.log(list.file);
+    if (!list.entries.length && !list.bad.length) console.log('  no entry, so every session loads the channels its own launch line names');
+    for (const held of list.entries) console.log(`  ${held}`);
+    for (const line of list.bad) console.log(`  line ${line.line}: ${line.text} (${line.reason})`);
+    return list.bad.length ? 1 : 0;
+  }
+  if (verb === 'add') {
+    if (!entry) throw new Error('channels add needs an entry, such as server:example-inbox or extension:builtin:mcp');
+    const done = addChannelEntry(entry, home);
+    console.log(done.changed ? `${done.file} now lists ${done.entries.join(', ')}; every session Bellwether starts or restarts loads it` : `${done.file} already lists ${entry}, which every session Bellwether starts or restarts loads`);
+    return 0;
+  }
+  if (verb === 'remove') {
+    if (!entry) throw new Error('channels remove needs the entry, exactly as bellwether channels list prints it');
+    const done = removeChannelEntry(entry, home);
+    console.log(`${done.file} now lists ${done.entries.length ? done.entries.join(', ') : 'no entry'}`);
+    return 0;
+  }
+  throw new Error(`unknown channels command ${verb}; expected list, add or remove`);
+}
+
 async function main(argv: string[], options: { sessionDetail?: boolean } = {}): Promise<number> {
   const [command = 'help', ...rest] = argv;
   const { positional, flags } = parseArgs(rest);
@@ -670,7 +708,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   }
 
   if (command === 'help' || command === '--help') {
-    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|resume|report|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
+    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
     console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count');
     console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
     console.log('  drain  [--socket PATH] [--stop]         replace the running daemon with this install\'s once its calls finish; with --stop, leave the next client to start it');
@@ -686,6 +724,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     console.log('  stop   CHILD [--force]');
     console.log('  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation');
     console.log('  resume SESSION [--label L]               bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane');
+    console.log('  restart TARGET [--add-channel E] [--remove-channel E]  restart a child or session with the channels its launch line names changed; E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>');
+    console.log('  channels [list] | add ENTRY | remove ENTRY  the user-level channels every session Bellwether starts or restarts loads, one per line');
     console.log('  ancestry AGENT [--json] [--socket PATH]  the agent\'s ancestors, nearest first, and which still run; AGENT is <harness>:<session>, such as claude:<id> or pi:<id>');
     console.log('  doctor [--unreachable warn|fail] [--debug]  what this machine and its machines look like; a machine ssh cannot reach warns, and --unreachable fail counts it');
     console.log('  observer add NAME [--out FILE]           make an observer credential, printed once, or written to FILE with mode 0600');
@@ -772,6 +812,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'watch' && (positional[0] === 'list' || positional[0] === 'remove')) return watchCommand(positional[0], positional[1]);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
+  if (command === 'channels') return channelsCommand(positional[0], positional[1], bellwetherHome());
   if (command === 'report') return report(rest);
   if (command === 'knowledge') return knowledgeCommand(positional[0], rest);
   if (command === HOOK_COMMAND) return claudeHook(rest);
@@ -863,8 +904,14 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
       const child = positional[0];
       if (!child) throw new Error('stop needs a child');
       console.log(await daemon.tool('agent_stop', { child, force: flags['force'] === true }));
+    } else if (command === 'restart') {
+      const target = positional[0];
+      if (!target) throw new Error('restart needs a target: a child name, id or pane, or a session id');
+      // One entry per word of the flag, and a comma-separated list is the same thing.
+      const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+      console.log(await daemon.tool('agent_restart', { target, ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}), ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}) }));
     } else {
-      console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|move|teleport|free|report|parents|doctor|version>');
+      console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|report|channels|parents|doctor|version>');
       return 1;
     }
   } finally {

@@ -10,7 +10,7 @@ import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
 import { lastTranscriptModel, lastTurnError, locateClaudeTranscript } from '../transcript.ts';
 import { BELLWETHER_VERSION } from '../version.ts';
 import { modelFlag } from './shared.ts';
-import type { AdapterFacts, HarnessEntry } from './types.ts';
+import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
 
 /** The channel entry that loads the child's own server, so its events reach the session. */
 export const CLAUDE_CHANNEL_ENTRY = 'server:bellwether';
@@ -29,6 +29,38 @@ export const CLAUDE_PLUGIN_CHANNEL = 'plugin:bellwether@elecnix-plugins';
 export function channelArgs(entries: readonly string[]): string[] {
   return entries.map((entry) => `--dangerously-load-development-channels=${entry}`);
 }
+
+/**
+ * A Claude Code channel entry: an MCP server by name, or a plugin by its
+ * marketplace. Claude Code reads both only from `--channels` or
+ * `--dangerously-load-development-channels` (docs/install.md).
+ */
+const CHANNEL_ENTRY = /^(?:server:[A-Za-z0-9._-]+|plugin:[^@:\s]+@[^@\s]+)$/;
+
+/** Whether an entry names Bellwether's own adapter, as its server or as its plugin. */
+export function namesBellwetherChannel(entry: string): boolean {
+  const value = entry.trim();
+  return value === CLAUDE_CHANNEL_ENTRY || value.startsWith('plugin:bellwether@');
+}
+
+/**
+ * How Claude Code loads a channel beyond Bellwether's own (issue #561). A
+ * restart adds or removes entries here, and Bellwether puts the child's own
+ * server on every line, so that entry is not a person's to name.
+ */
+const claudeChannels: ChannelForm = {
+  syntax: '`server:<name>` or `plugin:<name>@<marketplace>`',
+  accepts: (entry) => CHANNEL_ENTRY.test(entry.trim()),
+  canonical(entry) {
+    const value = entry.trim();
+    if (!CHANNEL_ENTRY.test(value)) throw new Error(`${value} is not a Claude Code channel entry, which reads as server:<name> or plugin:<name>@<marketplace>.`);
+    return value;
+  },
+  own: [CLAUDE_CHANNEL_ENTRY],
+  namesOwn: namesBellwetherChannel,
+  secondCopy: "a second copy loads the same adapter twice, and Bellwether turns its own plugin off in a child it starts for exactly that reason",
+  args: channelArgs,
+};
 
 /**
  * The first Bellwether adapter whose Claude Code server carries channel
@@ -85,6 +117,9 @@ export const claude: HarnessEntry = {
   // A child's restart adds this when the session reported no channel, and
   // keeps it beside the channels the session did report (issue #517).
   ownChannel: CLAUDE_CHANNEL_ENTRY,
+  // Server and plugin entries, which a restart adds or removes for one child
+  // and the user's list brings to every session (issue #561).
+  channels: claudeChannels,
   // A parent session Bellwether restarts is not a child, so it has no server
   // of its own; the plugin is what gives it its tools.
   parentChannels: [CLAUDE_PLUGIN_CHANNEL],

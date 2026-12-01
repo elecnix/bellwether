@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { ChannelChange } from './types.ts';
 import { harnessFor } from './harnesses/index.ts';
 import { piAgentDir } from './pi-extension.ts';
 import type { RouteSettings } from './harnesses/types.ts';
@@ -224,6 +225,12 @@ export interface RouteChange {
    * home, replacing the one it had. An empty list clears it. Undefined keeps it.
    */
   reads?: string[];
+  /**
+   * The channel entries a restart adds to the target's launch line, and the
+   * entries it takes off. Undefined keeps every entry the session had
+   * (issue #561).
+   */
+  channels?: ChannelChange;
 }
 
 function routeNames(routes: RoutesFile): string {

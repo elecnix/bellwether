@@ -12,6 +12,15 @@
 \* one harness, and records one outcome, in the order this spec's restart part
 \* already allows, so no variable and no transition changes.
 \*
+\* The channels a launch names (issue #561) alter no interleaving either. The
+\* user-level list is read, and a restart's add and remove are checked, before
+\* the act closes or keeps a pane, so a refused entry leaves everything as it
+\* was, which this spec's restart part already allows (nothing changes until
+\* the act opens a tab or sends a key). What the launch decided is written on
+\* the child record by the same transition that already records `restarted`,
+\* under the child lock, so no variable and no transition changes and no new
+\* order appears.
+\*
 \* The restart keeps its `closing` mark until the run starts (issue #516),
 \* which removes one interleaving: while the mark stands, the watcher cannot
 \* record `exitSeen` for the agent herdr releases, so the files the launch line

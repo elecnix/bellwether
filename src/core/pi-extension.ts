@@ -16,6 +16,9 @@ import { stablePath } from './stable-path.ts';
  */
 export const PI_EXTENSION_ENV = 'BELLWETHER_PI_EXTENSION';
 
+/** The package that holds Bellwether's pi extension. */
+export const BELLWETHER_PACKAGE = '@elecnix/bellwether';
+
 /**
  * The packaged pi extension. From the sources this file is pi-extension.ts and
  * the entry is extension.ts; from the build, both end in .js.
@@ -85,11 +88,84 @@ function packageDir(agentDir: string, source: string): string | undefined {
 
 /** Whether a package directory holds Bellwether: its manifest names it. */
 function isBellwether(dir: string): boolean {
+  return manifestName(dir) === BELLWETHER_PACKAGE;
+}
+
+/** The `name` a package manifest gives, from a directory or a file inside the package, or undefined when none is readable. */
+function manifestName(target: string): string | undefined {
+  let here = target;
   try {
-    return (JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: unknown }).name === '@elecnix/bellwether';
+    if (fs.statSync(here).isFile()) here = path.dirname(here);
   } catch {
-    return false;
+    // A package that is not installed keeps its own name in the source alone.
   }
+  for (let depth = 0; depth < 5; depth += 1) {
+    try {
+      const name = (JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')) as { name?: unknown }).name;
+      if (typeof name === 'string') return name;
+    } catch {
+      // No manifest here, so look one directory up.
+    }
+    const up = path.dirname(here);
+    if (up === here) break;
+    here = up;
+  }
+  return undefined;
+}
+
+/**
+ * Whether a pi extension source names Bellwether itself (issue #561): its
+ * package by name, its repository, or a path inside an installed copy. A
+ * session that loads a second copy registers the same tools twice, and pi
+ * exits when two extensions do, so neither the user's list nor a restart may
+ * name one.
+ */
+export function piSourceIsBellwether(source: string, agentDir: string = piAgentDir()): boolean {
+  const trimmed = source.trim();
+  if (!trimmed || trimmed.startsWith('builtin:')) return false;
+  if (trimmed.startsWith('npm:')) {
+    if (trimmed.slice(4).replace(/(?<=.)@[^/]*$/, '') === BELLWETHER_PACKAGE) return true;
+  }
+  const repo = trimmed.startsWith('git:') ? trimmed.slice(4).replace(/^[a-z]+:\/\//i, '').replace(/@[^/]*$/, '').replace(/\.git$/, '') : undefined;
+  if (repo && /(^|\/)elecnix\/bellwether$/.test(repo)) return true;
+  const dir = packageDir(agentDir, trimmed.replace(/^~(?=\/)/, os.homedir()));
+  return dir ? isBellwether(dir) : false;
+}
+
+/**
+ * Every extension a pi session's own command line named, as the entries a
+ * record keeps (issue #561), less Bellwether's own copy, which every line
+ * Bellwether writes names anyway. A relative source becomes absolute against
+ * the directory pi runs in, which is the only place it could mean.
+ */
+export function piExtensionEntries(argv: readonly string[], cwd?: string): string[] {
+  const found: string[] = [];
+  let inFlag = false;
+  for (const arg of argv) {
+    if (arg === '--') break;
+    if (arg.startsWith('-')) {
+      const [flag, value] = arg.includes('=') ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)] : [arg, undefined];
+      const names = flag === '-e' || flag === '--extension';
+      inFlag = names && value === undefined;
+      if (names && value) found.push(value);
+      continue;
+    }
+    if (inFlag) found.push(arg);
+    inFlag = false;
+  }
+  // Bellwether's own copy, by package and by the file the tab named, which is
+  // the one this session loaded even when its package is not on this machine.
+  const own = [process.env[PI_EXTENSION_ENV], piExtensionEntry()].filter((file): file is string => Boolean(file)).map((file) => path.resolve(file));
+  const entries: string[] = [];
+  for (const source of found) {
+    if (piSourceIsBellwether(source)) continue;
+    if (!/^[a-z]+:/i.test(source) && own.includes(path.resolve(source.replace(/^~(?=\/)/, os.homedir())))) continue;
+    const absolute = /^[a-z]+:/i.test(source) || source.startsWith('/') ? source : cwd ? path.resolve(cwd, source.replace(/^~(?=\/)/, os.homedir())) : undefined;
+    if (!absolute) continue;
+    const entry = `extension:${absolute}`;
+    if (!entries.includes(entry)) entries.push(entry);
+  }
+  return entries;
 }
 
 /** Whether a Bellwether copy carries the stand-down guard, built or in its sources. */

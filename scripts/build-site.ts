@@ -37,6 +37,7 @@ export const PAGES: readonly Page[] = [
   { source: 'docs/parent-teleport.md', output: 'parent-teleport.html' },
   { source: 'docs/liberation.md', output: 'liberation.html' },
   { source: 'docs/routes.md', output: 'routes.html' },
+  { source: 'docs/channels.md', output: 'channels.html' },
   { source: 'docs/secrets.md', output: 'secrets.html' },
   { source: 'docs/watches.md', output: 'watches.html' },
   { source: 'docs/harnesses.md', output: 'harnesses.html' },

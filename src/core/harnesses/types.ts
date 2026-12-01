@@ -273,6 +273,36 @@ export interface Classification {
   activity: 'transcript' | 'store' | 'screen';
 }
 
+/**
+ * How a harness loads a channel beside Bellwether's own: which entries its
+ * launch line can name, how one reads there, and what Bellwether itself puts
+ * on every line (issue #561).
+ */
+export interface ChannelForm {
+  /** One entry in the form the list file and the record keep, for a refusal that teaches it. */
+  syntax: string;
+  /** Whether the entry reads as one this harness loads at all. */
+  accepts(entry: string): boolean;
+  /**
+   * The entry as the launch line names it, from what a session reported or a
+   * person typed. Throws with the sentence a caller reads when it cannot be.
+   */
+  canonical(entry: string, cwd: string | undefined): string;
+  /** The entries Bellwether itself puts on a child's launch line, which a person can neither add nor remove. */
+  own: readonly string[];
+  /** Whether the entry names Bellwether's own adapter, in any form this harness loads it. */
+  namesOwn(entry: string): boolean;
+  /** What a second copy of Bellwether's own adapter would do, for the refusal that keeps one out. */
+  secondCopy: string;
+  /** The arguments a launch line carries for these entries. */
+  args(entries: readonly string[]): string[];
+  /**
+   * Why a removal cannot take an entry off this harness's launch for good, for
+   * a harness that loads channels from somewhere beside its launch line.
+   */
+  removalLimit?: string;
+}
+
 export interface HarnessEntry {
   /** herdr's agent kind, which agent_spawn takes. */
   kind: string;
@@ -314,6 +344,14 @@ export interface HarnessEntry {
   bareModel?: string;
   /** Refuse a spawn that cannot work, before the record is written. */
   preflight?(input: PreflightInput, hooks: HarnessHooks): Promise<void>;
+  /**
+   * How this harness loads a channel beyond Bellwether's own (issue #561): the
+   * forms its launch line takes, what Bellwether puts there itself, and what a
+   * removal cannot reach. A harness whose launch line takes no channel names
+   * none, and Bellwether refuses to add or remove one for it rather than
+   * pretend.
+   */
+  channels?: ChannelForm;
   /**
    * The channel entry that loads the server Bellwether writes for a child of
    * this harness. A restart adds it when the child's session reported none,

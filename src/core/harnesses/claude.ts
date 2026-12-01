@@ -7,7 +7,7 @@ import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
-import { lastTranscriptModel, lastTurnError, locateClaudeTranscript } from '../transcript.ts';
+import { backgroundWorkIn, lastTranscriptModel, lastTurnError, locateClaudeTranscript } from '../transcript.ts';
 import { BELLWETHER_VERSION } from '../version.ts';
 import { modelFlag } from './shared.ts';
 import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
@@ -175,7 +175,7 @@ export const claude: HarnessEntry = {
   // Claude Code writes a turn its provider could not take as a synthetic
   // assistant message flagged `isApiErrorMessage`, which is where a refused
   // credential shows up (#471).
-  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError, lastModel: lastTranscriptModel },
+  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError, lastModel: lastTranscriptModel, backgroundWork: backgroundWorkIn },
   resume: {
     args: (session) => ['--resume', session.kind === 'path' ? path.basename(session.value, '.jsonl') : session.value],
     // Claude Code names the file after the session id.
@@ -183,8 +183,10 @@ export const claude: HarnessEntry = {
   },
   startup: CLAUDE_STARTUP,
   // Claude Code asks for two ctrl+d presses, and herdr sends them in one call
-  // so they arrive together.
-  quit: { keys: ['ctrl+d', 'ctrl+d'] },
+  // so they arrive together. A session that still has work running in the
+  // background answers them with a question instead of leaving, and the
+  // option that keeps that work is the last one it offers (issue #573).
+  quit: { keys: ['ctrl+d', 'ctrl+d'], background: { asks: /Background work is running/u, keep: 'Stay' } },
   launchReads: true,
   // The child's settings file carries the hook, the read set and whatever a
   // route hands the harness, so a route's --settings folds into it rather than

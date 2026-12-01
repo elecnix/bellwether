@@ -1386,3 +1386,91 @@ test('a session restart whose pane.close answers an error after herdr closed the
   assert.equal(rig.world.panes.get(newPane)?.agent_session?.value, 'ops-session');
   assert.equal(restartLog().at(-1)?.['closeError'], 'herdr pane.close timed out after 5000ms');
 });
+
+/**
+ * A transcript line that starts a background task, as Claude Code writes it
+ * into the session's own file: the tool result names the task id.
+ */
+function backgroundStarted(id: string): string {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: `Command running in background with ID: ${id}. Output is being written to: /tmp/claude-1000/example/tasks/${id}.output.` }] } });
+}
+
+/** A transcript line that reports a background task finished, which is the notification Claude Code queues. */
+function backgroundFinished(id: string): string {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_example</tool-use-id>\n<status>completed</status>\n<summary>Background command "example" completed (exit code 0)</summary>\n</task-notification>` } });
+}
+
+/** The transcript of a session that started each id in the background, and finished the ones named as done. */
+function transcriptWith(running: string[], finished: string[] = []): string {
+  const file = path.join(bellwetherHome(), `transcript-${running.join('-') || 'none'}.jsonl`);
+  fs.writeFileSync(file, [...finished.map(backgroundFinished), ...running.map(backgroundStarted)].join('\n'));
+  return file;
+}
+
+test('a restart whose session reports background work is refused before any key goes out (issue #573)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-background-reported');
+  // One task finished and two still running, so the count comes from what the
+  // session reports rather than from anything the restart assumes.
+  upsertChild(id, worker({ origin: 'adopt', transcript: transcriptWith(['bash_x2', 'bash_x3'], ['bash_x1']) }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitAsks: { tasks: 2 } });
+  const { tool } = context(id, rig);
+
+  await assert.rejects(tool('agent_restart', { target: 'worker' }), /worker has 2 background tasks still running, and quitting it would stop that work\. Stop them in the session first, then restart it\./);
+
+  assert.equal(calls(rig.fake, 'agent.send_keys').length, 0, 'no quit key went out');
+  const pane = rig.world.panes.get('w1:p3');
+  assert.equal(pane?.agent, 'claude', 'the harness still runs where it was');
+  assert.equal(pane?.screen, CLAUDE_EMPTY, 'and its screen is unchanged');
+  assert.equal(pane?.detached, undefined, 'nothing was detached');
+  assert.deepEqual(calls(rig.fake, 'tab.create'), [], 'no tab was opened');
+  assert.deepEqual(calls(rig.fake, 'tab.close'), [], 'nothing was closed');
+  assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the record still names the pane');
+  assert.equal(children(id)[0]?.restartRequestedAt, undefined, 'nothing was taken as a restart');
+});
+
+test('a background-work question that arrives anyway is answered Stay, and the restart refuses with the count (issue #573)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-background-question');
+  // Nothing in the session's report named the work, so only the question itself says.
+  // The call names a channel, as the one that met this in the field did.
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitAsks: { tasks: 3 } });
+  const { tool } = context(id, rig);
+
+  const started = Date.now();
+  await assert.rejects(tool('agent_restart', { target: 'worker', add_channels: ['plugin:example-inbox@example-plugins'] }), /worker has 3 background tasks still running, and quitting it would stop that work\. Stop them in the session first, then restart it\./);
+  const waited = Date.now() - started;
+  assert.ok(waited < 10_000, `the refusal came before the quit timeout, not after it (${waited} ms)`);
+
+  const keys = calls(rig.fake, 'agent.send_keys').flatMap((request) => (request.params['keys'] as string[] | undefined) ?? []);
+  assert.deepEqual(keys, ['ctrl+d', 'ctrl+d', '3'], 'the quit keys, then the digit that keeps the work');
+  const pane = rig.world.panes.get('w1:p3');
+  assert.equal(pane?.agent, 'claude', 'the harness still runs where it was');
+  assert.equal(pane?.detached, undefined, 'the work was neither stopped nor detached');
+  assert.doesNotMatch(String(pane?.screen), /Background work is running/, 'the question is answered and off the screen');
+  assert.deepEqual(calls(rig.fake, 'tab.create'), [], 'no tab was opened');
+  assert.deepEqual(calls(rig.fake, 'tab.close'), [], 'nothing was closed');
+  assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the record still names the pane');
+});
+
+test('a question that lists the detaching option first is still answered with Stay (issue #573)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-background-order');
+  upsertChild(id, worker());
+  // The selection starts on "Move to background and exit", so a reader that
+  // answers by position, or presses Enter, detaches the work.
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitAsks: { tasks: 2, detachFirst: true } });
+  const pane = rig.world.panes.get('w1:p3');
+  assert.ok(pane);
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /2 background tasks still running/);
+
+  const keys = calls(rig.fake, 'agent.send_keys').flatMap((request) => (request.params['keys'] as string[] | undefined) ?? []);
+  assert.deepEqual(keys, ['ctrl+d', 'ctrl+d', '3'], 'the digit of the option that keeps the work, never the marked first one');
+  assert.equal(pane.detached, undefined, 'no work was detached or stopped');
+  assert.equal(pane.agent, 'claude', 'the harness still runs where it was');
+});

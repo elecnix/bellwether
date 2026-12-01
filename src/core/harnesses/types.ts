@@ -258,6 +258,14 @@ export interface Conversation {
    * turns fail on its provider is never reported as healthy (#401).
    */
   turnError?(file: string): TurnError | undefined;
+  /**
+   * The work a session started in the background that its harness has not
+   * reported finished, read from a transcript file: its ids for each task.
+   * Undefined when the file cannot be read. A restart refuses to quit a
+   * harness that names any, because that harness asks a question which can
+   * stop or detach the work (issue #573).
+   */
+  backgroundWork?(file: string): string[] | undefined;
 }
 
 /**
@@ -416,7 +424,18 @@ export interface HarnessEntry {
    * session in the pane the harness already had, so a harness whose entry
    * names no keys is restarted in a new tab instead (issue #420).
    */
-  quit?: { keys: readonly string[] };
+  quit?: {
+    keys: readonly string[];
+    /**
+     * The question the harness asks instead of leaving while work it started
+     * runs in the background, and the option that keeps that work (issue
+     * #573). A restart answers it with `keep` and refuses with the count,
+     * rather than wait out its bound with the question on screen. The option
+     * that detaches that work is never chosen: the answer goes by label, so an
+     * order the harness changes cannot select it.
+     */
+    background?: { asks: RegExp; keep: string };
+  };
   /**
    * Set when the harness's launch takes the child's read set, as Claude Code's
    * settings file does. A spawn or restart that names `reads` for a harness

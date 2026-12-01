@@ -138,3 +138,21 @@ export const CHANNEL_WITHOUT_PROMPT = CHANNEL_UNDER_GLYPH_PROMPT.replace(/^[^\n]
 
 /** The channel question with the selection marker on both options, which no reader can resolve. */
 export const CHANNEL_TWO_MARKED = CHANNEL_UNDER_GLYPH_PROMPT.replace('    2. Exit', '  ❯ 2. Exit');
+
+/**
+ * Claude Code's question before a session with background work stops, built
+ * from the dialog strings in its 2.1.332 build (its title, the line that says
+ * what stops, and its three option labels) and laid out as its numbered
+ * dialogs draw (issue #573). The selection starts on the first option, which
+ * stops the tasks. The middle option detaches them, so choosing it is the
+ * data loss the question warns about, and Bellwether must never choose it.
+ *
+ * `detachFirst` puts the detaching option first, which is the order that
+ * catches a reader that answers by position rather than by label.
+ */
+export function backgroundWorkQuestion(tasks: number, options: { detachFirst?: boolean } = {}): string {
+  const rows = Array.from({ length: tasks }, (_, index) => `  npm run example-${index + 1} · bash_x${index + 1}`);
+  const labels = options.detachFirst ? ['Move to background and exit', 'Exit and stop tasks', 'Stay'] : ['Exit and stop tasks', 'Move to background and exit', 'Stay'];
+  const choices = labels.map((label, index) => (index === 0 ? ` ❯ ${index + 1}. ${label}` : `   ${index + 1}. ${label}`));
+  return [' Background work is running', '', ' The following will stop when you exit:', ...rows, '', ...choices].join('\n');
+}

@@ -326,3 +326,38 @@ export function lastAssistantMessage(file: string): string | undefined {
   }
   return undefined;
 }
+
+/** A background shell's result, which names the task the session started. */
+const BACKGROUND_TASK_START = /Command running in background with ID: ([A-Za-z0-9_-]+)/g;
+/** A subagent launched in the background, which reports under the agent id its result names. */
+const BACKGROUND_AGENT_START = /Async agent launched[\s\S]{0,400}?agentId: ([A-Za-z0-9_-]+)/g;
+/** The notification a finished task arrives in, which names the task it ends. */
+const BACKGROUND_TASK_END = /<task-id>([^<\s]+)<\/task-id>/g;
+
+/**
+ * The work a session started in the background that its harness has not
+ * reported finished, as the ids Claude Code gave each task: a background
+ * shell's result names its task, and a subagent's result names its agent id,
+ * and each of those ids comes back in a `<task-id>` notification once the work
+ * ends. A task counts as running until that notification arrives, so a
+ * session that never reported one counts it still running, which is the safe
+ * direction for a restart that would otherwise quit it (issue #573).
+ * Undefined when the file cannot be read, so a caller never reads a missing
+ * transcript as a session with nothing running.
+ */
+export function backgroundWorkIn(file: string): string[] | undefined {
+  let content: string;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const running = new Set<string>();
+  for (const line of content.split('\n')) {
+    if (!line.trim()) continue;
+    for (const match of line.matchAll(BACKGROUND_TASK_START)) running.add(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_AGENT_START)) running.add(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_TASK_END)) running.delete(match[1] as string);
+  }
+  return [...running];
+}

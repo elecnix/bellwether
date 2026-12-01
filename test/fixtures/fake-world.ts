@@ -2,6 +2,7 @@
 // puts an agent in it with a session, and the list and snapshot methods report
 // what exists. A resume flag in the start arguments becomes the pane's session,
 // the way a harness reopens the session it was asked for.
+import { backgroundWorkQuestion } from './claude-screens.ts';
 import { HARNESSES, launchWords, type RecordedRequest } from './fake-herdr.ts';
 import { paneReadAnswer } from './ghost-screens.ts';
 
@@ -28,6 +29,20 @@ export interface FakePane {
   screen?: string;
   /** Text somebody typed into the harness's input box and has not sent, which ctrl+d must not take. */
   draft?: string;
+  /**
+   * The background-work question this pane asks instead of leaving, and how
+   * many tasks it names (issue #573). The harness stays until the question is
+   * answered, and the option it is answered with decides what happens to the
+   * work: `stay` keeps it, and the other two stop it or detach it.
+   */
+  quitAsks?: { tasks: number; detachFirst?: boolean };
+  /**
+   * What the background-work question did to the pane's work when it was
+   * answered with something other than Stay: `stopped` is the option that
+   * ends the tasks, and `background` the one that detaches them, which no
+   * restart may ever choose.
+   */
+  detached?: 'stopped' | 'background';
   /**
    * Which process group has the pane: the harness, or the shell it left at its
    * prompt. `pane.process_info` reports it, as a pane at a shell prompt means a
@@ -223,11 +238,50 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
     }
     setTimeout(() => world.emit({ event: 'pane_agent_detected', data: { pane_id: pane.pane_id, released: true, workspace_id: pane.workspace_id } }), 20);
   };
+  /**
+   * The option a question acts on for a call's keys: a digit chooses that
+   * numbered option, Enter chooses the one carrying the marker, and Escape is
+   * the decline the question maps to Stay. Undefined when the keys choose none.
+   */
+  const optionChosen = (question: string, keys: string[]): string | undefined => {
+    const options = question.split('\n').flatMap((line) => {
+      const match = /^(\s*)(❯\s*)?(\d+)\.\s+(\S.*)$/u.exec(line);
+      return match ? [{ digit: match[3] as string, label: (match[4] ?? '').trim(), selected: match[2] !== undefined }] : [];
+    });
+    const digit = keys.find((key) => /^\d+$/u.test(key)) ?? (keys.includes('Enter') ? options.find((option) => option.selected)?.digit : undefined);
+    if (digit !== undefined) return options.find((option) => option.digit === digit)?.label;
+    return keys.includes('Escape') ? 'Stay' : undefined;
+  };
   const quitKeys = (world: FakeWorld, pane: FakePane | undefined, keys: string[]): void => {
     if (!pane?.agent || pane.draft) return;
     const needed = QUIT_KEYS.get(pane.agent);
     if (!needed) return;
-    if (keys.filter((key) => key === 'ctrl+d').length < needed) return;
+    const presses = keys.filter((key) => key === 'ctrl+d').length;
+    if (pane.quitAsks) {
+      const question = backgroundWorkQuestion(pane.quitAsks.tasks, { detachFirst: pane.quitAsks.detachFirst });
+      if (pane.screen === question) {
+        // Claude Code closes this question on ctrl+d by stopping the tasks,
+        // so a keystroke sent again is a loss, not a retry.
+        if (presses >= needed) {
+          pane.detached = 'stopped';
+          leave(world, pane);
+          return;
+        }
+        const chosen = optionChosen(question, keys);
+        if (chosen === undefined) return;
+        if (/^Stay\b/u.test(chosen)) {
+          pane.screen = READY;
+          return;
+        }
+        pane.detached = /background/u.test(chosen) ? 'background' : 'stopped';
+        leave(world, pane);
+        return;
+      }
+      // The quit keys bring the question up, and nothing leaves until it is answered.
+      if (presses >= needed) pane.screen = question;
+      return;
+    }
+    if (presses < needed) return;
     leave(world, pane);
   };
   const shellFunctions = new Map<string, string[]>();

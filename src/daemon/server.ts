@@ -38,7 +38,7 @@ import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
 import { readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
-import { adoptedInboxGap, adoptedParentOf, type SessionReach } from '../core/adopted-session.ts';
+import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
 import { clearDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -2268,6 +2268,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             delete child.noAdapter;
           });
         }
+        // A session a person resumed by hand in its own pane says hello from that
+        // pane and names its session. herdr reported the agent before the harness
+        // reported the session, so the event that named the agent carried none to
+        // compare, and the record stayed exited with the adapter that ended. The
+        // hello is what brings it back, with no second adoption (issue #529).
+        const resumedHere = resumedChildFor(request.parent);
+        if (resumedHere && hello.paneId && hello.session) await services.get(resumedHere.parentId)?.sessionSaidHello?.(hello.paneId, hello.session);
         const pending = session.service.pending();
         reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
         // A session restarted on another route or model reads what changed once, in its session.

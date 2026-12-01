@@ -49,6 +49,12 @@ export interface ParentService {
   teleport?(childId: string): void;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
+  /**
+   * A connected adapter said hello from a pane and named its session, so a child
+   * this session holds by adoption that waits there for that session may come
+   * back to it, even though herdr named the agent before the session (issue #529).
+   */
+  sessionSaidHello?(paneId: string, session: string): Promise<void>;
   /** Take up a child another parent handed to this session's registry, and watch its pane now. */
   adopted?(childId: string): void;
   /**
@@ -260,6 +266,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     forget: (childId) => {
       watcher.forget(childId);
     },
+    sessionSaidHello: (paneId, session) => watcher.helloInPane(paneId, session),
     adopted: (childId) => {
       watcher.adopted(childId);
     },

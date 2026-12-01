@@ -70,7 +70,7 @@ Then start your next session by hand. It replaces the daemon with one from the n
 bellwether doctor                        # says upgrade: finished once every session runs the new install
 ```
 
-If doctor keeps naming an older daemon, run `bellwether drain` from the new install, and the next session starts its own daemon. A session that runs an older install never hands the daemon over, and its next call starts its own daemon again after a drain. Doctor's `starter:` line names the process behind the running daemon, and says whether it still runs: end or restart that session.
+If doctor keeps naming an older daemon, run `bellwether drain` from the new install. It stops the running daemon and starts the new install's daemon while holding the marker that other clients wait on. A session that runs an older install then meets that daemon instead of bringing its own back. Doctor's `starter:` line names the process behind the running daemon, and says whether it still runs: end or restart that session.
 
 [docs/upgrading.md](docs/upgrading.md) says what happens while two versions share a machine, and what to do if the hand-over fails.
 

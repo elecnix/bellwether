@@ -250,7 +250,7 @@ A commit is atomic, so a crash leaves the home at the last commit, with no halfw
 
 The file backend stays a backend. A person changes the selection, and the store does not convert on its own. The switch has a fixed order, and `bellwether store migrate --to sqlite` runs it.
 
-1. Stop the daemon with `bellwether drain`.
+1. Stop the daemon with `bellwether drain --stop`, which leaves the next start to a client.
 2. Copy every record, outbox, journal entry and relay record from the selected backend into the target, in one target transaction, and leave the source untouched.
 3. Read the copies back, and compare their counts and their contents with the source.
 4. Write `store.json` with the target as `backend` and the target's own `format`.

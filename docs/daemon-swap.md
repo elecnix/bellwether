@@ -54,11 +54,15 @@ Each parent session's watcher reads the socket its hello named (`src/daemon/serv
 
 The machine in question runs two herdr servers: the default session, and a session with its own name that hosts the agents. The daemon's lock records a relay bridge as its starter, and that daemon's environment sets neither herdr variable, so the daemon resolves the default session. Its first start that morning recorded one child's exit within seconds, citing a missing pane. Whether that pane was in the other session is not proven here.
 
-After a drain, the next daemon takes the environment of whichever client reaches the empty socket first. An adapter comes back after 200 ms, and a relay bridge after at least 1 s plus an SSH handshake, so the adapter usually gets there first. In two cases the next daemon ends up on the wrong server: that adapter runs in the default session's panes, or a bridge on a slow day gets there first.
+After `bellwether drain --stop`, the next daemon takes the environment of whichever client reaches the empty socket first. An adapter comes back after 200 ms, and a relay bridge after at least 1 s plus an SSH handshake, so the adapter usually gets there first. In two cases the next daemon ends up on the wrong server: that adapter runs in the default session's panes, or a bridge on a slow day gets there first. A drain without `--stop` starts the daemon from the shell that ran it, so that shell's environment decides.
 
-## A bare drain picks no starter
+## A drain starts its own daemon
 
-`handOverDaemon` holds `daemon.starting` from the drain to the new socket (`src/daemon/client.ts:984-1024`). Its own process then starts the next daemon with its own environment, while every other client waits. That path runs only when the client's install carries a higher version by package version, then by protocol (`decideHandOver`, `src/daemon/handover.ts:64-77`). Builds that share a version can't take that path, so a swap between them needs a bare `bellwether drain`. That command takes no marker. `drained.json` fixes the entry point, and the race above picks the environment, so the herdr server the new daemon reads is the one of whichever client reconnects first.
+`handOverDaemon` holds `daemon.starting` from the drain to the new socket (`src/daemon/client.ts:1181-1223`). Its own process then starts the next daemon, with its own environment, while every other client waits. On its own, that path runs only when the client's install carries a higher version by package version, then by protocol (`decideHandOver`, `src/daemon/handover.ts:64-77`). A drain does not wait for that condition.
+
+`bellwether drain` runs those steps with an entry of its own choosing (`drainAndStart`, `src/daemon/client.ts:1729-1743`). It takes the marker whether or not another client holds it, then writes `drained.json` before it drains the daemon. Once the old daemon lets go, it starts whatever entry the record names. The clients that reconnect wait on the marker, so the daemon that answers them is the one the drain started, from the shell that ran the drain. A build that shares the daemon's version takes this path too, because the record and the marker select the code, whatever the version.
+
+Until 0.1.25 the drain started nothing, and `drained.json` fixed the entry while the race above picked both the environment and the code. A client before 0.1.21 doesn't read the record at all, so a session of an old install that reconnected first started its own daemon and the machine flapped back to that build.
 
 The installs on that machine are older than its running daemon, which runs from a copy of a development build. A drain there that leaves `drained.json` out lets the next client start its own install, an older release.
 
@@ -86,7 +90,7 @@ A message in `daemon.log` gives its text without a timestamp, so the log can't s
 7. **Read the quiet pass.** The new daemon's log names any `exited: this machine's herdr no longer lists pane` line. Run `herdr --session <session> agent list` to confirm that herdr no longer lists each pane.
 8. **Look for a cut call.** When step 5 reported calls in flight and the drain ran its 60 s, look in the parent records for a child with `startingUntil` set and no `harnessSeenAt`. Tell its parent before that parent spawns the child again.
 
-To roll back, install a build whose version is above the new one and repeat steps 4 to 7. A rollback through `bellwether drain` works too, and brings back the race over the environment, so run it from a shell where no adapter from another herdr session runs.
+To roll back, install a build whose version is above the new one and repeat steps 4 to 7. A rollback through `bellwether drain` works too, because the drain starts the daemon of the install that runs it and doesn't leave a race for the environment. Run it from a shell that specifies the herdr session you want the daemon to read.
 
 ## A daemon that reads each record's herdr server
 

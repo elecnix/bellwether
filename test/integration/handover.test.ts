@@ -11,7 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { DaemonClient, daemonSessions, ensureDaemon, handOverDaemon } from '../../src/daemon/client.ts';
 import { isAlive, readLock } from '../../src/daemon/lock.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
@@ -308,4 +308,33 @@ test('a daemon that closes a connection before answering its hello fails the con
     DaemonClient.connect(parent('session', machine.herdr), { home: machine.home, socketPath: machine.socket, spawn: false }),
     (error: Error) => /ECONNRESET|EPIPE|closed the connection|socket hang up/.test(error.message),
   );
+});
+
+test('a drain starts the newest install\'s daemon itself, so a session from before 0.1.21 that reconnects first cannot bring an old build back (issue #555)', async (t) => {
+  const machine = space(t);
+  // A release whose client never reads the record a drain leaves, as every release before 0.1.21 was.
+  const old = makeInstall(machine.root, 'old-install', OLD_VERSION, DAEMON_PROTOCOL - 1, { readsDrainRecord: false });
+  const oldModule = await old.client();
+  // The newer install's daemon runs, and the session that started it ends before the drain, so the older one is the first to reconnect.
+  const newer = await DaemonClient.connect(parent('newer-session', machine.herdr), { home: machine.home, socketPath: machine.socket });
+  assert.equal(readLock(machine.home)?.version, BELLWETHER_VERSION);
+  await newer.close();
+  const oldSession = machine.track(await oldModule.DaemonClient.connect(parent('old-session', machine.herdr), { home: machine.home, socketPath: machine.socket }));
+  assert.equal(oldSession.pid, readLock(machine.home)?.pid);
+
+  // The operator runs `bellwether drain` from the newer install. The older session reconnects while the socket is still empty.
+  const env = { ...process.env, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: machine.socket };
+  const drained = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    execFile(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, 'drain'], { env, encoding: 'utf8' }, (error, stdout, stderr) => resolve({ code: error ? 1 : 0, stdout, stderr }));
+  });
+  assert.equal(drained.code, 0, drained.stderr);
+  assert.match(drained.stdout, /drained the daemon/);
+
+  // What runs next is the newer install's daemon, and the older session reaches it instead of starting its own.
+  const after = await until(() => readLock(machine.home), 'the daemon that starts after the drain to write its lock');
+  assert.equal(after?.version, BELLWETHER_VERSION, `the drain started ${after?.version} from ${after?.entry}`);
+  assert.ok(!fs.realpathSync(after?.entry ?? '').startsWith(fs.realpathSync(old.root)), `the drain started ${after?.entry}`);
+  assert.match(drained.stdout, new RegExp(`started Bellwether ${BELLWETHER_VERSION.replaceAll('.', '\\.')}`));
+  await until(() => (oldSession.pid === after?.pid ? true : undefined), 'the older session to reach the daemon the drain started');
+  assert.deepEqual(daemonsUnder(machine.root).map((daemon) => daemon.pid), [after?.pid]);
 });

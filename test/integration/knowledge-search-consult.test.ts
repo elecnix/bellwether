@@ -84,7 +84,7 @@ function cli(home: string, args: string[], env: Record<string, string> = {}): Pr
   return new Promise((resolve) => {
     execFile(
       process.execPath,
-      [CLI, 'knowledge', ...args],
+      ['--disable-warning=ExperimentalWarning', CLI, 'knowledge', ...args],
       { env: { ...process.env, BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: path.join(home, 'daemon.sock'), ...env } },
       (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
     );
@@ -154,7 +154,7 @@ test('an entry whose transcript has gone is marked not resumable, and a consulta
 
   const consulted = await cli(space.home, ['consult', gone.key], { HERDR_SOCKET_PATH: space.fake.socketPath });
   assert.equal(consulted.code, 65, `a refused consultation exits 65: ${consulted.stdout}${consulted.stderr}`);
-  assert.match(consulted.stderr, /^bellwether knowledge consult: writer is not resumable: the check at .* found no transcript at /);
+  assert.match(consulted.stderr, /bellwether knowledge consult: writer is not resumable: the check at .* found no transcript at /);
   assert.match(consulted.stderr, /A consultation promises no resume it has not verified, so nothing was started/);
   assert.equal(harnessStarts(space.fake).length, 0, 'nothing started');
 });

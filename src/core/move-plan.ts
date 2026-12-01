@@ -312,7 +312,7 @@ export function machineName(host: string): string {
  *   inbound     a teleport has no way to tell the child it was teleported
  *   left-behind work the carry would leave on the source
  */
-export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind'] as const;
+export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'watches'] as const;
 
 /** Which fact a refusal is about. Its place in PREFLIGHT_ORDER decides where the refusal appears. */
 export type PreflightCheck = (typeof PREFLIGHT_ORDER)[number];
@@ -321,6 +321,18 @@ export type PreflightCheck = (typeof PREFLIGHT_ORDER)[number];
 export interface PreflightRefusal {
   check: PreflightCheck;
   text: string;
+}
+
+/**
+ * The refusal for a child that owns watches on the machine it leaves
+ * (docs/design/watch-plugins.md, "Another machine"). A watch runs where its
+ * owner runs, and a crossing in this release does not carry one, so the
+ * watch would stay with no session to deliver to. One line names every watch.
+ */
+export function watchesLeftBehind(childName: string, where: string, watches: readonly { id: string; name: string; plugin: string }[]): PreflightRefusal | undefined {
+  if (!watches.length) return undefined;
+  const named = watches.map((watch) => `"${watch.name}" (${watch.id}, plugin ${watch.plugin})`).join(', ');
+  return { check: 'watches', text: `${childName} owns ${watches.length === 1 ? 'a watch' : `${watches.length} watches`} on ${where}: ${named}. A watch runs where its owner runs, and a crossing does not carry one in this release, so the watch would stay on ${where} with no session there to receive its events. Remove ${watches.length === 1 ? 'it' : 'each'} first: the child calls watch_remove, or a person runs \`bellwether watch remove <id>\` on that machine.` };
 }
 
 /** Refusals in PREFLIGHT_ORDER, each check's own order kept. */

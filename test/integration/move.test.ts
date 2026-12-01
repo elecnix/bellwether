@@ -37,6 +37,8 @@ import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { findBinaries } from '../../src/core/session-state.ts';
+import { store } from '../../src/core/store/index.ts';
+import { addWatch } from '../../src/core/watches.ts';
 
 interface Machine {
   /** That machine's HOME. */
@@ -426,6 +428,20 @@ test('an adopted child is refused by name, because a move closes the pane it lea
   assert.match(refused.message, /worker \(child child-worker\) was adopted, not started by Bellwether, so agent_move will not close pane w1:p3: a move closes the pane it leaves, and Bellwether closes only panes it started\./);
   assert.ok(w.here.world.panes.has('w1:p3'), 'the adopted pane stays open');
   assert.equal(w.here.herdr.requests.filter((request) => request.method === 'tab.close' || request.method === 'pane.close').length, 0, 'nothing was closed');
+  assert.equal(record(w)?.host, LOCAL_HOST);
+});
+
+test('a child that owns a watch is refused by name, because a crossing does not carry a watch yet (docs/design/watch-plugins.md)', async (t) => {
+  const w = await world(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd);
+  const watch = addWatch(store(), { name: 'example-pr', ownerId: 'child:child-worker', ownerChildId: 'child-worker', plugin: 'example-plugin', source: 'package', params: {}, since: 'now' });
+  const refused = await moveChild(w.deps, w.parentId, { child: 'worker', cwd: dir(w.box.user, 'repo') }).catch((error: unknown) => error);
+  assert.ok(refused instanceof MoveRefusedError, String(refused));
+  assert.match(refused.message, new RegExp(`worker owns a watch on this machine: "example-pr" \\(${watch.id}, plugin example-plugin\\)\\. A watch runs where its owner runs`));
+  assert.ok(w.here.world.panes.has('w1:p3'), 'nothing moved');
   assert.equal(record(w)?.host, LOCAL_HOST);
 });
 

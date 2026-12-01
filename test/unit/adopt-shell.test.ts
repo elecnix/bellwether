@@ -41,6 +41,10 @@ test('the session a child id names gets a registry of its own, keyed by its harn
 test('a child id whose record holds another pane proves nothing', (t) => {
   tree(t);
   assert.throws(() => adoptingSession({ childId: 'child-a', paneId: 'w1:p9' }), /runs in pane w1:p1, and this shell names pane w1:p9/);
+  assert.throws(() => adoptingSession({ childId: 'child-a', paneId: 'w1:p9' }, { sessionInPane: 'session-somebody-else' }), /proves nothing/);
+  // A resume by hand leaves the record on the old pane, and herdr reports the same session in the new one.
+  const resumed = adoptingSession({ childId: 'child-a', paneId: 'w1:p9' }, { sessionInPane: 'session-child-a' });
+  assert.equal(resumed.child.id, 'child-a', 'herdr names the child session in the pane the shell runs in');
 });
 
 test('an unknown child id is refused by name', (t) => {

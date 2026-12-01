@@ -20,6 +20,7 @@ import { readRelayRecord } from './relay-records.ts';
 import { sessionIdentity } from './session-identity.ts';
 import { localMachineId } from './machine-identity.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
+import { sameSessionSpelling } from './peers.ts';
 import { herdrLink } from './spawn.ts';
 import type { ChildRecord, Harness, ParentRecord } from './types.ts';
 import type { SessionReach } from './adopted-session.ts';
@@ -61,12 +62,12 @@ export interface PaneAbove {
  * session asked; anything else is refused by name, so no shell adopts on
  * another session's id.
  */
-export function adoptingSession(shell: AdoptingShell): AdoptingSession {
+export function adoptingSession(shell: AdoptingShell, seen: { sessionInPane?: string } = {}): AdoptingSession {
   const local = localParentOf(shell.childId);
   if (!local) refuseUnheld(shell.childId);
   const { parent, child } = local;
   if (child.exitedAt) throw new Error(`Child ${child.id} (${child.name}) exited at ${child.exitedAt}, so its session does not run and nothing adopted anything: a session adopts from its own shell while it runs.`);
-  refuseAnotherPane(child, shell.paneId);
+  refuseAnotherPane(child, shell.paneId, seen.sessionInPane);
   const host = hostOf(child);
   if (host !== LOCAL_HOST) throw new Error(`Child ${child.id} (${child.name}) runs on machine ${host}, and the registry its own children belong in is that machine's own: a shell here cannot write it. Nothing was adopted. Run the adopt on machine ${host}.`);
   if (!child.session) throw new Error(`The record of child ${child.id} (${child.name}) names no harness session, so this machine cannot tell which registry the session's own children belong to: herdr reports the session when the pane runs its harness. Nothing was adopted.`);
@@ -136,7 +137,8 @@ export interface AdoptShellHooks {
  * its model reads it and nothing else will.
  */
 export async function adoptFromShell(client: HerdrClient, shell: AdoptingShell & { target: string; name?: string; machine?: string }, hooks: AdoptShellHooks = {}): Promise<string> {
-  const adopting = adoptingSession(shell);
+  // A record can name the pane a session left, as after a resume by hand, so herdr's own answer for the shell's pane decides that case.
+  const adopting = adoptingSession(shell, { ...(shell.paneId ? { sessionInPane: await paneSession(client, shell.paneId) } : {}) });
   const parsed = adoptTarget(shell.target, shell.machine);
   const answer = await adoptPane(client, adopting.registry, {
     target: parsed.target,
@@ -167,9 +169,26 @@ function adoptionLines(answer: AdoptResult, adopting: AdoptingSession, host: str
   return lines.join('\n');
 }
 
-/** A child id proves the session in the pane the shell runs in, and no other (issue #575). */
-function refuseAnotherPane(record: Pick<ChildRecord, 'id' | 'name' | 'paneId'>, callerPaneId: string | undefined): void {
+/** The harness session herdr reports in a pane, which says whether a moved session still stands behind a shell. */
+async function paneSession(client: HerdrClient, paneId: string): Promise<string | undefined> {
+  try {
+    const agents = await client.agentList();
+    return agents.find((pane) => pane.paneId === paneId)?.agentSessionId;
+  } catch {
+    // A herdr that cannot answer leaves the record as the only proof.
+    return undefined;
+  }
+}
+
+/**
+ * A child id proves the session in the pane the shell runs in, and no other
+ * (issue #575). The record's pane settles it, and so does herdr reporting the
+ * same session in the shell's pane, which a resume by hand leaves behind: a
+ * session herdr moved keeps its child id.
+ */
+function refuseAnotherPane(record: Pick<ChildRecord, 'id' | 'name' | 'paneId' | 'session'>, callerPaneId: string | undefined, sessionInPane: string | undefined): void {
   if (!callerPaneId || !record.paneId || record.paneId === callerPaneId) return;
+  if (sessionInPane && record.session && sameSessionSpelling(record.session.value, sessionInPane)) return;
   throw new Error(`Child ${record.id} (${record.name}) runs in pane ${record.paneId}, and this shell names pane ${callerPaneId}, so the child id proves nothing about the session in pane ${callerPaneId}. Nothing was adopted: a shell adopts with the child id of the session whose pane it runs in.`);
 }
 

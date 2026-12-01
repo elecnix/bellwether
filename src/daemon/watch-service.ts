@@ -3,6 +3,10 @@
 // replay at a hello, and a parent's watch for a child on another machine. The
 // supervisor runs the plugins; src/core/watches.ts writes every record; this
 // module decides who asked and who receives.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { watchesDir } from '../core/paths.ts';
 import { cleanText, composeWatchEvent, pickMarker, type WatchPushEvent } from '../core/watch-fence.ts';
 import { findPlugin, listPlugins, missingBinaries, readPresets, validateParams, WatchRefused, type PluginRoots } from '../core/watch-plugins.ts';
 import { addWatch, findWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
@@ -293,8 +297,37 @@ export class WatchService {
       ...(event.meta ? { meta: { ...event.meta } } : {}),
       ...(event.bodyFile ? { bodyFile: event.bodyFile } : {}),
       ...(event.files ? { files: [...event.files] } : {}),
-      marker: pickMarker(event.id, event.text),
+      marker: pickMarker(event.id, event.text, () => this.markerSuffix(record.id, event.id)),
     };
+  }
+
+  /**
+   * The suffix of an event's marker: keyed by a secret this machine keeps, so
+   * a body cannot guess it, and the same at each push of one event, so an
+   * adapter finds an event the model already read in the transcript and does
+   * not put it in the session twice.
+   */
+  private markerSuffix(watchId: string, eventId: string): string {
+    return crypto.createHmac('sha256', this.markerKey()).update(`${watchId}\0${eventId}`).digest('hex').slice(0, 8);
+  }
+
+  private key: Buffer | undefined;
+  private markerKey(): Buffer {
+    if (this.key) return this.key;
+    const file = path.join(watchesDir(), 'marker.key');
+    try {
+      this.key = fs.readFileSync(file);
+    } catch {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const fresh = crypto.randomBytes(32);
+      try {
+        fs.writeFileSync(file, fresh, { mode: 0o600, flag: 'wx' });
+        this.key = fresh;
+      } catch {
+        this.key = fs.readFileSync(file);
+      }
+    }
+    return this.key;
   }
 
   /** Why the owner's events wait in the inbox, when no adapter of the owner takes them now. */

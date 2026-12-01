@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
@@ -193,6 +193,9 @@ export class DaemonClient {
   private readonly heldMessages: { message: InboxMessage; replay: boolean }[] = [];
   /** Acknowledgements written while no connection was open, sent on the next one. */
   private readonly unsentAcks: string[] = [];
+  private readonly watchHandlers = new Set<(push: WatchEventPush) => void>();
+  /** Watch events that arrived before the adapter set its handler, as the hello's replay does. */
+  private readonly heldWatchEvents: WatchEventPush[] = [];
   private sequence = 0;
   private stopped = false;
   private reconnecting = false;
@@ -518,6 +521,26 @@ export class DaemonClient {
     this.secretRevokeHandlers.add(handler);
     for (const held of this.heldSecretRevokes.splice(0)) handler(held);
     return () => this.secretRevokeHandlers.delete(handler);
+  }
+
+  /**
+   * Hear watch events for this session (docs/design/watch-plugins.md). The
+   * daemon pushes them only to a session whose hello accepts `watch`.
+   */
+  onWatchEvents(handler: (push: WatchEventPush) => void): () => void {
+    this.watchHandlers.add(handler);
+    for (const held of this.heldWatchEvents.splice(0)) handler(held);
+    return () => this.watchHandlers.delete(handler);
+  }
+
+  /** Tell the daemon the harness holds a watch event, or the model has it. */
+  watchAck(watchId: string, eventId: string, outcome: 'queued' | 'read'): void {
+    const line = formatRequest({ type: 'watch-ack', watchId, eventId, outcome });
+    if (!this.connection) {
+      this.unsentAcks.push(line);
+      return;
+    }
+    this.write(line);
   }
 
   /** Tell the daemon what became of a parent's message: queued in the harness, read by the model, or refused. */
@@ -910,6 +933,19 @@ export class DaemonClient {
         return;
       }
       for (const handler of this.messageHandlers) handler(message, replay);
+      return;
+    }
+    if (reply.type === 'watch-event') {
+      if (!Array.isArray(reply.events) || !reply.events.every((event) => event && typeof event.id === 'string' && typeof event.watchId === 'string' && typeof event.text === 'string' && typeof event.marker === 'string')) {
+        this.warnOnce('watch-shape', 'the daemon sent watch events without ids, text and markers; they were ignored');
+        return;
+      }
+      const push: WatchEventPush = { type: 'watch-event', events: reply.events, unread: reply.unread && typeof reply.unread === 'object' ? reply.unread : {}, ...(reply.replay ? { replay: true } : {}) };
+      if (!this.watchHandlers.size) {
+        if (this.parent.accepts?.includes('watch')) this.heldWatchEvents.push(push);
+        return;
+      }
+      for (const handler of this.watchHandlers) handler(push);
       return;
     }
     if (reply.type === 'secret-key') {

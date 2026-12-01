@@ -16,6 +16,7 @@ import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { Outbox } from './outbox.ts';
 import { store } from './store/index.ts';
 import { describeDecisions, mutateParent, readParent, recordDecisions, takeUntoldDecisions, updateChild } from './registry.ts';
+import { learnChild, learnTranscript, learnWorkedTurn } from './knowledge-lineage.ts';
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
@@ -914,7 +915,8 @@ export class Watcher {
       // as reconcile does from a snapshot, so the turn has one number from its
       // end on: a later snapshot that reads the same turn finds it already known.
       const seq = typeof event.data['completion_seq'] === 'number' ? (event.data['completion_seq'] as number) : undefined;
-      updateChild(this.parentId, child.id, (entry) => {
+      const ended = seq !== undefined && seq !== child.completionSeq ? new Date().toISOString() : undefined;
+      const turned = updateChild(this.parentId, child.id, (entry) => {
         if (seq !== undefined && (seq !== entry.completionSeq || entry.completionPane !== entry.paneId)) turnNumbered(entry, seq, new Date().toISOString());
         if (status !== 'unknown') harnessSeen(entry, new Date().toISOString());
         if (entry.prompt?.source === 'screen' && (entry.lastStatus !== status || (stateSeq !== undefined && stateSeq !== entry.stateChangeSeq))) delete entry.prompt;
@@ -927,6 +929,8 @@ export class Watcher {
         } else if (stateSeq !== undefined) stateSeqSeen(entry, stateSeq);
         statusSeen(entry, status);
       });
+      // A finished turn is the end of the agent's work, which a search sorts by (issue #501).
+      if (ended && turned) learnWorkedTurn(turned, ended);
       // A pi child can reach herdr's detection after the spawn looked, and
       // after the agent_detected event, so a status change of a child with no
       // session is when to ask herdr for it.
@@ -980,10 +984,11 @@ export class Watcher {
     const session = sessionFrom(agent['agent_session']);
     const agentName = agentNameOf(agent, child.name);
     if (!session && !agentName) return;
-    updateChild(this.parentId, child.id, (entry) => {
+    const changed = updateChild(this.parentId, child.id, (entry) => {
       if (session) sessionSeen(entry, session);
       agentNamed(entry, agentName);
     });
+    if (changed) this.learnKnowledge(changed);
     if (session && host === LOCAL_HOST && !child.transcript) this.recordTranscript(child, session.value);
   }
 
@@ -1044,8 +1049,9 @@ export class Watcher {
         });
       }
       if (status !== child.lastStatus || (seq !== undefined && seq !== child.completionSeq) || (stateSeq !== undefined && stateSeq !== child.stateChangeSeq) || sessionChanged || nameChanged) {
-        updateChild(this.parentId, child.id, (entry) => {
-          const at = new Date().toISOString();
+        const at = new Date().toISOString();
+        const worked = seq !== undefined && seq !== child.completionSeq;
+        const changed = updateChild(this.parentId, child.id, (entry) => {
           // A dialog read off the screen holds only until herdr says something new.
           if (entry.prompt?.source === 'screen' && (status !== entry.lastStatus || (seq !== undefined && seq !== entry.completionSeq) || (stateSeq !== undefined && stateSeq !== entry.stateChangeSeq))) delete entry.prompt;
           if (hookDialogClosed(entry.prompt, entry.lastStatus, status)) delete entry.prompt;
@@ -1059,6 +1065,9 @@ export class Watcher {
           if (session) sessionSeen(entry, session);
           agentNamed(entry, agentName);
         });
+        if (changed) this.learnKnowledge(changed);
+        // A finished turn is the end of the agent's work, which a search sorts by (issue #501).
+        if (worked && changed) learnWorkedTurn(changed, at);
         // A new session is a new file to read, and for pi the session is the file.
         if (session && sessionChanged && hostOf(child) === LOCAL_HOST) this.recordTranscript(child, session.value, true);
       }
@@ -1348,9 +1357,10 @@ export class Watcher {
       const record = isRecord(result) && isRecord(result['agent']) ? result['agent'] : isRecord(result) ? result : undefined;
       const session = sessionFrom(record?.['agent_session']);
       if (!session) return undefined;
-      updateChild(this.parentId, child.id, (entry) => {
+      const changed = updateChild(this.parentId, child.id, (entry) => {
         sessionSeen(entry, session);
       });
+      if (changed) this.learnKnowledge(changed);
       return this.recordTranscript(child, session.value);
     } catch {
       return undefined;
@@ -1358,26 +1368,42 @@ export class Watcher {
   }
 
   /**
+   * Give the child its knowledge entry once its harness session is known
+   * (issue #501). A far child's entry is its own machine's to write, and
+   * `learnChild` writes nothing for one.
+   */
+  private learnKnowledge(child: ChildRecord): void {
+    if (!child.session?.value) return;
+    const parent = readParent(this.parentId);
+    if (parent) learnChild(parent, child);
+  }
+
+  /**
    * Look for the transcript of a session on this machine and write what was
    * found to the record: the path, or why there is none. The registry is
-   * written only when that changes.
+   * written only when that changes. The knowledge entry keeps the same path
+   * and whether the file was there, because a search promises a resume only
+   * for an entry whose last check found it (issue #501).
    */
   private recordTranscript(child: ChildRecord, session: string, newSession = false): string | undefined {
     const conversation = harnessFor(child.kind)?.conversation;
     const found = conversation ? conversation.locate(session, child.cwd) : { missing: `Bellwether knows no ${child.kind} harness` };
+    const at = new Date().toISOString();
     if (found.path) {
       // A pi child started on pi's default names it in its session file.
       const model = !child.model ? conversation?.modelOf?.(found.path) : undefined;
-      updateChild(this.parentId, child.id, (entry) => {
+      const changed = updateChild(this.parentId, child.id, (entry) => {
         transcriptFound(entry, found);
         if (model && !entry.model) entry.model = { ...model, source: 'session' };
       });
+      if (changed) learnTranscript(changed, found, at);
       return found.path;
     }
     if (found.missing !== child.transcriptMissing) {
-      updateChild(this.parentId, child.id, (entry) => {
+      const changed = updateChild(this.parentId, child.id, (entry) => {
         transcriptFound(entry, found, newSession);
       });
+      if (changed) learnTranscript(changed, found, at);
     }
     return undefined;
   }

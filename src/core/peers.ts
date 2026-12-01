@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { peerBookPath, peersDir } from './paths.ts';
 import { store } from './store/index.ts';
 import { LOCAL_HOST } from './machine.ts';
+import { sessionIdentity } from './session-identity.ts';
 import type { ChildBrief, ParentRecord } from './types.ts';
 
 export const PEER_SCHEMA = 1;
@@ -187,17 +188,6 @@ export function freedBookOfSession(session: string | undefined): PeerBook | unde
 
 /** How short a spelling may be and still count as containing another: shorter ones are too easy to find by accident. */
 const SESSION_CONTAINMENT_MIN = 8;
-
-/**
- * The identity a spelling carries: an id is its own, and a transcript path's is
- * the file's id, taken from after the timestamp pi writes in front of it.
- */
-function sessionIdentity(spelling: string): string {
-  if (!spelling.includes('/')) return spelling;
-  const file = spelling.slice(spelling.lastIndexOf('/') + 1).replace(/\.jsonl?$/, '');
-  const underscore = file.lastIndexOf('_');
-  return underscore >= 0 ? file.slice(underscore + 1) : file;
-}
 
 /**
  * Whether two spellings name one harness session. A record's `session` keeps

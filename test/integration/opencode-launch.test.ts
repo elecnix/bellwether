@@ -13,7 +13,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { mcpConfigPath } from '../../src/core/paths.ts';
 import { openCodeBriefLine, type OpenCodeProbe } from '../../src/core/opencode.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
-import { spawnChild, type SpawnHooks } from '../../src/core/spawn.ts';
+import { spawnBrief, spawnChild, type SpawnHooks } from '../../src/core/spawn.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -94,7 +94,7 @@ test('an opencode spawn starts OpenCode 2 standalone on a session id it minted, 
   const start = startRequest(space.fake);
   assert.equal(start.kind, 'opencode');
   assert.deepEqual(start.args, ['--standalone', '--session', session, '--prompt', openCodeBriefLine(brief)]);
-  assert.equal(fs.readFileSync(brief, 'utf8'), 'line one\nline two');
+  assert.equal(fs.readFileSync(brief, 'utf8'), spawnBrief('line one\nline two'));
   assert.equal(fs.statSync(brief).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(path.join(space.cwd, '.bellwether', '.gitignore'), 'utf8'), '*\n');
 

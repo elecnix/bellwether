@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
@@ -1465,6 +1465,37 @@ export async function daemonResume(request: { target: string; herdrSocket?: stri
     throw new Error(`the daemon answered ${reply.type} to a resume`);
   }
   throw new Error(`the daemon on ${socketPath} did not take the resume`);
+}
+
+/**
+ * Write a session's knowledge entry from its shell (issue #501). The command
+ * names the child id the record goes by, and the daemon on this machine finds
+ * the session in its registry or its relay records. Resolves with the daemon's
+ * answer, which names the entry and what a reader sees beside it.
+ */
+export async function postKnowledge(knowledge: KnowledgeRequest['knowledge'], options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  const line = formatRequest({ type: 'knowledge', id: 'k1', knowledge });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reply = await askOnce(socketPath, line, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (reply.type === 'result' && reply.retry) {
+      await waitWhileMarkerHeld(startingMarker(home), Date.now() + HANDOVER_TIMEOUT_MS);
+      continue;
+    }
+    if (reply.type === 'result') {
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.text ?? '';
+    }
+    if (reply.type === 'error' && reply.code === 'unknown_type') {
+      const lock = readLock(home);
+      throw new Error(missingFeatureMessage('knowledge', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    }
+    if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+    throw new Error(`the daemon answered ${reply.type} to a knowledge write`);
+  }
+  throw new Error(`the daemon on ${socketPath} did not take the knowledge write`);
 }
 
 /**

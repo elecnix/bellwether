@@ -52,6 +52,7 @@ import { cleanupLeft } from '../core/cleanup-pending.ts';
 import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
 import { describeSecrets } from '../core/secrets.ts';
 import { WATCH_TOOL, changeWatch, describeWatch } from '../core/watch.ts';
+import { KNOWLEDGE_WRITE_TOOL, knowledgeParts, writeChildKnowledge, writeOwnKnowledge } from '../core/knowledge-write.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 
 export interface ToolContext {
@@ -367,6 +368,28 @@ export const secretParentTools: ToolDefinition[] = [
   },
 ];
 
+/**
+ * The tool every session gets: an agent writes the paragraph that tells a
+ * reader when to resume it, and a parent may write one for a child it holds.
+ */
+export const knowledgeTools: ToolDefinition[] = [
+  {
+    name: KNOWLEDGE_WRITE_TOOL,
+    description: 'Write the knowledge entry a reader finds months after this session has gone. Give four parts, and Bellwether joins them into one paragraph of at most 600 characters: worked_on says what you worked on in one clause, can_answer what you can tell a reader without reading the tree now, would_reread what you would read again before answering, and do_not_resume when a reader should skip you, which is the part that saves them the most. Name what you know, never a status report: a list of pull requests, a checklist or a status line is refused, because months from now it says nothing. A credential is refused, and no pattern finds a private repository name, so the entry stays on this machine with mode 0600: never quote one from it into a pull request, a ticket or a commit. A parent may name a child to write its paragraph, and the entry then says its parent wrote it. Writing again replaces the paragraph, and nothing else rewrites it.',
+    schema: {
+      type: 'object',
+      properties: {
+        worked_on: { type: 'string', description: 'What this session worked on, in one clause, such as "the relay between two machines".' },
+        can_answer: { type: 'string', description: 'What you can answer from memory, without reading the tree now, such as "why a link waits for a drain".' },
+        would_reread: { type: 'string', description: 'What you would read again before answering, such as "src/daemon/relay-links.ts", or why nothing needs reading.' },
+        do_not_resume: { type: 'string', description: 'When a reader should not resume you, such as "for a change to the CLI". Required, because it is the cheapest thing a reader can learn.' },
+        child: { type: 'string', description: 'A child of this session, by its name, its id or its pane, when a parent writes the paragraph for it. Omit it to write your own entry.' },
+      },
+      required: ['worked_on', 'can_answer', 'would_reread', 'do_not_resume'],
+    },
+  },
+];
+
 /** The one tool a child gets, when its environment names a parent. */
 export const childTools: ToolDefinition[] = [
   {
@@ -437,7 +460,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...secretParentTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
+  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -485,7 +508,7 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...secretParentTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 /** Every call the daemon runs: the tools, and the notices an adapter sends that no model sees. */
@@ -494,7 +517,7 @@ export function daemonCallNames(): string[] {
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...secretParentTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }
 
 /**
@@ -759,6 +782,18 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const updated = mutateParent(ctx.parentId, (parentRecord) => parentNamed(parentRecord, named));
     if (!updated) throw new Error(`${SESSION_NAME_CALL} came from a session this daemon holds no record of, so nothing was recorded.`);
     return `Recorded that this session is ${updated.agentName}.`;
+  }
+
+  if (name === KNOWLEDGE_WRITE_TOOL) {
+    // Routed by the caller's identity and the records this daemon holds, as parent_report is.
+    const parts = knowledgeParts(args);
+    const target = optionalString(args['child']);
+    if (!target) return writeOwnKnowledge(caller, ctx.parentId, parts);
+    const holder = readParent(ctx.parentId);
+    if (!holder) throw new Error(`No Bellwether registry for ${ctx.parentId}, so this session holds no child to write for.`);
+    const child = resolve(holder, target);
+    if (!child) throw new Error(`No child of this session matches "${target}". Call agent_list to see them, or omit child to write your own entry.`);
+    return writeChildKnowledge(holder, child, parts);
   }
 
   if (name === 'parent_report') {

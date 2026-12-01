@@ -31,6 +31,7 @@ import { listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord } from './relay-records.ts';
 import { releaseClaims } from './pane-claims.ts';
 import { secretLedger } from './secrets.ts';
+import { cardOfChild, learnFreed } from './knowledge-lineage.ts';
 import type { Inbox } from './send.ts';
 import type { CallerIdentity, ChildBrief, ChildRecord, FreedChild, ParentRecord } from './types.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
@@ -407,6 +408,10 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   // machine, and that machine refuses the freeing there instead.
   if (host === LOCAL_HOST && !armed(child.id, by, token)) throw new FreeRefused(`Freeing ${child.name} stopped before the pair could be armed: the peer record this machine wrote for ${child.name} does not name ${byName} (${by}). This session still holds ${child.name}.`);
   if (!armed(by, child.id, token)) throw new FreeRefused(`Freeing ${child.name} stopped before the pair could be armed: this session's own peer record does not name ${child.name} (${child.id}). This session still holds ${child.name}.`);
+  // A written entry keeps the stage that turned the child into a peer: the
+  // address it answers to from now on, and who let it go (issue #501). A far
+  // child's entry is written by its own machine, which records the freeing there.
+  if (host === LOCAL_HOST) learnFreed(cardOfChild(child), { peer: { address: child.id, name: child.name }, by: { address: by, name: byName, host: LOCAL_HOST }, at });
   // The child leaves the registry. Its history keeps who it was, and nothing of its briefs, events or reports.
   const entry: FreedChild = { id: child.id, name: child.name, kind: child.kind, harness: child.harness, host, ...(child.cwd ? { cwd: child.cwd } : {}), startedAt: child.startedAt, ...(child.session ? { session: child.session } : {}), paneId: child.paneId, freedAt: at, freedBy: asked === 'child' ? child.id : by, ...(whyItLeft ? { reason: whyItLeft } : {}) };
   mutateParent(record.id, (kept) => {

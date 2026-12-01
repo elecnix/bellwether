@@ -53,6 +53,9 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
+/** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
+const PR_KNOWLEDGE_WRITE = 525;
+
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
@@ -383,6 +386,17 @@ const BASE: readonly Feature[] = [
     // is dropped (issues #516, #517).
     'hello.channels': 'A session reports every channel entry its command line loaded, so a restart rebuilds all of them and keeps each channel the session had.',
   }),
+  // An agent writes the paragraph a reader sees months later, and a parent
+  // writes one for a child it holds (issue #501). A daemon that predates it
+  // does not list the tool, and the adapter refuses it by name.
+  ...brought('tool', 6, '0.1.24', {
+    knowledge_write: 'An agent writes the four-part paragraph that tells a reader when to resume it, and a parent writes one for a child of its own, which the entry marks as the parent\'s words.',
+  }, [PR_KNOWLEDGE_WRITE]),
+  // A shell in a session with no adapter writes its own paragraph, and a daemon
+  // that predates the request answers unknown_type, which the command names.
+  ...brought('request', 6, '0.1.24', {
+    knowledge: 'A session writes its knowledge entry from its shell, naming the child id its record goes by, so a session whose Bellwether adapter never loaded leaves a paragraph before its session ends.',
+  }, [PR_KNOWLEDGE_WRITE]),
 ];
 
 /**

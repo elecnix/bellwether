@@ -1,0 +1,268 @@
+// How an agent stood to another session, at each stage of its life (issue
+// #501): it was spawned, it was adopted, it was freed, or it came back.
+//
+// The daemon is the only writer. A parent learns its child's harness session
+// when herdr reports it, or at an adoption whose pane already ran one, and that
+// is the moment the child's entry exists. A freeing writes the stage that turns
+// a child into a peer, with the address it answers to from then on, because a
+// reader deciding whether to resume an agent needs to know whether its parent
+// still runs or whether it answers to nobody.
+//
+// The card records the machine twice: its host name, which a DHCP lease can
+// change, and the id the machine's own Bellwether home keeps, which cannot. An
+// entry read months later from another machine can then tell that the hostname
+// it names is the machine it names.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { acquiredBy } from './authority.ts';
+import { LOCAL_HOST } from './machine.ts';
+import { harnessNamed } from './harnesses/index.ts';
+import { localMachineId } from './machine-identity.ts';
+import { addRelation, knowledgeKey, newKnowledgeEntry, rememberChildId, rememberName, type KnowledgeCard, type KnowledgeEntry, type KnowledgeRelation, type KnowledgeRelationKind } from './knowledge.ts';
+import { store } from './store/index.ts';
+import type { ChildRecord, ParentRecord } from './types.ts';
+
+/** Who is writing the stage, which is the session on the other side of it. */
+export interface Relater {
+  /** The session's id in its own daemon's registry, which is what a resume finds it by. */
+  address: string;
+  /** The name it answers to there. */
+  name: string;
+  /** The machine it ran on, as `local` or a saved herdr machine. */
+  host: string;
+}
+
+/** One relation, ready to add: what happened, with whom, on which machine and when. */
+export function relationOf(kind: KnowledgeRelationKind, who: Relater, at: string, extra: { by?: string; machine?: string } = {}): KnowledgeRelation {
+  return { kind, address: who.address, name: who.name, host: extra.machine ?? who.host, at, ...(extra.by ? { by: extra.by } : {}) };
+}
+
+/** The relater a parent session is: the registry id it answers to, its name, and its machine. */
+export function parentRelater(parent: Pick<ParentRecord, 'id' | 'harness' | 'session' | 'host' | 'agentName'>): Relater {
+  return { address: parent.id, name: parent.agentName ?? `${parent.harness} session ${parent.session}`, host: parent.host };
+}
+
+/**
+ * The card for a child on this machine: the resume details its record holds,
+ * the machine's own host name and id, and the repository and branch the folder
+ * sits in. A far child's entry is written on its own machine, which is the only
+ * one that can name its own id.
+ */
+export function cardOfChild(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>): KnowledgeCard {
+  const local = (child.host ?? LOCAL_HOST) === LOCAL_HOST;
+  const place = child.cwd ? gitPlace(child.cwd) : {};
+  return {
+    kind: child.kind,
+    session: child.session?.value ?? '',
+    host: local ? os.hostname() : (child.host ?? LOCAL_HOST),
+    ...(local ? { machineId: localMachineId() } : {}),
+    cwd: child.cwd ?? '',
+    ...place,
+    ...(child.route ? { route: child.route.name } : {}),
+    ...(child.model ? { model: { provider: child.model.provider, model: child.model.id } } : {}),
+  };
+}
+
+/** The card for a session that has no child record here, such as its own top-level session. */
+export function cardOfSession(session: Pick<ParentRecord, 'harness' | 'session' | 'cwd' | 'host' | 'machineId'>): KnowledgeCard {
+  const kind = kindOfHarness(session.harness);
+  const place = session.cwd ? gitPlace(session.cwd) : {};
+  return {
+    kind,
+    session: session.session,
+    host: session.host === LOCAL_HOST ? os.hostname() : session.host,
+    ...(session.machineId ? { machineId: session.machineId } : {}),
+    cwd: session.cwd,
+    ...place,
+  };
+}
+
+/** The harness kind an entry's card names, read from the harness registry its record was written from. */
+function kindOfHarness(harness: string): string {
+  return harnessNamed(harness)?.kind ?? harness;
+}
+
+/**
+ * The repository and branch a folder holds, read from git's own files rather
+ * than by running git: an entry is written while the daemon serves a session,
+ * and a spawn or an adoption must not wait on a subprocess.
+ */
+export function gitPlace(cwd: string): { repo?: string; branch?: string } {
+  const gitDir = resolveGitDir(cwd);
+  if (!gitDir) return {};
+  const common = commonDir(gitDir);
+  const head = readFirst(path.join(gitDir, 'HEAD'))?.trim();
+  // A detected checkout's HEAD is the branch it is on; a detached one names a commit, which is no branch.
+  const branch = head?.startsWith('ref: refs/heads/') ? head.slice('ref: refs/heads/'.length) : undefined;
+  return { repo: repoName(common), ...(branch ? { branch } : {}) };
+}
+
+/** The git directory of a folder: `.git` itself, or the file a worktree keeps, which points at it. */
+function resolveGitDir(cwd: string): string | undefined {
+  const dot = path.join(cwd, '.git');
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(dot);
+  } catch {
+    return cwd === path.dirname(cwd) ? undefined : resolveGitDir(path.dirname(cwd));
+  }
+  if (stat.isDirectory()) return dot;
+  const content = readFirst(dot) ?? '';
+  const match = /^gitdir:\s*(.+)$/m.exec(content);
+  if (!match?.[1]) return undefined;
+  return path.resolve(cwd, match[1].trim());
+}
+
+/** The directory a worktree's git dir shares with the repository: the bare repo, or `.git` of a checkout. */
+function commonDir(gitDir: string): string {
+  const file = path.join(gitDir, 'commondir');
+  const content = readFirst(file);
+  return content ? path.resolve(gitDir, content.trim()) : gitDir;
+}
+
+/**
+ * The repository's name, as a reader knows it: the folder a bare repository
+ * sits in without its `.git`, or the name a checkout's remote names. A
+ * repository with no remote is the folder the checkout sits in.
+ */
+function repoName(common: string): string | undefined {
+  const config = readFirst(path.join(common, 'config'));
+  const url = config ? /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/m.exec(config)?.[1] : undefined;
+  if (url) {
+    const trimmed = url.replace(/\.git$/, '').replace(/\/$/, '');
+    const name = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+    const owner = trimmed.slice(0, Math.max(0, trimmed.lastIndexOf('/'))).slice(trimmed.slice(0, trimmed.lastIndexOf('/')).lastIndexOf('/') + 1).replace(/^:/, '');
+    return owner && !owner.includes(path.sep) ? `${owner}/${name}` : name;
+  }
+  const base = path.basename(common);
+  if (base === '.git') return path.basename(path.dirname(common));
+  return base.replace(/\.git$/, '');
+}
+
+function readFirst(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The entry for a session, made when nothing holds it yet: a spawned child, an
+ * adopted one, or a session that wrote its own paragraph before the daemon had
+ * an entry for it.
+ */
+export function ensureEntry(card: KnowledgeCard): KnowledgeEntry {
+  const key = knowledgeKey(card.kind, card.session);
+  const existing = store().knowledge(key);
+  if (existing) return existing;
+  return store().putKnowledge(newKnowledgeEntry(card));
+}
+
+/**
+ * Record that a parent learned the session of a child it spawned or adopted.
+ * The first call makes the entry and the stage; a later call with the same
+ * stage adds nothing, so a watcher that sees the session again does not fill
+ * the ten slots, and one with another stage adds that one.
+ */
+export function learnChild(parent: Pick<ParentRecord, 'id' | 'harness' | 'session' | 'host' | 'agentName'>, child: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>): KnowledgeEntry | undefined {
+  // A far child's entry is its own machine's to write: only that machine knows its id.
+  if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
+  const entry = ensureEntry(cardOfChild(child));
+  const who = parentRelater(parent);
+  const kind: KnowledgeRelationKind = acquiredBy(child) === 'adopt' ? 'adopted' : acquiredBy(child) === 'resume' ? 'resumed' : 'spawned';
+  return store().updateKnowledge(entry.key, (kept) => {
+    rememberName(kept, child.name);
+    if (child.agentName) rememberName(kept, child.agentName);
+    rememberChildId(kept, child.id);
+    keepCard(kept, cardOfChild(child));
+    addStage(kept, relationOf(kind, who, child.startedAt));
+  });
+}
+
+/**
+ * The entry for the child a session runs as, learned from its own record: the
+ * case of a write from a session the daemon registered without one, such as a
+ * top-level session, or a child whose session herdr reported after its start.
+ */
+export function learnOwn(parent: Pick<ParentRecord, 'id' | 'harness' | 'session' | 'cwd' | 'host' | 'machineId' | 'agentName'>, child?: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry {
+  const entry = ensureEntry(child && child.session?.value && (child.host ?? LOCAL_HOST) === LOCAL_HOST ? cardOfChild(child) : cardOfSession(parent));
+  if (!child) return entry;
+  const who = parentRelater(parent);
+  const kind: KnowledgeRelationKind = acquiredBy(child) === 'adopt' ? 'adopted' : acquiredBy(child) === 'resume' ? 'resumed' : 'spawned';
+  return store().updateKnowledge(entry.key, (kept) => {
+    rememberName(kept, child.name);
+    if (child.agentName) rememberName(kept, child.agentName);
+    rememberChildId(kept, child.id);
+    addStage(kept, relationOf(kind, who, child.startedAt || at));
+  }) ?? entry;
+}
+
+/**
+ * Record a freeing, from the side that ran it. The child's entry keeps the
+ * peer address it answers to from now on, and the address of the session that
+ * freed it, so a reader can tell a freed agent from a child of a live parent.
+ */
+export function learnFreed(card: KnowledgeCard, freed: { peer: { address: string; name?: string }; by: Relater; at: string; machine?: string }): KnowledgeEntry | undefined {
+  const key = knowledgeKey(card.kind, card.session);
+  if (!store().knowledge(key)) return undefined;
+  return store().updateKnowledge(key, (kept) => {
+    keepCard(kept, card);
+    if (freed.peer.name) rememberName(kept, freed.peer.name);
+    rememberChildId(kept, freed.peer.address);
+    addStage(kept, relationOf('freed', { address: freed.peer.address, name: freed.peer.name ?? freed.peer.address, host: freed.by.host }, freed.at, { by: freed.by.address, machine: freed.machine ?? freed.by.host }));
+  });
+}
+
+/**
+ * Record the transcript this machine found for the session, and whether the
+ * file was there when it looked (issue #501). A search promises a resume only
+ * for an entry whose last check found the file, so without this every
+ * described entry reads as no longer resumable.
+ */
+export function learnTranscript(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>, found: { path?: string; missing?: string }, at = new Date().toISOString()): KnowledgeEntry | undefined {
+  if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
+  const entry = ensureEntry(cardOfChild(child));
+  const present = found.path ? fs.existsSync(found.path) : false;
+  return store().updateKnowledge(entry.key, (kept) => {
+    kept.transcript = { ...(found.path ? { path: found.path } : {}), checkedAt: at, present };
+  });
+}
+
+/**
+ * The end of a working turn, which is the recency a search sorts by (issue
+ * #501). One function writes it, so a consultation's turns, the ones a resume
+ * as a consultation runs, can leave it alone when that pull request lands: a
+ * reader buys the work an agent did, not the turns it answered about it.
+ */
+export function learnWorkedTurn(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry | undefined {
+  if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
+  const entry = ensureEntry(cardOfChild(child));
+  return store().updateKnowledge(entry.key, (kept) => {
+    kept.knownAsOf = at;
+  });
+}
+
+/** Add one stage unless the entry already holds that same stage as its newest. */
+function addStage(entry: KnowledgeEntry, relation: KnowledgeRelation): void {
+  const newest = entry.lineage[0];
+  if (newest && newest.kind === relation.kind && newest.address === relation.address && newest.at === relation.at) return;
+  addRelation(entry, relation);
+}
+
+/** Keep the card current as the record learns more: the route, the model pair, the folder. */
+function keepCard(entry: KnowledgeEntry, card: KnowledgeCard): void {
+  const kept = entry.card;
+  entry.card = {
+    ...kept,
+    ...(card.session ? { session: card.session } : {}),
+    ...(card.cwd ? { cwd: card.cwd } : {}),
+    ...(card.host ? { host: card.host } : {}),
+    ...(card.machineId ? { machineId: card.machineId } : {}),
+    ...(card.repo ? { repo: card.repo } : {}),
+    ...(card.branch ? { branch: card.branch } : {}),
+    ...(card.route ? { route: card.route } : {}),
+    ...(card.model ? { model: card.model } : {}),
+  };
+}

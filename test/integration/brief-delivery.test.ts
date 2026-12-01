@@ -26,11 +26,14 @@ import { prompted, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { runEnds } from '../../src/core/incarnation.ts';
+import { spawnBrief } from '../../src/core/spawn.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const channelServer = path.join(here, '..', '..', 'bin', 'bellwether-mcp.js');
 
-const BRIEF = 'Rebase the branch on main.\nThen run the tests, and call parent_report with the result.';
+const TASK = 'Rebase the branch on main.\nThen run the tests, and call parent_report with the result.';
+/** The brief a spawn writes: the task, then the one line that asks for the child's knowledge entry (issue #501). */
+const BRIEF = spawnBrief(TASK);
 
 interface Room {
   root: string;
@@ -164,7 +167,7 @@ test('a Claude Code child takes its brief through its channel after the startup 
     t.after(() => client.close());
   };
 
-  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'writer', cwd, prompt: BRIEF });
+  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'writer', cwd, prompt: TASK });
   const id = /writer's Bellwether channel received its brief as message (m-[0-9a-f]{8}), and its model read it and began a turn on it \d+(\.\d)? s later; nothing was typed into its pane\./.exec(reply)?.[1];
   assert.ok(id, reply);
   const child = childNamed(space, 'writer');
@@ -185,13 +188,13 @@ test('a Claude Code child takes its brief through its channel after the startup 
 
 test("agent_list says how each child's newest brief arrived, and names the record path where the delivery sits (issue #189)", async (t) => {
   const space = await room(t, { sessionWaitMs: 300 });
-  await space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'plain', prompt: BRIEF });
+  await space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'plain', prompt: TASK });
   const pushes: { id: string; text: string; replay: boolean; at: number }[] = [];
   space.world.onStart = (pane) => {
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'pi', 'pi-message', pushes);
   };
-  await space.parent.tool('agent_spawn', { kind: 'pi', name: 'listener', prompt: BRIEF });
+  await space.parent.tool('agent_spawn', { kind: 'pi', name: 'listener', prompt: TASK });
   const plain = childNamed(space, 'plain');
   const listener = childNamed(space, 'listener');
   assert.ok(plain && listener);
@@ -205,7 +208,7 @@ test("agent_list says how each child's newest brief arrived, and names the recor
 
 test('a child with no adapter gets its brief typed, and the spawn reports the turn that proves the harness submitted it (issue #459)', async (t) => {
   const space = await room(t);
-  const reply = await space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'plain', prompt: BRIEF });
+  const reply = await space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'plain', prompt: TASK });
   assert.match(reply, /herdr typed plain's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, and herdr reported a turn on it after the typing, which shows the harness submitted the brief\. The brief stays at /);
   const child = childNamed(space, 'plain');
   assert.ok(child);
@@ -223,7 +226,7 @@ test('a child with no adapter gets its brief typed, and the spawn reports the tu
 // session does not come.
 test('a brief whose session never connects is held for it, never typed, and the spawn fails by name naming the wait (issue #459)', async (t) => {
   const space = await room(t, { sessionWaitMs: 300, briefTurnWaitMs: 400 });
-  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'quiet', prompt: BRIEF }), (error: Error) => {
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'quiet', prompt: TASK }), (error: Error) => {
     assert.match(error.message, /BriefNotTaken: Bellwether held quiet's brief as message m-[0-9a-f]{8}, because no session of quiet that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether extension yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.4 s more, so the spawn failed and its pane is closed\./);
     return true;
   });
@@ -239,7 +242,7 @@ test('a brief whose session connects after the bound is held on the record and t
     // The harness draws its startup screen first; its extension connects a moment after the bound.
     if (child) setTimeout(() => void bareSession(t, space, child, 'pi', 'pi-message', pushes), 700);
   };
-  const reply = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'sleeper', prompt: BRIEF });
+  const reply = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'sleeper', prompt: TASK });
   assert.match(reply, /sleeper's harness had not connected its Bellwether adapter yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it \d+(\.\d)? s later\. Nothing was typed into its pane\./);
   const child = childNamed(space, 'sleeper');
   assert.ok(child);
@@ -263,7 +266,7 @@ test('a typed start whose harness shows no turn fails the spawn by name and clos
     pane.takesTyping = false;
     paneId = pane.pane_id;
   };
-  await assert.rejects(space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'banner', prompt: BRIEF }), (error: Error) => {
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'banner', prompt: TASK }), (error: Error) => {
     assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed\./);
     return true;
   });
@@ -284,7 +287,7 @@ test('a harness that prints an error and exits before it acknowledges fails the 
     }, 400);
   };
   const began = Date.now();
-  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'keyless', prompt: BRIEF }), /pi in pane w1:\S+ exited before its session took the brief, and printed: Error: No API key found for example-provider\./);
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'keyless', prompt: TASK }), /pi in pane w1:\S+ exited before its session took the brief, and printed: Error: No API key found for example-provider\./);
   assert.ok(Date.now() - began < 4_000, 'the exit ends the wait, rather than the bound');
   assert.equal(childNamed(space, 'keyless'), undefined, 'the failed spawn left no record, so nothing says the brief arrived');
   assert.deepEqual(space.fake.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed at the shell the harness left');
@@ -303,7 +306,7 @@ test('a resume whose session connects late holds the brief for it, and the sessi
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'pi', 'pi-message', first).then((client) => (firstSession = client));
   };
-  await space.parent.tool('agent_spawn', { kind: 'pi', name: 'planner', prompt: BRIEF });
+  await space.parent.tool('agent_spawn', { kind: 'pi', name: 'planner', prompt: TASK });
   const child = childNamed(space, 'planner');
   assert.ok(child);
   assert.equal(first.length, 1, 'the first spawn typed nothing and delivered its brief to the session');
@@ -343,7 +346,7 @@ test('a restart of a child whose brief its model read delivers nothing again, an
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes);
   };
-  await space.parent.tool('agent_spawn', { kind: 'claude', name: 'writer', prompt: BRIEF });
+  await space.parent.tool('agent_spawn', { kind: 'claude', name: 'writer', prompt: TASK });
   const child = childNamed(space, 'writer');
   assert.ok(child);
   assert.equal(pushes.length, 1);
@@ -373,7 +376,7 @@ test('an adapter that acknowledges at once while its model reads the brief ten s
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => ({ turnAfterMs: 10_000, readAfterMs: 10_000 }));
   };
-  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'slow', prompt: BRIEF });
+  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'slow', prompt: TASK });
   const answered = Date.now();
   assert.equal(pushes.length, 1, 'one push: the read came before the wait ran out, so nothing went again');
   const received = pushes[0]!.at;
@@ -401,7 +404,7 @@ test('a read receipt arrives and herdr never reports a turn: the brief is not ta
     // as for a turn shorter than one herdr status cycle.
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => ({ readAfterMs: 0 }));
   };
-  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'unturned', prompt: BRIEF }).catch((error: Error) => error.message);
+  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'unturned', prompt: TASK }).catch((error: Error) => error.message);
   assert.equal(pushes.length, 1, `a copy whose read was recorded went again: ${JSON.stringify(pushes)}`);
   const child = childNamed(space, 'unturned');
   const delivery = child?.briefs?.[0]?.delivery;
@@ -441,7 +444,7 @@ test('a read receipt that lands just before the resend is due, with no turn from
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => undefined).then((client) => (session = client));
   };
-  const spawned = space.parent.tool('agent_spawn', { kind: 'claude', name: 'brisk', prompt: BRIEF });
+  const spawned = space.parent.tool('agent_spawn', { kind: 'claude', name: 'brisk', prompt: TASK });
   spawned.catch(() => {});
   const first = await until('the first copy', () => pushes[0]);
   // A daemon that ignores the held deadline opens no window here; its real one ends at 1.5 s, after this read.
@@ -474,7 +477,7 @@ test('a read on the first copy that lands while the second copy waits settles th
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => undefined).then((client) => (session = client));
   };
-  const spawned = space.parent.tool('agent_spawn', { kind: 'claude', name: 'late', prompt: BRIEF });
+  const spawned = space.parent.tool('agent_spawn', { kind: 'claude', name: 'late', prompt: TASK });
   spawned.catch(() => {});
   const first = await until('the first copy', () => pushes[0]);
   // A daemon that ignores the held deadline resends on its real one, at 1.5 s.
@@ -506,7 +509,7 @@ test('a model that does not take the first copy gets the brief once more, and th
     // The first copy reaches the adapter during the startup window and never the model; the model reads the second.
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, (n) => (n === 2 ? { turnAfterMs: 0, readAfterMs: 0 } : undefined));
   };
-  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'deaf', prompt: BRIEF });
+  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'deaf', prompt: TASK });
   assert.equal(pushes.length, 2, `the brief went twice: ${JSON.stringify(pushes)}`);
   assert.equal(pushes[1]?.text, pushes[0]?.text, 'the second copy is the same brief');
   const [first, second] = pushes;
@@ -525,7 +528,7 @@ test('a model that takes neither copy fails the spawn by name, and leaves no rec
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => undefined);
   };
-  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'claude', name: 'mute', prompt: BRIEF }), (error: Error) => {
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'claude', name: 'mute', prompt: TASK }), (error: Error) => {
     assert.match(error.message, /BriefNotTaken: mute's Bellwether channel received its brief twice, as messages m-[0-9a-f]{8} and m-[0-9a-f]{8}, but its model did not read and begin a turn on either within 0\.5 s of each, so the spawn failed and its pane is closed\./);
     return true;
   });
@@ -591,7 +594,7 @@ test('a brief whose session never answers is neither typed nor sent twice, and t
       client.onMessage((message) => pushes.push(message.id));
     });
   };
-  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'claude', name: 'silent', prompt: BRIEF }), (error: Error) => {
+  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'claude', name: 'silent', prompt: TASK }), (error: Error) => {
     assert.match(error.message, /BriefNotTaken: silent's session was pushed its brief as message m-[0-9a-f]{8}, but its session had not answered within 2 s, and its model did not read it and begin a turn on it within 0\.5 s more\. A second copy could enter its session twice, so none went/);
     return true;
   });

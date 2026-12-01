@@ -8,10 +8,19 @@
 // agent's. The session is what the harness reopens, so the session is what the
 // entry outlives.
 //
+import { sessionIdentity } from './session-identity.ts';
+
 // The paragraph is a claim the agent writes about itself, never a fact
 // Bellwether checks. What the entry records beside it is what a reader can
 // weigh: when the agent last worked, what a resume would cost in context, and
 // who its parent was at each stage of its life.
+
+/**
+ * The one line every spawn brief ends with, because an entry nobody is asked
+ * to write is an entry that never exists. A child reads it as part of its task,
+ * and it stays short: a brief is long already.
+ */
+export const KNOWLEDGE_BRIEF_LINE = 'Before you report done, call knowledge_write with the four parts it asks for: what you worked on, what you can answer from memory, what you would read again, and when a reader should not resume you. Months from now it is what tells a person whether to resume this session.';
 
 /** The most an agent may write in its four parts together. */
 export const KNOWLEDGE_DESCRIPTION_MAX = 600;
@@ -42,6 +51,13 @@ export interface KnowledgeDescription extends KnowledgeParts {
   writtenAt: string;
   /** Whether the agent wrote it or its parent did, which a reader weighs differently. */
   writtenBy: 'agent' | 'parent';
+  /**
+   * The rule set it was written under (`KNOWLEDGE_RULES` in
+   * `src/core/knowledge-shape.ts`). A description an older rule set passed is
+   * checked again, so `bellwether knowledge check` can report it without any
+   * rule rewriting a paragraph on the agent's behalf.
+   */
+  rules?: number;
   /** The address of the parent that wrote it, when one did. */
   writtenFor?: string;
 }
@@ -77,9 +93,18 @@ export type KnowledgeRelationKind = 'spawned' | 'adopted' | 'freed' | 'resumed' 
  */
 export interface KnowledgeRelation {
   kind: KnowledgeRelationKind;
+  /**
+   * Who held it: the session id of the parent that spawned or adopted it, or,
+   * for a freeing, the peer address the agent answers to afterwards.
+   */
   address: string;
   /** The name the other side went by then. */
   name?: string;
+  /**
+   * For a freeing: the address of the session that freed it, so a reader can
+   * tell the peer the agent now answers to from the parent it lost.
+   */
+  by?: string;
   /** The machine, as `local` or a saved herdr machine. */
   host?: string;
   at: string;
@@ -113,12 +138,27 @@ export interface KnowledgeEntry {
   contextTokens?: number;
   transcript?: KnowledgeTranscript;
   lineage: KnowledgeRelation[];
-  updatedAt: string;
+  /**
+   * When the store last wrote the entry. `putKnowledge` and `updateKnowledge`
+   * stamp it themselves, so a caller never writes this field.
+   */
+  readonly updatedAt: string;
 }
 
-/** The key an entry goes by: the harness kind and the session id, joined so neither can hide in the other. */
+/**
+ * An entry as a caller hands it to the store: everything but `updatedAt`,
+ * which the store sets. A caller that passes one anyway has it replaced.
+ */
+export type KnowledgeDraft = Omit<KnowledgeEntry, 'updatedAt'> & { readonly updatedAt?: string };
+
+/**
+ * The key an entry goes by: the harness kind and the session id, joined so
+ * neither can hide in the other. A session comes in two spellings, the id an
+ * adapter says hello with and the transcript path herdr can report for pi, and
+ * both key the one entry.
+ */
 export function knowledgeKey(kind: string, session: string): string {
-  return `${kind}:${session}`;
+  return `${kind}:${sessionIdentity(session)}`;
 }
 
 /** The kind and session a key names, or undefined when it names neither. */
@@ -128,8 +168,11 @@ export function parseKnowledgeKey(key: string): { kind: string; session: string 
   return { kind: key.slice(0, at), session: key.slice(at + 1) };
 }
 
-/** One entry, ready to write, for a session the daemon has just learned about. */
-export function newKnowledgeEntry(card: KnowledgeCard, at: string): KnowledgeEntry {
+/**
+ * One entry, ready for the store, for a session the daemon has just learned
+ * about. It carries no `updatedAt`: the store stamps that when it writes.
+ */
+export function newKnowledgeEntry(card: KnowledgeCard): KnowledgeDraft {
   return {
     schema: 1,
     key: knowledgeKey(card.kind, card.session),
@@ -137,7 +180,6 @@ export function newKnowledgeEntry(card: KnowledgeCard, at: string): KnowledgeEnt
     names: [],
     childIds: [],
     lineage: [],
-    updatedAt: at,
   };
 }
 
@@ -183,11 +225,17 @@ export function describeKnowledge(parts: KnowledgeParts, writtenBy: KnowledgeDes
   for (const [name, value] of Object.entries(trimmed)) {
     if (!value) throw new Error(`A knowledge description needs ${name}. Say it in one clause, and say when not to resume this agent in do_not_resume.`);
   }
-  const text = `${sentence(trimmed.workedOn)} ${sentence(trimmed.canAnswer)} ${sentence(trimmed.wouldReread)} ${sentence(trimmed.doNotResume)}`;
+  const text = joinKnowledge(trimmed);
   if (text.length > KNOWLEDGE_DESCRIPTION_MAX) {
     throw new Error(`That description is ${text.length} characters and the limit is ${KNOWLEDGE_DESCRIPTION_MAX}. Shorten it rather than have Bellwether cut it, because the last clause, when not to resume, is the one a reader needs most.`);
   }
   return { ...trimmed, text, writtenAt: at, writtenBy };
+}
+
+/** The four parts as the one paragraph a result shows, each with its full stop and nothing checked. */
+export function joinKnowledge(parts: KnowledgeParts): string {
+  const clean = (value: string): string => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '');
+  return [parts.workedOn, parts.canAnswer, parts.wouldReread, parts.doNotResume].map((part) => sentence(clean(part))).join(' ');
 }
 
 /** Give a part its full stop, without doubling one the writer typed. */

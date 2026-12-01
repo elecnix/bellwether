@@ -8,6 +8,7 @@ import { heldByAdoption } from '../core/authority.ts';
 import { locateHerdr } from '../core/herdr-bin.ts';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, namedRequestId, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
@@ -51,6 +52,9 @@ import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
 import { updateChild } from '../core/registry.ts';
+import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
+import { learnFreed } from '../core/knowledge-lineage.ts';
+import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
 import { FEATURES } from './features.ts';
@@ -1786,6 +1790,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'result', id: request.id, text: JSON.stringify({ told }) });
         return;
       }
+      if (request.type === 'knowledge') {
+        // A shell writes its session's entry. The record decides which session it is, as a report's route does.
+        if (drainingSince !== undefined) {
+          reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; write the knowledge entry again in a moment', retry: true });
+          return;
+        }
+        inFlight += 1;
+        try {
+          const { childId, workedOn, canAnswer, wouldReread, doNotResume } = request.knowledge;
+          reply({ type: 'result', id: request.id, text: writeKnowledgeByChildId(childId, { workedOn, canAnswer, wouldReread, doNotResume }) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
       if (request.type === 'report') {
         if (drainingSince !== undefined) {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; send the report again in a moment', retry: true });
@@ -1984,6 +2005,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             kept.freed = { at: request.at, by: request.by, ...asked };
             delete kept.adopted;
           });
+          // The entry here keeps the stage too, when the session had one written (issue #501).
+          if (session) learnFreed({ kind: record.kind, session, host: os.hostname(), machineId: localMachineId(), cwd: record.cwd ?? '' }, { peer: { address: record.childId, name: record.name }, by: { address: request.by, name: request.byName, host: record.servedFrom?.host ?? 'a parent on another machine' }, at: request.at });
           log(`relay-free: ${request.parentId} on another machine freed child ${request.childId}${dropped.length ? `, and dropped ${dropped.length} mirror record${dropped.length === 1 ? '' : 's'} here` : ''}`);
           // The freed child's session, when connected here, loses the child's tools.
           pushTools();

@@ -52,7 +52,7 @@ import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
 import type { MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions } from '../interface.ts';
-import type { KnowledgeEntry } from '../../knowledge.ts';
+import type { KnowledgeDraft, KnowledgeEntry } from '../../knowledge.ts';
 import { newReceipt } from '../ids.ts';
 import { onStoreChanged, storeChanged } from '../listeners.ts';
 import { archivedExpired, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale } from '../rules.ts';
@@ -224,10 +224,10 @@ export class FilesStore implements Store {
       });
   }
 
-  putKnowledge(entry: KnowledgeEntry): KnowledgeEntry {
-    entry.updatedAt = new Date().toISOString();
-    this.writePrivate(knowledgePath(entry.key, this.home), entry);
-    return entry;
+  putKnowledge(entry: KnowledgeDraft): KnowledgeEntry {
+    const written: KnowledgeEntry = { ...entry, updatedAt: new Date().toISOString() };
+    this.writePrivate(knowledgePath(written.key, this.home), written);
+    return written;
   }
 
   updateKnowledge(key: string, change: (entry: KnowledgeEntry) => void): KnowledgeEntry | undefined {

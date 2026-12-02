@@ -24,13 +24,14 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { Feature } from '../src/daemon/features.ts';
 import { runsAsScript } from './entry.ts';
 import { ADDED_NOTES_LOG, addedBy, NOTES_DIR, parseNote, readNotes, resolvePrs, type Behavior } from './release-notes.ts';
+import { findOnPath, ghRefusal, typescriptRefusal, VERSION } from './release-runtime.js';
 import { bylineVersion, SITE_URL } from './site-version.ts';
 
 export const PACKAGE = '@elecnix/bellwether';
@@ -53,6 +54,12 @@ export interface ReleaseDeps {
   sleep(ms: number): Promise<void>;
   log(line: string): void;
   cwd: string;
+  /** What this Node offers: `process.features.typescript` and its version. */
+  runtime: { typescript: string | false | undefined; version: string };
+  /** The home the refusal writes its PATH prefix for, as `os.homedir()` gives it. */
+  home: string;
+  /** Where a command is on this machine's PATH, or nothing when it is not there. */
+  onPath(command: string): string | undefined;
 }
 
 export interface ReleaseOptions {
@@ -155,8 +162,6 @@ export function listedTag(out: string, ref: string): string | undefined {
   }
   return sha;
 }
-
-const VERSION = /^\d+\.\d+\.\d+$/;
 
 export function compareVersions(a: string, b: string): number {
   const left = a.split('.').map(Number);
@@ -344,7 +349,26 @@ async function treeFeatures(tree: string, head: string): Promise<readonly Featur
 }
 
 export async function release(options: ReleaseOptions, deps: ReleaseDeps): Promise<Outcome> {
+  refuseRuntime(deps, options.version);
   return new Release(options, deps).run();
+}
+
+/**
+ * Stop before the version is read when this machine cannot run the release: a
+ * Node that cannot strip types, or a PATH with no gh. Both refusals name the
+ * command that works and say that nothing was changed. They run before any
+ * npm, git or gh call, so a machine with both problems hears about them rather
+ * than about a missing pull request or a version npm does not serve (issue
+ * #585). `scripts/release-check.js` checks the same two things before it
+ * imports this file, because a Node that cannot strip types never gets this far.
+ */
+function refuseRuntime(deps: ReleaseDeps, version: string): void {
+  const target = VERSION.test(version) ? version : '<version>';
+  const refusals = [
+    typescriptRefusal({ node: deps.runtime.version, typescript: deps.runtime.typescript, home: deps.home, target }),
+    ghRefusal({ gh: deps.onPath('gh'), home: deps.home, target }),
+  ].filter((refusal): refusal is string => refusal !== undefined);
+  if (refusals.length > 0) throw new ReleaseError(refusals.join('\n'));
 }
 
 class Release {
@@ -1062,7 +1086,7 @@ function runCommand(cmd: string, args: string[], options: RunOptions = {}): Prom
   });
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   const version = argv.find((arg) => !arg.startsWith('-'));
   if (!version || argv.includes('--help')) {
     console.log('Usage: npm run release -- <version> [--skip-tap] [--skip-site]');
@@ -1070,6 +1094,9 @@ async function main(argv: string[]): Promise<number> {
   }
   const deps: ReleaseDeps = {
     run: runCommand,
+    runtime: { typescript: process.features.typescript, version: process.version },
+    home: homedir(),
+    onPath: (command) => findOnPath(command),
     fetchBytes: async (url) => {
       const response = await fetch(url);
       if (!response.ok) throw new ReleaseError(`GET ${url} answered ${response.status}`);

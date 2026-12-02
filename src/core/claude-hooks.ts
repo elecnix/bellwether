@@ -46,8 +46,8 @@
 // PermissionRequest, and do not make it print a decision.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { RouteSettings } from './harnesses/types.ts';
+import { entryFile } from './layout.ts';
 import { bellwetherHome, claudeSettingsDir, claudeSettingsPath } from './paths.ts';
 import { nodeCommand, stablePath } from './stable-path.ts';
 
@@ -61,11 +61,11 @@ export const HOOK_COMMAND = 'claude-hook';
 const HOOK_TIMEOUT_S = 10;
 
 /**
- * The packaged command entry point. From the sources this file is
- * claude-hooks.ts and the entry is cli.ts; from the build, both end in .js.
+ * The packaged command entry point, resolved from the install's layout so a
+ * bundled copy starts the file it ships.
  */
 export function cliEntry(): string {
-  return fileURLToPath(new URL(`../cli${path.extname(import.meta.url)}`, import.meta.url));
+  return entryFile('cli');
 }
 
 /** One argument quoted for the POSIX shell that Claude Code runs a hook command in. */

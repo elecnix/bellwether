@@ -2,4 +2,8 @@ node_modules
 *.sqlite
 *.sqlite-*
 dist/
+# The Claude Code plugin runs compiled JavaScript from its own copy of this
+# repository, where nothing installs node_modules (issue #606), so this one
+# dist is committed. `npm run plugin:build` writes it.
+!/plugin/dist/
 _site/

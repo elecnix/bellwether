@@ -15,22 +15,25 @@ function readJson<T>(file: string): T {
 type PluginManifest = {
   name?: string;
   version?: string;
-  mcpServers?: Record<string, { command?: string }>;
+  mcpServers?: Record<string, { command?: string; args?: string[] }>;
   channels?: { server?: string }[];
 };
 type PackageManifest = { pi?: { extensions?: string[] } };
 
-test('the plugin names its MCP server bellwether and runs bin/bellwether-mcp.js', () => {
+test('the plugin names its MCP server bellwether and starts the channel its tree carries', () => {
   const plugin = readJson<PluginManifest>('.claude-plugin/plugin.json');
   assert.equal(plugin.name, 'bellwether');
 
   const server = plugin.mcpServers?.['bellwether'];
   assert.ok(server, 'mcpServers.bellwether is missing');
+  const [entry = ''] = server.args ?? [];
   assert.match(
-    server.command ?? '',
-    /\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/bellwether-mcp\.js$/,
-    'the bellwether server must start bin/bellwether-mcp.js from the plugin root',
+    entry,
+    /^\$\{CLAUDE_PLUGIN_ROOT\}\/plugin\/dist\/integrations\/claude\/channel\.js$/,
+    'the bellwether server must start the compiled channel from the plugin root, because a marketplace install has no node_modules',
   );
+  const file = entry.replace('${CLAUDE_PLUGIN_ROOT}', root);
+  assert.ok(fs.existsSync(path.join(file)), `${file} is missing, so the plugin's server cannot start`);
 
   const channels = plugin.channels ?? [];
   assert.ok(
@@ -59,7 +62,7 @@ test('the MCP entry point exists and carries its executable bit', () => {
   assert.ok(fs.existsSync(entry), 'bin/bellwether-mcp.js is missing');
   assert.ok(
     fs.statSync(entry).mode & 0o111,
-    'bin/bellwether-mcp.js is not executable, and the plugin runs it as a command',
+    'bin/bellwether-mcp.js is not executable, and a checkout runs it as a command',
   );
 });
 

@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { meta } from '../_lib/plugin1.js';
-import { SlackError, msToTs, tsToIso } from '../_lib/slack.js';
+import { AUTH_CODES, SlackError, msToTs, tsToIso } from '../_lib/slack.js';
 import { bindClaim, expandHome, readClaim, requestRelease } from './claim.js';
 
 /** A refusal of the watch's parameters, which no restart would fix. */
@@ -102,6 +102,7 @@ export class SlackBot {
    *   now?: () => number,
    *   log?: (line: string) => void,
    *   reconnectMs?: number,
+   *   helloMs?: number,
    * }} deps
    */
   constructor(deps) {
@@ -168,12 +169,28 @@ export class SlackBot {
     try {
       const auth = await this.deps.web('auth.test', {});
       this.botUser = typeof auth.user_id === 'string' ? auth.user_id : undefined;
-      await this.connect();
     } catch (error) {
       await this.drop();
       throw error;
     }
-    return 'connected';
+    // A refused app token ends the run, so the next start reads the preset again;
+    // any other failure to connect waits and tries again, holding the claim.
+    let retried = false;
+    while (!this.ended) {
+      try {
+        await this.connect();
+        if (retried) this.host.status('ok');
+        return 'connected';
+      } catch (error) {
+        if (error instanceof SlackError && AUTH_CODES.has(error.code)) {
+          await this.drop();
+          throw error;
+        }
+        retried = true;
+        await this.retryWait(/** @type {Error} */ (error).message);
+      }
+    }
+    return 'unclaimed';
   }
 
   /**
@@ -196,13 +213,23 @@ export class SlackBot {
     return undefined;
   }
 
-  /** Open one Socket Mode connection, and settle once Slack says hello. */
+  /**
+   * Open one Socket Mode connection, and settle once Slack says hello. A
+   * connection that says nothing within `helloMs` closes and rejects, so the
+   * watch never shows running while no event can arrive.
+   */
   async connect() {
     const url = await this.deps.connectionUrl();
     const socket = new this.deps.WebSocket(url);
     this.socket = socket;
     await new Promise((resolve, reject) => {
       let hello = false;
+      const helloMs = this.deps.helloMs ?? 15_000;
+      const silent = setTimeout(() => {
+        reject(new Error(`the Socket Mode connection did not say hello within ${Math.round(helloMs / 1000)} s`));
+        socket.close();
+      }, helloMs);
+      silent.unref?.();
       socket.addEventListener('message', (message) => {
         let envelope;
         try {
@@ -213,6 +240,7 @@ export class SlackBot {
         if (envelope.envelope_id) socket.send(JSON.stringify({ envelope_id: envelope.envelope_id }));
         if (envelope.type === 'hello' && !hello) {
           hello = true;
+          clearTimeout(silent);
           this.connected = true;
           this.backoff = this.deps.reconnectMs ?? 1_000;
           resolve(undefined);
@@ -223,34 +251,51 @@ export class SlackBot {
           this.queue(() => this.forward(event));
         }
       });
+      // Before hello, the caller retries; after it, a close lands in lost().
       socket.addEventListener('error', () => {
-        if (!hello) reject(new Error('the Socket Mode connection did not open'));
+        if (!hello) {
+          clearTimeout(silent);
+          reject(new Error('the Socket Mode connection did not open'));
+        }
       });
       socket.addEventListener('close', () => {
-        if (!hello) reject(new Error('the Socket Mode connection closed before hello'));
-        if (this.socket === socket) this.lost();
+        if (!hello) {
+          clearTimeout(silent);
+          reject(new Error('the Socket Mode connection closed before hello'));
+          if (this.socket === socket) this.socket = undefined;
+        } else if (this.socket === socket) this.lost();
       });
     });
   }
 
-  /** The connection closed under us while the claim is ours: connect again. */
+  /** The connection closed under us while the claim is ours: connect again, with backoff. */
   lost() {
     this.socket = undefined;
     this.connected = false;
     if (this.ended || !this.held) return;
+    void (async () => {
+      let reason = 'the Socket Mode connection closed';
+      while (!this.ended && this.held) {
+        await this.retryWait(reason);
+        if (this.ended || !this.held) return;
+        try {
+          await this.connect();
+          this.host.status('ok');
+          return;
+        } catch (error) {
+          reason = /** @type {Error} */ (error).message;
+          this.log(`slack-bot: ${reason}`);
+        }
+      }
+    })();
+  }
+
+  /** Say the watch is degraded and why, then wait the backoff, which doubles up to a minute. @param {string} reason */
+  async retryWait(reason) {
     const wait = this.backoff;
     this.backoff = Math.min(this.backoff * 2, 60_000);
-    this.host.status('degraded', `the Socket Mode connection closed; slack-bot connects again in ${Math.round(wait / 1000)} s`);
-    setTimeout(() => {
-      if (this.ended || !this.held) return;
-      this.connect().then(
-        () => this.host.status('ok'),
-        (error) => {
-          this.log(`slack-bot: ${error.message}`);
-          this.lost();
-        },
-      );
-    }, wait).unref?.();
+    this.host.status('degraded', `${reason}; slack-bot connects again in ${Math.max(1, Math.round(wait / 1000))} s`);
+    await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
   }
 
   /** Run one step after the ones before it, so events leave in the order Slack sent them. @param {() => Promise<void>} step */

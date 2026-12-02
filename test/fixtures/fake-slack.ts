@@ -46,6 +46,8 @@ export interface FakeSlack {
   acks: string[];
   /** How many Socket Mode connections opened, ever. */
   opened: number;
+  /** How many of the next Socket Mode connections open and never say hello. */
+  silent: number;
   /** Send one Events API event over every open Socket Mode connection. */
   sendEvent(event: Record<string, unknown>): void;
   /** Close every Socket Mode connection from the server's side. */
@@ -90,7 +92,7 @@ function readFrames(buffer: Buffer): { frames: { opcode: number; text: string }[
 
 export async function startFakeSlack(token = 'xoxb-example-token', appToken = 'xapp-example-token'): Promise<FakeSlack> {
   const sockets = new Set<Socket>();
-  const fake: Omit<FakeSlack, 'base' | 'close' | 'sendEvent' | 'dropSockets'> = { calls: [], history: {}, token, failNext: {}, handlers: {}, appToken, botUser: 'UEXAMPLEBOT', ims: [], sockets, acks: [], opened: 0 };
+  const fake: Omit<FakeSlack, 'base' | 'close' | 'sendEvent' | 'dropSockets'> = { calls: [], history: {}, token, failNext: {}, handlers: {}, appToken, botUser: 'UEXAMPLEBOT', ims: [], sockets, acks: [], opened: 0, silent: 0 };
   let port = 0;
   let envelopes = 0;
   let posted = 1_800_000_000;
@@ -158,7 +160,8 @@ export async function startFakeSlack(token = 'xoxb-example-token', appToken = 'x
     });
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => sockets.delete(socket));
-    socket.write(textFrame(JSON.stringify({ type: 'hello', num_connections: sockets.size })));
+    if (fake.silent > 0) fake.silent -= 1;
+    else socket.write(textFrame(JSON.stringify({ type: 'hello', num_connections: sockets.size })));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   port = (server.address() as AddressInfo).port;

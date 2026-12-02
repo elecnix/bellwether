@@ -138,6 +138,7 @@ async function world(options: { takeOver?: boolean; since?: string } = {}) {
     holder: HOLDER,
     stateDir: host.init.stateDir,
     reconnectMs: 50,
+    helloMs: 200,
     log: () => {},
   });
   return { slack, bot, claim, lock, events, statuses };
@@ -264,6 +265,22 @@ test('a release request disconnects the bot, drops its lock and closes its port,
     assert.match(statuses.at(-1)?.reason ?? '', /let go and stays disconnected/);
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(slack.opened, 1, 'it does not reconnect on its own');
+  } finally {
+    await finish(slack, bot);
+  }
+});
+
+test('a connection that opens and never says hello closes after the wait, and the bot connects again', async () => {
+  const { slack, bot, statuses } = await world();
+  slack.silent = 1;
+  try {
+    const started = bot.start();
+    await waitFor('a second connection', () => slack.opened === 2);
+    assert.ok(statuses.some((status) => status.status === 'degraded' && /did not say hello/.test(status.reason ?? '')), JSON.stringify(statuses));
+    assert.equal(await started, 'connected');
+    await waitFor('ok again', () => statuses.at(-1)?.status === 'ok');
+    slack.sendEvent(dm('1900000020.000100', 'after the silent connection'));
+    await waitFor('the open socket', () => slack.sockets.size === 1);
   } finally {
     await finish(slack, bot);
   }

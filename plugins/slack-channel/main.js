@@ -34,8 +34,16 @@ await runPlugin(async (host) => {
   const intervalMs = (init.params['intervalSeconds'] ?? 60) * 1000;
   let cursor = startCursor(channels, init, Date.now());
   if (!init.hasCursor) host.cursor(cursor);
-  const call = slackClient({ token, signal: host.signal, onWait: (method, ms) => host.status('degraded', `Slack rate-limited ${method}; waiting ${Math.ceil(ms / 1000)} s`) });
+  // Set by a channel refusal or a rate limit; the next clean poll clears both.
   let degraded = false;
+  const call = slackClient({
+    token,
+    signal: host.signal,
+    onWait: (method, ms) => {
+      degraded = true;
+      host.status('degraded', `Slack rate-limited ${method}; waiting ${Math.ceil(ms / 1000)} s`);
+    },
+  });
   while (!host.signal.aborted) {
     if (host.paused()) {
       await new Promise((resolve) => {
@@ -81,6 +89,7 @@ await runPlugin(async (host) => {
       degraded = true;
       host.status('degraded', `Slack refused a read: ${problems.join('; ')}`);
     } else if (degraded) {
+      // A rate limit inside this poll still ended in a full read, so it clears too.
       degraded = false;
       host.status('ok');
     }

@@ -145,7 +145,9 @@ export async function pollOnce(poll) {
       throw error;
     }
     for (const message of messages) {
-      const matched = poll.rules.filter((rule) => (!rule.channels || rule.channels.includes(channel)) && rule.regex.test(messageText(message, rule.fields)));
+      // One event per kind: two rules of one kind would give one id twice.
+      const kinds = new Set();
+      const matched = poll.rules.filter((rule) => (!rule.channels || rule.channels.includes(channel)) && !kinds.has(rule.kind) && rule.regex.test(messageText(message, rule.fields)) && kinds.add(rule.kind));
       matched.forEach((rule, index) => {
         const last = index === matched.length - 1;
         const cursor = { channels: { ...position, ...(last ? { [channel]: message.ts } : {}) } };

@@ -23,7 +23,7 @@
  * @property {(reason: string) => void} done The source ended.
  * @property {(handler: (tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) => void} onCall
  * @property {() => boolean} paused Whether the daemon asked the plugin to stop reading its source.
- * @property {(handler: () => void) => void} onResume
+ * @property {(handler: () => void) => void} onResume The one handler a resume calls; a later registration replaces it.
  * @property {AbortSignal} signal Aborted on `stop` or when standard input closes.
  */
 
@@ -47,8 +47,8 @@ export async function runPlugin(main, io = {}) {
   const acks = new Map();
   /** @type {(() => void)[]} */
   const waiters = [];
-  /** @type {(() => void)[]} */
-  const resumeHandlers = [];
+  /** @type {(() => void) | undefined} */
+  let resumeHandler;
   let paused = false;
   /** @type {((tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) | undefined} */
   let callHandler;
@@ -84,7 +84,7 @@ export async function runPlugin(main, io = {}) {
       else if (frame?.type === 'resume') {
         paused = false;
         wake();
-        for (const handler of resumeHandlers) handler();
+        resumeHandler?.();
       } else if (frame?.type === 'call' && typeof frame.request === 'string') {
         const request = frame.request;
         if (!callHandler) write({ type: 'result', request, ok: false, error: 'this plugin answers no call' });
@@ -132,7 +132,7 @@ export async function runPlugin(main, io = {}) {
     },
     paused: () => paused,
     onResume(handler) {
-      resumeHandlers.push(handler);
+      resumeHandler = handler;
     },
     signal: stop.signal,
   };

@@ -184,7 +184,7 @@ The plugin loses a line only if it stops after `gh monitor` writes the line and 
 
 The token needs the `channels:history` scope, and `groups:history` for a private channel. Its app must be a member of each channel. A rule that doesn't compile ends the watch with the reason, before the plugin calls Slack.
 
-A message that two rules match gives two events. Each event's text is the message's text, its attachments and its blocks. Its metadata gives the channel and the message's `ts`. The event's id is the channel, the `ts` and the kind, so the daemon drops one it already holds.
+A message that rules of two kinds match gives one event for each kind. Each event's text is the message's text, its attachments and its blocks. Its metadata gives the channel and the message's `ts`. The event's id is the channel, the `ts` and the kind, so the daemon drops one it already holds.
 
 The cursor holds one position per channel, which the daemon stores with each event. A new watch starts at `now`. `since=beginning` reads each channel's whole history, and an ISO time reads from that time. A channel added to the preset later starts at the time its watch next starts. Bellwether moves the cursor past messages that no rule matches, so a restart doesn't read them again.
 

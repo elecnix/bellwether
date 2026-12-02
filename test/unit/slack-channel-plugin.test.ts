@@ -87,6 +87,13 @@ test('a poll reads each channel oldest first, emits one event per matching rule,
   assert.deepEqual(frames.at(-1), { type: 'cursor', cursor: { channels: { C0EXAMPLE1: '103.000001', C0EXAMPLE2: '100.000002' } } });
 });
 
+test('two rules of one kind give one event per message, and that event carries the message’s cursor', async () => {
+  const history = fakeHistory({ C0EXAMPLE1: [{ ts: '100.000001', text: 'Triggered and Warn' }] });
+  const frames = await pollOnce({ channels: ['C0EXAMPLE1'], rules: compileRules([{ kind: 'alert', pattern: 'Triggered' }, { kind: 'alert', pattern: 'Warn' }]), cursor: { channels: { C0EXAMPLE1: '0' } }, call: history });
+  const events = frames.filter((frame) => frame.type === 'event');
+  assert.deepEqual(events.map((event) => [event.id, event.cursor.channels['C0EXAMPLE1']]), [['C0EXAMPLE1-100.000001-alert', '100.000001']]);
+});
+
 test('a poll from a cursor reads only what came after it', async () => {
   const calls: Record<string, unknown>[] = [];
   const history = fakeHistory({ C0EXAMPLE1: [{ ts: '100.000001', text: 'Triggered old' }, { ts: '200.000001', text: 'Triggered new' }] }, calls);

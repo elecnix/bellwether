@@ -126,6 +126,23 @@ test('a missing channel and a rate limit leave the watch degraded with the reaso
   }
 });
 
+test('a rate limit leaves the watch degraded only until Slack answers again', async () => {
+  const { slack, supervisor, watch } = await world({ channels: ['C0EXAMPLE1'], rules: RULES });
+  slack.history['C0EXAMPLE1'] = [{ ts: '1700000001.000100', text: 'Title: [Triggered] example' }];
+  slack.failNext['conversations.history'] = [{ status: 429, retryAfter: 1 }];
+  const id = watch('beginning');
+  const running = supervisor();
+  try {
+    running.start(id);
+    await waitFor('the event', () => pluginEvents(id).length === 1);
+    await waitFor('the rate-limit health event', () => healthTexts(id).some((text) => /rate-limited conversations\.history/.test(text)));
+    await waitFor('running again', () => store().watch(id)?.watchState === 'running');
+  } finally {
+    await running.stopAll();
+    await slack.close();
+  }
+});
+
 test('a token Slack refuses stops the plugin with the reason and no value in the log, and the watch restarts to read the preset again', async () => {
   const { slack, supervisor, watch } = await world({ channels: ['C0EXAMPLE1'], rules: RULES }, 'xoxb-example-wrong-token');
   slack.history['C0EXAMPLE1'] = [];

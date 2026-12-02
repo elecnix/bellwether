@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { writePlugin } from '../fixtures/fake-plugin.ts';
+import { piAvailability } from './harness-probe.ts';
 import { startScriptedModels, type RecordedModelRequest, type ScriptedReply } from './scripted-models.ts';
 
 const run = promisify(execFile);
@@ -149,8 +150,13 @@ function proven(requests: RecordedModelRequest[], prefix: string): void {
   assert.ok(answered, 'the conversation holds the plugin tool\'s answer');
 }
 
+// The pi case loads Bellwether's extension, so the pi it runs must be at or
+// past the extension's floor: a stale 0.61.1 earlier on PATH would run the
+// case against an API it does not have and fail in the wrong place. The probe
+// names the path and the version it found, so a skip says which pi was too old.
 const claude = await available('claude');
-const pi = await available('pi');
+const pi = await piAvailability();
+const piBinary = pi.skip === false ? pi.binary : 'pi';
 
 async function claudeCase(t: test.TestContext, searching: boolean): Promise<void> {
   const { root, home, socket, plugins, models } = await setup(t, 'mcp__bellwether__', searching);
@@ -177,7 +183,7 @@ test('Claude Code calls a plugin tool that a watch added after its session start
 
 test('Claude Code with its tool search finds and calls a plugin tool added after its session started', { skip: claude ? false : 'no claude on PATH' }, (t) => claudeCase(t, true));
 
-test('pi calls a plugin tool that a watch added after its session started', { skip: pi ? false : 'no pi on PATH' }, async (t) => {
+test('pi calls a plugin tool that a watch added after its session started', { skip: pi.skip }, async (t) => {
   const { root, home, socket, plugins, models } = await setup(t, '');
   const work = path.join(root, 'work');
   const agent = path.join(root, 'pi-agent');
@@ -186,7 +192,7 @@ test('pi calls a plugin tool that a watch added after its session started', { sk
   fs.writeFileSync(path.join(agent, 'models.json'), JSON.stringify({ providers: { 'example-lab': { baseUrl: `${models.url}/v1`, api: 'openai-completions', apiKey: 'test-key-from-the-lab', models: [{ id: 'example-model', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } }));
   const extension = path.join(repo, 'src', 'integrations', 'pi', 'extension.ts');
   const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'], HOME: root, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1', BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: socket, BELLWETHER_PLUGINS: plugins };
-  await harness('pi', ['-p', '--no-session', '--no-skills', '--no-context-files', '--no-builtin-tools', '-ne', '-e', extension, '--provider', 'example-lab', '--model', 'example-model', 'example: add the watch, then use its tool'], { env, cwd: work });
+  await harness(piBinary, ['-p', '--no-session', '--no-skills', '--no-context-files', '--no-builtin-tools', '-ne', '-e', extension, '--provider', 'example-lab', '--model', 'example-model', 'example: add the watch, then use its tool'], { env, cwd: work });
   proven(models.requests, '');
 });
 

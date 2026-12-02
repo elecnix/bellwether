@@ -44,20 +44,24 @@ On the child's machine, the daemon writes the child's own record to `~/.bellweth
 
 ## Handing a child to another session
 
-A session that has more children than it can run hands one to another session with `agent_give`, and the child never loses its parent on the way. Freeing it first and letting the other session adopt it leaves a gap in which its reports go nowhere, and an adoption that races the freeing can leave it in no registry at all ([#600](https://github.com/elecnix/bellwether/issues/600)).
+More children than one session can run can now go to another session with `agent_give`, and the child's reports have a parent to take them at every moment of the move. Freeing the child first and letting the other session adopt it leaves a gap: during that gap its reports fail, and an adoption that races the freeing can leave it outside every registry ([#600](https://github.com/elecnix/bellwether/issues/600)).
 
 ```text
 agent_give child=writer to=nanny reason="the nanny runs the far build"
 agent_give child=writer to=<peer address>
 ```
 
-The recipient is one of the caller's own children, named by its name, its id or its pane, or a peer whose registry is on this machine. It takes no action: one notice tells it it has a new child, with the giver's name and the reason. The child keeps its child id, its briefs, its unread events and its watch thresholds, and it hears once which session its reports reach now.
+The recipient is one of the caller's own children, named by its name, its id or its pane, or a peer whose registry sits on this machine. It reads one notice with the giver's name and the reason, and does nothing else. The child keeps its child id, and its record arrives with its briefs, its unread events and its watch thresholds. It hears once which session its reports go to now.
 
-The record moves under the child's lock. A child on another machine has its relay record there moved too, in one request, so that machine routes its reports to the recipient at the same moment. The recipient's registry takes the record before the giver's drops it, so a daemon that stops partway leaves the child in both places and never in neither. A report that still names the giver follows the child, and one that arrives while the move runs does too.
+Under the child's lock, the record moves. A child on another machine has its relay record moved in the same call, so that machine sends its reports to the recipient from then on.
 
-A recipient can hand a child back with `agent_return`, naming a reason. A return is rare and discouraged, and only the session that gave the child may receive it. A child that came back that way does not bounce again: free it, or give it to the session that needs it.
+Bellwether writes the recipient's registry first and the giver's second, so a daemon that stops partway leaves the child in both registries, which the next pass reconciles. The child never leaves both at once. A report that still addresses the giver follows the child, and so does one that arrives while the move runs.
 
-The give refuses, and changes nothing, for these cases: a recipient on another machine, a recipient below the child in the tree, the child itself, a child that has exited, is moving, restarting, teleporting or asking to be retired, a child whose newest brief it has not read, a child holding a live secret grant, and a child that holds children of its own at a depth the move would change. [authority.md](authority.md) gives what a session may do with the child it holds.
+Should the child not work out there, the recipient can send it back with `agent_return` and a reason. Only the session that gave the child may receive it. A child that came back that way does not go back again, so free it, or pass it to the session that needs it.
+
+Refusals leave everything as it was. A give stops when the recipient is on another machine, when it is below the child in the tree, and when the caller names the child itself.
+
+A child that has exited stays where it is. One that is moving, restarting or teleporting, or that asked for its retirement, waits too. A child whose newest brief it has not read stays as well, and so does one holding a live secret grant, because only the session that asked may revoke that. [authority.md](authority.md) gives what a session may do with the child it holds.
 
 ## Messages between peers
 

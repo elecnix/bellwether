@@ -64,9 +64,11 @@ The reasons:
 
 10. Text from an outside source would enter the child's session, which started under someone else's settings. That session can still add its own watch with `watch_add` ([watches](watches.md)).
 
-11. A give moves a record between registries on one machine and closes no pane, so it is no more than a freeing is. The child keeps how it came, so the recipient holds it as adopted or claimed, and the acts of that row still apply to it there. Two limits hold on top of this cell: the recipient's registry must be on this machine, and the child may hold no live secret grant, no unread brief, and no children of its own at a depth the move would change.
+11. Giving moves a record between registries on one machine and closes no pane, so it asks no more of a parent than a freeing does. The child keeps how it came, so the recipient holds it as adopted or claimed, and the acts of that row still apply to it there.
 
-A recipient may hand a child back with `agent_return` and a reason, and only to the session that gave it. A return is rare and discouraged: a child that does not suit the recipient is usually better freed or given to the session that needs it. A child that came back by a return does not bounce again.
+This cell carries three conditions of its own. Both sessions have to be on this machine. The child has to have read its brief, and the giver must revoke any live secret grant first, because only the session that asked may revoke one. A child that holds children of its own moves only to a session at the same depth, since a deeper one would change what those children may do.
+
+A recipient can send a child back with `agent_return` and a reason, and only to the session that gave it. Returns are rare and discouraged: a child that does not suit the recipient is usually better freed or given to the session that needs it. A child that came back by a return does not go back again.
 
 Stale rows answer as the row for how the parent holds the child: started, adopted or claimed.
 

@@ -36,6 +36,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ChannelConfig.tla` | The machine's channel list moving from a text file to the JSON config (issue #572): the daemon's migration and `channels add` as two writers of one document, the lock and the rename they share, the read-back before the text file goes, a crash between the two writes, and the 0.1.25 daemon that still reads the old file |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
+| `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, and the wrong order that loses the child |
 | `Consulting.tla` | The marker a consultation leaves on a knowledge entry (issue #501): the entry, the consultation's turn, the exit that clears it, a daemon that stops with it set, and the pass a new daemon makes. Three constants turn one step wrong: a turn that moves `knownAsOf`, an exit that leaves the marker, and a daemon that keeps a marker whose child has gone |
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
@@ -538,3 +539,18 @@ Three steps can go wrong, and each is one constant:
 | `MarkerNeedsChild` | Breaks `Begin, Exit` with `ExitLeavesMarker` on | **Holds**, 14 distinct states | **No marker stands over a child that has gone**, once no crash is in flight. |
 
 Each of `Consulting-<Invariant>.cfg` runs one invariant against the change, and each `Consulting<Assumption>-<Invariant>.cfg` turns one step wrong. `Consulting.cfg` runs all four together.
+
+### The give, at 8fab336
+
+`Give.tla` came with the change that hands a child to another session in one call (issue [#600](https://github.com/elecnix/bellwether/issues/600)). The freeing and the adoption it replaces left the child with no parent in between, and a freeing that raced an adoption could leave it in no registry.
+
+The spec has two registries, one relay record and one report. Its steps are the child's lock, the recipient's write, the giver's drop and `given` entry, the rename on the child's machine, the copy the giver keeps when that machine's answer never comes, and a freeing.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `Somewhere` | Breaks `Lock, GiveAway` with `SourceFirst` on | **Holds**, 38 distinct states | **The recipient's registry takes the child before the giver's drops it.** A daemon that stops between the two writes leaves the child in both registries, which the next pass reconciles, and never in neither. |
+| `ReportsLand` | Breaks `Lock, TakeRecipient, GiveAway` with `KeepsGiven` off | **Holds**, 38 states | **A report has a parent to take it at every moment.** The machine that routes the report names a registry that holds the child, or, while that machine still names the giver, the giver's `given` entry passes it to the recipient. |
+| `SettlesToOne` | Breaks `Lock, TakeRecipient, Release` with `ReleaseEarly` on, and with `KeepsCopy` on | **Holds**, 38 states | **The lock covers both writes and ends after them.** The giver keeps a copy only while the child's machine has not answered, and that copy is the doubt the record shows until a second give closes it. |
+| `FreedHoldsNothing` | Holds on the spec as written | **Holds**, 38 states | **A freeing leaves nothing behind that points at a registry.** The recipient may free a child it was given, and the giver's entry does not outlive that freeing. |
+
+`Give.cfg` runs all four invariants together. Each `Give-<Invariant>.cfg` runs one, and the calibrations are `GiveSourceFirst-Somewhere.cfg`, `GiveNoGiven-ReportsLand.cfg`, `GiveReleaseEarly-SettlesToOne.cfg` and `GiveKeepsCopy-SettlesToOne.cfg`. The spec checks the give's order on one machine and the relay record beside it. A give, a free and an adoption of one far child at once need three sessions on two machines, so `test/integration/give-remote.test.ts` covers that race.

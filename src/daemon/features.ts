@@ -441,11 +441,11 @@ const BASE: readonly Feature[] = [
   // a daemon there that predates the request answers unknown_type, which the
   // giving session refuses by name, with nothing changed.
   ...brought('tool', 6, '0.1.27', {
-    agent_give: 'A session hands a child to another session in one call, and the child keeps its id and every brief, event and threshold it had.',
-    agent_return: 'A recipient hands a child back to the session that gave it, with a reason, which is rare and discouraged.',
+    agent_give: 'One call gives a child to another session, and everything its record holds goes with it, under the same child id.',
+    agent_return: 'The session that took a child can return it to the giver, naming a reason. A return is rare and discouraged.',
   }, [PR_GIVE]),
   ...brought('request', 6, '0.1.27', {
-    'relay-give': "A give reaches a child on another machine, whose relay record names the recipient from then on, so the reports it routes arrive there.",
+    'relay-give': "A give works for a child on another machine: that machine routes its reports to the new parent from then on.",
   }, [PR_GIVE]),
   // A session registers a watch at runtime, and each event of its plugin
   // reaches the session through the adapter it already loaded

@@ -542,15 +542,15 @@ Each of `Consulting-<Invariant>.cfg` runs one invariant against the change, and 
 
 ### The give, at 8fab336
 
-`Give.tla` came with the change that hands a child to another session in one call (issue [#600](https://github.com/elecnix/bellwether/issues/600)). The freeing and the adoption it replaces left the child with no parent in between, and a freeing that raced an adoption could leave it in no registry.
+`Give.tla` came with the change that hands a child to another session in one call (issue [#600](https://github.com/elecnix/bellwether/issues/600)). Between the freeing and the adoption it replaces, the child had no parent, and a freeing that raced an adoption could leave it in no registry.
 
-The spec has two registries, one relay record and one report. Its steps are the child's lock, the recipient's write, the giver's drop and `given` entry, the rename on the child's machine, the copy the giver keeps when that machine's answer never comes, and a freeing.
+Two registries, one relay record and one report make up its state. The steps are the child's lock, the recipient's write, the giver's drop and `given` entry, the rename on the child's machine, the copy a giver keeps when that machine's answer never comes, and a freeing.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
 | `Somewhere` | Breaks `Lock, GiveAway` with `SourceFirst` on | **Holds**, 38 distinct states | **The recipient's registry takes the child before the giver's drops it.** A daemon that stops between the two writes leaves the child in both registries, which the next pass reconciles, and never in neither. |
-| `ReportsLand` | Breaks `Lock, TakeRecipient, GiveAway` with `KeepsGiven` off | **Holds**, 38 states | **A report has a parent to take it at every moment.** The machine that routes the report names a registry that holds the child, or, while that machine still names the giver, the giver's `given` entry passes it to the recipient. |
-| `SettlesToOne` | Breaks `Lock, TakeRecipient, Release` with `ReleaseEarly` on, and with `KeepsCopy` on | **Holds**, 38 states | **The lock covers both writes and ends after them.** The giver keeps a copy only while the child's machine has not answered, and that copy is the doubt the record shows until a second give closes it. |
-| `FreedHoldsNothing` | Holds on the spec as written | **Holds**, 38 states | **A freeing leaves nothing behind that points at a registry.** The recipient may free a child it was given, and the giver's entry does not outlive that freeing. |
+| `ReportsLand` | Breaks `Lock, TakeRecipient, GiveAway` with `KeepsGiven` off | **Holds**, 38 states | **A report has a parent to take it at every moment.** Either a registry that keeps the child takes it, or, while that machine still says the giver, the giver's `given` entry passes it to the recipient. |
+| `SettlesToOne` | Breaks `Lock, TakeRecipient, Release` with `ReleaseEarly` on, and with `KeepsCopy` on | **Holds**, 38 states | **The lock covers both writes and ends after them.** The giver keeps a copy only while the child's machine has not answered, and a second give closes that doubt. |
+| `FreedHoldsNothing` | Holds on the spec as written | **Holds**, 38 states | **A freeing removes every entry that points at a registry.** The recipient may free a child another session gave it, and the giver's entry goes with that freeing. |
 
 `Give.cfg` runs all four invariants together. Each `Give-<Invariant>.cfg` runs one, and the calibrations are `GiveSourceFirst-Somewhere.cfg`, `GiveNoGiven-ReportsLand.cfg`, `GiveReleaseEarly-SettlesToOne.cfg` and `GiveKeepsCopy-SettlesToOne.cfg`. The spec checks the give's order on one machine and the relay record beside it. A give, a free and an adoption of one far child at once need three sessions on two machines, so `test/integration/give-remote.test.ts` covers that race.

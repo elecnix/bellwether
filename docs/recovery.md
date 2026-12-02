@@ -200,7 +200,7 @@ A parent record that the prune removes frees the children it still keeps, so no 
 
 Retirement removes a worktree only when the record names it as the child's. A spawn starts a child in a directory that existed before the child did, so the spawn makes the claim itself: `owns_worktree` marks that directory as this child's worktree, made for it by the parent, and the record keeps the claim as `ownsWorktree`. Without it, retirement leaves the directory alone, because it may be another session's worktree or the repository's shared main checkout. A child that made a worktree of its own names it as `worktree` on `request_retirement`, which retires that one instead of the one it stands in, such as a child spawned in the shared checkout. A move keeps both the claim and, on each place the child left, whether that place was its own.
 
-Once herdr reports the pane gone, the daemon removes the worktree and the branch, but only when all of these hold:
+Once herdr reports the pane gone, the daemon removes the worktree and the branch, but only when all of these hold. A child whose work is a pull request merges that pull request before it retires, and [the rules for a child's pull request](child-briefs.md) give that last mile.
 
 1. herdr lists neither the pane nor any pane in its tab.
 2. The worktree isn't a main worktree, matches the one recorded, has a clean status and no stash on its branch.

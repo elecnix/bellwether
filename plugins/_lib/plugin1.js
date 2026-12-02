@@ -11,7 +11,7 @@
 // the plugin, and a heartbeat goes out while the event loop turns.
 
 /**
- * @typedef {{ watch: { id: string, name: string }, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string }} Init
+ * @typedef {{ watch: { id: string, name: string }, owner?: string, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string }} Init
  * @typedef {{ session: string, pane?: string, harness?: string, childId?: string }} Caller
  * @typedef {{ ok: boolean, text?: string, error?: string }} CallResult
  * @typedef {{ id: string, kind: string, text: string, at?: string, meta?: Record<string, string>, coalesce?: string, cursor?: any }} PluginEvent
@@ -24,6 +24,7 @@
  * @property {(handler: (tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) => void} onCall
  * @property {() => boolean} paused Whether the daemon asked the plugin to stop reading its source.
  * @property {(handler: () => void) => void} onResume The one handler a resume calls; a later registration replaces it.
+ * @property {(handler: (kind: 'delivered' | 'read', id: string) => void) => void} onFeedback Hears that an event reached the session, then the model, for a manifest with `feedback`.
  * @property {AbortSignal} signal Aborted on `stop` or when standard input closes.
  */
 
@@ -49,6 +50,8 @@ export async function runPlugin(main, io = {}) {
   const waiters = [];
   /** @type {(() => void) | undefined} */
   let resumeHandler;
+  /** @type {((kind: 'delivered' | 'read', id: string) => void) | undefined} */
+  let feedbackHandler;
   let paused = false;
   /** @type {((tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) | undefined} */
   let callHandler;
@@ -85,6 +88,8 @@ export async function runPlugin(main, io = {}) {
         paused = false;
         wake();
         resumeHandler?.();
+      } else if ((frame?.type === 'delivered' || frame?.type === 'read') && typeof frame.id === 'string') {
+        feedbackHandler?.(frame.type, frame.id);
       } else if (frame?.type === 'call' && typeof frame.request === 'string') {
         const request = frame.request;
         if (!callHandler) write({ type: 'result', request, ok: false, error: 'this plugin answers no call' });
@@ -133,6 +138,9 @@ export async function runPlugin(main, io = {}) {
     paused: () => paused,
     onResume(handler) {
       resumeHandler = handler;
+    },
+    onFeedback(handler) {
+      feedbackHandler = handler;
     },
     signal: stop.signal,
   };

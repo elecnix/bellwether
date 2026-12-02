@@ -88,7 +88,7 @@ A command may name `{instance}` and `{stateDir}` in an argument. Bellwether fill
 
 Each frame is one line of JSON, 64 KiB at most.
 
-The daemon sends `init` first. It carries the watch's id and name, `params`, `secrets`, the last committed `cursor` with `hasCursor`, `since`, `stateDir` and `instance`. After that, the daemon sends `ack` once an event and its cursor are on disk. Other frames are `delivered` and `read` for a plugin with feedback, `call`, `pause`, `resume` and `stop`.
+The daemon sends `init` first. It carries the watch's id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` with `hasCursor`, `since`, `stateDir` and `instance`. After that, the daemon sends `ack` once an event and its cursor are on disk. Other frames are `delivered` and `read` for a plugin with feedback, `call`, `pause`, `resume` and `stop`.
 
 The plugin sends `event` with `id`, `cursor`, `at`, `kind`, `text`, and optional `meta`, `coalesce` and `files`. Besides that, it sends `cursor` for progress with no event, `status` with `ok`, `degraded` or `waiting` and a reason, `heartbeat`, `result` for a call, and `done` with a reason.
 
@@ -189,6 +189,50 @@ A message that rules of two kinds match gives one event for each kind. Each even
 The cursor holds one position per channel, which the daemon stores with each event. A new watch starts at `now`. `since=beginning` reads each channel's whole history, and an ISO time reads from that time. A channel added to the preset later starts at the time its watch next starts. Bellwether moves the cursor past messages that no rule matches, so a restart doesn't read them again.
 
 Slack's answers change the watch's state. After a rate limit, the watch waits the number of seconds Slack returns, and it is `degraded` meanwhile. A channel Slack refuses, such as one the app hasn't joined, leaves the watch `degraded` with the channel and Slack's code, and the other channels go on. A token Slack refuses stops the plugin. The log then holds Slack's code, and the supervisor starts the plugin again, reading the preset's secret afresh.
+
+### `slack-bot`
+
+`slack-bot` opens one Socket Mode connection for one Slack app. It forwards direct messages, mentions and replies in threads the bot joined, from the senders on its allow list. Each message the session receives gets an emoji reaction in Slack. On each connect, the plugin reads direct-message history, so a direct message sent while it was down arrives once. The plugin offers two tools, `slack-bot__reply` and `slack-bot__react`, and it does not relay tool approvals.
+
+The plugin runs only on macOS, and each machine runs one watch of it. A preset supplies both tokens and the hand-off:
+
+```json
+{
+  "presets": {
+    "example-bot": {
+      "plugin": "slack-bot",
+      "params": {
+        "allow": ["UEXAMPLE1"],
+        "reaction": "eyes",
+        "claim": { "port": 40001, "lockPath": "~/.config/example/slack.lock", "protocol": "example-claim/1", "header": "x-example-claim" }
+      },
+      "secrets": {
+        "SLACK_BOT_TOKEN": "file:~/.config/example/tokens.env#SLACK_BOT_TOKEN",
+        "SLACK_APP_TOKEN": "file:~/.config/example/tokens.env#SLACK_APP_TOKEN"
+      }
+    }
+  }
+}
+```
+
+| Parameter | What it takes |
+| --- | --- |
+| `allow` | The Slack user ids whose messages the watch forwards. |
+| `reaction` | Emoji name that the bot adds to each message the session receives. The default is `eyes`. |
+| `takeOver` | `true` asks the client currently connected to the app to let go before the plugin connects. The default is `false`. |
+| `claim` | Settings for the shared claim on this machine: `port` is the loopback port, `lockPath` is the lock file, `protocol` is the protocol string and `header` is the header name. |
+
+Each forwarded message is one event, of kind `dm`, `mention` or `thread-reply`. Its id is the channel and the message's `ts`, so a message that arrives both live and from history counts once. A mention joins its thread, and so does a `reply` that starts one.
+
+Slack spreads an app's events across every Socket Mode connection the app has open. A second connection would take some messages without a word. So the app's clients on a machine share the connection through a claim.
+
+Before it connects, the plugin binds the claim port on 127.0.0.1. It then takes the lock file with `O_EXLOCK` and writes its holder record there. When another client holds the port or the lock, the watch waits unconnected. Its health event names that client's pid and start time. With `takeOver`, the plugin first sends a release request to that client, and it connects once the client has let go.
+
+`GET /claim` on the claim port returns the protocol string and the holder record. That record gives the plugin's pid, its working directory and its start time. It also carries the owner's registry id as `sessionId`.
+
+A `POST /release` with the header set to `release` makes the plugin disconnect, drop the lock and close the port. It then waits disconnected until its watch starts again, and a health event says so. At a stop, the plugin disconnects. Then it clears the lock file and releases the port.
+
+The bot token needs `im:history`, `im:read`, `chat:write` and `reactions:write`, and `channels:history` for replies in a channel thread. The app token needs `connections:write`. Subscribe the app to `message.im`, `app_mention` and `message.channels`.
 
 ## Presets and secrets
 

@@ -1,0 +1,61 @@
+{
+  "name": "slack-bot",
+  "description": "Direct messages, mentions and replies in joined threads for one Slack app, over the one Socket Mode connection the app's claim allows on this machine.",
+  "command": ["node", "main.js"],
+  "protocol": "plugin/1",
+  "params": {
+    "type": "object",
+    "properties": {
+      "allow": { "type": "array", "maxItems": 100, "items": { "type": "string", "pattern": "^[UW][A-Z0-9]{2,32}$", "maxLength": 34 } },
+      "reaction": { "type": "string", "pattern": "^[a-z0-9_+-]{1,64}$", "maxLength": 64 },
+      "takeOver": { "type": "boolean" },
+      "claim": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "lockPath": { "type": "string", "maxLength": 1000 },
+          "protocol": { "type": "string", "maxLength": 200 },
+          "header": { "type": "string", "pattern": "^[A-Za-z0-9-]{1,64}$", "maxLength": 64 }
+        },
+        "required": ["port", "lockPath", "protocol", "header"],
+        "additionalProperties": false
+      }
+    },
+    "required": ["allow", "claim"],
+    "additionalProperties": false
+  },
+  "secrets": ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"],
+  "tools": {
+    "reply": {
+      "description": "Post a message to a Slack conversation as the bot, in a thread when thread_ts is given.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "channel": { "type": "string", "pattern": "^[CDG][A-Z0-9]{2,32}$", "maxLength": 34 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+          "thread_ts": { "type": "string", "pattern": "^[0-9]{1,12}\\.[0-9]{1,8}$", "maxLength": 21 }
+        },
+        "required": ["channel", "text"],
+        "additionalProperties": false
+      }
+    },
+    "react": {
+      "description": "Add an emoji reaction to a Slack message as the bot.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "channel": { "type": "string", "pattern": "^[CDG][A-Z0-9]{2,32}$", "maxLength": 34 },
+          "ts": { "type": "string", "pattern": "^[0-9]{1,12}\\.[0-9]{1,8}$", "maxLength": 21 },
+          "name": { "type": "string", "pattern": "^[a-z0-9_+-]{1,64}$", "maxLength": 64 }
+        },
+        "required": ["channel", "ts", "name"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "requires": ["node"],
+  "exclusive": "machine",
+  "heartbeatSeconds": 300,
+  "feedback": true,
+  "env": ["BELLWETHER_SLACK_API_URL", "HTTPS_PROXY", "NO_PROXY"]
+}

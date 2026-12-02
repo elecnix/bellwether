@@ -50,6 +50,9 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
   return Object.entries(summaries).map(([name, summary]) => ({ name, kind, protocol, version, summary, ...(prs ? { prs } : {}) }));
 }
 
+/** The pull request that brought the packaged slack-bot plugin and the owner in a plugin's init frame. */
+const PR_SLACK_BOT = 604;
+
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
@@ -528,6 +531,12 @@ const BASE: readonly Feature[] = [
     'agent_stop.children': "A parent that closes a child holding children of its own says what becomes of them. It may free them, and it may hand them to a peer. The default takes them as its own.",
     'relay-report.retire-children': "A retirement that crosses from the machine a child runs on carries what became of its children there, so the daemon with the record keeps it.",
   }, [541]),
+  // A supervised plugin's init frame names the watch's owner, so a plugin that
+  // tells other clients who holds a shared resource can name the session. A
+  // plugin that reads an older daemon's frame finds no owner and leaves it out.
+  ...brought('argument', 6, '0.1.27', {
+    'watch-init.owner': "A supervised plugin's `init` frame gives the owner's registry id as `owner`, so a plugin can tell other clients which session it serves.",
+  }, [PR_SLACK_BOT]),
 ];
 
 /**

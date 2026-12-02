@@ -281,7 +281,7 @@ The daemon sends to a supervised plugin:
 
 | Frame | Meaning |
 | --- | --- |
-| `init` | First frame. Watch id and name, `params`, `secrets`, the last committed `cursor` or none, `since`, and `stateDir`, a directory of the plugin's own under the Bellwether home |
+| `init` | First frame. Watch id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` or none, `since`, and `stateDir`, a directory of the plugin's own under the Bellwether home |
 | `ack` | The event with this id and its cursor are on disk |
 | `delivered`, `read` | The event arrived at the session, then the model, for a plugin with `feedback` |
 | `call` | A request id, a tool name and its arguments, already validated against the manifest |

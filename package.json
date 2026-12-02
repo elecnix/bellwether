@@ -42,7 +42,7 @@
     "check:merged-work": "node --disable-warning=ExperimentalWarning scripts/merged-work.ts",
     "check:fixtures": "node --disable-warning=ExperimentalWarning scripts/fixture-identifiers.ts",
     "doctor": "node --disable-warning=ExperimentalWarning src/cli.ts doctor",
-    "release": "node --disable-warning=ExperimentalWarning scripts/release.ts",
+    "release": "node --disable-warning=ExperimentalWarning scripts/release-check.js",
     "site": "node --disable-warning=ExperimentalWarning scripts/build-site.ts"
   },
   "dependencies": {

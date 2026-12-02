@@ -189,6 +189,9 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
     };
     const deps: ReleaseDeps = {
       run,
+      runtime: { typescript: 'strip', version: 'v24.22.3' },
+      home: path.join(root, 'home'),
+      onPath: (command) => `/usr/bin/${command}`,
       fetchBytes: async () => new Uint8Array(),
       fetchText: async () => ({ status: 500, text: '' }),
       sleep: async () => {},

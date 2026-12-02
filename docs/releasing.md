@@ -8,6 +8,10 @@ npm run release -- 0.1.5    # gates, version bump, release PR, merge, stage, rev
 npm run release -- 0.1.5    # the Homebrew formula and the documentation site
 ```
 
+## Running it over SSH
+
+`npm run release` starts with `scripts/release-check.js`, which refuses a Node that cannot strip TypeScript types, and a `PATH` with no `gh` on it. Each refusal says that nothing changed and gives the command that works. On this machine that command puts `$HOME/.local/bin` and `$HOME/.local/node/bin` ahead of the rest, as `PATH=$HOME/.local/bin:$HOME/.local/node/bin:$PATH` does. Naming the prefix in the command is what an ssh session needs, because that shell's `PATH` supplies neither, and the Node it does find may reject the script before its first line runs.
+
 ## Approving a staged version
 
 npm offers this account a passkey rather than an authenticator app, so no code exists for a shell to answer. The person approves in a browser, signed in as the account owner:

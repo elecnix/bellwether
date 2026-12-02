@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, rmSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -236,6 +236,9 @@ async function harness(overrides: Partial<World> = {}) {
 
   const deps: ReleaseDeps = {
     run,
+    runtime: { typescript: 'strip', version: 'v24.22.3' },
+    home: HOME,
+    onPath: (command) => `/usr/bin/${command}`,
     fetchBytes: async () => new TextEncoder().encode('tarball'),
     fetchText: async (url) => {
       siteReads.push(url);
@@ -252,6 +255,51 @@ async function harness(overrides: Partial<World> = {}) {
 test('a version that is not three numbers is refused before any command runs', async () => {
   const h = await harness();
   await assert.rejects(release({ version: 'v0.1.4' }, h.deps), /must look like 1\.2\.3/);
+  assert.deepEqual(h.calls, []);
+});
+
+// A Node that cannot strip types never loads scripts/release.ts: it refuses the
+// import itself (#585). The check therefore runs in scripts/release-check.js
+// before the release script is imported, and release() repeats it so a caller
+// that imports the module is refused the same way (issue #585).
+test('a Node that cannot strip types is refused before any command runs, naming the PATH that works', async () => {
+  const h = await harness();
+  const modes: Array<string | false | undefined> = [false, undefined];
+  for (const typescript of modes) {
+    h.deps.runtime = { typescript, version: 'v22.22.1' };
+    const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+    assert.ok(error instanceof ReleaseError, String(error));
+    const message = error.message;
+    assert.match(message, /v22\.22\.1\) cannot strip TypeScript types/);
+    assert.match(message, /nothing was changed/);
+    assert.ok(message.includes(`PATH=${HOME}/.local/bin:${HOME}/.local/node/bin:$PATH`), message);
+    assert.match(message, /npm run release -- 0\.1\.4/);
+  }
+  assert.deepEqual(h.calls, [], 'no npm, git or gh command runs');
+});
+
+test('a release on a machine whose PATH has no gh is refused before any command runs', async () => {
+  const h = await harness();
+  h.deps.onPath = (command) => (command === 'gh' ? undefined : `/usr/bin/${command}`);
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.match(error.message, /gh is not on PATH/);
+  assert.match(error.message, /nothing was changed/);
+  assert.ok(error.message.includes(`PATH=${HOME}/.local/bin:${HOME}/.local/node/bin:$PATH`), error.message);
+  assert.match(error.message, /npm run release -- 0\.1\.4/);
+  assert.deepEqual(h.calls, [], 'no npm, git or gh command runs');
+});
+
+// The two refusals run before the version is read, so a machine that has both
+// problems hears about them rather than about a version it meant to type.
+test('a runtime that fails both checks is refused on both counts', async () => {
+  const h = await harness();
+  h.deps.runtime = { typescript: false, version: 'v22.22.1' };
+  h.deps.onPath = () => undefined;
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.match(error.message, /cannot strip TypeScript types/);
+  assert.match(error.message, /gh is not on PATH/);
   assert.deepEqual(h.calls, []);
 });
 
@@ -812,4 +860,75 @@ test('the 0.1.7 table as it shipped would have stopped the release on its three 
   const missing = unrecorded('0.1.7', MERGED_0_1_7, asShipped, []).map((pr) => pr.number);
   for (const number of [151, 152, 154]) assert.ok(missing.includes(number), `#${number} passes without an entry: ${missing.join(', ')}`);
   assert.deepEqual(unrecorded('0.1.7', MERGED_0_1_7, FEATURES, readNotes(path.resolve(import.meta.dirname, '../..'))), [], 'the notes now record every 0.1.7 change');
+});
+
+// --- the release entry ---------------------------------------------------
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+
+/** The home the refusal is written for, so the prefix it prints is checked exactly. */
+const HOME = path.join(tmpdir(), 'release-machine');
+
+/**
+ * A directory of stand-in commands that each append their line to a log, so a
+ * case proves the check refused before anything ran.
+ */
+async function stubCommands(root: string, commands: readonly string[]): Promise<{ dir: string; log: string }> {
+  const dir = path.join(root, 'bin');
+  const log = path.join(root, 'calls.log');
+  await mkdir(dir, { recursive: true });
+  for (const command of commands) {
+    await writeFile(path.join(dir, command), `#!/bin/sh\necho "${command} $@" >> "${log}"\nexit 0\n`, { mode: 0o755 });
+  }
+  return { dir, log };
+}
+
+test('scripts/release-check.js refuses a Node that cannot strip types, before any command runs', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'release-check-'));
+  const { dir, log } = await stubCommands(root, ['git', 'gh', 'npm', 'npx']);
+  const run = spawnSync(process.execPath, ['--no-experimental-strip-types', path.join(ROOT, 'scripts/release-check.js'), '0.1.4'], {
+    env: { ...process.env, PATH: dir },
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /cannot strip TypeScript types/);
+  assert.match(run.stderr, /nothing was changed/);
+  assert.match(run.stderr, /PATH=.*\.local\/bin:.*\.local\/node\/bin:\$PATH/);
+  assert.equal(existsSync(log), false, 'no command ran');
+});
+
+test('scripts/release-check.js refuses a PATH with no gh, before any command runs', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'release-check-'));
+  const { dir, log } = await stubCommands(root, ['git', 'npm', 'npx']);
+  const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts/release-check.js'), '0.1.4'], {
+    env: { ...process.env, PATH: dir },
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /gh is not on PATH/);
+  assert.match(run.stderr, /nothing was changed/);
+  assert.equal(existsSync(log), false, 'no command ran');
+});
+
+test('scripts/release-check.js hands a machine that passes both checks to the release script', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'release-check-'));
+  const { dir, log } = await stubCommands(root, ['git', 'gh', 'npm', 'npx']);
+  const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts/release-check.js'), '0.1.4'], {
+    env: { ...process.env, PATH: dir },
+    encoding: 'utf8',
+  });
+  assert.doesNotMatch(run.stderr, /cannot strip TypeScript types|gh is not on PATH/, 'the check refused a machine that passes it');
+  assert.match(await readFile(log, 'utf8'), /^npm view @elecnix\/bellwether@0\.1\.4 version$/m, 'the release script starts on npm');
+});
+
+test('scripts/release-check.js prints the usage line on a machine that would refuse a release', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'release-check-'));
+  const { dir, log } = await stubCommands(root, ['git', 'npm', 'npx']);
+  const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts/release-check.js'), '--help'], {
+    env: { ...process.env, PATH: dir },
+    encoding: 'utf8',
+  });
+  assert.match(run.stdout, /Usage: npm run release -- <version>/, 'the usage line is what a person asked for');
+  assert.doesNotMatch(run.stderr, /gh is not on PATH/);
+  assert.equal(existsSync(log), false, 'no command ran');
 });

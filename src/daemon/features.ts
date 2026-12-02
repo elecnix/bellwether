@@ -51,7 +51,7 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 }
 
 /** The pull request that brought the packaged slack-bot plugin and the owner in a plugin's init frame. */
-const PR_SLACK_BOT = 0;
+const PR_SLACK_BOT = 604;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;

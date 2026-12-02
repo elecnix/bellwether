@@ -13,7 +13,9 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": true
   },
-  "include": ["src", "test", "bin", "scripts/*.ts", "scripts/relay-check/*.ts"]
+  "include": ["src", "test", "bin", "scripts/*.ts", "scripts/relay-check/*.ts", "plugins/**/*.js"]
 }

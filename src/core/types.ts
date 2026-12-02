@@ -360,7 +360,7 @@ export interface RestartStall {
 
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message';
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -899,12 +899,55 @@ export interface ChildRecord {
    */
   readonly childrenDisposition?: ChildrenDisposition;
   /**
+   * The session this child was given to a moment ago, while the move runs
+   * (issue #600). A report for the child that arrives in that window follows
+   * the mark instead of staying with the record that is leaving, so the child
+   * has a parent that takes its reports at every instant. A daemon that stops
+   * mid-move leaves the mark, and the next give overwrites it. Written only by
+   * `src/core/give.ts`.
+   */
+  readonly givingTo?: GivingTo;
+  /**
+   * Each give that moved this child to another session, newest last (issue
+   * #600): which registry it left and which took it, who asked, when and why.
+   * A return reads the newest entry to learn the session that gave it, and a
+   * session that did not give it has nothing to return it by. Written only by
+   * `src/core/give.ts`.
+   */
+  readonly gifts?: GiftEntry[];
+  /**
    * The head a retirement removed with the worktree: its SHA, its branch and
    * the pull request whose head it was, when one was. A resume on request
    * rebuilds the worktree from it (docs/design/watch-plugins.md). Optional and
    * additive: a record without it resumes only where its directory remains.
    */
   readonly retireHead?: { readonly sha: string; readonly branch: string; readonly pr?: number };
+}
+
+/** The session a child is being given to, while the move runs (issue #600). */
+export interface GivingTo {
+  /** The recipient's registry id on this machine. */
+  to: string;
+  /** The session that gives it, whose registry holds the child until the move finishes. */
+  from: string;
+  at: string;
+  /** True when the child's machine had not answered the relay when this machine wrote the move. */
+  inDoubt?: true;
+}
+
+/** One give that moved a child to another session (issue #600). */
+export interface GiftEntry {
+  /** The registry the child left. */
+  from: string;
+  /** The name that session goes by, for the words of a return. */
+  fromName: string;
+  /** The registry that took it. */
+  to: string;
+  toName: string;
+  at: string;
+  reason?: string;
+  /** Set when the recipient handed it back, and who asked for that. */
+  returnedAt?: string;
 }
 
 /**
@@ -1259,6 +1302,14 @@ export interface ParentRecord {
    */
   freed?: FreedChild[];
   /**
+   * Every child this session gave to another session, newest last (issue #600):
+   * where it went, when and why. The child is no longer here, and a report that
+   * still names this session as its parent follows the entry to the registry
+   * that took it. An entry stays while a report could still arrive for it, and
+   * `src/core/give.ts` drops the older ones.
+   */
+  given?: GivenChild[];
+  /**
    * A teleport this session asked for itself, which waits for its turn to end
    * (issue #383). Written only by `src/core/requests.ts`.
    */
@@ -1292,6 +1343,18 @@ export interface ParentRecord {
    */
   parentCrossingFailed?: ParentCrossingFailure;
   updatedAt: string;
+}
+
+/** A child this session gave to another session (issue #600), for the reports that still name this one as its parent. */
+export interface GivenChild {
+  /** The child id, which it keeps wherever it goes. */
+  id: string;
+  name: string;
+  /** The registry that took it. */
+  to: string;
+  at: string;
+  /** True when the child's machine had not answered the relay when this session wrote the entry. */
+  inDoubt?: true;
 }
 
 /** A child its parent freed: who it was, and when and why it left the registry (issue #262). */
@@ -1370,6 +1433,21 @@ export interface SpoolReport {
    * checked the pair's token first.
    */
   peer?: { from: string; name: string; kind: string; id: string };
+  /**
+   * Set on a line that carries no report but a give's notice to the recipient
+   * (issue #600): the session that gave the child, and why. The daemon that
+   * wrote the line checked the give before the record moved.
+   */
+  gift?: GiftNotice;
+}
+
+/** What a give's notice to the recipient carries: who gave the child, and why (issue #600). */
+export interface GiftNotice {
+  childId: string;
+  from: string;
+  fromName: string;
+  at: string;
+  reason?: string;
 }
 
 /**

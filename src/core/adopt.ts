@@ -13,10 +13,11 @@ import { LOCAL_HOST, machineNames } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, resumesAdoption } from './authority.ts';
 import { nextStart, shellAdoptLine, shellReportLine, type NextStart } from './next-start.ts';
+import { freedBookOfSession } from './peers.ts';
 import { ClaimRefused, claimantOf, decideClaim, registryHolderOf, type PaneClaim } from './pane-claims.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { removeRelayRecord } from './relay-records.ts';
-import { readParent, updateChild, upsertChild } from './registry.ts';
+import { listParents, readParent, updateChild, upsertChild } from './registry.ts';
 import { learnChild } from './knowledge-lineage.ts';
 import { clearRetirement } from './retire.ts';
 import { herdrLink } from './spawn.ts';
@@ -186,6 +187,21 @@ async function confirmHeld(parentId: string, child: ChildRecord, host: string, c
   return { ...held, child: current, ...(answer.held ? {} : { restored: true }), ...(answer.session ? { session: answer.session } : {}), ...(answer.messages === undefined ? {} : { messages: answer.messages }) };
 }
 
+/**
+ * The address a freed child of this machine answers to, when the session a
+ * pane runs is that child's and no live record holds it (issue #600). Adopting
+ * it under the same id keeps the id its adapter already sends with every call,
+ * so nothing in that session has to learn a new address.
+ */
+export function freedAddressFor(session: string | undefined): string | undefined {
+  if (!session) return undefined;
+  const book = freedBookOfSession(session);
+  if (!book) return undefined;
+  if (readParent(book.address)?.children.some((child) => child.id === book.address)) return undefined;
+  const held = listParents().some((record) => record.children.some((child) => child.id === book.address));
+  return held ? undefined : book.address;
+}
+
 /** Where a pane sits, in the words an error uses. */
 function place(host: string): string {
   return host === LOCAL_HOST ? 'local' : `machine ${host}`;
@@ -282,8 +298,11 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
 
   // The pane's harness may have resumed the session of a child this parent adopted before.
   const earlier = resumableAdoption(parent, host, pane.paneId, pane.agentSessionId);
+  // A session another parent freed keeps the address its adapter already names, so a report it sends under that id
+  // reaches this parent from the instant of the adoption, without the session learning a new one (issue #600).
+  const freedAddress = earlier ? undefined : freedAddressFor(pane.agentSessionId);
   const name = options.name ?? earlier?.name ?? pane.name ?? pane.label ?? pane.paneId;
-  let id = earlier?.id ?? newChildId();
+  let id = earlier?.id ?? freedAddress ?? newChildId();
   let reach: SessionReach | undefined;
   let messages: boolean | undefined;
   let farNext: NextStart | undefined;

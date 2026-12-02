@@ -97,7 +97,9 @@ export function isSuperseded(entry: OutboxEntry, child: ChildRecord | undefined)
  */
 export function offerInto(entries: OutboxEntry[], next: OutboxEntry, settle: (entry: OutboxEntry, by: string) => void): OutboxEntry {
   // A peer's message carries text, as a report does, and it is no state a newer one replaces.
-  for (const existing of next.event === 'peer-message' ? [] : entries) {
+  // A peer's message and a give's notice carry text no later state repeats, so no newer entry replaces them.
+  const keeps = next.event === 'peer-message' || next.event === 'given';
+  for (const existing of keeps ? [] : entries) {
     if (existing.childId !== next.childId || existing.read || existing.event === 'report' || existing.event === 'peer-message') continue;
     settle(existing, next.receipt);
   }

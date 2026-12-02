@@ -31,6 +31,7 @@ import { ClaimRefused, FarPredates, type PaneClaim, type StartedAsk, type Starte
 import { STARTUP_TIMEOUT_MS } from '../core/spawn.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
+import type { RelayGiveAnswer, RelayGiveAsk } from '../core/give.ts';
 import { retireAnswerReceipt } from '../core/relay-records.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from '../core/knowledge-resume.ts';
 import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRestartChild } from '../core/restart.ts';
@@ -82,7 +83,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -132,6 +133,13 @@ interface Link {
    * the link that is asked to reconcile at its hello must send it (issue #465).
    */
   sent: { parentIds: string[]; childrenByParent: { parentId: string; childIds: string[] }[] };
+  /**
+   * The parents the last drain asked for. A subscribe that only carries a new
+   * child list still records the parents it named, so a parent that changed
+   * without a drain is asked for on the next one (issue #600): the child that
+   * left one registry for another needs the reports that waited for it.
+   */
+  drainedFor: string[];
   subscribed: boolean;
   /** When this daemon last asked the far end to send everything again. */
   drainAskedAt: number;
@@ -331,7 +339,7 @@ export class RelayLinks {
         this.links.set(key, link);
       }
       link.state.children = want.children;
-      const parentsChanged = parentIds.join('\n') !== link.sent.parentIds.join('\n');
+      const parentsChanged = parentIds.join('\n') !== link.drainedFor.join('\n');
       // The child list is part of what the far machine keeps, since it tells a record
       // for a child its parent dropped from one it still runs (issue #428).
       const childrenChanged = childListsKey(childrenByParent) !== childListsKey(link.sent.childrenByParent);
@@ -615,6 +623,21 @@ export class RelayLinks {
   }
 
   /**
+   * Ask the daemon on a child's machine to move the child's relay record there
+   * to another parent (issue #600), so the reports it writes from now on wait
+   * for the recipient, and the ones it already holds move to that queue. A
+   * daemon there that predates the request is refused by name, and nothing
+   * changes here or there.
+   */
+  async give(host: string, ask: RelayGiveAsk): Promise<RelayGiveAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine is given here');
+    const text = await this.ask(host, 'relay-give', (id) => ({ type: 'relay-give', id, ...ask }));
+    const answer = JSON.parse(text) as Partial<RelayGiveAnswer>;
+    if (answer.moved !== true) throw new Error(`machine ${host} answered the give without moving the child: ${text.slice(0, 120)}`);
+    return { moved: true, readdressed: typeof answer.readdressed === 'number' ? answer.readdressed : 0 };
+  }
+
+  /**
    * Register a watch for a child on that machine, which its daemon runs and
    * delivers to the child's session there (docs/design/watch-plugins.md). A
    * daemon there that predates the request is refused by name.
@@ -643,7 +666,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -800,6 +823,7 @@ export class RelayLinks {
       parentIds,
       childrenByParent,
       sent: { parentIds: [], childrenByParent: [] },
+      drainedFor: [],
       subscribed: false,
       answered: false,
       offer: this.offerProtocol,
@@ -932,6 +956,7 @@ export class RelayLinks {
     this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
+    if (drain) link.drainedFor = [...link.parentIds];
   }
 
   private read(link: Link, child: ChildProcess, chunk: string): void {

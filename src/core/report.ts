@@ -5,12 +5,14 @@ import { LOCAL_HOST } from './machine.ts';
 import path from 'node:path';
 import { mcpDir, registryPath, relayChildPath } from './paths.ts';
 import { listParents, readParent, updateChild } from './registry.ts';
+import { giftedHolder } from './give.ts';
 import { store } from './store/index.ts';
 import { MODAL_LINE_LIMIT } from './modal.ts';
 import { readRelayRecord, type RelayRecord } from './relay-records.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, ReportVia, SpoolReport } from './types.ts';
 import { harnessNamed } from './harnesses/index.ts';
-import { freedOf, freedRefusal } from './peers.ts';
+import { freedRefusal } from './peers.ts';
+import { freeNow } from './free.ts';
 
 export function harnessForEnv(): string {
   if (process.env['BELLWETHER_HARNESS']) return process.env['BELLWETHER_HARNESS'];
@@ -108,14 +110,18 @@ export type ReportRoute = { kind: 'local'; parent: ParentRecord; child: ChildRec
  * connects to this machine to collect it.
  */
 export function routeReport(input: Pick<ReportInput, 'parentId' | 'childId' | 'paneId'>): ReportRoute {
-  // A freed agent has no parent to take a report, from its tool or its shell (issue #262).
-  const freed = freedOf(input.childId);
+  // A freed agent has no parent to take a report, from its tool or its shell (issue #262). A record
+  // that holds the child again answers for it, because its freed book is the history of that freeing (issue #600).
+  const freed = freeNow(input.childId);
   if (freed) throw new Error(freedRefusal('A report', freed));
   if (input.parentId) {
     const parent = readParent(input.parentId);
     const child = parent?.children.find((entry) => entry.id === input.childId);
     if (parent && child) return { kind: 'local', parent, child };
-    if (parent) throw new Error(`The parent registry ${registryPath(input.parentId)} holds no child ${input.childId ?? '(none named)'}, so the report was refused.`);
+    // The report names the session that gave the child away: it follows the give to the registry that took it (issue #600).
+    const handed = parent && input.childId ? giftedHolder(parent, input.childId) : undefined;
+    if (handed) return { kind: 'local', ...handed };
+    if (parent) throw new Error(`The parent registry ${registryPath(input.parentId)} holds no child ${input.childId ?? '(none named)'} and no record of giving one away, so the report was refused.`);
   } else {
     // A child id this machine has a relay record for is authoritative: a pane
     // id alone could match some other local child, so it is tried only after.
@@ -139,6 +145,7 @@ export function routeReport(input: Pick<ReportInput, 'parentId' | 'childId' | 'p
 }
 
 /** The parent on this machine whose registry lists a child id, if any. */
+/** The parent whose registry on this machine lists a child id, if any. A give moves the record, so the id finds the session that holds it now. */
 export function localParentOf(childId: string): { parent: ParentRecord; child: ChildRecord } | undefined {
   for (const parent of listParents()) {
     const child = parent.children.find((entry) => entry.id === childId);

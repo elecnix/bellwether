@@ -39,7 +39,8 @@ import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild,
 import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
@@ -123,6 +124,12 @@ export interface ToolContext {
   watches?: WatchService;
   /** Register a watch for a child on another machine, over the relay link to that machine. */
   relayWatch?: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => Promise<string>;
+  /** Move a child's relay record on its own machine to another parent, over the link this daemon holds there. */
+  relayGive?: GiveHooks['relayGive'];
+  /** Re-read what the relay links hold open, after a give changed which parent a machine serves. */
+  syncLinks?: () => void;
+  /** The sessions this machine's daemon holds, so a give finds a child's registry by the pane its adapter said hello from. */
+  hellos?: () => readonly string[];
 }
 
 function clientFor(ctx: ToolContext, host: string): Promise<HerdrClient> {
@@ -297,6 +304,32 @@ export const parentTools: ToolDefinition[] = [
         children: { type: 'string', description: 'Required when the child spawned children of its own: what happens to them. "adopted" takes them as your own children, "adopted:<peer address>" hands them to a peer, and "freed" frees them. Closing a child that holds children with neither is refused, with nothing written.' },
       },
       required: ['child'],
+    },
+  },
+  {
+    name: GIVE_TOOL,
+    description: "Give a child to another session in one call: one of this session's children, or a peer whose address this session holds. The child keeps its child id, and its record, briefs, unread events and watch thresholds move to the recipient together, so no moment exists in which no parent takes its reports. The recipient takes no action: one notice tells it it has a new child. The child hears once who its parent is, and a report its adapter still addresses to this session follows it to the recipient. A child on another machine moves the same way over the relay, and so does an adopted pane. This refuses to send a child to itself, to a session below it in the tree, to a session on another machine, to a child that has exited, is moving, restarting, teleporting or asking to be retired, that has not read its brief, that holds a live secret grant, or that holds children of its own at a depth the recipient would change.",
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
+        to: { type: 'string', description: 'The session that takes it: the name, id or pane of one of this session\'s children, or the name or address of a peer whose registry is on this machine.' },
+        reason: { type: 'string', description: 'Why, which the child and the recipient read.' },
+      },
+      required: ['child', 'to'],
+    },
+  },
+  {
+    name: RETURN_TOOL,
+    description: "Hand a child back to the session that gave it to this one. A return is rare and discouraged: it exists for a child that cannot do the work it was given, and it needs a reason, which the session that gave it reads. Only the session that gave the child may receive it back, and a child that came back by a return cannot bounce again: free it, or give it to another session. The child keeps its child id, and its briefs, unread events and watch thresholds move with it, as they did when it arrived.",
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
+        reason: { type: 'string', description: 'Why it cannot stay with this session. A return without one is refused.' },
+        to: { type: 'string', description: 'The session that gave it, when naming it is clearer: its id or its name. Anything else is refused.' },
+      },
+      required: ['child', 'reason'],
     },
   },
   {
@@ -773,7 +806,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   const addresses = sessionAddresses(record, caller.childId, ctx.parentId);
   const ownBook = ownedPeerBook(addresses);
   // A freed agent has no parent to report to, to grant its depth or to retire it (issue #262).
-  const freedSelf = ownBook?.book.freed ? ownBook.book : undefined;
+  // A record that holds the child again answers for it, here or through the machine that runs it (issue #600).
+  const freedSelf = ownBook?.book.freed && freeNow(caller.childId) ? ownBook.book : undefined;
   if (freedSelf && (name === 'parent_report' || name === REQUEST_DEPTH_TOOL || name === RETIRE_TOOL)) throw new Error(freedRefusal(name, freedSelf));
 
   if (name === PEER_SEND_TOOL) {
@@ -1125,6 +1159,21 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
+  if (name === GIVE_TOOL || name === RETURN_TOOL) {
+    const target = optionalString(args['child']);
+    if (!target) throw new Error(`${name} needs a child`);
+    const hooks = giveHooks(ctx);
+    const hellos = ctx.hellos?.() ?? [];
+    if (name === GIVE_TOOL) {
+      const to = optionalString(args['to']);
+      if (!to) throw new Error(`agent_give needs a session to give the child to, as \`to\``);
+      return giveChild(hooks, ctx.parentId, { child: target, to, ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) }, hellos);
+    }
+    const reason = optionalString(args['reason']);
+    if (!reason) throw new Error('agent_return needs a reason: it says why the child cannot stay with this session');
+    return returnChild(hooks, ctx.parentId, { child: target, reason, ...(optionalString(args['to']) ? { to: optionalString(args['to']) } : {}) });
+  }
+
   if (name === FREE_TOOL) {
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_free needs a child');
@@ -1403,6 +1452,25 @@ async function tellChild(ctx: ToolContext, child: ChildRecord, text: string): Pr
   } catch (error) {
     ctx.log?.(`depth: could not tell ${child.name} in pane ${child.paneId}: ${(error as Error).message}`);
   }
+}
+
+/**
+ * What a give needs of the daemon: the path a message takes to the child's
+ * session, the watcher of the registry it leaves and the one it joins, and the
+ * relay link to the machine that routes the child's reports.
+ */
+function giveHooks(ctx: ToolContext): GiveHooks {
+  return {
+    client: ctx.client,
+    ...(ctx.clientFor ? { clientFor: (host: string) => clientFor(ctx, host) } : {}),
+    ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
+    forget: (parentId, childId) => (ctx.freed ? ctx.freed(parentId, childId) : ctx.watcher.forget(childId)),
+    ...(ctx.adopted ? { adopted: (parentId, childId) => ctx.adopted?.(parentId, childId) } : {}),
+    ...(ctx.relayGive ? { relayGive: (host, ask) => (ctx.relayGive as NonNullable<ToolContext['relayGive']>)(host, ask) } : {}),
+    relayLost: (error) => relayGone(error),
+    ...(ctx.syncLinks ? { syncLinks: () => ctx.syncLinks?.() } : {}),
+    ...(ctx.log ? { log: ctx.log } : {}),
+  };
 }
 
 /** What a freeing and a peer message need from the daemon: the inbox, the relay link and the watcher. */

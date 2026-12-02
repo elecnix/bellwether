@@ -39,6 +39,7 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'relay-retire': { type: 'relay-retire', id: 'r1', parentId: 'p1', childId: 'c1', dir: '/work/wt', requestId: 'r1' },
   resume: { type: 'resume', id: 'r1', target: 's1' },
   'relay-free': { type: 'relay-free', id: 'f1', parentId: 'p1', childId: 'c1', token: 't', by: 'p1', byName: 'parent', at: AT },
+  'relay-give': { type: 'relay-give', id: 'g1', from: 'p1', to: 'p2', toName: 'nanny', childId: 'c1', at: AT, depth: 2, maxDepth: 2 },
   'relay-secret-open': { type: 'relay-secret-open', id: 'o1', parentId: 'p1', childId: 'c1', request: 'r1', name: 'API_KEY' },
   'relay-secret': { type: 'relay-secret', id: 's1', parentId: 'p1', childId: 'c1', delivery: { request: 'r1', name: 'API_KEY', kid: 'k1', decline: true, reason: 'no' } },
   'relay-secret-revoke': { type: 'relay-secret-revoke', id: 's1', parentId: 'p1', childId: 'c1', request: 'r1', name: 'API_KEY' },

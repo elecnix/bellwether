@@ -76,6 +76,12 @@ export interface ResumeTarget {
   host?: string;
   /** For a session no child record names: the claim that its cwd is the worktree its parent made for it (issues #341, #328). */
   ownsWorktree?: boolean;
+  /**
+   * The id a session no child record names starts under. A caller that has to
+   * write something against that id first, such as the entry a consultation
+   * marks, picks it rather than learning it from the reply.
+   */
+  childId?: string;
 }
 
 export interface ResumeOptions {
@@ -219,7 +225,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const child: ChildRecord = existing
     ? { ...existing }
     : {
-        id: newChildId(),
+        id: target.childId ?? newChildId(),
         name: target.name ?? `resumed-${path.basename(session.value, '.jsonl').slice(-8)}`,
         kind,
         harness: requireHarness(kind).harness,

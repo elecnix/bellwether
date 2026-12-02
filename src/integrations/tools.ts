@@ -57,6 +57,14 @@ import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY
 import { describeSecrets } from '../core/secrets.ts';
 import { WATCH_TOOL, changeWatch, describeWatch } from '../core/watch.ts';
 import { KNOWLEDGE_WRITE_TOOL, knowledgeParts, writeChildKnowledge, writeOwnKnowledge } from '../core/knowledge-write.ts';
+import { knowledgeTarget, resumeKnowledgeHere, resumeKnowledgeThere, type KnowledgeResumeRequest } from '../core/knowledge-resume.ts';
+import { parentRelater } from '../core/knowledge-lineage.ts';
+import { knowledgeName } from '../core/knowledge.ts';
+import { sameMachine } from '../core/machine-identity.ts';
+import { store } from '../core/store/index.ts';
+import { findKnowledge } from '../core/store/rules.ts';
+import { newChildId } from '../core/outbox.ts';
+import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 
@@ -140,7 +148,8 @@ export const parentTools: ToolDefinition[] = [
     schema: {
       type: 'object',
       properties: {
-        resume: { type: 'string', description: 'Message an earlier child rather than start a new one: its name, its id, or its session id. herdr decides whether it is alive. A session id no child of this session ran also takes kind, name, cwd and machine, and comes back as a new child. Omit it to start a new child.' },
+        resume: { type: 'string', description: 'Message an earlier child rather than start a new one: its name, its id, or its session id. herdr decides whether it is alive. A session id no child of this session ran also takes kind, name, cwd and machine, and comes back as a new child. A knowledge entry key, as `knowledge_search` prints it, resumes the session that entry names as a consulting child of this session, on the machine its card names, and records a `consulted` stage on the entry. A consultation answers questions and its turns leave the entry\'s last working turn alone.' },
+        accept_undescribed: { type: 'boolean', description: 'With resume naming a knowledge entry that holds no paragraph: resume it anyway, so it can write one. The entry\'s own turns still leave its last working turn alone. Refused for every other resume.' },
         // Read from the harness registry each time the list is sent, so a harness's entry is all it takes to offer its kind.
         kind: {
           type: 'string',
@@ -941,6 +950,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (args['add_channels'] !== undefined) {
       throw new Error(`add_channels starts a channel on a launch that builds a line now, and a resume continues one: call agent_restart on ${held?.name ?? target} with add_channels, which keeps the same session and names the entry on its next launch.`);
     }
+    if (args['accept_undescribed'] === true && !(held === undefined && knowledgeTarget(target))) {
+      throw new Error(`accept_undescribed applies to a knowledge entry resumed as a consultation, and "${target}" names ${held ? `a child of this session (${held.name})` : 'no knowledge entry'}. Drop it, or pass the key a knowledge search prints.`);
+    }
+    // A knowledge entry resumed as a consultation goes to the machine its card
+    // names, which may be another one, and it is a child of this session rather
+    // than a message to an earlier one (issue #501).
+    if (!held && knowledgeTarget(target)) {
+      return resumeKnowledge(ctx, record, caller, target, args);
+    }
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
       target: optionalString(args['resume']) ?? '',
       prompt: optionalString(args['prompt']),
@@ -1399,6 +1417,65 @@ function freeHooks(ctx: ToolContext): FreeHooks {
     ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
     ...(ctx.log ? { log: ctx.log } : {}),
   };
+}
+
+/**
+ * Resume a knowledge entry as a consulting child of this session (issue #501).
+ * The entry's card says which machine ran the session, so the work happens
+ * there: here when the card names this machine, and otherwise over the relay,
+ * as one request that machine answers with a pane. The entry's paragraph and
+ * last working turn stay as they were, and the reply says which of them the
+ * consultation kept.
+ */
+async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: CallerIdentity, target: string, args: Record<string, unknown>): Promise<string> {
+  const parsed = knowledgeTarget(target);
+  if (!parsed) throw new Error(`"${target}" is not a knowledge entry key. A search prints one as \`kind:session\`.`);
+  const entry = findKnowledge(store().knowledgeEntries(), target);
+  const here = hostName();
+  const asked = optionalString(args['machine']);
+  const onThisMachine = entry ? sameMachine({ host: entry.card.host, ...(entry.card.machineId ? { machineId: entry.card.machineId } : {}) }, here) : asked === undefined || asked === LOCAL_HOST;
+  const host = onThisMachine ? LOCAL_HOST : (entry?.card.host ?? asked);
+  if (!host) throw new Error(`no knowledge entry on this machine answers to "${target}", and no machine was named: pass machine, or run \`bellwether knowledge search\` on the machine that holds it.`);
+  if (asked !== undefined && asked !== LOCAL_HOST && entry && entry.card.host !== asked && !onThisMachine) {
+    throw new Error(`${target} ran on machine ${entry.card.host}, not ${asked}: a consultation starts where the session ran, so nothing was started.`);
+  }
+  const kind = entry?.card.kind ?? parsed.kind;
+  const harness = harnessNamed(kind);
+  if (!harness) throw new Error(`Bellwether does not know the harness ${kind} that ${target} names, so nothing was started.`);
+  const childId = newChildId();
+  const label = optionalString(args['name']) ?? (entry ? knowledgeName(entry) : `${parsed.kind}-${parsed.session.slice(-6)}`);
+  const request: KnowledgeResumeRequest = {
+    key: target,
+    childId,
+    name: label,
+    caller: parentRelater(record),
+    ...(optionalString(args['cwd']) ? { cwd: optionalString(args['cwd']) } : {}),
+    ...(args['accept_undescribed'] === true ? { acceptUndescribed: true } : {}),
+    ...(optionalString(args['prompt']) ? { prompt: optionalString(args['prompt']) } : {}),
+  };
+  const lines: string[] = [];
+  if (onThisMachine) {
+    if (!entry) throw new Error(`no knowledge entry on this machine answers to "${target}". Run \`bellwether knowledge search <term>\` to find one, or pass machine to ask the machine that holds it.`);
+    const answer = await resumeKnowledgeHere({ client: ctx.client, ...(ctx.inbox ? { inbox: ctx.inbox } : {}), ...(ctx.log ? { log: ctx.log } : {}) }, record, entry, request, { ...(ctx.restart ?? {}) });
+    ctx.watcher.reset(answer.child.id);
+    lines.push(`Resumed ${knowledgeName(entry)} (${entry.key}) as a consultation in pane ${answer.child.paneId}, as child ${answer.child.id}, on route ${routeLabel(answer.child.route)}.`);
+    lines.push(`The entry keeps its paragraph${entry.knownAsOf ? ` and its last working turn at ${entry.knownAsOf}` : ''}, and records a consulted stage for ${request.caller.name} (${request.caller.address}) at ${new Date().toISOString()}. Its turns leave the last working turn alone.`);
+    if (answer.movedFrom) lines.push(`Its folder ${answer.movedFrom} had gone, so Bellwether copied its session to ${answer.cwd} and read every file back before starting it.`);
+    if (answer.undescribed) lines.push('The entry holds no paragraph, which accept_undescribed accepted: ask it to write one before it reports.');
+    if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model: ${answer.undelivered}`);
+    lines.push(`herdr link: ${herdrLink('pane', answer.child.paneId)}`);
+    return lines.join('\n');
+  }
+  if (!ctx.remote?.knowledgeResume) throw new Error(`${target} ran on machine ${host}, and this session holds no relay connection to it, so nothing was started.`);
+  const answer = await resumeKnowledgeThere({ ask: (machine, ask) => (ctx.remote as NonNullable<ToolContext['remote']>).knowledgeResume!(machine, ask) }, record, request, host as string, { kind, harness: harness.harness });
+  ctx.watcher.reset(answer.child.id);
+  lines.push(`Resumed ${entry ? knowledgeName(entry) : target} (${target}) as a consultation on machine ${host} in pane ${answer.paneId}, as child ${answer.child.id}.`);
+  lines.push('That machine read its own entry, set the consulting marker and started the session there. The entry keeps its paragraph and its last working turn, and its turns leave the last working turn alone.');
+  if (answer.movedFrom) lines.push(`Its folder ${answer.movedFrom} had gone, so Bellwether copied its session to ${answer.cwd} and read every file back before starting it.`);
+  if (answer.undescribed) lines.push('The entry holds no paragraph, which accept_undescribed accepted: ask it to write one before it reports.');
+  if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model there: ${answer.undelivered}`);
+  lines.push(`herdr link: ${herdrLink('pane', answer.paneId)}`);
+  return lines.join('\n');
 }
 
 function registrar(ctx: ToolContext, record: { id: string }): RegisterRemote | undefined {

@@ -16,7 +16,7 @@ import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { Outbox } from './outbox.ts';
 import { store } from './store/index.ts';
 import { describeDecisions, mutateParent, readParent, recordDecisions, takeUntoldDecisions, updateChild } from './registry.ts';
-import { learnChild, learnTranscript, learnWorkedTurn } from './knowledge-lineage.ts';
+import { endConsultation, learnChild, learnTranscript, learnWorkedTurn } from './knowledge-lineage.ts';
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
@@ -665,6 +665,8 @@ export class Watcher {
       tabClosed(entry, new Date().toISOString());
     });
     removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child) });
+    // A consultation stops being one when its child leaves (issue #501).
+    if (child.session?.value) endConsultation({ kind: child.kind, session: child.session.value }, child.id);
     void this.releaseWorkspace(child);
     void this.retire(child.id);
   }
@@ -859,6 +861,8 @@ export class Watcher {
     child = viewOf(child, { ...(harnessEnded ? { harnessEnded } : {}), ...(detail.session || detail.reason ? { paneEnd: { pane: child.paneId, how, at: new Date().toISOString(), ...detail } } : {}) });
     // A brief nothing shows the child read stays for the resume that hands it over (issue #132).
     removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child) });
+    // A consultation stops being one when its child exits, and its later work counts again (issue #501).
+    if (child.session?.value) endConsultation({ kind: child.kind, session: child.session.value }, child.id);
     if (hostOf(child) !== LOCAL_HOST && this.cleanupRemote) {
       const left = child;
       const cleanup = this.cleanupRemote(child).catch((error: unknown) => {

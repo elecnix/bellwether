@@ -58,6 +58,8 @@ import { updateChild } from '../core/registry.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
 import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
+import { endStaleConsultations } from '../core/knowledge-lineage.ts';
+import { knowledgeResumeForRelay } from '../core/knowledge-resume.ts';
 import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
@@ -267,6 +269,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   } catch (error) {
     log(`channels: could not move the 0.1.25 list: ${(error as Error).message}`);
   }
+
+  // A consultation that a daemon stopped during leaves its marker on the entry
+  // (issue #501). The first pass here clears each marker whose child no record
+  // holds, so the session's next ordinary turn counts as work again.
+  const consultationHolds = (childId: string): boolean => listParents().some((parent) => parent.children.some((child) => child.id === childId && !child.retireOutcome)) || readRelayRecord(childId) !== undefined;
+  for (const key of endStaleConsultations(consultationHolds)) log(`knowledge: cleared a consultation marker on ${key}, whose child no record holds`);
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
   fs.rmSync(options.socketPath, { force: true });
@@ -1235,6 +1243,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     void (async (): Promise<void> => {
       try {
         await pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
+        // A far child that exits takes its relay record, and its consultation ends with it (issue #501).
+        for (const key of endStaleConsultations(consultationHolds)) log(`knowledge: cleared a consultation marker on ${key}, whose child no record holds`);
         for (const id of pruneWatches(homeStore(), now())) log(`watch ${id}: its source ended a day ago and its last event was read, so the prune removed it`);
       } catch (error) {
         log(`prune failed: ${(error as Error).message}`);
@@ -2196,6 +2206,38 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A parent's daemon on another machine, for a child this machine holds a relay record for.
         const answer = await relayMessage(request);
         log(`${request.type} ${request.message.id} for child ${request.childId}: ${answer.delivered ? (answer.unanswered ? `pushed to its session, which ${answer.unanswered.replace(/^its session /, '')}` : `taken by its session (${answer.via})`) : answer.reason}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-knowledge-resume') {
+        // A parent's daemon on another machine asks this one to resume a knowledge entry it holds as a consultation (issue #501).
+        // The notice goes into the child's session through the same path a parent's message takes, never into its pane.
+        const answer = await knowledgeResumeForRelay(
+          {
+            log,
+            send: async (message) => {
+              const id = `consult-${message.childId}-${Date.now().toString(36)}`;
+              const ask = { type: 'relay-message' as const, id, parentId: message.parentId, childId: message.childId, message: { id, from: 'Bellwether', text: message.text, at: new Date().toISOString() } };
+              // A session already connected takes the notice now, and its adapter answers.
+              // One still connecting gets it kept on the relay record, which its hello
+              // replays, so a notice is never typed into a pane and never lost.
+              return relayMessage({ ...ask, ...(inboxSocket(message.childId) ? { awaitSession: true } : { hold: true }) });
+            },
+            ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}),
+          },
+          {
+            parentId: request.parentId,
+            childId: request.childId,
+            key: request.key,
+            name: request.name,
+            ...(request.cwd ? { cwd: request.cwd } : {}),
+            ...(request.acceptUndescribed ? { acceptUndescribed: true } : {}),
+            caller: request.caller,
+            depth: request.depth,
+            ...(request.prompt ? { prompt: request.prompt } : {}),
+          },
+        );
+        log(`relay-knowledge-resume of ${request.key} for ${request.parentId}: ${answer.resumed ? `started it in pane ${answer.paneId}` : answer.reason.split('\n')[0]}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }

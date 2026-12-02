@@ -1,0 +1,25 @@
+{
+  "name": "gh-monitor",
+  "description": "Events for one GitHub pull request, issue or workflow run, from gh monitor.",
+  "command": ["node", "main.js"],
+  "protocol": "plugin/1",
+  "params": {
+    "type": "object",
+    "properties": {
+      "target": { "type": "string", "maxLength": 300, "description": "A pull request: owner/repo#number, a URL, or a number with repo." },
+      "repo": { "type": "string", "maxLength": 200, "description": "owner/name, needed with issue or runId." },
+      "issue": { "type": "integer", "minimum": 1 },
+      "runId": { "type": "integer", "minimum": 1 },
+      "events": { "type": "string", "maxLength": 500, "description": "Comma-separated gh monitor event kinds to keep, such as merged,closed." },
+      "interval": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Seconds between polls of a poller this watch starts." }
+    },
+    "additionalProperties": false
+  },
+  "secrets": [],
+  "tools": {},
+  "requires": ["gh"],
+  "exclusive": null,
+  "heartbeatSeconds": 300,
+  "feedback": false,
+  "env": ["GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]
+}

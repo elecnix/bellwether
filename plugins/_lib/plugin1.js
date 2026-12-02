@@ -1,0 +1,157 @@
+// @ts-check
+// The plugin/1 side the packaged plugins share (docs/watches.md, "The plugin/1
+// frames"). A packaged plugin is plain JavaScript, because Node does not strip
+// types from a file under node_modules, where an installed package keeps its
+// plugins. The directory's name starts with an underscore, so Bellwether never
+// reads it as a plugin.
+//
+// `runPlugin` reads `init`, hands the plugin a host, and keeps the frames in
+// order: `emit` resolves once the daemon's `ack` says the event and its cursor
+// are on disk, waits while 32 events are in flight or the daemon has paused
+// the plugin, and a heartbeat goes out while the event loop turns.
+
+/**
+ * @typedef {{ watch: { id: string, name: string }, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string }} Init
+ * @typedef {{ session: string, pane?: string, harness?: string, childId?: string }} Caller
+ * @typedef {{ ok: boolean, text?: string, error?: string }} CallResult
+ * @typedef {{ id: string, kind: string, text: string, at?: string, meta?: Record<string, string>, coalesce?: string, cursor?: any }} PluginEvent
+ * @typedef {object} Host
+ * @property {Init} init
+ * @property {(event: PluginEvent) => Promise<void>} emit Resolves once the daemon has the event on disk.
+ * @property {(cursor: any) => void} cursor Progress with no event.
+ * @property {(status: 'ok' | 'degraded' | 'waiting', reason?: string) => void} status
+ * @property {(reason: string) => void} done The source ended.
+ * @property {(handler: (tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) => void} onCall
+ * @property {() => boolean} paused Whether the daemon asked the plugin to stop reading its source.
+ * @property {(handler: () => void) => void} onResume
+ * @property {AbortSignal} signal Aborted on `stop` or when standard input closes.
+ */
+
+/** The most events in flight without an ack. */
+export const WINDOW = 32;
+
+/**
+ * @param {(host: Host) => Promise<void> | void} main
+ * @param {{ input?: NodeJS.ReadableStream, output?: NodeJS.WritableStream, exit?: (code: number) => void, heartbeatMs?: number }} [io]
+ */
+export async function runPlugin(main, io = {}) {
+  const input = io.input ?? process.stdin;
+  const output = io.output ?? process.stdout;
+  const exit = io.exit ?? ((code) => process.exit(code));
+  /** @param {Record<string, unknown>} frame */
+  const write = (frame) => {
+    output.write(`${JSON.stringify(frame)}\n`);
+  };
+  const stop = new AbortController();
+  /** @type {Map<string, () => void>} */
+  const acks = new Map();
+  /** @type {(() => void)[]} */
+  const waiters = [];
+  /** @type {(() => void)[]} */
+  const resumeHandlers = [];
+  let paused = false;
+  /** @type {((tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) | undefined} */
+  let callHandler;
+  /** @type {(init: Init) => void} */
+  let gotInit = () => {};
+  /** @type {Promise<Init>} */
+  const initialized = new Promise((resolve) => {
+    gotInit = resolve;
+  });
+  const wake = () => {
+    for (const waiter of waiters.splice(0)) waiter();
+  };
+  let buffered = '';
+  input.setEncoding?.('utf8');
+  input.on('data', (/** @type {string | Buffer} */ chunk) => {
+    buffered += chunk.toString();
+    for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
+      const line = buffered.slice(0, end);
+      buffered = buffered.slice(end + 1);
+      /** @type {any} */
+      let frame;
+      try {
+        frame = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (frame?.type === 'init') gotInit(frame);
+      else if (frame?.type === 'ack' && typeof frame.id === 'string') {
+        acks.get(frame.id)?.();
+        acks.delete(frame.id);
+        wake();
+      } else if (frame?.type === 'pause') paused = true;
+      else if (frame?.type === 'resume') {
+        paused = false;
+        wake();
+        for (const handler of resumeHandlers) handler();
+      } else if (frame?.type === 'call' && typeof frame.request === 'string') {
+        const request = frame.request;
+        if (!callHandler) write({ type: 'result', request, ok: false, error: 'this plugin answers no call' });
+        else
+          callHandler(String(frame.tool ?? ''), frame.args ?? {}, frame.caller ?? { session: '' })
+            .then((result) => write({ type: 'result', request, ...result }))
+            .catch((/** @type {Error} */ error) => write({ type: 'result', request, ok: false, error: error.message }));
+      } else if (frame?.type === 'stop') stop.abort();
+    }
+  });
+  input.on('end', () => stop.abort());
+  stop.signal.addEventListener('abort', () => {
+    wake();
+    setTimeout(() => exit(0), 50).unref?.();
+  });
+  const init = await initialized;
+  const period = io.heartbeatMs ?? (Number(process.env['BELLWETHER_WATCH_HEARTBEAT_SECONDS'] ?? '') * 500 || 60_000);
+  const beat = setInterval(() => write({ type: 'heartbeat' }), period);
+  beat.unref?.();
+  stop.signal.addEventListener('abort', () => clearInterval(beat));
+  write({ type: 'heartbeat' });
+  /** @type {Host} */
+  const host = {
+    init,
+    async emit(event) {
+      while ((paused || acks.size >= WINDOW) && !stop.signal.aborted) await new Promise((resolve) => waiters.push(() => resolve(undefined)));
+      if (stop.signal.aborted) return;
+      /** @type {Promise<void>} */
+      const acked = new Promise((resolve) => acks.set(event.id, resolve));
+      write({ type: 'event', at: event.at ?? new Date().toISOString(), ...event });
+      await Promise.race([acked, new Promise((resolve) => stop.signal.addEventListener('abort', () => resolve(undefined), { once: true }))]);
+    },
+    cursor(value) {
+      write({ type: 'cursor', cursor: value });
+    },
+    status(status, reason) {
+      write({ type: 'status', status, ...(reason ? { reason: reason.slice(0, 500) } : {}) });
+    },
+    done(reason) {
+      write({ type: 'done', reason: reason.slice(0, 500) });
+      stop.abort();
+    },
+    onCall(handler) {
+      callHandler = handler;
+    },
+    paused: () => paused,
+    onResume(handler) {
+      resumeHandlers.push(handler);
+    },
+    signal: stop.signal,
+  };
+  await main(host);
+}
+
+/**
+ * A metadata map the daemon accepts: keys of `[a-z_]{1,32}`, single-line
+ * values of at most 200 characters, at most 12 entries.
+ * @param {Record<string, unknown>} fields
+ * @returns {Record<string, string>}
+ */
+export function meta(fields) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (Object.keys(out).length >= 12) break;
+    if (value === undefined || value === null || value === '' || !/^[a-z_]{1,32}$/.test(key)) continue;
+    out[key] = String(value).replace(/[\r\n]+/g, ' ').slice(0, 200);
+  }
+  return out;
+}

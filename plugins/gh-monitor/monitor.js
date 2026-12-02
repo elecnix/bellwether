@@ -52,7 +52,8 @@ export function ghArgs(params, opts) {
  * the whole line, timestamp included, so the same line sent again from the
  * spool has the same id, and the daemon drops it as one it already holds.
  * @param {string} line
- * @returns {{ id: string, kind: string, text: string, at?: string, meta?: Record<string, string> } | { status: 'ok' | 'degraded', reason: string } | undefined}
+ * A status keeps the same kind of id, so two status lines never share one.
+ * @returns {{ id: string, kind: string, text: string, at?: string, meta?: Record<string, string> } | { id: string, status: 'ok' | 'degraded', reason: string } | undefined}
  */
 export function eventFromLine(line) {
   const id = `gh-${crypto.createHash('sha256').update(line).digest('hex').slice(0, 32)}`;
@@ -68,7 +69,7 @@ export function eventFromLine(line) {
   const message = typeof parsed.message === 'string' ? parsed.message : '';
   if (parsed.type === 'degraded') {
     const recovered = typeof parsed.notice === 'string' && parsed.notice.includes('✅');
-    return { status: recovered ? 'ok' : 'degraded', reason: message || 'gh monitor reports a degraded read' };
+    return { id, status: recovered ? 'ok' : 'degraded', reason: message || 'gh monitor reports a degraded read' };
   }
   const kind = parsed.type.toLowerCase().replace(/[^a-z0-9_.-]/g, '-').slice(0, 64) || 'line';
   const text = [message, typeof parsed.detail === 'string' ? parsed.detail : ''].filter(Boolean).join('\n') || line;

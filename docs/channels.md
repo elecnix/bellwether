@@ -83,9 +83,9 @@ It writes the config, reads it back, and only then deletes the text file. A cras
 
 Once the migration finishes, the machine has one file, and `~/.bellwether/channels.txt` has left the disk. `doctor` and `channels list` print the config's path. A downgrade to 0.1.25 finds the text file missing, so its sessions load only the channels their launch lines name until a person writes one again, and the 0.1.26 release note says so.
 
-## Channels for one restart
+## Channels for one spawn or restart
 
-`agent_restart` takes `add_channels` and `remove_channels`, and `bellwether restart TARGET` takes `--add-channel` and `--remove-channel`:
+`agent_spawn` takes `add_channels` for the child it starts, and so does `agent_restart`, which takes `remove_channels` too. `bellwether restart TARGET` takes `--add-channel` and `--remove-channel`:
 
 ```sh
 bellwether restart reaper --add-channel server:example-inbox
@@ -108,4 +108,8 @@ The child record keeps two things: what its own command line reported as `channe
 
 ## A child on another machine
 
-A child on another machine gets the list that the parent's machine decides, because the child's record is there and a restart settles its channels there. A route follows the opposite rule: the machine that runs the child resolves it, because the operator installs the launcher there. [Issue #574](https://github.com/elecnix/bellwether/issues/574) covers that difference, and this release does not change it.
+Channels resolve on the machine that runs the child, as routes do. A child this machine starts takes the list here. One it starts elsewhere takes that other machine's list, and the answer becomes the launch line. `bellwether relay-register` asks there at a spawn or a resume, and a restart asks over the relay. The child record's plan and `agent_list` then say what that machine loaded, so a parent reads the child's real line rather than this machine's intention.
+
+`add_channels` on `agent_spawn` and `agent_restart` sends a name and nothing else. The machine that will run the child resolves each name against its own settings. A name it cannot load stops the spawn before the tab opens, or leaves a restart as it was, with a sentence giving the entry, the machine, and what to install there. For Claude Code, a `server:` must be one that machine defines in a server scope or that one of its plugins provides, and a `plugin:` must appear in its Claude Code plugin record. On a pi child's machine, the `extension:` path must exist. Bellwether checks a form and not an install for two entries. pi resolves an `npm:`, `git:` or `builtin:` source itself at every start, so no check on that machine can say whether it loads. A machine with no Claude Code state file gives Bellwether nothing to read, so it refuses nothing.
+
+A child on this machine keeps the rule it had. It loads the list here, and a name the caller adds goes on its line, which Bellwether leaves unchecked. When the other machine runs a Bellwether older than 0.1.27, the child loads only the channels its own launch line gives, and the spawn reply says that Bellwether could not read that machine's list. [remote-machines.md](remote-machines.md) describes the connection that sends the question.

@@ -8,7 +8,8 @@ import { LOCAL_HOST } from '../machine.ts';
 import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
 import { backgroundWorkIn, lastTranscriptModel, lastTurnError, locateClaudeTranscript } from '../transcript.ts';
-import { BELLWETHER_VERSION } from '../version.ts';
+import { BELLWETHER_VERSION, claudePluginsFile } from '../version.ts';
+import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
 import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
 
@@ -59,6 +60,25 @@ const claudeChannels: ChannelForm = {
   own: [CLAUDE_CHANNEL_ENTRY],
   namesOwn: namesBellwetherChannel,
   secondCopy: "a second copy loads the same adapter twice, and Bellwether turns its own plugin off in a child it starts for exactly that reason",
+  // What this machine's Claude Code can load for a session in cwd, asked only
+  // for a child that runs here for a parent elsewhere (issue #574): a server
+  // its own scopes, its project scope or one of its plugins defines, or a
+  // plugin its record holds. A machine with no Claude Code state file refuses
+  // nothing, because Bellwether cannot judge what it cannot read.
+  installed(entry, where) {
+    const value = entry.trim();
+    const reach = claudeReach(where.cwd, where.env);
+    if (!reach.checked) return undefined;
+    const server = /^server:(.+)$/.exec(value)?.[1];
+    if (server) {
+      if (reach.servers.has(server)) return undefined;
+      return `${value} names no server Claude Code on machine ${where.machine} knows: no scope there defines ${server}, and no installed plugin does either (${reach.files.join(', ') || 'no state file'}). Add it there with \`claude mcp add ${server} -- …\`, or drop the entry from add_channels.`;
+    }
+    const plugin = /^plugin:([^@]+)@(.+)$/.exec(value);
+    if (!plugin) return undefined;
+    if (reach.plugins.has(`${plugin[1]}@${plugin[2]}`)) return undefined;
+    return `${value} names a plugin machine ${where.machine} has not installed: ${claudePluginsFile(where.env)} holds no ${plugin[1]}@${plugin[2]}. Run \`/plugin install ${plugin[1]}@${plugin[2]}\` there, or drop the entry from add_channels.`;
+  },
   args: channelArgs,
 };
 

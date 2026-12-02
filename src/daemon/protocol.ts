@@ -1429,6 +1429,16 @@ function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[
   return { ...(added ? { added } : {}), ...(removed ? { removed } : {}), ...(listed ? { listed } : {}) };
 }
 
+/** The channel entries a restart asks to add or remove, each a name alone (issue #574). */
+function parseChannelChange(value: unknown): { add?: string[]; remove?: string[] } | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new ProtocolError('invalid_restart', 'a relay restart names what it changes about the channels as an object');
+  const add = stringList(value['add']);
+  const remove = stringList(value['remove']);
+  if (!add && !remove) return undefined;
+  return { ...(add ? { add } : {}), ...(remove ? { remove } : {}) };
+}
+
 function parseRestartChange(value: unknown): { via?: string; model?: string; keyFile?: string; provider?: string } | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new ProtocolError('invalid_restart', 'a relay restart names what it changes about the route as an object');
@@ -1653,7 +1663,13 @@ export function parseRequest(line: string): DaemonRequest {
       const channels = stringList(child['channels']);
       const channelPlan = parseChannelPlan(child['channelPlan']);
       const channelsAsked = child['channelsAsked'] === true ? { channelsAsked: true } : {};
-      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...channelsAsked };
+      // What the caller asked this restart to change about the child's
+      // channels, which the machine that runs the child resolves there
+      // (issue #574), and the entries the child's own line reported.
+      const channelChange = parseChannelChange(child['channelChange']);
+      const reported = stringList(child['reported']);
+      const childMachine = text(child['machine']);
+      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
       const herdrSession = text(value['herdrSession']);
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);

@@ -302,6 +302,17 @@ export interface ChannelForm {
   namesOwn(entry: string): boolean;
   /** What a second copy of Bellwether's own adapter would do, for the refusal that keeps one out. */
   secondCopy: string;
+  /**
+   * Why this machine cannot load the entry at all, or undefined when it can:
+   * the server its settings do not define, the plugin it has not installed,
+   * the extension file its disk does not hold (issue #574). A spawn on another
+   * machine asks this there, so a name that machine cannot load stops the
+   * spawn before the tab opens, rather than failing later in the pane. Absent
+   * for a harness whose entries this machine cannot judge, and never asked for
+   * a child on the machine the caller runs on, which keeps the rule it had.
+   * The answer is the whole sentence a caller reads, naming the machine.
+   */
+  installed?(entry: string, where: { cwd?: string; env: NodeJS.ProcessEnv; machine: string }): string | undefined;
   /** The arguments a launch line carries for these entries. */
   args(entries: readonly string[]): string[];
   /**

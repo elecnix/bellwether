@@ -6,7 +6,7 @@ import type { StartupDialogSet } from '../startup-dialogs.ts';
 import type { ToolSource } from '../tool-source.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { ChildRecord, ChildSession, ModelPair } from '../types.ts';
-import type { TurnError } from '../transcript.ts';
+import type { OpenCall, TurnError } from '../transcript.ts';
 
 /** A harness session, as herdr names it: an id, or the path of its file. */
 export interface HarnessSession {
@@ -266,6 +266,14 @@ export interface Conversation {
    * stop or detach the work (issue #573).
    */
   backgroundWork?(file: string): string[] | undefined;
+  /**
+   * The tool call the session is inside, read from a transcript file: a call
+   * the harness wrote with no result after it (issue #592). Undefined when the
+   * file cannot be read, and when the session is in no call. A harness that
+   * keeps no such record leaves this out, and then the watcher judges a quiet
+   * child by its screen alone, as it did before.
+   */
+  openCall?(file: string): OpenCall | undefined;
 }
 
 /**

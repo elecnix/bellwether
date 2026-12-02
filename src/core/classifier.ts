@@ -93,6 +93,13 @@ export interface Observation {
   busy?: boolean;
   /** The one-line name of a dialog the child waits on, while it is open. */
   prompt?: string;
+  /**
+   * True while the child's transcript shows a tool call with no result, so the
+   * child is inside a command and the quiet is the command's (issue #592).
+   * Never set for a harness whose record the caller cannot read: the quiet is
+   * then all it has, and today's rule stands.
+   */
+  inCall?: boolean;
 }
 
 export interface InitialSeed {
@@ -118,7 +125,10 @@ export function initialState(status: AgentStatus, now: number, seed: InitialSeed
   return {
     status,
     statusSince: now,
-    lastBusyAt: now,
+    // The record says when the child last moved. A seeded clock that starts at
+    // now would mean a child first seen through its record never reaches the
+    // stuck threshold the record has already passed (issue #592).
+    lastBusyAt: activityAt,
     lastActivityAt: activityAt,
     firedInactiveFor: seed.firedInactiveFor,
     ...(seed.completionSeq === undefined ? {} : { completionSeq: seed.completionSeq }),
@@ -173,6 +183,19 @@ export function seedFor(child: ChildRecord, now: number, options: { crossed?: bo
   // A final report waiting for a turn in an earlier pane covers nothing here.
   const seq = baseline ? baseline.seq : seqHere(child);
   return initialState(child.lastStatus, now, { ...common, completionSeq: seq, reportedFor: seq, base: seq, fresh: !baseline?.worked });
+}
+
+/**
+ * Whether a pass should read the child's session for the call it is inside: it
+ * is working, no dialog is up, it moved in no way, and it has been quiet past
+ * the shorter of its stuck and inactivity thresholds, which is when one of
+ * those two notices is due. The read costs a transcript parse, so the watcher
+ * asks this first and a busy child costs nothing (issue #592).
+ */
+export function callReadDue(state: ClassifierState, observation: Observation, now: number, limits: SettleLimits): boolean {
+  if (observation.status !== 'working' && observation.status !== 'unknown') return false;
+  if (observation.busy || observation.prompt !== undefined || state.prompt !== undefined) return false;
+  return now - state.lastBusyAt >= Math.min(limits.stuckMs, limits.inactiveMs ?? DEFAULT_INACTIVE_MS);
 }
 
 export function isReady(status: AgentStatus): boolean {
@@ -281,13 +304,21 @@ export function advance(state: ClassifierState, observation: Observation, now: n
   if (isReady(next.status) && next.completionSeq === undefined && state.status !== next.status && now - next.statusSince >= limits.idleMs) {
     return { state: { ...next, completionSeq: 1, reportedFor: 1 }, event: 'idle' };
   }
-  if ((next.status === 'working' || next.status === 'unknown') && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
+  if ((next.status === 'working' || next.status === 'unknown') && !observation.inCall && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
     return { state: { ...next, firedStuckSince: next.lastBusyAt }, event: 'stuck' };
   }
   // Inactivity is checked last, so it never displaces a more specific event
   // from the same pass. Whatever it defers fires on a later pass, because
   // nothing here consumes the inactivity clock until it fires.
-  if (now - next.lastActivityAt >= (limits.inactiveMs ?? DEFAULT_INACTIVE_MS) && (next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor)) {
+  //
+  // A child inside a tool call is working, and stuck does not speak for it, so
+  // the inactivity notice is the one that reaches its parent. It therefore
+  // comes at the earlier of the two thresholds: the child's own inactivity
+  // threshold, whose default is the shorter, and the stuck one, so a parent
+  // that set inactivity high still hears about a long command at the point it
+  // would have heard a stall (issue #592).
+  const inCallPast = observation.inCall === true && now - next.lastBusyAt >= limits.stuckMs;
+  if ((now - next.lastActivityAt >= (limits.inactiveMs ?? DEFAULT_INACTIVE_MS) || inCallPast) && (next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor)) {
     return { state: { ...next, firedInactiveFor: next.lastActivityAt }, event: 'inactive' };
   }
   return { state: next };

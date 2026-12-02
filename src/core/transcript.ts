@@ -335,6 +335,139 @@ const BACKGROUND_AGENT_START = /Async agent launched[\s\S]{0,400}?agentId: ([A-Z
 const BACKGROUND_TASK_END = /<task-id>([^<\s]+)<\/task-id>/g;
 
 /**
+ * The tool call a session is inside, as its harness wrote it: a call it made
+ * with no result after it yet. The `detail` is what the call names on one
+ * line, such as a shell command, and `since` is when the harness wrote it.
+ */
+export interface OpenCall {
+  /** The id the harness gave the call, which its result carries. */
+  id: string;
+  /** The tool the call names, as the harness spells it. */
+  tool: string;
+  /** What the call names, on one shortened line: a command, a path, a pattern. */
+  detail?: string;
+  /** When the harness wrote the call, which is when the tool started in the turn. */
+  since?: string;
+}
+
+/** What a harness's conversation says about the work a session is still doing. */
+export interface SessionWork {
+  /** The background tasks the harness has not reported finished, by id (issue #573). */
+  background: string[];
+  /** The call the session is inside, when the newest turn made one and it has no result yet. */
+  openCall?: OpenCall;
+}
+
+/**
+ * The work a session's transcript shows it still does: the background tasks
+ * its harness has not reported finished, and the tool call it is inside. One
+ * read answers both, because both come from the same lines. Undefined when the
+ * file cannot be read, so a caller never reads a missing transcript as a
+ * session with nothing running.
+ */
+export function sessionWorkIn(file: string): SessionWork | undefined {
+  let content: string;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const lines = content.split('\n');
+  const background = new Set<string>();
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    for (const match of line.matchAll(BACKGROUND_TASK_START)) background.add(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_AGENT_START)) background.add(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_TASK_END)) background.delete(match[1] as string);
+  }
+  const openCall = openCallInLines(lines);
+  return { background: [...background], ...(openCall ? { openCall } : {}) };
+}
+
+/** The most characters a call's detail keeps, so a long command stays on one line. */
+const DETAIL_LIMIT = 160;
+
+/** The input fields that name what a call does, in the order worth naming. */
+const DETAIL_FIELDS = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt'] as const;
+
+/**
+ * The call a session is inside: a call in its newest assistant message with no
+ * result after it. A harness writes the call when the tool starts and the
+ * result when it returns, so a call still without one is running. A newer
+ * assistant message means the turn moved on, as an interrupted call does, and
+ * a subagent's calls are its own, not the session's. Claude Code writes one
+ * entry per content block and names them all with one message id, so the run
+ * of entries sharing the newest id is one message. Scanned from the end, so a
+ * long transcript costs the lines after the newest assistant message rather
+ * than all of them.
+ */
+function openCallInLines(lines: readonly string[]): OpenCall | undefined {
+  const calls: { id: string; tool: string; input?: Record<string, unknown>; since?: string }[] = [];
+  const answered = new Set<string>();
+  /** The message id of the newest assistant entry, once one is found. */
+  let newest: string | null | undefined;
+  let found = false;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (!line?.trim()) continue;
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    // A subagent's turn is not the child's own, so neither are the calls in it.
+    if (record['isSidechain'] === true) continue;
+    const body = typeof record['message'] === 'object' && record['message'] !== null ? (record['message'] as Record<string, unknown>) : undefined;
+    const blocks = body && Array.isArray(body['content']) ? (body['content'] as unknown[]) : [];
+    // Results and ends come after their call, so they are read first.
+    for (const block of blocks) {
+      if (typeof block !== 'object' || block === null) continue;
+      const part = block as Record<string, unknown>;
+      if (part['type'] === 'tool_result' && typeof part['tool_use_id'] === 'string') answered.add(part['tool_use_id']);
+    }
+    if (typeof body?.['toolCallId'] === 'string') answered.add(body['toolCallId']);
+    if (record['type'] !== 'assistant' && body?.['role'] !== 'assistant') continue;
+    const id = typeof body?.['id'] === 'string' ? body['id'] : null;
+    // An older assistant message ends the newest one, whatever calls it made.
+    if (found && id !== newest) break;
+    if (!found) {
+      found = true;
+      newest = id;
+    }
+    const since = typeof record['timestamp'] === 'string' ? record['timestamp'] : undefined;
+    for (const block of blocks) {
+      if (typeof block !== 'object' || block === null) continue;
+      const part = block as Record<string, unknown>;
+      if ((part['type'] !== 'tool_use' && part['type'] !== 'toolCall') || typeof part['id'] !== 'string') continue;
+      const input = typeof part['input'] === 'object' && part['input'] !== null ? (part['input'] as Record<string, unknown>) : typeof part['arguments'] === 'object' && part['arguments'] !== null ? (part['arguments'] as Record<string, unknown>) : undefined;
+      calls.push({ id: part['id'], tool: typeof part['name'] === 'string' ? part['name'] : 'a tool', ...(input ? { input } : {}), ...(since ? { since } : {}) });
+    }
+    // Without a message id, this entry is the whole message, and an earlier
+    // one is another message (pi writes one entry per assistant message).
+    if (newest === null) break;
+  }
+  const open = calls.find((call) => !answered.has(call.id));
+  if (!open) return undefined;
+  const detail = detailOf(open.input);
+  return { id: open.id, tool: open.tool, ...(detail ? { detail } : {}), ...(open.since ? { since: open.since } : {}) };
+}
+
+/** What a call names, on one shortened line: its command, its path, or its own words. */
+function detailOf(input: Record<string, unknown> | undefined): string | undefined {
+  if (!input) return undefined;
+  for (const field of DETAIL_FIELDS) {
+    const value = input[field];
+    if (typeof value !== 'string' || !value.trim()) continue;
+    const line = value.replace(/\s+/gu, ' ').trim();
+    return line.length > DETAIL_LIMIT ? `${line.slice(0, DETAIL_LIMIT - 1)}…` : line;
+  }
+  return undefined;
+}
+
+/**
  * The work a session started in the background that its harness has not
  * reported finished, as the ids Claude Code gave each task: a background
  * shell's result names its task, and a subagent's result names its agent id,
@@ -346,18 +479,15 @@ const BACKGROUND_TASK_END = /<task-id>([^<\s]+)<\/task-id>/g;
  * transcript as a session with nothing running.
  */
 export function backgroundWorkIn(file: string): string[] | undefined {
-  let content: string;
-  try {
-    content = fs.readFileSync(file, 'utf8');
-  } catch {
-    return undefined;
-  }
-  const running = new Set<string>();
-  for (const line of content.split('\n')) {
-    if (!line.trim()) continue;
-    for (const match of line.matchAll(BACKGROUND_TASK_START)) running.add(match[1] as string);
-    for (const match of line.matchAll(BACKGROUND_AGENT_START)) running.add(match[1] as string);
-    for (const match of line.matchAll(BACKGROUND_TASK_END)) running.delete(match[1] as string);
-  }
-  return [...running];
+  return sessionWorkIn(file)?.background;
+}
+
+/**
+ * The tool call a session is inside, or undefined when it is in none, and when
+ * its transcript cannot be read (issue #592). A child inside a long command
+ * writes nothing, so its screen is unchanged while it works; this is the read
+ * that tells that quiet from a frozen turn.
+ */
+export function openCallIn(file: string): OpenCall | undefined {
+  return sessionWorkIn(file)?.openCall;
 }

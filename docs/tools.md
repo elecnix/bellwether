@@ -214,7 +214,7 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | report | The child calls `parent_report`. | none |
 | idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the last message of the turn, or the error that ended it (see [A turn that failed](#a-turn-that-failed)). | 5 s |
 | blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
-| stuck | herdr reports `working` or `unknown`, and the child has been quiet past the threshold. | 10 min |
+| stuck | herdr reports `working` or `unknown`, the screen hasn't moved past the threshold, and the child's session doesn't show a tool call in progress. Bellwether never calls a child inside a command stuck: the `inactive` event carries that, with the command's name. | 10 min |
 | inactive | No status change, output, new turn or report for the child's inactivity threshold, which `agent_watch` changes on a live child. | none |
 | exited | The pane exits or closes, or the harness ends and leaves its pane open. | none |
 
@@ -357,6 +357,10 @@ The inactivity notice handles a quiet child, naming it once per quiet period. Th
 A turn end is already an event. herdr numbers each finished turn, and `idle` follows within about five seconds, so a parent hears every turn boundary without setting anything. [One event per turn](#one-event-per-turn) gives the cases. A child that stops on a dialog gives `blocked` after three seconds.
 
 `stuck` and `inactive` cover the spells that produce none of those events. `stuck` fires when a child that is still working has produced nothing for its stuck threshold, 10 minutes unless something sets another. `inactive` fires when a child has neither changed status nor produced output, a new turn or a report, for its inactivity threshold, 5 minutes by default. The shortest inactivity threshold is one minute, and no call switches the notice off, so a child that doesn't produce output still reaches its parent.
+
+A full test tier or a build writes nothing for minutes. The screen shows the command and its elapsed time while the child works, so a check on screen changes alone reads a busy child as frozen. Bellwether reads the child's session for the tool call the harness wrote with no result after it, and it doesn't call that child stuck: the quiet belongs to the command. The `inactive` event carries the news instead, with the command, how long it has run and what it prints, from the session and not from the screen. Bellwether sends it at the earlier of the child's inactivity threshold and its stuck one, so a parent that set inactivity high hears about a long command at the point it would have heard a stall. Once the call returns, the stuck clock starts again, and a child that stops producing output after it draws a stuck event as before.
+
+The read needs a session file Bellwether can find. A child on another machine, an adopted child whose session it never located, and a harness whose store it doesn't read for calls all keep the screen-only rule, and so does a child that has no session file yet.
 
 `agent_spawn` and `agent_adopt` set both at the start. `agent_watch` changes them on a live child and changes nothing else: the next watcher pass reads the new values, and nothing restarts.
 

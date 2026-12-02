@@ -11,7 +11,7 @@ import { closingNow, restartFailureText } from './restart.ts';
 import { teleportTold } from './requests.ts';
 import fs from 'node:fs';
 import type { HerdrClient, HerdrEvent, Subscription } from './herdr-client.ts';
-import { DEFAULT_LIMITS, advance, limitsFor, markReported, seedFor, seqHere, type ClassifierState, type SettleLimits } from './classifier.ts';
+import { DEFAULT_LIMITS, advance, callReadDue, limitsFor, markReported, seedFor, seqHere, type ClassifierState, type SettleLimits } from './classifier.ts';
 import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { Outbox } from './outbox.ts';
 import { store } from './store/index.ts';
@@ -22,7 +22,7 @@ import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
 import { routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
-import { agentNameOf, lastAssistantMessage, sessionFrom, type TurnError } from './transcript.ts';
+import { agentNameOf, lastAssistantMessage, openCallIn, sessionFrom, type OpenCall, type TurnError } from './transcript.ts';
 import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
@@ -373,6 +373,7 @@ export class Watcher {
     this.storeStamps.delete(childId);
     this.transcriptLookAt.delete(childId);
     this.lastScreen.delete(childId);
+    this.openCalls.delete(childId);
   }
 
   /**
@@ -447,6 +448,7 @@ export class Watcher {
     this.storeStamps.delete(childId);
     this.transcriptLookAt.delete(childId);
     this.lastScreen.delete(childId);
+    this.openCalls.delete(childId);
     if (this.outbox.drop(childId)) this.outbox.save(this.parentId);
   }
 
@@ -1245,7 +1247,13 @@ export class Watcher {
       // While its machine is unreachable a child is never stuck, because its
       // quiet is the link's; the inactivity notice still comes, and says so.
       const limits = limitsFor(child, this.limits);
-      const { state: next, event } = advance(state, { status: child.lastStatus, completionSeq: seqHere(child), busy, prompt: child.prompt?.line }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
+      const observation = { status: child.lastStatus, completionSeq: seqHere(child), busy, prompt: child.prompt?.line };
+      // A child inside a tool call has written nothing since the call started,
+      // and the call is what it is doing, so the quiet is not a frozen turn
+      // (issue #592). The transcript is read only once the child is quiet long
+      // enough for the rule to fire, so a working child costs no read.
+      const inside = !away && callReadDue(state, observation, now, limits) ? await this.openCall(child) : undefined;
+      const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
       this.states.set(child.id, next);
       if (!event) continue;
       if (event === 'inactive') {
@@ -1335,7 +1343,7 @@ export class Watcher {
       const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
       // Written before the offer, so a watcher that starts again cannot send the same turn twice.
       this.remember(child);
-      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now));
+      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside));
     }
     for (const child of record.children) this.remember(child);
     this.publish();
@@ -1559,8 +1567,12 @@ export class Watcher {
 
   private readonly lastScreen = new Map<string, string>();
 
-  /** What the parent is told about a child event. */
-  private async describe(child: ChildRecord, event: ChildEventKind, quietSince: number, now: number): Promise<string> {
+  /**
+   * What the parent is told about a child event. `inside` is the tool call the
+   * child's transcript shows it in, when this pass read one: the quiet is then
+   * the command's, and the parent hears which command (issue #592).
+   */
+  private async describe(child: ChildRecord, event: ChildEventKind, quietSince: number, now: number, inside?: OpenCall): Promise<string> {
     const age = this.age(Date.parse(child.startedAt));
     if (event === 'exited') return this.describeExit(child, child.exitCode, child.harnessEnded === 'before-start');
     if (event === 'blocked') {
@@ -1574,7 +1586,10 @@ export class Watcher {
     // Measure the quiet period on the classifier's own clock. The registry's
     // lastBusyAt can be written by another process that only sees file size.
     if (event === 'stuck') return `${childLabel(child)} has been quiet for ${this.age(quietSince, now)}. Last screen lines:\n${trim(await this.screenTail(child))}`;
-    if (event === 'inactive') return `${childLabel(child)} has shown no activity for ${this.age(quietSince, now)}, and its status is ${child.lastStatus}.${this.awayWarning(child)}${this.relayWarning(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
+    if (event === 'inactive') {
+      const call = inside ? this.insideCall(inside, now) : '';
+      return `${childLabel(child)} has shown no activity for ${this.age(quietSince, now)}, and its status is ${child.lastStatus}.${call}${this.awayWarning(child)}${this.relayWarning(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
+    }
     // The turn's own last message, never the last report: a report is an event
     // of its own, and the record keeps it after the turn it belonged to.
     const last = await this.lastMessage(child);
@@ -1663,6 +1678,47 @@ export class Watcher {
       : `${provider}${model} answered with an error, so the turn did not finish. It can try again on its next turn, and agent_restart starts it on the same session if the provider keeps failing.`;
     return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
   }
+
+  /**
+   * The sentence an inactivity notice carries for a child inside a tool call:
+   * which tool, how long it has run, and what it names, so a parent reads a
+   * long command rather than a frozen screen (issue #592).
+   */
+  private insideCall(call: OpenCall, now: number): string {
+    const ran = call.since === undefined || !Number.isFinite(Date.parse(call.since)) ? '' : ` that started ${this.age(Date.parse(call.since), now)} ago`;
+    const named = call.detail ? `: ${call.detail}` : '';
+    return ` Its transcript shows it inside a ${call.tool} call${ran}${named}.`;
+  }
+
+  /**
+   * The tool call the child's transcript shows it inside, or undefined when it
+   * is in none, keeps no transcript, runs on another machine, or its harness
+   * keeps no such record. The read is cached against the file's size and
+   * modification time, so a command that writes nothing costs one read however
+   * many passes it outlasts (issue #592).
+   */
+  private async openCall(child: ChildRecord): Promise<OpenCall | undefined> {
+    if (hostOf(child) !== LOCAL_HOST) return undefined;
+    const read = harnessFor(child.kind)?.conversation.openCall;
+    if (!read) return undefined;
+    const transcript = await this.transcriptFor(child);
+    if (!transcript) return undefined;
+    let stamp: string;
+    try {
+      const stat = fs.statSync(transcript);
+      stamp = `${transcript}:${stat.size}:${stat.mtimeMs}`;
+    } catch {
+      return undefined;
+    }
+    const cached = this.openCalls.get(child.id);
+    if (cached?.stamp === stamp) return cached.call;
+    const call = read(transcript);
+    this.openCalls.set(child.id, { stamp, call });
+    return call;
+  }
+
+  /** The last open call read for each child, with the file stamp it was read at. */
+  private readonly openCalls = new Map<string, { stamp: string; call?: OpenCall }>();
 
   private async screenTail(child: ChildRecord, lines = 40): Promise<string> {
     // Pane feature: the last screen lines go into the parent's event text, for a

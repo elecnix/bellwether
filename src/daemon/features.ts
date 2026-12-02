@@ -72,6 +72,9 @@ const PR_ADOPT_SHELL = 578;
 /** The pull request that made a channel resolve on the machine that runs the child (issue #574). */
 const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
 
+/** The pull request that brought a give, which moves a child to another session in one call (issue #600). */
+const PR_GIVE = 601;
+
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
@@ -432,6 +435,18 @@ const BASE: readonly Feature[] = [
     'agent_spawn.add_channels': "A spawn adds channel entries to a child's launch line, and the machine that runs the child resolves each one against its own settings before the tab opens.",
     'relay-restart.channel-change': 'A restart of a child on another machine sends a channel change from its caller, and that machine resolves the entries against its own list and its own installs.',
   }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
+  // A give moves a child to another session in one step (issue #600). A daemon
+  // that predates the tools does not list them, so no session is offered one.
+  // A child on another machine needs that machine to move its relay record, and
+  // a daemon there that predates the request answers unknown_type, which the
+  // giving session refuses by name, with nothing changed.
+  ...brought('tool', 6, '0.1.27', {
+    agent_give: 'A session hands a child to another session in one call, and the child keeps its id and every brief, event and threshold it had.',
+    agent_return: 'A recipient hands a child back to the session that gave it, with a reason, which is rare and discouraged.',
+  }, [PR_GIVE]),
+  ...brought('request', 6, '0.1.27', {
+    'relay-give': "A give reaches a child on another machine, whose relay record names the recipient from then on, so the reports it routes arrive there.",
+  }, [PR_GIVE]),
   // A session registers a watch at runtime, and each event of its plugin
   // reaches the session through the adapter it already loaded
   // (docs/design/watch-plugins.md, issue #536). A daemon that predates the

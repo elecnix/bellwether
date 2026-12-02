@@ -42,6 +42,23 @@ An adoption claim that such a session left on a pane of the machine that freed i
 
 On the child's machine, the daemon writes the child's own record to `~/.bellwether/peers/<child id>.json`, with mode 0600, and it shows who freed the child and when, along with the briefs it received and whether the child asked. One entry records the former parent's address and the pair's token. The parent's daemon writes a matching entry, with the same token, to its own file.
 
+## Handing a child to another session
+
+A session that has more children than it can run hands one to another session with `agent_give`, and the child never loses its parent on the way. Freeing it first and letting the other session adopt it leaves a gap in which its reports go nowhere, and an adoption that races the freeing can leave it in no registry at all ([#600](https://github.com/elecnix/bellwether/issues/600)).
+
+```text
+agent_give child=writer to=nanny reason="the nanny runs the far build"
+agent_give child=writer to=<peer address>
+```
+
+The recipient is one of the caller's own children, named by its name, its id or its pane, or a peer whose registry is on this machine. It takes no action: one notice tells it it has a new child, with the giver's name and the reason. The child keeps its child id, its briefs, its unread events and its watch thresholds, and it hears once which session its reports reach now.
+
+The record moves under the child's lock. A child on another machine has its relay record there moved too, in one request, so that machine routes its reports to the recipient at the same moment. The recipient's registry takes the record before the giver's drops it, so a daemon that stops partway leaves the child in both places and never in neither. A report that still names the giver follows the child, and one that arrives while the move runs does too.
+
+A recipient can hand a child back with `agent_return`, naming a reason. A return is rare and discouraged, and only the session that gave the child may receive it. A child that came back that way does not bounce again: free it, or give it to the session that needs it.
+
+The give refuses, and changes nothing, for these cases: a recipient on another machine, a recipient below the child in the tree, the child itself, a child that has exited, is moving, restarting, teleporting or asking to be retired, a child whose newest brief it has not read, a child holding a live secret grant, and a child that holds children of its own at a depth the move would change. [authority.md](authority.md) gives what a session may do with the child it holds.
+
 ## Messages between peers
 
 A peer message needs an address and a text. Either direction works, and it doesn't matter which side asked for the freeing.

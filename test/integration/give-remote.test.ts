@@ -64,7 +64,9 @@ function farHerdr(session: string = SESSION): (request: RecordedRequest) => { re
 /** The parent's service: the real tools, the relay links for the far machine, and a watcher whose events reach the session. */
 function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks): ServiceFactory {
   const watchers = new Map<string, Watcher>();
-  return (_parent, id, deps): ParentService => {
+  return (parent, id, deps): ParentService => {
+    // Every session that says hello keeps a registry of its own, as the daemon's own service gives it.
+    if (!readParent(id)) saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: LOCAL_HOST, depth: parent.depth, ...(parent.childId ? { childId: parent.childId } : {}) }));
     let handler: ((entries: OutboxEntry[]) => void) | undefined;
     const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, limits: { idleMs: 150, blockedMs: 150, stuckMs: 600_000, inactiveMs: 600_000 }, relayState: (host) => links.state(host) });
     watchers.set(id, watcher);
@@ -118,6 +120,13 @@ interface Room {
   ssh: FakeSsh;
   /** The child's own session on its machine, as a bare client of that machine's daemon. */
   child: Session;
+  /** The socket of this machine's herdr, which a session's hello names. */
+  nearHerdrSocket: string;
+}
+
+/** The socket a session on this machine says hello with. */
+function nearHerdrSocket(space: Room): string {
+  return space.nearHerdrSocket;
 }
 
 async function room(t: test.TestContext): Promise<Room> {
@@ -189,7 +198,7 @@ async function room(t: test.TestContext): Promise<Room> {
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
   });
-  return { root, childHome, parentHome, socketPath, farHerdr: far, links, giver, recipient, events, ssh, child };
+  return { root, childHome, parentHome, socketPath, farHerdr: far, links, giver, recipient, events, ssh, child, nearHerdrSocket: near.socketPath };
 
   async function sessionOf(socketPath: string, herdrSocket: string, hello: { harness: 'claude-code'; session: string; paneId: string; depth: number; childId?: string; reportsTo?: string }): Promise<Session> {
     const full: ParentHello = { harness: hello.harness, session: hello.session, cwd: '/work', host: LOCAL_HOST, paneId: hello.paneId, depth: hello.depth, herdrSocket, ...(hello.childId ? { childId: hello.childId } : {}), ...(hello.reportsTo ? { reportsTo: hello.reportsTo } : {}), accepts: ['message', 'tools'] };
@@ -257,16 +266,17 @@ test('a give moves a child on another machine, and the new parent collects its r
   assert.deepEqual(space.events.filter((entry) => entry.childId === CHILD_ID), [], 'the giver hears nothing of the child');
 });
 
-test('a far child\'s report that waited on its machine for the giver reaches the recipient instead', async (t) => {
+test('a far child\'s waiting report is re-addressed to the recipient on the machine that holds it', async (t) => {
   const space = await room(t);
   // The state a report leaves while the link to the parent's machine is down: it waits in the child's machine's outbox.
   const at = new Date().toISOString();
   inHome(space.childHome, () => saveForward({ receipt: 'rp-6006006006006006', childId: CHILD_ID, parentId: PARENT_ID, status: 'needs-input', text: 'Which build should I trust?', at }));
   await space.giver.tool('agent_give', { child: 'first-mate', to: 'nanny' });
-  // The entry leaves that outbox only because the recipient's daemon collected it, which is the proof it was re-addressed.
-  const got = await until('the report at the recipient', () => space.recipient.events.find((entry) => entry.text.includes('Which build should I trust?')));
-  assert.equal(got.event, 'report');
-  assert.ok(!space.events.some((entry) => entry.text.includes('Which build should I trust?')), 'the giver never received it');
+  assert.equal(inHome(space.childHome, () => listForwards().find((entry) => entry.receipt === 'rp-6006006006006006')?.parentId), NANNY_ID, 'the waiting report names the recipient');
+  // That machine routes the child's next report to the recipient, on the connection this daemon already holds.
+  await space.child.client.tool('parent_report', { status: 'progress', text: 'The far build is green.' });
+  await until('the next report at the recipient', () => space.recipient.events.find((entry) => entry.text.includes('The far build is green.')));
+  assert.ok(!space.events.some((entry) => entry.text.includes('The far build is green.')), 'the giver never received it');
 });
 
 test('a give that races an adoption leaves the child registered exactly once', async (t) => {
@@ -285,4 +295,23 @@ test('a give that races an adoption leaves the child registered exactly once', a
   if (held.length === 1) assert.equal(there?.parentId, held[0], 'the relay record names the one registry that holds it');
   // No second claim on the pane was left behind.
   assert.ok(!claimantOf(PANE) || held.length === 1);
+});
+
+test('another session adopts a freed child on its machine under the address its adapter already names', async (t) => {
+  const space = await room(t);
+  await space.giver.tool('agent_free', { child: 'first-mate' });
+  await assert.rejects(space.child.client.tool('parent_report', { status: 'progress', text: 'Nobody hears this.' }), /freed/);
+  const outsider = await DaemonClient.connect({ harness: 'claude-code', session: 'the-outsider', cwd: '/work', host: 'parent-box', paneId: 'w1:p3', depth: 1, herdrSocket: nearHerdrSocket(space), accepts: ['message', 'tools'] }, { socketPath: space.socketPath, home: space.parentHome, spawn: false });
+  const seen: OutboxEntry[] = [];
+  outsider.onEvents((entries) => {
+    seen.push(...entries);
+    outsider.receipts(entries.filter((entry) => !entry.read).map((entry) => entry.receipt));
+  });
+  t.after(() => outsider.close());
+  const adopted = await outsider.tool('agent_adopt', { target: `child-box:${PANE}` });
+  assert.match(adopted, new RegExp(CHILD_ID), 'the adoption keeps the address the adapter already names');
+  assert.deepEqual(holders(CHILD_ID), [parentId('claude-code', 'the-outsider')]);
+  await until('parent_report back in the far session\'s tool list', () => space.child.client.tools().some((tool) => tool.name === 'parent_report'));
+  await space.child.client.tool('parent_report', { status: 'progress', text: 'Heard again, far away.' });
+  await until('the report at the adopter', () => seen.find((entry) => entry.event === 'report' && entry.text.includes('Heard again, far away.')));
 });

@@ -40,7 +40,7 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
@@ -806,7 +806,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   const addresses = sessionAddresses(record, caller.childId, ctx.parentId);
   const ownBook = ownedPeerBook(addresses);
   // A freed agent has no parent to report to, to grant its depth or to retire it (issue #262).
-  const freedSelf = ownBook?.book.freed && !(caller.childId && localParentOf(caller.childId)) ? ownBook.book : undefined;
+  // A record that holds the child again answers for it, here or through the machine that runs it (issue #600).
+  const freedSelf = ownBook?.book.freed && freeNow(caller.childId) ? ownBook.book : undefined;
   if (freedSelf && (name === 'parent_report' || name === REQUEST_DEPTH_TOOL || name === RETIRE_TOOL)) throw new Error(freedRefusal(name, freedSelf));
 
   if (name === PEER_SEND_TOOL) {

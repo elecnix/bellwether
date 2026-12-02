@@ -133,6 +133,13 @@ interface Link {
    * the link that is asked to reconcile at its hello must send it (issue #465).
    */
   sent: { parentIds: string[]; childrenByParent: { parentId: string; childIds: string[] }[] };
+  /**
+   * The parents the last drain asked for. A subscribe that only carries a new
+   * child list still records the parents it named, so a parent that changed
+   * without a drain is asked for on the next one (issue #600): the child that
+   * left one registry for another needs the reports that waited for it.
+   */
+  drainedFor: string[];
   subscribed: boolean;
   /** When this daemon last asked the far end to send everything again. */
   drainAskedAt: number;
@@ -332,7 +339,7 @@ export class RelayLinks {
         this.links.set(key, link);
       }
       link.state.children = want.children;
-      const parentsChanged = parentIds.join('\n') !== link.sent.parentIds.join('\n');
+      const parentsChanged = parentIds.join('\n') !== link.drainedFor.join('\n');
       // The child list is part of what the far machine keeps, since it tells a record
       // for a child its parent dropped from one it still runs (issue #428).
       const childrenChanged = childListsKey(childrenByParent) !== childListsKey(link.sent.childrenByParent);
@@ -816,6 +823,7 @@ export class RelayLinks {
       parentIds,
       childrenByParent,
       sent: { parentIds: [], childrenByParent: [] },
+      drainedFor: [],
       subscribed: false,
       answered: false,
       offer: this.offerProtocol,
@@ -948,6 +956,7 @@ export class RelayLinks {
     this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
+    if (drain) link.drainedFor = [...link.parentIds];
   }
 
   private read(link: Link, child: ChildProcess, chunk: string): void {

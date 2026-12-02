@@ -43,9 +43,6 @@ export const RETURN_TOOL = 'agent_return';
 /** The record fields this module alone writes. */
 export const GIVE_FIELDS = ['givingTo', 'gifts'] as const;
 
-/** The parent-record field this module alone writes. */
-export const GIVEN_FIELD = 'given';
-
 /** How many gives one child's record keeps, and how many one giver keeps. Older entries fall off the front. */
 export const GIFT_HISTORY = 20;
 
@@ -400,37 +397,15 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
   const host = hostOf(child);
   const note = reason?.trim() || undefined;
 
-  // The child's machine records the move first: its relay record is what routes the child's reports,
-  // so it names the recipient before any report can wait for a parent that dropped the child.
-  if (host !== LOCAL_HOST) {
-    if (!hooks.relayGive) throw new GiveRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the move there. Nothing changed.`);
-    markGiving(giver.id, child.id, { to: recipient.id, from: giver.id, at });
-    try {
-      await hooks.relayGive(host, { from: giver.id, to: recipient.id, toName: recipient.name, childId: child.id, at, ...(note ? { reason: note } : {}), ...(giver.session ? { fromSession: giver.session } : {}), depth: newDepth, maxDepth });
-    } catch (error) {
-      if (hooks.relayLost?.(error) === true) {
-        // That machine may hold the move. The child stays here until it answers, and a second give finishes
-        // the job either way, because the machine records a move that already landed as its own.
-        hooks.log?.(`give: machine ${host} did not answer the give of ${child.name} (${child.id}); its record there may already name ${recipient.id}`);
-        markGiving(giver.id, child.id, { to: recipient.id, from: giver.id, at, inDoubt: true });
-        const doubt: GivenChild = { id: child.id, name: child.name, to: recipient.id, at, inDoubt: true };
-        mutateParent(giver.id, (kept) => {
-          kept.given = [...(kept.given ?? []).filter((each) => each.id !== child.id), doubt].slice(-GIFT_HISTORY);
-        });
-        hooks.syncLinks?.();
-        throw new GiveRefused(`Giving ${child.name} stopped before this session changed its registry: machine ${host} did not answer (${(error as Error).message.replace(/\.$/, '')}). This session still holds ${child.name}, and a second give once the machine answers finishes the move. That machine may already name ${recipient.name} as its parent, and its reports follow it.`);
-      }
-      markGiving(giver.id, child.id, undefined);
-      throw new GiveRefused(`Giving ${child.name} stopped before this session changed its registry: ${(error as Error).message.replace(/\.$/, '')}. This session still holds ${child.name}.`);
-    }
-  }
-
   // The recipient's registry takes the record first, so a daemon that stops between the two writes leaves the
-  // child in both places, where the recipient's watcher reports it, and never in neither.
+  // child in both places, where the recipient's watcher reports it, and never in neither. Both copies take
+  // reports, so a report that arrives in the window lands either way (issue #600).
   const gift: GiftEntry = { from: giver.id, fromName: giverName, to: recipient.id, toName: recipient.name, at, ...(note ? { reason: note } : {}), ...(how === 'returned' ? { returnedAt: at } : {}) };
   const moved: ChildRecord = { ...child, depth: newDepth, maxDepth, gifts: [...(child.gifts ?? []), gift].slice(-GIFT_HISTORY) };
   delete (moved as { givingTo?: unknown }).givingTo;
   upsertChild(recipient.id, moved);
+  // The giver keeps the child's id and where it went, so a report that still names this session follows it,
+  // and drops its own copy, so exactly one registry holds the child once this returns.
   const given: GivenChild = { id: child.id, name: child.name, to: recipient.id, at };
   mutateParent(giver.id, (kept) => {
     kept.children = kept.children.filter((each) => each.id !== child.id);
@@ -445,6 +420,35 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
     });
   }
 
+  // A child on another machine has its relay record moved too, because that record is what routes its reports. A
+  // refusal there puts the local move back, so a session that cannot change the machine it does not own changes nothing.
+  let doubt: string | undefined;
+  if (host !== LOCAL_HOST) {
+    if (!hooks.relayGive) {
+      undoGive(giver.id, recipient.id, child, giver);
+      throw new GiveRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the move there. Nothing changed.`);
+    }
+    try {
+      await hooks.relayGive(host, { from: giver.id, to: recipient.id, toName: recipient.name, childId: child.id, at, ...(note ? { reason: note } : {}), ...(giver.session ? { fromSession: giver.session } : {}), depth: newDepth, maxDepth });
+    } catch (error) {
+      const why = (error as Error).message.replace(/\.$/, '');
+      if (hooks.relayLost?.(error) !== true) {
+        undoGive(giver.id, recipient.id, child, giver);
+        throw new GiveRefused(`Giving ${child.name} stopped before this session changed its registry: ${why}. This session still holds ${child.name}.`);
+      }
+      // That machine may hold the move, and it may not. The child stays with the recipient here, and this
+      // session keeps a copy that says where it went, so a report that machine still addresses here follows
+      // it. A second give, once the machine answers, finishes what the lost answer left open.
+      doubt = why;
+      hooks.log?.(`give: machine ${host} did not answer the give of ${child.name} (${child.id}); its record there may still name ${giver.id}`);
+      const held: ChildRecord = { ...moved, givingTo: { to: recipient.id, from: giver.id, at, inDoubt: true } };
+      upsertChild(giver.id, held);
+      mutateParent(giver.id, (kept) => {
+        kept.given = kept.given?.map((each) => (each.id === child.id ? { ...each, inDoubt: true as const } : each));
+      });
+    }
+  }
+
   // What the giver had not delivered goes with the child: its unread events, and the reports it wrote that nobody read yet.
   moveUnreadEvents(giver.id, recipient.id, child);
   const carried = carryReports(giver.id, recipient.id, child, recipient.record);
@@ -454,14 +458,38 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
   writeReport({ parentId: recipient.id, childId: child.id, childName: child.name, status: 'progress', text: recipientNotice(child, giverName, giver.id, note, how, carried, at), gift: { childId: child.id, from: giver.id, fromName: giverName, at, ...(note ? { reason: note } : {}) }, at });
   hooks.syncLinks?.();
   hooks.pushTools?.();
-  hooks.log?.(`give: ${giver.id} gave ${child.name} (${child.id}) to ${recipient.id}${host === LOCAL_HOST ? '' : ` on machine ${host}`}${how === 'returned' ? ', returned' : ''}`);
+  hooks.log?.(`give: ${giver.id} gave ${child.name} (${child.id}) to ${recipient.id}${host === LOCAL_HOST ? '' : ` on machine ${host}`}${how === 'returned' ? ', returned' : ''}${doubt ? ', with the move there in doubt' : ''}`);
 
   const told = await tellChild(hooks, moved, childNotice(moved, giverName, recipient, how, note, at));
   const lead =
     how === 'given'
       ? `${child.name} is now ${recipient.name}'s child (${recipient.id}): it keeps child id ${child.id}, and its briefs, unread events and watch thresholds moved with it. Its reports, depth requests and retirement reach ${recipient.name} from now on.`
       : `${child.name} went back to ${recipient.name} (${recipient.id}), which gave it to this session. It keeps child id ${child.id}.`;
-  return [lead, `Its record left this session's registry, and this session keeps it under \`given\`, so a report that still names this session as its parent follows it there.${carried ? ` ${carried} report${carried === 1 ? '' : 's'} it had written here went with it.` : ''}`, told].join('\n');
+  const caveat = doubt ? `Machine ${host}, which routes ${child.name}'s reports, did not answer (${doubt}), so this session keeps a copy that says where the child went: its reports reach ${recipient.name} either way, and a second give once that machine answers settles the record there.` : undefined;
+  return [lead, `Its record left this session's registry, and this session keeps it under \`given\`, so a report that still names this session as its parent follows it there.${carried ? ` ${carried} report${carried === 1 ? '' : 's'} it had written here went with it.` : ''}`, ...(caveat ? [caveat] : []), told].join('\n');
+}
+
+/**
+ * Put back what a give wrote when the child's machine refuses the move: the
+ * child returns to this session's registry, the recipient loses it, and the
+ * history forgets it. A refusal there reaches this before any report could have
+ * followed the move, because the giver's own copy stays where reports land.
+ */
+function undoGive(giverId: string, recipientId: string, child: ChildRecord, giver: ParentRecord): void {
+  mutateParent(recipientId, (kept) => {
+    kept.children = kept.children.filter((each) => each.id !== child.id);
+  });
+  mutateParent(giverId, (kept) => {
+    if (!kept.children.some((each) => each.id === child.id)) kept.children = [...kept.children, child];
+    kept.given = (kept.given ?? []).filter((each) => each.id !== child.id);
+  });
+  for (const record of childsOwn(child)) {
+    if (record.id === recipientId || record.id === giverId) continue;
+    mutateParent(record.id, (kept) => {
+      kept.depth = child.depth;
+    });
+  }
+  void giver;
 }
 
 /** Give one of this session's children to one of its children or a peer. */

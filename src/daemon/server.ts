@@ -67,6 +67,8 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { addPeer, findPeer, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
+import { acceptRelayGive } from '../core/give.ts';
+import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
@@ -202,7 +204,7 @@ function scopeOf(parent: ParentHello): ToolScope {
   // An adopted session that was freed keeps the child id its own record took at the freeing, so it loses the child's tools from then on.
   const mine = parent.childId ?? adopted?.childId ?? readParent(parentIdOf(parent))?.childId;
   // A freed agent answers to nobody, so it gets no child's tools (issue #262).
-  if (freedOf(mine)) return {};
+  if (freeNow(mine)) return {};
   if (parent.reportsTo || parent.childId) return { ...(parent.reportsTo ? { reportsTo: parent.reportsTo } : {}), ...(parent.childId ? { childId: parent.childId } : {}) };
   return adopted ? { reportsTo: adopted.parentId } : {};
 }
@@ -2292,6 +2294,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         );
         log(`relay-restart-again ${request.requestId} of child ${request.childId} for ${request.parentId}: ${answer.restarted ? `the session runs in ${answer.outcome.newPane}` : answer.reason}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-give') {
+        // A parent's daemon on another machine gives its child to another parent (issue #600). This machine's
+        // relay record is what routes the child's reports, so it names the recipient once this returns.
+        try {
+          const answer = acceptRelayGive(request, log);
+          // The child's own session, when one is connected here, now answers to a parent that may differ, so its tools are read again.
+          pushTools();
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        } catch (error) {
+          log(`relay-give of child ${request.childId} from parent ${request.from} for parent ${request.to}: refused: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
         return;
       }
       if (request.type === 'relay-free') {

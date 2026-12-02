@@ -177,6 +177,8 @@ export function learnChild(parent: Pick<ParentRecord, 'id' | 'harness' | 'sessio
     if (child.agentName) rememberName(kept, child.agentName);
     rememberChildId(kept, child.id);
     keepCard(kept, cardOfChild(child));
+    // A consultation is already the newest stage, and it says who asked for it.
+    if (kept.consulting?.childId === child.id) return;
     addStage(kept, relationOf(kind, who, child.startedAt));
   });
 }
@@ -255,8 +257,25 @@ export function learnTranscript(child: Pick<ChildRecord, 'kind' | 'session' | 'c
 export function learnWorkedTurn(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry | undefined {
   if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
   const entry = ensureEntry(cardOfChild(child));
+  // A turn a consultation answers is about the work, not the work: the last
+  // working turn stays where it was until a later turn that is not one.
+  if (entry.consulting) return entry;
   return store().updateKnowledge(entry.key, (kept) => {
+    if (kept.consulting) return;
     kept.knownAsOf = at;
+  });
+}
+
+/**
+ * Keep an entry's card current without adding a stage: a copy that moved the
+ * session to another folder writes the folder it runs in now, and the route and
+ * model it kept, so a later reader resumes it where it sits.
+ */
+export function learnCard(card: KnowledgeCard): KnowledgeEntry | undefined {
+  const key = knowledgeKey(card.kind, card.session);
+  if (!store().knowledge(key)) return undefined;
+  return store().updateKnowledge(key, (kept) => {
+    keepCard(kept, card);
   });
 }
 
@@ -281,4 +300,51 @@ function keepCard(entry: KnowledgeEntry, card: KnowledgeCard): void {
     ...(card.route ? { route: card.route } : {}),
     ...(card.model ? { model: card.model } : {}),
   };
+}
+
+/**
+ * Mark an entry as consulted right now: who asked, and the child that runs the
+ * answers. The marker is what tells a later working turn from a turn an agent
+ * spent answering questions (issue #501), so it goes on before the harness
+ * starts and never after its first turn.
+ */
+export function beginConsultation(card: KnowledgeCard, consultation: { childId: string; by: string; at: string }): KnowledgeEntry | undefined {
+  const key = knowledgeKey(card.kind, card.session);
+  if (!store().knowledge(key)) return undefined;
+  return store().updateKnowledge(key, (kept) => {
+    keepCard(kept, card);
+    kept.consulting = { at: consultation.at, by: consultation.by, childId: consultation.childId };
+  });
+}
+
+/**
+ * Clear the marker a consultation set, once its child exits, is stopped, or a
+ * start that would have set it failed. Clearing it twice changes nothing, and
+ * a marker another child set stays.
+ */
+export function endConsultation(card: Pick<KnowledgeCard, 'kind' | 'session'>, childId?: string): KnowledgeEntry | undefined {
+  const key = knowledgeKey(card.kind, card.session);
+  const entry = store().knowledge(key);
+  if (!entry?.consulting) return undefined;
+  if (childId !== undefined && entry.consulting.childId !== childId) return undefined;
+  return store().updateKnowledge(key, (kept) => {
+    delete kept.consulting;
+  });
+}
+
+/**
+ * Clear every marker whose child no record holds any more. A daemon that
+ * stopped between a consultation's start and its child's exit leaves a marker
+ * nothing would clear, and the next ordinary turn of that session would then
+ * read as a consultation's answer. Returns the keys it cleared.
+ */
+export function endStaleConsultations(holds: (childId: string) => boolean): string[] {
+  const cleared: string[] = [];
+  for (const entry of store().knowledgeEntries()) {
+    const childId = entry.consulting?.childId;
+    if (!childId || holds(childId)) continue;
+    endConsultation(entry.card, childId);
+    cleared.push(entry.key);
+  }
+  return cleared;
 }

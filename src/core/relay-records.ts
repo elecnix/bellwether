@@ -83,6 +83,13 @@ export interface RelayRecord {
    */
   freed?: { at: string; by: string; askedBy?: 'child' };
   /**
+   * The parents that gave this child away on this machine, oldest first
+   * (issue #600). The record names the parent that holds it now, and this
+   * keeps the ones it came from, so a report written before a move that still
+   * names one of them can be told where the child went.
+   */
+  givenBy?: string[];
+  /**
    * The sealed grants this daemon holds for the child's adapter, from the
    * parent's daemon on another machine, until the child's adapter reports what
    * it did with each (issue #209). The value is ciphertext, so it is safe on

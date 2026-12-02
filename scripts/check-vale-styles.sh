@@ -54,6 +54,8 @@ fi
 
 # Each release file against its recorded digest. A line sha256sum -c reports
 # as anything but OK names a file that is gone or that differs from the release.
+# It prints that word in the caller's language, Réussi on a French machine, so
+# the check pins the C locale, where a match is OK.
 release_files=0
 if [[ ! -f $manifest ]]; then
 	missing+=("${manifest#"$here"/} is missing, so nothing proves the copy matches the release")
@@ -63,7 +65,7 @@ else
 	while IFS= read -r line; do
 		[[ $line == *': OK' ]] && continue
 		missing+=("$styles/${line%: *} does not match the release: ${line##*: }")
-	done < <(cd "$styles" 2>/dev/null && "${digest[@]}" -c "$manifest" 2>/dev/null)
+	done < <(cd "$styles" 2>/dev/null && LC_ALL=C "${digest[@]}" -c "$manifest" 2>/dev/null)
 fi
 
 if ((${#missing[@]} > 0)); then

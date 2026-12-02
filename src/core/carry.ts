@@ -29,14 +29,14 @@ import { harnessFor } from './harnesses/index.ts';
 import { missingIntegration } from './herdr-integration.ts';
 import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { removeChildFiles } from './mcp-config.ts';
-import type { EndpointFor } from './move-endpoint.ts';
+import type { EndpointFor, MoveEndpoint } from './move-endpoint.ts';
 import { leftBehindLines } from './move-leftovers.ts';
 import { isMoving, modelFacts, pickTarget, refusalText, rewriteForTarget, rollbackPlan, sha256, watchesLeftBehind, type MovableHarness, type MoveStage, type PreflightRefusal } from './move-plan.ts';
 import { labelOf, modelPreflight, type ModelChange } from './model-map.ts';
 import { childById, listParents, readParent, updateChild, upsertChild } from './registry.ts';
 import { holdsSession, resumeChild, sessionOf, type HarnessSession, type NoticeOutcome } from './resume.ts';
 import type { Inbox } from './send.ts';
-import type { ImportResult, ProbeResult, SessionBundle } from './session-state.ts';
+import type { ImportResult, ProbeResult, SessionBundle, WrittenFile } from './session-state.ts';
 import { harnessOf, herdrLink, type RegisterRemote } from './spawn.ts';
 import type { FarRoute } from './routes.ts';
 import { processInfoOf } from './start-check.ts';
@@ -202,6 +202,26 @@ function prepare(bundle: SessionBundle, cwd: string): PreparedFile[] {
     const data = file.rel === bundle.fileName ? rewriteForTarget(bundle.harness, raw, cwd) : raw;
     return { rel: file.rel, data, bytes: data.length, sha256: sha256(data) };
   });
+}
+
+/**
+ * Copy one session to a machine and read every file back, which a move, a
+ * teleport and a consultation that moves a session into a directory the caller
+ * named all do. `imported` runs once the files are on that machine and before
+ * they are read back, so a copy that fails verification still names what it
+ * wrote and a caller can undo it.
+ */
+export async function copyVerified(endpoint: MoveEndpoint, bundle: SessionBundle, target: { childId: string; cwd: string }, imported?: (files: readonly WrittenFile[]) => void): Promise<{ files: WrittenFile[]; sessionFile: string; bytes: number }> {
+  const prepared = prepare(bundle, target.cwd);
+  let result: ImportResult;
+  try {
+    result = await endpoint.importSession({ harness: bundle.harness, childId: target.childId, cwd: target.cwd, fileName: bundle.fileName, files: prepared.map((file) => ({ rel: file.rel, data: file.data.toString('base64') })) });
+  } catch (error) {
+    throw new Error(`the copy to ${where(endpoint.host)} failed: ${(error as Error).message}`);
+  }
+  imported?.(result.files);
+  verifyCopy(prepared, result, endpoint.host);
+  return { files: result.files, sessionFile: result.sessionFile, bytes: prepared.reduce((sum, file) => sum + file.bytes, 0) };
 }
 
 /** Every file the destination wrote must match what was sent, byte count and checksum, and none may be missing. */
@@ -395,19 +415,13 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     let notice: NoticeOutcome | undefined;
 
     const copy = async (from: SessionBundle): Promise<void> => {
-      const prepared = prepare(from, targetCwd);
-      let result: ImportResult;
-      try {
-        result = await targetEnd.importSession({ harness, childId: child.id, cwd: targetCwd, fileName: from.fileName, files: prepared.map((file) => ({ rel: file.rel, data: file.data.toString('base64') })) });
-      } catch (error) {
-        throw new Error(`the copy to ${where(target)} failed: ${(error as Error).message}`);
-      }
-      // A file the first copy created stays created, whatever the second finds.
-      for (const file of result.files) written.set(file.path, { path: file.path, created: written.get(file.path)?.created ?? file.created });
-      mark({ files: settle.files() });
-      verifyCopy(prepared, result, target);
+      const result = await copyVerified(targetEnd, from, { childId: child.id, cwd: targetCwd }, (files) => {
+        // A file the first copy created stays created, whatever the second finds.
+        for (const file of files) written.set(file.path, { path: file.path, created: written.get(file.path)?.created ?? file.created });
+        mark({ files: settle.files() });
+      });
       sessionFile = result.sessionFile;
-      bytes = prepared.reduce((sum, file) => sum + file.bytes, 0);
+      bytes = result.bytes;
     };
     const settle = { childId: child.id, files: () => [...written.values()] };
     const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}) });

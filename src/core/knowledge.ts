@@ -120,6 +120,21 @@ export interface KnowledgeTranscript {
   present?: boolean;
 }
 
+/**
+ * A consultation that runs now (issue #501): when it began, the session that
+ * asked, and the child that runs it. While it is set, the session's turns are
+ * answers about the work rather than work, so they leave `knownAsOf` alone.
+ * The watcher clears it when that child exits or is stopped, and a daemon
+ * pass clears one whose child no record holds any more.
+ */
+export interface KnowledgeConsulting {
+  at: string;
+  /** The address of the session that asked, as the `consulted` stage names it. */
+  by: string;
+  /** The child id the consultation runs under, which the clearing matches. */
+  childId: string;
+}
+
 /** One agent's knowledge, which no prune removes. */
 export interface KnowledgeEntry {
   /** The entry's own layout. */
@@ -138,6 +153,8 @@ export interface KnowledgeEntry {
   contextTokens?: number;
   transcript?: KnowledgeTranscript;
   lineage: KnowledgeRelation[];
+  /** The consultation that runs now, when one does. */
+  consulting?: KnowledgeConsulting;
   /**
    * When the store last wrote the entry. `putKnowledge` and `updateKnowledge`
    * stamp it themselves, so a caller never writes this field.

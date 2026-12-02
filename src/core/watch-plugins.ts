@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { PluginSource } from './watch-types.ts';
+import { installDirectory } from './layout.ts';
 import { checkNamespace, checkTools, type ToolSpec } from './plugin-tools.ts';
 
 /** A refusal a person or a model reads: what was refused, and why, never a secret value. */
@@ -77,7 +78,7 @@ export const DEFAULT_ITEMS_MAX = 256;
 
 /** The plugins this package ships. */
 export function packagedPluginsDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env['BELLWETHER_PACKAGED_PLUGINS'] ?? path.resolve(import.meta.dirname, '../../plugins');
+  return env['BELLWETHER_PACKAGED_PLUGINS'] ?? installDirectory('plugins');
 }
 
 /** The plugins an agent or a person added on this machine. */

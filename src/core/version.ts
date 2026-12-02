@@ -1,6 +1,6 @@
-// The version of the installed package, read from the package.json above this
-// file. From the sources that is ../../package.json of src/core, and from the
-// build it is the same path above dist/core, so one lookup serves both.
+// The version of the installed package, read from the package.json that the
+// install's layout names. From the sources that is the directory above src/,
+// and from a build the same directory above dist/, so one lookup serves both.
 //
 // A version number is not a build: every install of one release reports the
 // same number, whichever commit it was made from. So each install also names
@@ -11,26 +11,23 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CODE_DIR, PACKAGE_DIR, PACKAGE_NAME, packageDirectoryAbove } from './layout.ts';
 
-function readPackage(): { version: string; dir?: string } {
-  let dir = import.meta.dirname;
-  for (let depth = 0; depth < 4; depth += 1) {
-    const file = path.join(dir, 'package.json');
-    if (fs.existsSync(file)) {
-      const manifest = JSON.parse(fs.readFileSync(file, 'utf8')) as { name?: string; version?: string };
-      if (manifest.name === '@elecnix/bellwether' && manifest.version) return { version: manifest.version, dir };
-    }
-    dir = path.dirname(dir);
+/** The version this install's manifest declares, or `unknown` when it declares none. */
+function readVersion(dir: string): string {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: string; version?: string };
+    if (manifest.name === PACKAGE_NAME && manifest.version) return manifest.version;
+  } catch {
+    // No manifest, or one that will not parse.
   }
-  return { version: 'unknown' };
+  return 'unknown';
 }
 
-const found = readPackage();
-
-export const BELLWETHER_VERSION = found.version;
+export const BELLWETHER_VERSION = readVersion(PACKAGE_DIR);
 
 /** The directory of the install this code runs from, so an error can say which install to update. */
-export const BELLWETHER_PACKAGE_DIR = found.dir ?? import.meta.dirname;
+export const BELLWETHER_PACKAGE_DIR = PACKAGE_DIR;
 
 /** Which code an install runs, beyond its version number. */
 export interface BuildInfo {
@@ -102,23 +99,6 @@ function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** The install directory above `root`: the nearest ancestor whose package.json names Bellwether. */
-function packageDirectoryAbove(root: string): string | undefined {
-  let dir = path.resolve(root);
-  for (let depth = 0; depth < 4; depth += 1) {
-    const manifest = path.join(dir, 'package.json');
-    try {
-      if ((JSON.parse(fs.readFileSync(manifest, 'utf8')) as { name?: string }).name === '@elecnix/bellwether') return dir;
-    } catch {
-      // No manifest here: keep walking up.
-    }
-    const above = path.dirname(dir);
-    if (above === dir) return undefined;
-    dir = above;
-  }
-  return undefined;
-}
-
 /** Whether two paths name one directory, following symlinks where they exist. */
 function sameDirectory(a: string, b: string): boolean {
   const real = (dir: string): string => {
@@ -135,13 +115,13 @@ function sameDirectory(a: string, b: string): boolean {
 export const BUILD_FILE = 'build.json';
 
 /**
- * The build of the code in `root`, the directory that holds the core
- * directory: dist/ for a built install, src/ for the sources. A build.json
- * there wins. A Claude Code plugin cache copy has neither that file nor a git
- * checkout, so Claude Code's own plugin record names its commit next. Without
- * either, the git checkout around it names the commit.
+ * The build of the code in `root`, this install's code directory: dist/ for a
+ * built install, src/ for the sources. A build.json there wins. A Claude Code
+ * plugin cache copy has neither that file nor a git checkout, so Claude Code's
+ * own plugin record names its commit next. Without either, the git checkout
+ * around it names the commit.
  */
-export function readBuild(root: string = path.dirname(import.meta.dirname), git: (args: string[], cwd: string) => string = runGit, plugins: () => readonly PluginInstall[] = readPluginInstalls): BuildInfo {
+export function readBuild(root: string = CODE_DIR, git: (args: string[], cwd: string) => string = runGit, plugins: () => readonly PluginInstall[] = readPluginInstalls): BuildInfo {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(root, BUILD_FILE), 'utf8')) as Partial<BuildInfo>;
     return {

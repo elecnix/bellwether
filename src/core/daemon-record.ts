@@ -16,8 +16,8 @@
 // machine is expected to run rather than whichever install reconnects first.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { compareVersions } from '../daemon/handover.ts';
+import { entryFile } from './layout.ts';
 import { bellwetherHome } from './paths.ts';
 import { stablePath } from './stable-path.ts';
 import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild, type BuildInfo } from './version.ts';
@@ -65,8 +65,8 @@ export interface StableEntryDeps {
 
 /** This install's daemon entry point, by the path that outlives an upgrade. */
 export function daemonEntry(deps: StableEntryDeps = {}): string {
-  // From the sources this file is core/daemon-record.ts and the entry is daemon/main.ts; from the build, both end in .js.
-  return stableEntry(fileURLToPath(new URL(`../daemon/main${path.extname(import.meta.url)}`, import.meta.url)), deps);
+  // The layout names the entry, so a bundled plugin copy starts the daemon beside it, not the one beside the bundle.
+  return stableEntry(entryFile('daemon/main'), deps);
 }
 
 /**

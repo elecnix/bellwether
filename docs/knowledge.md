@@ -115,6 +115,18 @@ The description stays as its author wrote it, and the last working turn stays wh
 
 Bellwether refuses such a start for a session that already runs. It also refuses a machine other than this one, a folder that no longer exists, a harness other than pi or claude, and a transcript that no check has found.
 
+## A consultation from a session
+
+With `resume` set to an entry key, `agent_spawn` brings that session back as a consulting child of the calling session, rather than as a session that reports to nobody. The child reads a notice that gives the session that asked and says its answers are not work. When a copy moved it, the notice also says that its worktree has gone, so the task becomes a conversation about the work, and it should keep the files as they are.
+
+That notice enters the session as a message, and Bellwether never types it into a pane. `accept_undescribed` lets an entry with no paragraph start, so the agent can write one.
+
+The entry records the same `consulted` stage. While the consultation runs, the entry keeps `consulting` too, with the time, the session that asked and the child id. That marker keeps the consultation's turns out of `knownAsOf`, because a reader buys the work an agent did rather than the answers it gives now. An exit or a stop ends the consultation and drops the marker. A daemon that starts and finds such a marker for a child the registry has forgotten clears it, so a daemon that stopped cannot leave a consultation running on paper. The next turn of work moves `knownAsOf` again.
+
+The resume refuses in one order, and one reply gives every failing check. It refuses an entry with no paragraph, unless `accept_undescribed` came, a transcript that has gone, a harness this machine cannot start, a machine that does not answer, a folder that has gone with no `cwd` from the caller, and a session that already runs. With a `cwd` and a folder that has gone, Bellwether copies the session there with the step a move uses, then reads every file back byte for byte. A start that fails removes the copy.
+
+The consultation runs on the machine whose entry describes the session. When the card points at another machine, the caller's daemon sends one `relay-knowledge-resume` request. That machine's daemon reads its own entry and marks it consulting, then starts the child and answers with the pane. For a machine whose Bellwether predates the request, the refusal gives the machine, the version it runs and the release that serves it, and neither machine changes anything.
+
 ## Storage
 
 An entry goes through the store interface in `src/core/store/interface.ts`.

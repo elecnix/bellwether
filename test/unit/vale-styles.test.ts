@@ -29,8 +29,8 @@ const job = (body: string, name: string): string => {
 };
 
 /** Runs a program and returns its exit status and both streams. */
-const run = (argv: string[]): { status: number | null; out: string } => {
-  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8' });
+const run = (argv: string[], env: NodeJS.ProcessEnv = process.env): { status: number | null; out: string } => {
+  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: 'utf8', env });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 };
 
@@ -169,5 +169,42 @@ describe('the vendored copy has one pinned version and one way to refresh it', (
 
     assert.ok(fs.existsSync(REFRESH), 'there is no script to refresh the vendored copy');
     assert.match(fs.readFileSync(REFRESH, 'utf8'), /packages\.ini/, 'the refresh does not read the pinned version');
+  });
+});
+
+describe('the styles check reads sha256sum under the C locale', () => {
+  // A machine whose language is French, or any other, sees GNU sha256sum print
+  // its own word for a match: Réussi where the script looks for OK. The 0.1.27
+  // release stopped there on the release machine, because every vendored file
+  // read as a mismatch. CI runs in the C locale, so the failure never showed.
+  it('passes on a machine whose locale translates the word sha256sum prints for OK', () => {
+    const real = spawnSync('sh', ['-c', 'command -v sha256sum'], { encoding: 'utf8' }).stdout.trim();
+    assert.ok(real, 'this case needs a sha256sum to stand in for');
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sha256sum-locale-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vale-styles-'));
+    try {
+      // The stand-in decides every digest with the real program, and writes the
+      // word a translated GNU sha256sum would write for a match. The script must
+      // read the C locale's word whatever locale the caller hands it.
+      fs.writeFileSync(path.join(bin, 'sha256sum'), [
+        '#!/bin/sh',
+        'if [ "${LC_ALL:-}" = C ]; then exec "$REAL_SHA256SUM" "$@"; fi',
+        'out=$("$REAL_SHA256SUM" "$@"); status=$?',
+        'printf \'%s\\n\' "$out" | sed \'s/: OK$/: Réussi/\'',
+        'exit "$status"',
+        '',
+      ].join('\n'), { mode: 0o755 });
+      fs.cpSync(STYLES, root, { recursive: true });
+      const translated = run(['bash', CHECK, root], {
+        ...process.env,
+        PATH: `${bin}:${process.env['PATH']}`,
+        REAL_SHA256SUM: real,
+        LC_ALL: 'fr_FR.UTF-8',
+      });
+      assert.equal(translated.status, 0, `a translated sha256sum fails the styles check:\n${translated.out}`);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

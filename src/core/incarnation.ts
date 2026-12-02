@@ -167,6 +167,8 @@ export const LIFETIMES = {
   retireReason: 'child',
   retireProof: 'child',
   childrenDisposition: 'child',
+  givingTo: 'child',
+  gifts: 'child',
   retireHead: 'child',
 } as const satisfies Record<keyof ChildRecord, Lifetime>;
 

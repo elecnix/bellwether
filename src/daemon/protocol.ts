@@ -584,6 +584,39 @@ export interface RelayFreeRequest {
 }
 
 /**
+ * From a parent's daemon on another machine: move a child this machine holds a
+ * relay record for to another parent's registry (issue #600). The record here
+ * names the recipient from then on, which is what routes the child's reports,
+ * and the reports it already holds for the child move to the recipient's
+ * queue. The answer is a result whose text is the JSON of `RelayGiveAnswer`.
+ * Added without a protocol bump: a daemon that predates it answers
+ * unknown_type, and the give is refused by name, with nothing changed.
+ */
+export interface RelayGiveRequest {
+  type: 'relay-give';
+  id: string;
+  /** The giver's registry id, which the record here names now. */
+  from: string;
+  /** The registry that takes the child. */
+  to: string;
+  toName: string;
+  childId: string;
+  at: string;
+  reason?: string;
+  /** The giver's harness session, so the child's own registry here, when it has one, is found by that session. */
+  fromSession?: string;
+  /** The child's depth under the recipient, and the ceiling its descendants may reach. */
+  depth: number;
+  maxDepth: number;
+}
+
+/** The answer to a `relay-give`: the record moved here, and how many reports were re-addressed. */
+export interface RelayGiveAnswer {
+  moved: true;
+  readdressed: number;
+}
+
+/**
  * The answer to a `relay-free` that asks for `mirrors`: `freed`, with the
  * mirror records the freeing dropped here. Each names the session's own
  * registry id on this machine and the child id it dropped there (issue #397).
@@ -672,6 +705,40 @@ export interface RelayRestartRequest {
    * (issue #211). Without it, the answer goes only to the request.
    */
   requestId?: string;
+}
+
+/**
+ * A parent's daemon asks a machine that holds a knowledge entry to resume that
+ * entry as a consultation there (issue #501), one reply with the pane. That
+ * machine reads its own entry, sets its `consulting` marker, copies the session
+ * when the caller named another directory, starts the child, and puts the
+ * notice into its session. A daemon that predates the request answers
+ * unknown_type, and the parent refuses by machine, version and the release that
+ * serves it.
+ */
+export interface RelayKnowledgeResumeRequest {
+  type: 'relay-knowledge-resume';
+  id: string;
+  /** The session that asked, and whose child the consultation becomes. */
+  parentId: string;
+  /** The child id the consultation runs under, which the asking machine chose. */
+  childId: string;
+  /** The entry, by key. */
+  key: string;
+  /** The child's name, which that machine's tab takes. */
+  name: string;
+  /** Another directory to start in, on that machine, when the card's folder has gone. */
+  cwd?: string;
+  /** Resume even though the entry holds no paragraph. */
+  acceptUndescribed?: boolean;
+  /** Who asked, as the entry's `consulted` stage records it. */
+  caller: { address: string; name: string; host: string };
+  /** The depth the consultation stands at: one below the session that asked. */
+  depth: number;
+  /** The prompt the child reads after the notice. */
+  prompt?: string;
+  /** The herdr session the parent reaches this machine through, from its saved machine profile. */
+  herdrSession?: string;
 }
 
 /**
@@ -1034,7 +1101,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1068,9 +1135,11 @@ export const REQUEST_TYPES = [
   'relay-message-again',
   'relay-restart',
   'relay-restart-again',
+  'relay-knowledge-resume',
   'relay-retire',
   'resume',
   'relay-free',
+  'relay-give',
   'relay-secret-open',
   'relay-secret',
   'relay-secret-revoke',
@@ -1748,6 +1817,24 @@ export function parseRequest(line: string): DaemonRequest {
       const bySession = text(value['bySession']);
       return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}), ...(value['mirrors'] === true ? { mirrors: true as const } : {}) };
     }
+    case 'relay-give': {
+      const id = text(value['id']);
+      const from = text(value['from']);
+      const to = text(value['to']);
+      const childId = text(value['childId']);
+      const at = text(value['at']);
+      if (!id || !from || !to || !childId || !at) throw new ProtocolError('invalid_give', 'a relay give needs an id, the giver, the recipient, the child and a time');
+      const number = (raw: unknown): number | undefined => {
+        const seen = typeof raw === 'number' ? raw : Number.parseInt(text(raw), 10);
+        return Number.isFinite(seen) && seen >= 0 ? seen : undefined;
+      };
+      const depth = number(value['depth']);
+      const maxDepth = number(value['maxDepth']);
+      if (depth === undefined || maxDepth === undefined) throw new ProtocolError('invalid_give', 'a relay give needs the depth the child sits at and the ceiling it keeps');
+      const reason = text(value['reason']);
+      const fromSession = text(value['fromSession']);
+      return { type: 'relay-give', id, from, to, toName: text(value['toName']) || to, childId, at, ...(reason ? { reason } : {}), ...(fromSession ? { fromSession } : {}), depth, maxDepth };
+    }
     case 'relay-retire': {
       const id = text(value['id']);
       const parentId = text(value['parentId']);
@@ -1811,6 +1898,33 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId || !childId || !/^[A-Za-z0-9._-]{1,120}$/.test(requestId) || !name || !kind || !harness || !session?.value || !oldPane) throw new ProtocolError('invalid_restart', 'a relay restart question needs an id, a parent id, a child id, a request id, the child, its session and the pane the restart closed');
       const optional = (key: string): Record<string, string> => (text(value[key]) ? { [key]: text(value[key]) } : {});
       return { type: 'relay-restart-again', id, parentId, childId, requestId, name, kind, harness, session, oldPane, ...optional('oldTab'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...(value['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...optional('machine'), ...optional('herdrSession') };
+    }
+    case 'relay-knowledge-resume': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const key = text(value['key']);
+      const name = text(value['name']);
+      const caller = value['caller'];
+      if (!id || !parentId || !childId || !key || !name) throw new ProtocolError('invalid_knowledge_resume', 'a relay knowledge resume needs an id, a parent id, a child id, an entry key and a name');
+      if (!isRecord(caller) || !text(caller['address'])) throw new ProtocolError('invalid_knowledge_resume', 'a relay knowledge resume needs the session that asked');
+      const cwd = text(value['cwd']);
+      const prompt = text(value['prompt']);
+      const depth = typeof value['depth'] === 'number' && Number.isInteger(value['depth']) && value['depth'] >= 0 ? value['depth'] : 1;
+      return {
+        type: 'relay-knowledge-resume',
+        id,
+        parentId,
+        childId,
+        key,
+        name,
+        ...(cwd ? { cwd } : {}),
+        ...(value['acceptUndescribed'] === true ? { acceptUndescribed: true } : {}),
+        caller: { address: text(caller['address']), name: text(caller['name']) || text(caller['address']), host: text(caller['host']) || 'local' },
+        depth,
+        ...(prompt ? { prompt } : {}),
+        ...(text(value['herdrSession']) ? { herdrSession: text(value['herdrSession']) } : {}),
+      };
     }
     case 'relay-secret-open': {
       const id = text(value['id']);

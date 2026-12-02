@@ -39,7 +39,8 @@ import { cancelTeleport, deferChildTeleport, requestSelfTeleport, teleportChild,
 import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
@@ -57,6 +58,14 @@ import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY
 import { describeSecrets } from '../core/secrets.ts';
 import { WATCH_TOOL, changeWatch, describeWatch } from '../core/watch.ts';
 import { KNOWLEDGE_WRITE_TOOL, knowledgeParts, writeChildKnowledge, writeOwnKnowledge } from '../core/knowledge-write.ts';
+import { knowledgeTarget, resumeKnowledgeHere, resumeKnowledgeThere, type KnowledgeResumeRequest } from '../core/knowledge-resume.ts';
+import { parentRelater } from '../core/knowledge-lineage.ts';
+import { knowledgeName } from '../core/knowledge.ts';
+import { sameMachine } from '../core/machine-identity.ts';
+import { store } from '../core/store/index.ts';
+import { findKnowledge } from '../core/store/rules.ts';
+import { newChildId } from '../core/outbox.ts';
+import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 
@@ -115,6 +124,12 @@ export interface ToolContext {
   watches?: WatchService;
   /** Register a watch for a child on another machine, over the relay link to that machine. */
   relayWatch?: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => Promise<string>;
+  /** Move a child's relay record on its own machine to another parent, over the link this daemon holds there. */
+  relayGive?: GiveHooks['relayGive'];
+  /** Re-read what the relay links hold open, after a give changed which parent a machine serves. */
+  syncLinks?: () => void;
+  /** The sessions this machine's daemon holds, so a give finds a child's registry by the pane its adapter said hello from. */
+  hellos?: () => readonly string[];
 }
 
 function clientFor(ctx: ToolContext, host: string): Promise<HerdrClient> {
@@ -140,7 +155,8 @@ export const parentTools: ToolDefinition[] = [
     schema: {
       type: 'object',
       properties: {
-        resume: { type: 'string', description: 'Message an earlier child rather than start a new one: its name, its id, or its session id. herdr decides whether it is alive. A session id no child of this session ran also takes kind, name, cwd and machine, and comes back as a new child. Omit it to start a new child.' },
+        resume: { type: 'string', description: 'Message an earlier child rather than start a new one: its name, its id, or its session id. herdr decides whether it is alive. A session id no child of this session ran also takes kind, name, cwd and machine, and comes back as a new child. A knowledge entry key, as `knowledge_search` prints it, resumes the session that entry names as a consulting child of this session, on the machine its card names, and records a `consulted` stage on the entry. A consultation answers questions and its turns leave the entry\'s last working turn alone.' },
+        accept_undescribed: { type: 'boolean', description: 'With resume naming a knowledge entry that holds no paragraph: resume it anyway, so it can write one. The entry\'s own turns still leave its last working turn alone. Refused for every other resume.' },
         // Read from the harness registry each time the list is sent, so a harness's entry is all it takes to offer its kind.
         kind: {
           type: 'string',
@@ -288,6 +304,32 @@ export const parentTools: ToolDefinition[] = [
         children: { type: 'string', description: 'Required when the child spawned children of its own: what happens to them. "adopted" takes them as your own children, "adopted:<peer address>" hands them to a peer, and "freed" frees them. Closing a child that holds children with neither is refused, with nothing written.' },
       },
       required: ['child'],
+    },
+  },
+  {
+    name: GIVE_TOOL,
+    description: "Give a child to another session in one call: one of this session's children, or a peer whose address this session holds. The child keeps its child id, and its record, briefs, unread events and watch thresholds move to the recipient together, so no moment exists in which no parent takes its reports. The recipient takes no action: one notice tells it it has a new child. The child hears once who its parent is, and a report its adapter still addresses to this session follows it to the recipient. A child on another machine moves the same way over the relay, and so does an adopted pane. This refuses to send a child to itself, to a session below it in the tree, to a session on another machine, to a child that has exited, is moving, restarting, teleporting or asking to be retired, that has not read its brief, that holds a live secret grant, or that holds children of its own at a depth the recipient would change.",
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
+        to: { type: 'string', description: 'The session that takes it: the name, id or pane of one of this session\'s children, or the name or address of a peer whose registry is on this machine.' },
+        reason: { type: 'string', description: 'Why, which the child and the recipient read.' },
+      },
+      required: ['child', 'to'],
+    },
+  },
+  {
+    name: RETURN_TOOL,
+    description: "Hand a child back to the session that gave it to this one. A return is rare and discouraged: it exists for a child that cannot do the work it was given, and it needs a reason, which the session that gave it reads. Only the session that gave the child may receive it back, and a child that came back by a return cannot bounce again: free it, or give it to another session. The child keeps its child id, and its briefs, unread events and watch thresholds move with it, as they did when it arrived.",
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
+        reason: { type: 'string', description: 'Why it cannot stay with this session. A return without one is refused.' },
+        to: { type: 'string', description: 'The session that gave it, when naming it is clearer: its id or its name. Anything else is refused.' },
+      },
+      required: ['child', 'reason'],
     },
   },
   {
@@ -764,7 +806,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   const addresses = sessionAddresses(record, caller.childId, ctx.parentId);
   const ownBook = ownedPeerBook(addresses);
   // A freed agent has no parent to report to, to grant its depth or to retire it (issue #262).
-  const freedSelf = ownBook?.book.freed ? ownBook.book : undefined;
+  // A record that holds the child again answers for it, here or through the machine that runs it (issue #600).
+  const freedSelf = ownBook?.book.freed && freeNow(caller.childId) ? ownBook.book : undefined;
   if (freedSelf && (name === 'parent_report' || name === REQUEST_DEPTH_TOOL || name === RETIRE_TOOL)) throw new Error(freedRefusal(name, freedSelf));
 
   if (name === PEER_SEND_TOOL) {
@@ -941,6 +984,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (args['add_channels'] !== undefined) {
       throw new Error(`add_channels starts a channel on a launch that builds a line now, and a resume continues one: call agent_restart on ${held?.name ?? target} with add_channels, which keeps the same session and names the entry on its next launch.`);
     }
+    if (args['accept_undescribed'] === true && !(held === undefined && knowledgeTarget(target))) {
+      throw new Error(`accept_undescribed applies to a knowledge entry resumed as a consultation, and "${target}" names ${held ? `a child of this session (${held.name})` : 'no knowledge entry'}. Drop it, or pass the key a knowledge search prints.`);
+    }
+    // A knowledge entry resumed as a consultation goes to the machine its card
+    // names, which may be another one, and it is a child of this session rather
+    // than a message to an earlier one (issue #501).
+    if (!held && knowledgeTarget(target)) {
+      return resumeKnowledge(ctx, record, caller, target, args);
+    }
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
       target: optionalString(args['resume']) ?? '',
       prompt: optionalString(args['prompt']),
@@ -1105,6 +1157,21 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // A child that adopted or spawned children of its own holds them in a registry of its own, which this machine keeps (issue #575).
     const grandchildren = describeGrandchildren(record.children);
     return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+  }
+
+  if (name === GIVE_TOOL || name === RETURN_TOOL) {
+    const target = optionalString(args['child']);
+    if (!target) throw new Error(`${name} needs a child`);
+    const hooks = giveHooks(ctx);
+    const hellos = ctx.hellos?.() ?? [];
+    if (name === GIVE_TOOL) {
+      const to = optionalString(args['to']);
+      if (!to) throw new Error(`agent_give needs a session to give the child to, as \`to\``);
+      return giveChild(hooks, ctx.parentId, { child: target, to, ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) }, hellos);
+    }
+    const reason = optionalString(args['reason']);
+    if (!reason) throw new Error('agent_return needs a reason: it says why the child cannot stay with this session');
+    return returnChild(hooks, ctx.parentId, { child: target, reason, ...(optionalString(args['to']) ? { to: optionalString(args['to']) } : {}) });
   }
 
   if (name === FREE_TOOL) {
@@ -1387,6 +1454,25 @@ async function tellChild(ctx: ToolContext, child: ChildRecord, text: string): Pr
   }
 }
 
+/**
+ * What a give needs of the daemon: the path a message takes to the child's
+ * session, the watcher of the registry it leaves and the one it joins, and the
+ * relay link to the machine that routes the child's reports.
+ */
+function giveHooks(ctx: ToolContext): GiveHooks {
+  return {
+    client: ctx.client,
+    ...(ctx.clientFor ? { clientFor: (host: string) => clientFor(ctx, host) } : {}),
+    ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
+    forget: (parentId, childId) => (ctx.freed ? ctx.freed(parentId, childId) : ctx.watcher.forget(childId)),
+    ...(ctx.adopted ? { adopted: (parentId, childId) => ctx.adopted?.(parentId, childId) } : {}),
+    ...(ctx.relayGive ? { relayGive: (host, ask) => (ctx.relayGive as NonNullable<ToolContext['relayGive']>)(host, ask) } : {}),
+    relayLost: (error) => relayGone(error),
+    ...(ctx.syncLinks ? { syncLinks: () => ctx.syncLinks?.() } : {}),
+    ...(ctx.log ? { log: ctx.log } : {}),
+  };
+}
+
 /** What a freeing and a peer message need from the daemon: the inbox, the relay link and the watcher. */
 function freeHooks(ctx: ToolContext): FreeHooks {
   const remote = ctx.remote;
@@ -1399,6 +1485,65 @@ function freeHooks(ctx: ToolContext): FreeHooks {
     ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
     ...(ctx.log ? { log: ctx.log } : {}),
   };
+}
+
+/**
+ * Resume a knowledge entry as a consulting child of this session (issue #501).
+ * The entry's card says which machine ran the session, so the work happens
+ * there: here when the card names this machine, and otherwise over the relay,
+ * as one request that machine answers with a pane. The entry's paragraph and
+ * last working turn stay as they were, and the reply says which of them the
+ * consultation kept.
+ */
+async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: CallerIdentity, target: string, args: Record<string, unknown>): Promise<string> {
+  const parsed = knowledgeTarget(target);
+  if (!parsed) throw new Error(`"${target}" is not a knowledge entry key. A search prints one as \`kind:session\`.`);
+  const entry = findKnowledge(store().knowledgeEntries(), target);
+  const here = hostName();
+  const asked = optionalString(args['machine']);
+  const onThisMachine = entry ? sameMachine({ host: entry.card.host, ...(entry.card.machineId ? { machineId: entry.card.machineId } : {}) }, here) : asked === undefined || asked === LOCAL_HOST;
+  const host = onThisMachine ? LOCAL_HOST : (entry?.card.host ?? asked);
+  if (!host) throw new Error(`no knowledge entry on this machine answers to "${target}", and no machine was named: pass machine, or run \`bellwether knowledge search\` on the machine that holds it.`);
+  if (asked !== undefined && asked !== LOCAL_HOST && entry && entry.card.host !== asked && !onThisMachine) {
+    throw new Error(`${target} ran on machine ${entry.card.host}, not ${asked}: a consultation starts where the session ran, so nothing was started.`);
+  }
+  const kind = entry?.card.kind ?? parsed.kind;
+  const harness = harnessNamed(kind);
+  if (!harness) throw new Error(`Bellwether does not know the harness ${kind} that ${target} names, so nothing was started.`);
+  const childId = newChildId();
+  const label = optionalString(args['name']) ?? (entry ? knowledgeName(entry) : `${parsed.kind}-${parsed.session.slice(-6)}`);
+  const request: KnowledgeResumeRequest = {
+    key: target,
+    childId,
+    name: label,
+    caller: parentRelater(record),
+    ...(optionalString(args['cwd']) ? { cwd: optionalString(args['cwd']) } : {}),
+    ...(args['accept_undescribed'] === true ? { acceptUndescribed: true } : {}),
+    ...(optionalString(args['prompt']) ? { prompt: optionalString(args['prompt']) } : {}),
+  };
+  const lines: string[] = [];
+  if (onThisMachine) {
+    if (!entry) throw new Error(`no knowledge entry on this machine answers to "${target}". Run \`bellwether knowledge search <term>\` to find one, or pass machine to ask the machine that holds it.`);
+    const answer = await resumeKnowledgeHere({ client: ctx.client, ...(ctx.inbox ? { inbox: ctx.inbox } : {}), ...(ctx.log ? { log: ctx.log } : {}) }, record, entry, request, { ...(ctx.restart ?? {}) });
+    ctx.watcher.reset(answer.child.id);
+    lines.push(`Resumed ${knowledgeName(entry)} (${entry.key}) as a consultation in pane ${answer.child.paneId}, as child ${answer.child.id}, on route ${routeLabel(answer.child.route)}.`);
+    lines.push(`The entry keeps its paragraph${entry.knownAsOf ? ` and its last working turn at ${entry.knownAsOf}` : ''}, and records a consulted stage for ${request.caller.name} (${request.caller.address}) at ${new Date().toISOString()}. Its turns leave the last working turn alone.`);
+    if (answer.movedFrom) lines.push(`Its folder ${answer.movedFrom} had gone, so Bellwether copied its session to ${answer.cwd} and read every file back before starting it.`);
+    if (answer.undescribed) lines.push('The entry holds no paragraph, which accept_undescribed accepted: ask it to write one before it reports.');
+    if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model: ${answer.undelivered}`);
+    lines.push(`herdr link: ${herdrLink('pane', answer.child.paneId)}`);
+    return lines.join('\n');
+  }
+  if (!ctx.remote?.knowledgeResume) throw new Error(`${target} ran on machine ${host}, and this session holds no relay connection to it, so nothing was started.`);
+  const answer = await resumeKnowledgeThere({ ask: (machine, ask) => (ctx.remote as NonNullable<ToolContext['remote']>).knowledgeResume!(machine, ask) }, record, request, host as string, { kind, harness: harness.harness });
+  ctx.watcher.reset(answer.child.id);
+  lines.push(`Resumed ${entry ? knowledgeName(entry) : target} (${target}) as a consultation on machine ${host} in pane ${answer.paneId}, as child ${answer.child.id}.`);
+  lines.push('That machine read its own entry, set the consulting marker and started the session there. The entry keeps its paragraph and its last working turn, and its turns leave the last working turn alone.');
+  if (answer.movedFrom) lines.push(`Its folder ${answer.movedFrom} had gone, so Bellwether copied its session to ${answer.cwd} and read every file back before starting it.`);
+  if (answer.undescribed) lines.push('The entry holds no paragraph, which accept_undescribed accepted: ask it to write one before it reports.');
+  if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model there: ${answer.undelivered}`);
+  lines.push(`herdr link: ${herdrLink('pane', answer.paneId)}`);
+  return lines.join('\n');
 }
 
 function registrar(ctx: ToolContext, record: { id: string }): RegisterRemote | undefined {

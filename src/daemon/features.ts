@@ -534,7 +534,7 @@ const BASE: readonly Feature[] = [
   // A supervised plugin's init frame names the watch's owner, so a plugin that
   // tells other clients who holds a shared resource can name the session. A
   // plugin that reads an older daemon's frame finds no owner and leaves it out.
-  ...brought('argument', 6, '0.1.27', {
+  ...brought('argument', 6, '0.1.28', {
     'watch-init.owner': "A supervised plugin's `init` frame gives the owner's registry id as `owner`, so a plugin can tell other clients which session it serves.",
   }, [PR_SLACK_BOT]),
 ];

@@ -62,6 +62,9 @@ const PR_CHANNELS = 567;
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
 
+/** The pull request that let `agent_spawn` resume an entry as a consulting child, on the machine its card names (issue #501). */
+const PR_KNOWLEDGE_RESUME = 607;
+
 
 /** The pull request that let a session with no adapter adopt a pane from its own shell (issue #575). */
 const PR_ADOPT_SHELL = 578;
@@ -456,7 +459,7 @@ const BASE: readonly Feature[] = [
   // machine, version and the release that serves it.
   ...brought('request', 6, '0.1.27', {
     'relay-knowledge-resume': 'An `agent_spawn` with a knowledge entry key brings that session back as a consulting child of the caller, where the session ran, and a start on another machine crosses as one relay request that answers with the pane.',
-  }),
+  }, [PR_KNOWLEDGE_RESUME]),
   // A plugin's tools join a session's list while it runs, and an attached
   // service connects with a token a person granted (docs/plugins.md). A daemon
   // that predates these answers unknown_type, and the plugin or the command

@@ -201,16 +201,19 @@ test('an exclusive plugin runs one watch per machine, and the next starts when i
   }
 });
 
-test('an act is checked against the manifest and answered by the plugin', async () => {
+test("a call is checked against the tool's schema and answered by the plugin, and a stopped plugin refuses it", async () => {
   const { roots } = setup();
   const supervisor = new WatchSupervisor({ roots });
   const id = watch({ items: items('a1') });
+  const caller = { session: 'pi-session-supervised', harness: 'pi' };
   try {
     supervisor.start(id);
     await waitFor('the event', () => ids(id).length === 1);
-    assert.deepEqual(await supervisor.act(id, 'echo', { text: 'hello' }), { ok: true, text: 'echo: hello' });
-    await assert.rejects(supervisor.act(id, 'echo', { text: 'x', extra: 1 }), /args\.extra is not in the plugin's schema/);
-    await assert.rejects(supervisor.act(id, 'deploy', {}), /has no action "deploy"/);
+    assert.deepEqual(await supervisor.call(id, 'echo', { text: 'hello' }, caller), { ok: true, text: 'echo: hello (for pi-session-supervised)' });
+    await assert.rejects(supervisor.call(id, 'echo', { text: 'x', extra: 1 }, caller), /args\.extra is not in the plugin's schema/);
+    await assert.rejects(supervisor.call(id, 'deploy', {}, caller), /has no tool "deploy"/);
+    await supervisor.stop(id);
+    await assert.rejects(supervisor.call(id, 'echo', { text: 'x' }, caller), /is not running/);
   } finally {
     await supervisor.stopAll();
   }
@@ -223,7 +226,7 @@ test('a frame the protocol refuses ends the run as a crash, named in the log and
   try {
     supervisor.start(id);
     await waitFor('the refusal', () => store().watch(id)?.watchState === 'degraded');
-    assert.match(store().watch(id)?.watchStateReason ?? '', /refused: a frame of type "exec" is not in watch\/1/);
+    assert.match(store().watch(id)?.watchStateReason ?? '', /refused: a frame of type "exec" is not in plugin\/1/);
     assert.match(fs.readFileSync(watchStderrPath(id), 'utf8'), /refused/);
   } finally {
     await supervisor.stopAll();
@@ -231,7 +234,7 @@ test('a frame the protocol refuses ends the run as a crash, named in the log and
 });
 
 test('a lines plugin turns each line into an event, and a clean exit ends it when its manifest says so', async () => {
-  const { roots } = setup({ protocol: 'lines', doneOnExit: true, actions: {}, linesKind: 'alert', command: ['/bin/sh', '-c', 'printf "first line\\nsecond line\\n"'] }, 'example-lines');
+  const { roots } = setup({ protocol: 'lines', doneOnExit: true, tools: {}, linesKind: 'alert', command: ['/bin/sh', '-c', 'printf "first line\\nsecond line\\n"'] }, 'example-lines');
   const supervisor = new WatchSupervisor({ roots });
   const id = watch({}, { plugin: 'example-lines' });
   try {

@@ -42,7 +42,8 @@ export interface PluginOverrides {
   protocol?: string;
   params?: Record<string, unknown>;
   secrets?: string[];
-  actions?: Record<string, unknown>;
+  tools?: Record<string, unknown>;
+  alias?: string;
   requires?: string[];
   exclusive?: string | null;
   heartbeatSeconds?: number;
@@ -65,10 +66,10 @@ export function writePlugin(root: string, name: string, overrides: PluginOverrid
     name,
     description: `The fake plugin ${name}, for a test.`,
     command: runnable ? fakePluginCommand() : ['node', 'main.ts'],
-    protocol: 'watch/1',
+    protocol: 'plugin/1',
     params: runnable ? FAKE_PARAMS : { type: 'object', properties: {} },
     secrets: [],
-    actions: runnable ? { echo: { description: 'Answer with the text it was given.', schema: { type: 'object', properties: { text: { type: 'string', maxLength: 100 } }, required: ['text'] } } } : {},
+    tools: runnable ? { echo: { description: 'Answer with the text it was given.', schema: { type: 'object', properties: { text: { type: 'string', maxLength: 100 } }, required: ['text'], additionalProperties: false } } } : {},
     requires: [],
     exclusive: null,
     heartbeatSeconds: 300,
@@ -134,7 +135,7 @@ async function runPlugin(): Promise<void> {
       const line = buffered.slice(0, at);
       buffered = buffered.slice(at + 1);
       at = buffered.indexOf('\n');
-      let frame: { type?: string; id?: string; request?: string; action?: string; args?: { text?: string }; params?: Script; cursor?: { n?: number }; stateDir?: string; secrets?: Record<string, string> };
+      let frame: { type?: string; id?: string; request?: string; tool?: string; args?: { text?: string }; caller?: { session?: string }; params?: Script; cursor?: { n?: number }; stateDir?: string; secrets?: Record<string, string> };
       try {
         frame = JSON.parse(line);
       } catch {
@@ -160,7 +161,7 @@ async function runPlugin(): Promise<void> {
       else if (frame.type === 'resume') {
         paused = false;
         resumeWaiter?.();
-      } else if (frame.type === 'act' && frame.request) write({ type: 'result', request: frame.request, ok: true, text: `echo: ${frame.args?.text ?? ''}` });
+      } else if (frame.type === 'call' && frame.request) write({ type: 'result', request: frame.request, ok: true, text: `echo: ${frame.args?.text ?? ''} (for ${frame.caller?.session ?? 'nobody'})` });
       else if (frame.type === 'stop' && !script.ignoreStop) process.exit(0);
     }
   });

@@ -1,4 +1,4 @@
-// Tier 1: the watch/1 plugin protocol (docs/design/watch-plugins.md, "The
+// Tier 1: the plugin/1 plugin protocol (docs/design/watch-plugins.md, "The
 // plugin protocol"): NDJSON both ways, 64 KiB per frame, a closed set of
 // frame types, and the 32-event window a plugin waits on.
 import assert from 'node:assert/strict';

@@ -39,7 +39,7 @@ test('the event block says the text is data and closes with the same marker', ()
       '<<<data e_7Kq2-3f9a',
       'hello',
       'data e_7Kq2-3f9a>>>',
-      'Read more with watch_read. Act on the source with watch_act.',
+      "Read more with watch_read. Act on the source through the plugin's own tools, when it declares any.",
     ].join('\n'),
   );
 });

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type AdoptRequest, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type AdoptRequest, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tools.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
@@ -1496,21 +1496,36 @@ export async function daemonAncestry(socketPath: string, agent: string, timeoutM
  * starting the daemon first as a report does. A daemon that predates the
  * request is refused by name.
  */
-export async function daemonWatchRemove(watch: string, options: ConnectOptions = {}): Promise<string> {
+export function daemonWatchRemove(watch: string, options: ConnectOptions = {}): Promise<string> {
+  return askDaemonOnce({ type: 'watch-remove', id: 'wr1', watch }, 'watch-remove', options);
+}
+
+/** A request that needs no hello, sent to this machine's daemon, which it starts first. Answers the result text, or throws its error. */
+async function askDaemonOnce(request: DaemonRequest, feature: string, options: ConnectOptions): Promise<string> {
   const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
-  const reply = await askOnce(socketPath, formatRequest({ type: 'watch-remove', id: 'wr1', watch }), options.timeoutMs ?? START_TIMEOUT_MS * 2);
+  const reply = await askOnce(socketPath, formatRequest(request), options.timeoutMs ?? START_TIMEOUT_MS * 2);
   if (reply.type === 'result') {
     if (reply.error !== undefined) throw new Error(reply.error);
     return reply.text ?? '';
   }
   if (reply.type === 'error' && reply.code === 'unknown_type') {
     const lock = readLock(home);
-    throw new Error(missingFeatureMessage('watch-remove', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    throw new Error(missingFeatureMessage(feature, { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
   }
   if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
-  throw new Error(`the daemon answered ${reply.type} to a watch removal`);
+  throw new Error(`the daemon answered ${reply.type} to ${feature}`);
+}
+
+/** Record a person's grant for an attached plugin, for `bellwether plugin grant`. Only the token's hash crosses. */
+export function daemonPluginGrant(grant: Omit<Extract<DaemonRequest, { type: 'plugin-grant' }>, 'type' | 'id'>, options: ConnectOptions = {}): Promise<string> {
+  return askDaemonOnce({ type: 'plugin-grant', id: 'pg1', ...grant }, 'plugin-grant', options);
+}
+
+/** End an attached plugin's grant and close its connection, for `bellwether plugin revoke` and `remove`. */
+export function daemonPluginRevoke(name: string, options: ConnectOptions = {}): Promise<string> {
+  return askDaemonOnce({ type: 'plugin-revoke', id: 'pr1', name }, 'plugin-revoke', options);
 }
 
 /** How long `bellwether resume` waits: a tab, the harness start and its startup dialog. */

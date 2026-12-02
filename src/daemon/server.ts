@@ -75,6 +75,9 @@ import type { WatchEvent } from '../core/watch-types.ts';
 import { store as homeStore } from '../core/store/index.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
 import { WatchService, ownedBy, type OwnerConnection } from './watch-service.ts';
+import { PluginBus, type PluginConnection, type SessionKey } from './plugin-bus.ts';
+import { attachedNamespaces, grantPlugin, removePlugin as removePluginGrant } from '../core/plugins.ts';
+import { pluginToolName } from '../core/plugin-tools.ts';
 
 /**
  * The roster for entries about to reach a parent, when one is due. Only an
@@ -209,7 +212,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
   const now = options.now ?? (() => Date.now());
   const factory = options.factory ?? defaultServiceFactory;
-  const sessionTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
+  const builtInTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
+  // A session's tools are Bellwether's own and the plugin tools its visibility includes (docs/design/watch-plugins.md).
+  let bus: PluginBus | undefined;
+  const sessionTools = (parent: ParentHello): ServedTool[] => [...builtInTools(parent), ...(bus?.toolsFor(sessionKeyOf(parent)) ?? [])];
   // The protocol this daemon claims and serves, which a mixed-fleet drill (BELLWETHER_DAEMON_PROTOCOL) can put one behind the install (issue #414).
   const ownProtocol = options.protocol ?? DAEMON_PROTOCOL;
   /** The protocols this daemon serves, sent with a protocol_mismatch so the client can quote them. */
@@ -272,7 +278,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // this machine, and the service hands each committed event to the owner's
   // adapters that accept `watch`.
   let watchService: WatchService | undefined;
-  const supervisor = options.watchSupervisor ? options.watchSupervisor((event) => watchService?.deliver(event)) : new WatchSupervisor({ log, onEvent: (event) => watchService?.deliver(event) });
+  const onWatchEvent = (event: WatchEvent): void => {
+    watchService?.deliver(event);
+    // A watch that ends takes its plugin's tools out of its sessions' lists.
+    if (event.kind === 'health' && event.meta?.['state'] === 'done') pushTools();
+  };
+  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent });
   /** A connection as the watch service sees it. */
   const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
     push: (frame) => {
@@ -285,11 +296,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     supervisor,
     log,
     now,
+    checkTools: (found, owner, visibility) => bus?.checkWatchTools(found, owner, visibility),
+    onRead: (record, eventId) => bus?.messageRead(record, eventId),
+    changed: () => pushTools(),
     connections: (owner) =>
       [...attached]
         .filter(([socket, entry]) => socket.writable && ownedBy(owner, { ownerId: parentIdOf(entry.parent), ...(childIdOf(entry) ? { childId: childIdOf(entry) as string } : {}) }))
         .map(([socket, entry]) => watchConnection(socket, entry)),
   });
+  bus = new PluginBus({ supervisor, watches: watchService, log, now, toolsChanged: () => pushTools() });
+  /** The attached plugin each plugin connection speaks for. */
+  const pluginSockets = new Map<net.Socket, { name: string; connection: PluginConnection }>();
   /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */
   const relayParents = new Map<net.Socket, string[]>();
   const startedAt = new Date(now()).toISOString();
@@ -492,6 +509,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const own = readParent(parentIdOf(hello));
     const childId = adoptedParentOf(hello)?.childId ?? own?.childId ?? own?.peerAddress;
     return childId ? { ...named, childId } : named;
+  };
+
+  /** A session as the plugin bus judges it, from its hello. */
+  const sessionKeyOf = (parent: ParentHello): SessionKey => {
+    const own = readParent(parentIdOf(parent));
+    const childId = parent.childId ?? adoptedParentOf(parent)?.childId ?? own?.childId ?? own?.peerAddress;
+    return { registryId: parentIdOf(parent), ...(childId ? { childId } : {}), ...(parent.paneId ? { paneId: parent.paneId } : {}), harness: parent.harness };
   };
 
   /** The live connections of one child's session, newest last. */
@@ -1760,6 +1784,86 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'error', ...(id ? { id } : {}), code: 'observer_cannot_act', message: `observer ${observing.name} watches the fleet and cannot act on it: this connection takes only the topology, and every other request is refused. Run the tool in a session instead.` });
         return;
       }
+      // An attached plugin speaks its own frames and nothing else: it cannot call a
+      // tool, say hello as a session or reach the relay (docs/design/watch-plugins.md).
+      const attachedHere = pluginSockets.get(socket);
+      if (attachedHere) {
+        if (request.type === 'bye') {
+          socket.end();
+          return;
+        }
+        if (request.type === 'heartbeat') return;
+        if (request.type === 'tool-result') {
+          bus?.result(attachedHere.name, request);
+          return;
+        }
+        if (request.type === 'plugin-tools') {
+          try {
+            const names = (bus as PluginBus).declare(attachedHere.name, request.tools);
+            reply({ type: 'plugin-ready', name: attachedHere.name, tools: names });
+          } catch (error) {
+            reply({ type: 'error', code: 'plugin_tools_refused', message: (error as Error).message });
+          }
+          return;
+        }
+        if (request.type === 'message') {
+          const answer = (bus as PluginBus).message(attachedHere.name, request);
+          reply({ type: 'message-result', id: request.id, ...answer });
+          return;
+        }
+        const id = 'id' in request && typeof request.id === 'string' ? request.id : undefined;
+        reply({ type: 'error', ...(id ? { id } : {}), code: 'plugin_cannot_act', message: `plugin ${attachedHere.name} speaks only its own frames on this connection: plugin-tools, message, tool-result, heartbeat and bye` });
+        return;
+      }
+      if (request.type === 'plugin-hello') {
+        // Only the first request on a connection says hello as a plugin, as an observer's must.
+        if (requests > 1 || session || relaySockets.has(socket)) {
+          reply({ type: 'error', code: 'plugin_hello_first', message: 'a plugin-hello must be the first request on its connection' });
+          socket.end();
+          return;
+        }
+        const connection: PluginConnection = {
+          send: (frame) => {
+            if (socket.writable) socket.write(`${JSON.stringify(frame)}\n`);
+          },
+          close: () => socket.end(),
+        };
+        const answer = (bus as PluginBus).hello(connection, request);
+        if (!answer.ok) {
+          log(`plugin ${request.name}: refused: ${answer.reason}`);
+          reply({ type: 'error', code: 'plugin_refused', message: answer.reason });
+          socket.end();
+          return;
+        }
+        pluginSockets.set(socket, { name: request.name, connection });
+        reply({ type: 'plugin-ready', name: request.name, protocol: 'plugin/1', tools: Object.keys(answer.record.declaredTools).map((tool) => pluginToolName(answer.record, tool)) });
+        return;
+      }
+      if (request.type === 'plugin-tools' || request.type === 'tool-result' || request.type === 'message' || request.type === 'heartbeat') {
+        reply({ type: 'error', code: 'not_a_plugin', message: `${request.type} comes from an attached plugin, after its plugin-hello` });
+        return;
+      }
+      if (request.type === 'plugin-grant') {
+        // `bellwether plugin grant`: a person's grant, with the token's hash only.
+        try {
+          const taken = new Set([...attachedNamespaces(homeStore(), request.name), ...(bus as PluginBus).supervisedNamespaces()]);
+          const record = grantPlugin(homeStore(), { name: request.name, visibility: request.visibility, tokenSha256: request.tokenSha256, ...(request.alias ? { alias: request.alias } : {}), ...(request.owner ? { owner: request.owner } : {}), ...(request.sessions ? { sessions: request.sessions } : {}), ...(request.feedback ? { feedback: true } : {}) }, taken, now());
+          // A grant that replaced another ends the connection the old token opened.
+          bus?.revoked(record.name);
+          log(`plugin ${record.name}: granted, visibility ${record.visibility}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ name: record.name, visibility: record.visibility }) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'plugin-revoke') {
+        const existed = removePluginGrant(homeStore(), request.name);
+        if (existed) bus?.revoked(request.name);
+        log(`plugin ${request.name}: ${existed ? 'revoked' : 'no grant to revoke'}`);
+        reply({ type: 'result', ...(existed ? { text: 'revoked' } : { error: `this machine has no grant for plugin ${request.name}; \`bellwether plugin list\` names them` }), id: request.id });
+        return;
+      }
       if (request.type === 'observe') {
         // Only the first request on a connection observes, so a session that
         // said hello, a relay bridge or a report cannot turn into one later.
@@ -2394,13 +2498,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
           const caller = effectiveCaller(request.caller ?? {}, hello);
+          // A plugin's tool goes to the plugin that declared it, never to Bellwether's own tools.
+          if (bus?.isPluginTool(request.tool) && hello) {
+            const text = await bus.call(sessionKeyOf(hello), request.tool, request.args);
+            reply({ type: 'result', id: request.id, text });
+            return;
+          }
           const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.
           links.sync();
           // An adoption gives a session here a parent, and a stop takes it away.
-          if (request.tool === 'agent_adopt' || request.tool === 'agent_stop' || request.tool === FREE_TOOL) pushTools();
+          if (request.tool === 'agent_adopt' || request.tool === 'agent_stop' || request.tool === FREE_TOOL || request.tool.startsWith('watch_')) pushTools();
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message, ...(error instanceof UnknownTool ? { code: 'unknown_tool' } : {}) });
         } finally {
@@ -2412,6 +2522,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const forget = (): void => {
       relaySubscription?.();
       relaySubscription = undefined;
+      const attachedGone = pluginSockets.get(socket);
+      if (attachedGone) {
+        pluginSockets.delete(socket);
+        bus?.disconnected(attachedGone.name, attachedGone.connection);
+      }
       forgetSocket(socket);
     };
     socket.on('error', forget);

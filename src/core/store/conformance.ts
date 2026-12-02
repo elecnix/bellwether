@@ -15,7 +15,7 @@ import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../typ
 import type { Store, SpoolCursor } from './interface.ts';
 import { newKnowledgeEntry, type KnowledgeDraft, type KnowledgeEntry } from '../knowledge.ts';
 import { findKnowledge, searchKnowledge } from './rules.ts';
-import type { WatchRecord } from '../watch-types.ts';
+import type { AttachedPlugin, WatchRecord } from '../watch-types.ts';
 import type { WatchEventDraft } from './interface.ts';
 
 /** The promises of docs/storage.md, as the suite names them. */
@@ -99,6 +99,12 @@ const EMPTY_CURSOR: SpoolCursor = { bytes: 0, units: 0 };
 export function watchRecord(id: string, extra: Partial<WatchRecord> = {}): WatchRecord {
   const at = new Date(0).toISOString();
   return { id, name: `watch-${id}`, ownerId: 'pi-session-owner', plugin: 'example-plugin', source: 'package', params: {}, since: 'now', watchState: 'starting', watchStateAt: at, createdAt: at, pluginRestarts: 0, pluginExits: [], ...extra };
+}
+
+/** An attached plugin's grant as `bellwether plugin grant` writes it, with a synthetic name. */
+export function attachedPlugin(name: string, extra: Partial<AttachedPlugin> = {}): AttachedPlugin {
+  const at = new Date(0).toISOString();
+  return { name, visibility: 'machine', tokenSha256: 'a'.repeat(64), grantedAt: at, connectionState: 'never', connectionSince: at, declaredTools: {}, messageRefusals: 0, ...extra };
 }
 
 /** One event as a plugin emits it, before the store stamps it. */
@@ -704,6 +710,27 @@ export const CONFORMANCE: StoreCase[] = [
       assert.deepEqual(eventIds(store.watchEvents('pi-session-owner')), ['kept'], 'the unread event stays, however old');
       assert.deepEqual(store.watchCursor('w1'), { cursor: 2 }, 'the prune keeps the cursor');
       assert.equal(harness.reopen().appendWatchEvent('w1', watchEvent('old'), 3).duplicate, true, 'the id of a pruned event is still refused');
+    },
+  },
+
+  // Attached plugins
+  {
+    name: 'an attached plugin round-trips, changes against the record as it stands, and goes',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      const tool = { description: 'Post a card.', schema: { type: 'object' as const, properties: {}, additionalProperties: false } };
+      store.putPlugin(attachedPlugin('example-inbox', { declaredTools: { card_post: tool } }));
+      store.putPlugin(attachedPlugin('example-other'));
+      assert.deepEqual(store.plugins().map((entry) => entry.name), ['example-inbox', 'example-other']);
+      assert.deepEqual(store.pluginTools('example-inbox'), { card_post: tool });
+      harness.second().updatePlugin('example-inbox', (grant) => ({ ...grant, messageRefusals: 2 }));
+      const changed = store.updatePlugin('example-inbox', (grant) => ({ ...grant, connectionState: 'connected' }));
+      assert.equal(changed?.messageRefusals, 2, 'the change ran against the record a second writer left');
+      assert.equal(store.updatePlugin('example-missing', (grant) => grant), undefined);
+      assert.equal(store.removePlugin('example-inbox'), true);
+      assert.equal(harness.reopen().plugin('example-inbox'), undefined);
+      assert.deepEqual(store.pluginTools('example-inbox'), {});
     },
   },
 

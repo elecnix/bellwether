@@ -1,12 +1,20 @@
-// The plugin protocol, watch/1 (docs/design/watch-plugins.md, "The plugin
+// The plugin protocol, plugin/1 (docs/design/watch-plugins.md, "The plugin
 // protocol"): newline-delimited JSON both ways, one frame per line, 64 KiB at
 // most per frame. The daemon writes `init`, `ack`, `delivered`, `read`,
-// `act`, `pause`, `resume` and `stop` to the plugin's standard input, and
+// `call`, `pause`, `resume` and `stop` to the plugin's standard input, and
 // reads `event`, `cursor`, `status`, `heartbeat`, `result` and `done` from
 // its standard output. The `lines` protocol turns each line of output into
 // one event instead. Everything here is pure, so the supervisor and the
 // tests share one reading of a frame.
 import type { WatchCursor } from './watch-types.ts';
+
+/** Who made a tool call, as a plugin hears it: the session's registry id, its pane and harness, and its child id when it has one. */
+export interface ToolCaller {
+  session: string;
+  harness?: string;
+  paneId?: string;
+  childId?: string;
+}
 
 /** The largest frame either side sends. */
 export const FRAME_MAX_BYTES = 64 * 1024;
@@ -28,7 +36,7 @@ export type DaemonFrame =
   | { type: 'ack'; id: string }
   | { type: 'delivered'; id: string }
   | { type: 'read'; id: string }
-  | { type: 'act'; request: string; action: string; args: Record<string, unknown> }
+  | { type: 'call'; request: string; tool: string; args: Record<string, unknown>; caller: ToolCaller }
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'stop' };
@@ -155,7 +163,7 @@ export function parsePluginFrame(line: string): PluginFrame {
     case 'done':
       return { type: 'done', reason: shortString(frame, 'reason', 500, false) ?? 'the source ended' };
     default:
-      throw new FrameError('unknown_type', `a frame of type ${JSON.stringify(frame['type'])} is not in watch/1`);
+      throw new FrameError('unknown_type', `a frame of type ${JSON.stringify(frame['type'])} is not in plugin/1`);
   }
 }
 

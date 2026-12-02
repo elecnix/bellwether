@@ -13,7 +13,8 @@ import type { ArchiveOptions, ArchivedChild } from '../archived-types.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../knowledge.ts';
-import type { WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../watch-types.ts';
+import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../watch-types.ts';
+import type { ToolSpec } from '../plugin-tools.ts';
 
 /** The version of the promises below. A backend that serves no promise this release knows is refused. */
 export const STORE_INTERFACE = 1;
@@ -172,6 +173,17 @@ export interface Store {
   watchInboxSize(watchId: string): WatchInboxSize;
   /** Drop read and superseded events older than a day, keeping the ids the dedupe needs. */
   pruneWatchEvents(watchId: string, now?: number): void;
+
+  // Attached plugins: one record per grant, which src/core/plugins.ts writes.
+  // The token stays with the service and the person; the record keeps its hash.
+  plugin(name: string): AttachedPlugin | undefined;
+  plugins(): AttachedPlugin[];
+  putPlugin(record: AttachedPlugin): AttachedPlugin;
+  /** Read, change and write one record in a single step, against the record as it stands at the call. */
+  updatePlugin(name: string, change: (record: AttachedPlugin) => AttachedPlugin): AttachedPlugin | undefined;
+  removePlugin(name: string): boolean;
+  /** The tools an attached plugin declared last, by their part after its namespace. */
+  pluginTools(name: string): Record<string, ToolSpec>;
 
   // Outbox: one pending entry per child, where a newer state replaces an older
   // unread one, and a read receipt kept beside it.

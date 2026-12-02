@@ -793,6 +793,77 @@ export interface WatchRemoveRequest {
   watch: string;
 }
 
+/**
+ * An attached plugin's first frame (docs/design/watch-plugins.md, "The
+ * wire"): its name, the token a person granted, its protocol and pid, and the
+ * tools it declares. The daemon answers `plugin-ready` with the whole names,
+ * or an error, and refuses every other request on the connection but the
+ * plugin's own frames. Added without a protocol bump: a daemon that predates
+ * it answers unknown_type.
+ */
+export interface PluginHelloRequest {
+  type: 'plugin-hello';
+  name: string;
+  token: string;
+  protocol: string;
+  pid?: number;
+  tools?: unknown;
+}
+
+/** An attached plugin's whole tool list again, after a change. */
+export interface PluginToolsRequest {
+  type: 'plugin-tools';
+  tools: unknown;
+}
+
+/** An attached plugin's answer to a `tool-call`. */
+export interface ToolResultRequest {
+  type: 'tool-result';
+  id: string;
+  ok: boolean;
+  text?: string;
+  error?: string;
+}
+
+/** An attached plugin's message to one session, which the daemon answers with `message-result`. */
+export interface PluginMessageRequest {
+  type: 'message';
+  id: string;
+  to: string;
+  text: string;
+  at?: string;
+  meta?: Record<string, unknown>;
+}
+
+/** An attached plugin says it is alive, with nothing to say. */
+export interface PluginHeartbeatRequest {
+  type: 'heartbeat';
+}
+
+/**
+ * A person's grant for an attached plugin, from `bellwether plugin grant`.
+ * The command made the token and sends only its SHA-256, so the daemon never
+ * holds the token. Needs no hello.
+ */
+export interface PluginGrantRequest {
+  type: 'plugin-grant';
+  id: string;
+  name: string;
+  alias?: string;
+  visibility: 'machine' | 'owner' | 'sessions';
+  owner?: string;
+  sessions?: string[];
+  tokenSha256: string;
+  feedback?: boolean;
+}
+
+/** End a grant, from `bellwether plugin revoke` or `remove`: the record goes and the connection closes. Needs no hello. */
+export interface PluginRevokeRequest {
+  type: 'plugin-revoke';
+  id: string;
+  name: string;
+}
+
 /** The state of every connection this daemon holds to another machine. */
 export interface RelayStatusRequest {
   type: 'relay-status';
@@ -949,7 +1020,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -995,6 +1066,13 @@ export const REQUEST_TYPES = [
   'watch-ack',
   'relay-watch',
   'watch-remove',
+  'plugin-hello',
+  'plugin-tools',
+  'tool-result',
+  'message',
+  'heartbeat',
+  'plugin-grant',
+  'plugin-revoke',
 ] as const;
 
 type UnlistedRequest = Exclude<DaemonRequest['type'], (typeof REQUEST_TYPES)[number]>;
@@ -1082,6 +1160,23 @@ export interface WatchEventPush {
   unread: Record<string, number>;
   /** Sent again after the session said hello, so the adapter first checks whether the harness already has each one. */
   replay?: boolean;
+}
+
+/** The answer to a `plugin-hello` or `plugin-tools`: the whole names the plugin's tools go by. */
+export interface PluginReadyReply {
+  type: 'plugin-ready';
+  name: string;
+  protocol?: string;
+  tools: string[];
+}
+
+/** The answer to a plugin's `message`: taken, or refused with the reason and, for a rate limit, when to try again. */
+export interface MessageResultReply {
+  type: 'message-result';
+  id: string;
+  ok: boolean;
+  error?: string;
+  retry_after_ms?: number;
 }
 
 export interface ErrorReply {
@@ -1239,7 +1334,7 @@ export interface SecretRevokePush {
   reason: string;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush;
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -1775,6 +1870,45 @@ export function parseRequest(line: string): DaemonRequest {
       const outcome = value['outcome'];
       if (!watchId || !eventId || (outcome !== 'queued' && outcome !== 'read')) throw new ProtocolError('invalid_ack', 'a watch acknowledgement needs a watchId, an eventId and an outcome of queued or read');
       return { type: 'watch-ack', watchId, eventId, outcome };
+    }
+    case 'plugin-hello': {
+      const name = text(value['name']);
+      const token = text(value['token']);
+      const protocol = text(value['protocol']);
+      if (!name || !token || !protocol) throw new ProtocolError('invalid_plugin_hello', 'a plugin-hello needs a name, a token and a protocol');
+      const pid = typeof value['pid'] === 'number' && Number.isInteger(value['pid']) ? value['pid'] : undefined;
+      return { type: 'plugin-hello', name, token, protocol, ...(pid ? { pid } : {}), ...('tools' in value ? { tools: value['tools'] } : {}) };
+    }
+    case 'plugin-tools':
+      return { type: 'plugin-tools', tools: value['tools'] ?? {} };
+    case 'tool-result': {
+      const id = text(value['id']);
+      if (!id || typeof value['ok'] !== 'boolean') throw new ProtocolError('invalid_tool_result', 'a tool-result needs the call id and ok');
+      return { type: 'tool-result', id, ok: value['ok'], ...(typeof value['text'] === 'string' ? { text: value['text'] } : {}), ...(typeof value['error'] === 'string' ? { error: value['error'] } : {}) };
+    }
+    case 'message': {
+      const id = text(value['id']);
+      const to = text(value['to']);
+      if (!id || id.length > 200 || !to || typeof value['text'] !== 'string') throw new ProtocolError('invalid_message', 'a plugin message needs an id of at most 200 characters, a to and a text');
+      const meta = value['meta'] && typeof value['meta'] === 'object' && !Array.isArray(value['meta']) ? (value['meta'] as Record<string, unknown>) : undefined;
+      return { type: 'message', id, to, text: value['text'], ...(text(value['at']) ? { at: text(value['at']) as string } : {}), ...(meta ? { meta } : {}) };
+    }
+    case 'heartbeat':
+      return { type: 'heartbeat' };
+    case 'plugin-grant': {
+      const id = text(value['id']);
+      const name = text(value['name']);
+      const tokenSha256 = text(value['tokenSha256']);
+      const visibility = value['visibility'];
+      if (!id || !name || !tokenSha256 || (visibility !== 'machine' && visibility !== 'owner' && visibility !== 'sessions')) throw new ProtocolError('invalid_plugin_grant', 'a plugin-grant needs an id, a name, a token hash and a visibility of machine, owner or sessions');
+      const sessions = Array.isArray(value['sessions']) ? value['sessions'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : undefined;
+      return { type: 'plugin-grant', id, name, tokenSha256, visibility, ...(text(value['alias']) ? { alias: text(value['alias']) as string } : {}), ...(text(value['owner']) ? { owner: text(value['owner']) as string } : {}), ...(sessions?.length ? { sessions } : {}), ...(value['feedback'] === true ? { feedback: true } : {}) };
+    }
+    case 'plugin-revoke': {
+      const id = text(value['id']);
+      const name = text(value['name']);
+      if (!id || !name) throw new ProtocolError('invalid_plugin_revoke', 'a plugin-revoke needs an id and a name');
+      return { type: 'plugin-revoke', id, name };
     }
     case 'watch-remove': {
       const id = text(value['id']);

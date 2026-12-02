@@ -8,20 +8,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { watchesDir } from '../core/paths.ts';
 import { cleanText, composeWatchEvent, pickMarker, type WatchPushEvent } from '../core/watch-fence.ts';
-import { findPlugin, listPlugins, missingBinaries, readPresets, validateParams, WatchRefused, type PluginRoots } from '../core/watch-plugins.ts';
-import { addWatch, findWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
+import { findPlugin, listPlugins, missingBinaries, readPresets, validateParams, WatchRefused, type FoundPlugin, type PluginRoots } from '../core/watch-plugins.ts';
+import { addWatch, findWatch, isWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
 import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import type { WatchEvent, WatchRecord } from '../core/watch-types.ts';
 import type { WatchEventPush } from './protocol.ts';
+import { visibleTo } from '../core/plugins.ts';
+import { pluginLines } from '../core/watch-report.ts';
+import { pluginToolName } from '../core/plugin-tools.ts';
 import type { WatchSupervisor } from './watch-supervisor.ts';
 
 export const WATCH_ADD_TOOL = 'watch_add';
 export const WATCH_LIST_TOOL = 'watch_list';
 export const WATCH_READ_TOOL = 'watch_read';
 export const WATCH_REMOVE_TOOL = 'watch_remove';
-export const WATCH_ACT_TOOL = 'watch_act';
-export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_ACT_TOOL] as const;
+export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL] as const;
 
 /** How many events `watch_read` returns at most, and by default. */
 const READ_MAX = 100;
@@ -56,6 +58,12 @@ export interface WatchServiceOptions {
   presets?: string;
   log?: (message: string) => void;
   now?: () => number;
+  /** Check a plugin that declares tools before its watch is added: its namespace, and one watch of it per session. */
+  checkTools?: (found: FoundPlugin, owner: { ownerId: string; ownerChildId?: string }, visibility: 'owner' | 'machine') => void;
+  /** The model read an event: an attached plugin with feedback hears it for its message. */
+  onRead?: (record: WatchRecord, eventId: string) => void;
+  /** A watch came or went, so the plugin tools a session sees may have changed. */
+  changed?: () => void;
 }
 
 export class WatchService {
@@ -111,6 +119,7 @@ export class WatchService {
     if (changed) {
       this.options.supervisor.feedback(watchId, eventId, 'read');
       this.options.supervisor.readSome(watchId);
+      this.options.onRead?.(record, eventId);
     }
     return changed;
   }
@@ -129,12 +138,14 @@ export class WatchService {
     if (instance !== undefined && !INSTANCE.test(instance)) throw new WatchRefused('instance is letters, digits, dots, dashes and underscores, up to 64, starting with a letter or digit.');
     let pluginName: string;
     let params: Record<string, unknown>;
+    let visibility: 'owner' | 'machine' = 'owner';
     if (presetName) {
       if (args['params'] !== undefined) throw new WatchRefused(`A preset gives its own parameters, so watch_add with preset ${presetName} takes only name, since and instance.`);
       const preset = readPresets(this.options.presets)[presetName];
       if (!preset) throw new WatchRefused(`This machine's presets file has no preset named ${presetName}. watch_list names the presets it has.`);
       pluginName = preset.plugin;
       params = preset.params;
+      if (preset.visibility === 'machine') visibility = 'machine';
     } else {
       pluginName = plugin as string;
       const given = args['params'] ?? {};
@@ -155,7 +166,9 @@ export class WatchService {
     if (!WATCH_NAME.test(name)) throw new WatchRefused(`${JSON.stringify(name)} is not a watch name: letters, digits, dots, dashes and underscores, up to 64.`);
     const taken = watchesOf(store, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) }).find((record) => record.name === name);
     if (taken) throw new WatchRefused(`This session already has a watch named ${name} (${taken.id}). Give another name, or remove that one with watch_remove.`);
-    const record = addWatch(store, { name, ...owner, plugin: pluginName, source: found.source, params, ...(presetName ? { preset: presetName } : {}), ...(instance ? { instance } : {}), since }, this.now());
+    this.options.checkTools?.(found, owner, visibility);
+    const record = addWatch(store, { name, ...owner, plugin: pluginName, source: found.source, params, ...(presetName ? { preset: presetName } : {}), ...(instance ? { instance } : {}), since, visibility }, this.now());
+    this.options.changed?.();
     this.log(`watch ${record.id}: ${owner.registeredBy ? `${owner.registeredBy} added it for ${owner.ownerChildId}` : `${owner.ownerId} added it`}, plugin ${pluginName}${presetName ? ` from preset ${presetName}` : ''}`);
     this.options.supervisor.start(record.id);
     await this.options.supervisor.firstWord(record.id, FIRST_WORD_MS);
@@ -174,8 +187,8 @@ export class WatchService {
   /** `watch_list`: an owner's watches, and the plugins and presets this machine offers. */
   list(owner: { ownerId: string; ownerChildId?: string }, registeredBy?: string): string {
     const store = this.storeOf();
-    const mine = watchesOf(store, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) });
-    const forChildren = registeredBy ? store.watches().filter((record) => record.registeredBy === registeredBy && !mine.includes(record)) : [];
+    const mine = watchesOf(store, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) }).filter(isWatch);
+    const forChildren = registeredBy ? store.watches().filter((record) => isWatch(record) && record.registeredBy === registeredBy && !mine.includes(record)) : [];
     const lines: string[] = [];
     const describe = (record: WatchRecord, forWhom = ''): void => {
       const unread = store.watchInboxSize(record.id).unread;
@@ -194,8 +207,13 @@ export class WatchService {
     }
     const reach = mine[0] ? this.reachLine(mine[0]) : undefined;
     if (reach) lines.push(reach);
+    const attached = store.plugins().filter((grant) => visibleTo(grant, owner));
+    if (attached.length) {
+      lines.push(`Attached plugins this session sees (${attached.length}):`);
+      for (const line of pluginLines(attached, this.now())) lines.push(`- ${line.replace(/^\S+\s+plugin: /, '')}`);
+    }
     const plugins = listPlugins(this.options.roots);
-    lines.push(plugins.length ? `Plugins on this machine: ${plugins.map((found) => `${found.manifest.name} (${found.source}${found.manifest.secrets.length ? ', needs a preset' : ''})`).join(', ')}.` : 'This machine has no plugin installed.');
+    lines.push(plugins.length ? `Plugins on this machine: ${plugins.map((found) => `${found.manifest.name} (${found.source}${found.manifest.secrets.length ? ', needs a preset' : ''}${Object.keys(found.manifest.tools).length ? `, tools ${Object.keys(found.manifest.tools).map((tool) => pluginToolName(found.manifest, tool)).join(', ')}` : ''})`).join(', ')}.` : 'This machine has no plugin installed.');
     let presets: string[] = [];
     try {
       presets = Object.entries(readPresets(this.options.presets)).map(([name, preset]) => `${name} (plugin ${preset.plugin})`);
@@ -223,6 +241,7 @@ export class WatchService {
         blocks.push(composeWatchEvent(this.pushed(record, event), this.now()));
         markEventRead(store, record.id, event.id, new Date(this.now()).toISOString());
         this.options.supervisor.feedback(record.id, event.id, 'read');
+        this.options.onRead?.(record, event.id);
       }
       this.options.supervisor.readSome(record.id);
     }
@@ -242,6 +261,7 @@ export class WatchService {
   async removeRecord(record: WatchRecord, by: string): Promise<string> {
     await this.options.supervisor.forget(record.id);
     const unread = removeWatch(this.storeOf(), record.id) ?? 0;
+    this.options.changed?.();
     this.log(`watch ${record.id}: removed by ${by}, with ${unread} unread event${unread === 1 ? '' : 's'}`);
     return `Removed watch "${record.name}" (${record.id}). ${unread} unread event${unread === 1 ? '' : 's'} went with it.`;
   }
@@ -254,20 +274,6 @@ export class WatchService {
       removed.push(record.id);
     }
     return removed;
-  }
-
-  /** `watch_act`: one action on the source, checked against the manifest and sent to that watch's plugin alone. */
-  async act(owner: { ownerId: string; ownerChildId?: string }, args: Record<string, unknown>): Promise<string> {
-    const target = optionalString(args['watch']);
-    const action = optionalString(args['action']);
-    if (!target || !action) throw new WatchRefused('watch_act needs watch and action.');
-    const record = this.ownedWatch(owner, target);
-    const given = args['args'] ?? {};
-    if (!given || typeof given !== 'object' || Array.isArray(given)) throw new WatchRefused('args is an object.');
-    const result = await this.options.supervisor.act(record.id, action, given as Record<string, unknown>);
-    const body = cleanText(result.ok ? (result.text ?? '') : (result.error ?? 'the plugin gave no reason'));
-    const marker = pickMarker(`act-${record.id}`, body);
-    return [`${result.ok ? 'Done' : 'Refused by the plugin'}: ${action} on watch "${record.name}" (plugin ${record.plugin}). Its answer is data from the plugin:`, `<<<${marker}`, body, `${marker}>>>`].join('\n');
   }
 
   /** A watch this owner may act on, by id or name. Another session's watch reads as missing. */
@@ -297,6 +303,7 @@ export class WatchService {
       ...(event.bodyFile ? { bodyFile: event.bodyFile } : {}),
       ...(event.files ? { files: [...event.files] } : {}),
       marker: pickMarker(event.id, event.text, () => this.markerSuffix(record.id, event.id)),
+      ...(record.messagesFrom ? { source: 'message' as const } : {}),
     };
   }
 

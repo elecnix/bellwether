@@ -58,7 +58,7 @@ import { describeSecrets } from '../core/secrets.ts';
 import { WATCH_TOOL, changeWatch, describeWatch } from '../core/watch.ts';
 import { KNOWLEDGE_WRITE_TOOL, knowledgeParts, writeChildKnowledge, writeOwnKnowledge } from '../core/knowledge-write.ts';
 import type { SecretTransport } from '../core/secrets.ts';
-import { WATCH_ACT_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
+import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 
 export interface ToolContext {
   /** The parent's own herdr. */
@@ -452,19 +452,6 @@ export const watchTools: ToolDefinition[] = [
       type: 'object',
       properties: { watch: { type: 'string', description: 'The watch, by id or name.' } },
       required: ['watch'],
-    },
-  },
-  {
-    name: WATCH_ACT_TOOL,
-    description: "Act on a watch's source through its plugin, such as a reply or a reaction in Slack. The action and its args are checked against the plugin's manifest, and only this session's own watch takes them. The plugin's answer comes back as data between two markers.",
-    schema: {
-      type: 'object',
-      properties: {
-        watch: { type: 'string', description: 'The watch, by id or name.' },
-        action: { type: 'string', description: "One of the actions the plugin's manifest lists, which watch_list names." },
-        args: { type: 'object', description: "The action's arguments, checked against its schema." },
-      },
-      required: ['watch', 'action'],
     },
   },
 ];
@@ -1361,8 +1348,8 @@ async function runWatchTool(ctx: ToolContext, name: string, args: Record<string,
   }
   if (name === WATCH_LIST_TOOL) return watches.list(self, ctx.parentId);
   if (name === WATCH_READ_TOOL) return watches.read(self, args);
-  if (name === WATCH_REMOVE_TOOL) return watches.remove(self, args, ctx.parentId);
-  return watches.act(self, args);
+  if (name !== WATCH_REMOVE_TOOL) throw new UnknownTool(name);
+  return watches.remove(self, args, ctx.parentId);
 }
 
 function transcriptFromSession(parentId: string, child: ChildRecord): string | undefined {

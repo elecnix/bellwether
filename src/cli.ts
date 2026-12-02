@@ -45,7 +45,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonWatchRemove, ensureDaemon, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonWatchRemove, ensureDaemon, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -76,7 +76,9 @@ import { knowledgeResumable, knowledgeUnresumable, searchKnowledge } from './cor
 import { store } from './core/store/index.ts';
 import { runWatchHost } from './core/watch-host.ts';
 import { serviceJobOf } from './daemon/service-unit.ts';
-import { watchLines } from './core/watch-report.ts';
+import { pluginLines, watchLines } from './core/watch-report.ts';
+import { newPluginToken, tokenHash } from './core/plugins.ts';
+import { isWatch } from './core/watches.ts';
 import { store as homeStore } from './core/store/index.ts';
 
 interface Flags {
@@ -461,10 +463,12 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   if (watchRecords.length) {
     const lockRecord = readLock(bellwetherHome());
     const unit = lockRecord && daemonLive ? Boolean(await serviceJobOf(lockRecord.pid)) : undefined;
-    const lines = watchLines({ watches: watchRecords.map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), ...(listed ? { connected } : {}), ...(unit === undefined ? {} : { serviceUnit: unit }), now: Date.now() });
+    const lines = watchLines({ watches: watchRecords.filter(isWatch).map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), ...(listed ? { connected } : {}), ...(unit === undefined ? {} : { serviceUnit: unit }), now: Date.now() });
     for (const line of lines) console.log(`  ${line}`);
     failures += lines.filter((line) => line.startsWith('fail')).length;
   }
+  // Each attached plugin a person granted, and whether it is connected (docs/plugins.md).
+  for (const line of pluginLines(homeStore().plugins(), Date.now())) console.log(`  ${line}`);
   // Each exited child whose relay-cleanup failed on its machine, so its claim or files stay there (issue #258).
   for (const line of cleanupPendingLines(listParents())) console.log(`  ${line}`);
   // A recent teleport, and a teleported child that has not read its notice (issue #226).
@@ -658,7 +662,7 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
 /** `bellwether watch list` reads the store; `bellwether watch remove` asks the daemon, which alone stops a plugin. */
 async function watchCommand(verb: 'list' | 'remove', target: string | undefined): Promise<number> {
   if (verb === 'list') {
-    const lines = watchLines({ watches: homeStore().watches().map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), now: Date.now() });
+    const lines = watchLines({ watches: homeStore().watches().filter(isWatch).map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), now: Date.now() });
     if (!lines.length) console.log('no watch on this machine');
     for (const line of lines) console.log(line);
     return 0;
@@ -737,7 +741,7 @@ interface HelpLine {
 }
 
 const HELP_USAGE: string[] = [
-  'Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|adopt|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]',
+  'Usage: bellwether <daemon|drain|spawn|watch|watch-host|plugin|list|read|send|stop|restart|move|teleport|free|resume|report|adopt|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]',
   '  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count',
   '  <verb> --help                            print that verb\'s own lines, without a parent registry or a daemon',
 ];
@@ -755,6 +759,8 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'resume', text: '  resume SESSION [--label L]                bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane' },
   { verb: 'watch', text: '  watch list | remove ID                    the watches on this machine, and how to end one whichever session owns it' },
   { verb: 'watch-host', text: '  watch-host MODULE                         run a watch plugin written as a JavaScript module; a plugin manifest names it as its command' },
+  { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
+  { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
   { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
   { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
   { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },
@@ -803,6 +809,33 @@ function printHelp(verb?: string): void {
   for (const line of HELP_MACHINE) console.log(line.text);
   console.log(HELP_FOR_REGISTRY);
   for (const line of HELP_REGISTRY) console.log(line.text);
+}
+
+/** A person's grants for attached plugins. The token is made here and printed once; the daemon keeps only its hash. */
+async function pluginCommand(verb: string | undefined, name: string | undefined, flags: Flags): Promise<number> {
+  if (verb === 'list') {
+    const lines = pluginLines(homeStore().plugins(), Date.now());
+    if (!lines.length) console.log('no attached plugin is granted on this machine');
+    for (const line of lines) console.log(line);
+    return 0;
+  }
+  if (!name) throw new Error('plugin grant, revoke and remove need the plugin name');
+  if (verb === 'revoke' || verb === 'remove') {
+    console.log(await daemonPluginRevoke(name));
+    return 0;
+  }
+  if (verb !== 'grant') throw new Error('plugin takes grant, revoke, remove or list');
+  const visibility = (str(flags, 'visibility') ?? 'machine') as 'machine' | 'owner' | 'sessions';
+  if (!['machine', 'owner', 'sessions'].includes(visibility)) throw new Error('--visibility is machine, owner or sessions');
+  const token = newPluginToken();
+  const sessions = str(flags, 'sessions')?.split(',').map((entry) => entry.trim()).filter(Boolean);
+  await daemonPluginGrant({ name, visibility, tokenSha256: tokenHash(token), ...(str(flags, 'alias') ? { alias: str(flags, 'alias') as string } : {}), ...(str(flags, 'owner') ? { owner: str(flags, 'owner') as string } : {}), ...(sessions?.length ? { sessions } : {}), ...(flags['feedback'] === true ? { feedback: true } : {}) });
+  const out = str(flags, 'out');
+  if (out) {
+    fs.writeFileSync(out, `${token}\n`, { mode: 0o600 });
+    console.log(`granted plugin ${name}, visibility ${visibility}; its token is in ${out}, mode 0600, and nowhere else`);
+  } else console.log(`granted plugin ${name}, visibility ${visibility}. Its token, shown once, which the service keeps in its own configuration:\n${token}`);
+  return 0;
 }
 
 async function main(argv: string[], options: { sessionDetail?: boolean } = {}): Promise<number> {
@@ -893,6 +926,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   }
   // `bellwether watch list|remove`: a person's view of this machine's watches, and the way to end one.
   if (command === 'watch' && (positional[0] === 'list' || positional[0] === 'remove')) return watchCommand(positional[0], positional[1]);
+  // `bellwether plugin grant|revoke|remove|list`: a person's grants for attached plugins (docs/plugins.md).
+  if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
   if (command === 'channels') return await channelsCommand(positional[0], positional.slice(1), bellwetherHome());

@@ -45,6 +45,8 @@ import {
   relayParentsDir,
   spoolDir,
   spoolPath,
+  attachedPluginPath,
+  attachedPluginsDir,
   watchDir,
   watchesDir,
   watchInboxPath,
@@ -56,7 +58,8 @@ import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
 import type { CommittedCursor, MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions, WatchEventDraft } from '../interface.ts';
-import type { WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../../watch-types.ts';
+import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../../watch-types.ts';
+import type { ToolSpec } from '../../plugin-tools.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../../knowledge.ts';
 import { newReceipt } from '../ids.ts';
 import { onStoreChanged, storeChanged } from '../listeners.ts';
@@ -387,6 +390,43 @@ export class FilesStore implements Store {
     }
     cached.size += end + 1;
     return cached.fold;
+  }
+
+  // Attached plugins: one file per grant, mode 0600, in a directory of mode 0700.
+
+  plugin(name: string): AttachedPlugin | undefined {
+    const record = this.readJson<AttachedPlugin>(attachedPluginPath(name, this.home));
+    return record && record.name === name ? record : undefined;
+  }
+
+  plugins(): AttachedPlugin[] {
+    return this.io
+      .list(attachedPluginsDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .flatMap((file) => {
+        const record = this.readJson<AttachedPlugin>(path.join(attachedPluginsDir(this.home), file));
+        return record && typeof record.name === 'string' ? [record] : [];
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  putPlugin(record: AttachedPlugin): AttachedPlugin {
+    this.writePrivate(attachedPluginPath(record.name, this.home), record);
+    return record;
+  }
+
+  updatePlugin(name: string, change: (record: AttachedPlugin) => AttachedPlugin): AttachedPlugin | undefined {
+    const record = this.plugin(name);
+    if (!record) return undefined;
+    return this.putPlugin(change(record));
+  }
+
+  removePlugin(name: string): boolean {
+    return this.io.remove(attachedPluginPath(name, this.home));
+  }
+
+  pluginTools(name: string): Record<string, ToolSpec> {
+    return { ...(this.plugin(name)?.declaredTools ?? {}) };
   }
 
   // Outbox

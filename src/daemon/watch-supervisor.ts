@@ -16,7 +16,8 @@ import { watchPidPath, watchStateDir, watchStderrPath } from '../core/paths.ts';
 import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import { findPlugin, missingBinaries, readPresets, redactSecrets, resolveSecret, validateParams, WatchRefused, type FoundPlugin, type PluginRoots, type SecretReaders } from '../core/watch-plugins.ts';
-import { FrameError, FrameSplitter, InflightWindow, formatDaemonFrame, lineEvent, parsePluginFrame, type DaemonFrame, type PluginFrame } from '../core/watch-protocol.ts';
+import { FrameError, FrameSplitter, InflightWindow, formatDaemonFrame, lineEvent, parsePluginFrame, type DaemonFrame, type PluginFrame, type ToolCaller } from '../core/watch-protocol.ts';
+import { CALL_TIMEOUT_MS } from '../core/plugin-tools.ts';
 import { commitCursor, commitPluginEvent, inboxAtCap, inboxBelowHalf, recordExit, recordRestart, setWatchState } from '../core/watches.ts';
 import type { WatchEvent, WatchRecord, WatchState } from '../core/watch-types.ts';
 
@@ -28,8 +29,6 @@ export const BACKOFF_START_MS = 1_000;
 export const BACKOFF_MAX_MS = 5 * 60_000;
 /** A run that lasted this long resets the doubling. */
 const HEALTHY_RUN_MS = 60_000;
-/** How long an act waits for its result. */
-export const ACT_TIMEOUT_MS = 30_000;
 /** The size the plugin's log keeps, after which it keeps its newer half. */
 const STDERR_CAP_BYTES = 256 * 1024;
 /** How many lines of standard error `watch_list` shows. */
@@ -74,7 +73,7 @@ interface Run {
   pluginState: { state: WatchState; reason?: string };
   stopping: boolean;
   exited: Promise<void>;
-  acts: Map<string, (result: { ok: boolean; text?: string; error?: string }) => void>;
+  calls: Map<string, (result: { ok: boolean; text?: string; error?: string }) => void>;
   stallTimer?: NodeJS.Timeout;
   lineRun: string;
   lineCount: number;
@@ -114,14 +113,14 @@ export class WatchSupervisor {
 
   /** Start every watch on this machine that is not done, as a daemon does when it starts. */
   armAll(): void {
-    for (const record of this.storeOf().watches()) if (record.watchState !== 'done') this.start(record.id);
+    for (const record of this.storeOf().watches()) if (record.watchState !== 'done' && !record.messagesFrom) this.start(record.id);
   }
 
   /** Whether any watch is armed here, which keeps the daemon from its idle exit. */
   holdsWatches(): boolean {
     return this.storeOf()
       .watches()
-      .some((record) => record.watchState !== 'done');
+      .some((record) => record.watchState !== 'done' && !record.messagesFrom);
   }
 
   /**
@@ -176,7 +175,7 @@ export class WatchSupervisor {
     const slot = this.slotFor(watchId);
     if (slot.run || slot.timer) return;
     const record = this.storeOf().watch(watchId);
-    if (!record || record.watchState === 'done') return;
+    if (!record || record.watchState === 'done' || record.messagesFrom) return;
     let plugin: FoundPlugin;
     let secrets: Record<string, string>;
     try {
@@ -222,7 +221,7 @@ export class WatchSupervisor {
   /** Tell a plugin with feedback that an event reached the session, or the model. */
   feedback(watchId: string, eventId: string, kind: 'delivered' | 'read'): void {
     const run = this.slots.get(watchId)?.run;
-    if (!run || !run.plugin.manifest.feedback || run.plugin.manifest.protocol !== 'watch/1') return;
+    if (!run || !run.plugin.manifest.feedback || run.plugin.manifest.protocol !== 'plugin/1') return;
     this.send(run, { type: kind, id: eventId });
   }
 
@@ -235,34 +234,44 @@ export class WatchSupervisor {
     const held = run.held.splice(0);
     for (const frame of held) this.handleFrame(run, frame);
     if (run.paused) return;
-    if (run.plugin.manifest.protocol === 'watch/1') this.send(run, { type: 'resume' });
+    if (run.plugin.manifest.protocol === 'plugin/1') this.send(run, { type: 'resume' });
     run.child.stdout.resume();
     this.setState(run.watchId, run.pluginState.state, run.pluginState.reason);
   }
 
   /**
-   * Send an act to a watch's plugin, already checked against the manifest's
-   * schema, and answer its result. Only a running watch/1 plugin takes one.
+   * Send a tool call to a watch's plugin, already checked against the tool's
+   * schema, and answer its result. Only a running plugin/1 plugin takes one,
+   * and a call that outlives its bound is refused with the tool and the bound.
    */
-  async act(watchId: string, action: string, args: Record<string, unknown>): Promise<{ ok: boolean; text?: string; error?: string }> {
+  async call(watchId: string, tool: string, args: Record<string, unknown>, caller: ToolCaller, timeoutMs = CALL_TIMEOUT_MS): Promise<{ ok: boolean; text?: string; error?: string }> {
     const run = this.slots.get(watchId)?.run;
-    if (!run) throw new WatchRefused(`watch ${watchId} has no plugin running now, so it takes no act; watch_list says why.`);
-    const spec = run.plugin.manifest.actions[action];
-    if (!spec) throw new WatchRefused(`plugin ${run.plugin.manifest.name} has no action ${JSON.stringify(action)}; it has ${Object.keys(run.plugin.manifest.actions).join(', ') || 'none'}.`);
+    if (!run) {
+      const record = this.storeOf().watch(watchId);
+      throw new WatchRefused(`the plugin of watch ${record ? `"${record.name}"` : watchId} is not running${record?.watchStateReason ? `: ${record.watchState}, ${record.watchStateReason}` : record ? `: ${record.watchState}` : ''}`);
+    }
+    const spec = run.plugin.manifest.tools[tool];
+    if (!spec) throw new WatchRefused(`plugin ${run.plugin.manifest.name} has no tool ${JSON.stringify(tool)}; it has ${Object.keys(run.plugin.manifest.tools).join(', ') || 'none'}.`);
     validateParams({ params: spec.schema }, args, 'args');
-    const request = `a_${crypto.randomBytes(6).toString('hex')}`;
+    const request = `c_${crypto.randomBytes(6).toString('hex')}`;
+    const bound = Math.min(timeoutMs, spec.timeoutSeconds !== undefined ? spec.timeoutSeconds * 1000 : CALL_TIMEOUT_MS);
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        run.acts.delete(request);
-        reject(new WatchRefused(`plugin ${run.plugin.manifest.name} did not answer the act ${action} within ${ACT_TIMEOUT_MS / 1000} s.`));
-      }, ACT_TIMEOUT_MS);
+        run.calls.delete(request);
+        reject(new WatchRefused(`plugin ${run.plugin.manifest.name} did not answer ${tool} within ${Math.round(bound / 1000)} s, the tool's bound.`));
+      }, bound);
       timer.unref?.();
-      run.acts.set(request, (result) => {
+      run.calls.set(request, (result) => {
         clearTimeout(timer);
         resolve(result);
       });
-      this.send(run, { type: 'act', request, action, args });
+      this.send(run, { type: 'call', request, tool, args, caller });
     });
+  }
+
+  /** The manifest of a watch's running plugin, or of the plugin it would run, for the tool list. */
+  manifestOf(watchId: string): FoundPlugin | undefined {
+    return this.slots.get(watchId)?.run?.plugin;
   }
 
   private slotFor(watchId: string): Slot {
@@ -376,7 +385,7 @@ export class WatchSupervisor {
       pluginState: { state: 'running' },
       stopping: false,
       exited,
-      acts: new Map(),
+      calls: new Map(),
       lineRun: crypto.randomBytes(3).toString('hex'),
       lineCount: 0,
       stderrTail: [],
@@ -425,7 +434,7 @@ export class WatchSupervisor {
     if (run.stallTimer) clearTimeout(run.stallTimer);
     const period = run.plugin.manifest.heartbeatSeconds * 1000;
     // A lines plugin has no heartbeat to keep, so only a watch/1 plugin can stall.
-    if (run.plugin.manifest.protocol !== 'watch/1') return;
+    if (run.plugin.manifest.protocol !== 'plugin/1') return;
     run.stallTimer = setTimeout(() => {
       if (run.stopping) return;
       // A paused plugin waits on the owner, not on its source, so its silence is expected.
@@ -443,7 +452,7 @@ export class WatchSupervisor {
     const { lines, oversize } = run.splitter.push(chunk);
     if (oversize) {
       const note = `${oversize} line${oversize === 1 ? '' : 's'} over the 64 KiB frame limit`;
-      if (run.plugin.manifest.protocol === 'watch/1') return this.refuse(run, new FrameError('oversize', note));
+      if (run.plugin.manifest.protocol === 'plugin/1') return this.refuse(run, new FrameError('oversize', note));
       this.appendStderr(run, `[bellwether] skipped ${note}\n`);
     }
     for (const line of lines) {
@@ -482,7 +491,7 @@ export class WatchSupervisor {
           run.held.push(frame);
           return;
         }
-        if (run.plugin.manifest.protocol === 'watch/1' && !run.window.add(frame.id)) return this.refuse(run, new FrameError('window', 'the plugin sent a 33rd event before an ack'));
+        if (run.plugin.manifest.protocol === 'plugin/1' && !run.window.add(frame.id)) return this.refuse(run, new FrameError('window', 'the plugin sent a 33rd event before an ack'));
         let appended;
         try {
           appended = commitPluginEvent(store, run.watchId, frame, this.now());
@@ -491,7 +500,7 @@ export class WatchSupervisor {
         }
         // On disk now, the event and its cursor together, so the plugin may move on.
         run.window.ack(frame.id);
-        if (run.plugin.manifest.protocol === 'watch/1') this.send(run, { type: 'ack', id: frame.id });
+        if (run.plugin.manifest.protocol === 'plugin/1') this.send(run, { type: 'ack', id: frame.id });
         if (appended.event) this.onEvent(appended.event);
         if (inboxAtCap(store, run.watchId)) this.pause(run);
         return;
@@ -513,8 +522,8 @@ export class WatchSupervisor {
       case 'heartbeat':
         return;
       case 'result': {
-        const settle = run.acts.get(frame.request);
-        run.acts.delete(frame.request);
+        const settle = run.calls.get(frame.request);
+        run.calls.delete(frame.request);
         settle?.({ ok: frame.ok, ...(frame.text !== undefined ? { text: frame.text } : {}), ...(frame.error !== undefined ? { error: frame.error } : {}) });
         return;
       }
@@ -533,7 +542,7 @@ export class WatchSupervisor {
     const size = this.storeOf().watchInboxSize(run.watchId);
     const reason = `its inbox holds ${size.unread} unread events, ${Math.round(size.bytes / 1024)} KiB, at the cap of 1,000 events or 4 MiB`;
     this.log(`watch ${run.watchId}: paused: ${reason}`);
-    if (run.plugin.manifest.protocol === 'watch/1') this.send(run, { type: 'pause' });
+    if (run.plugin.manifest.protocol === 'plugin/1') this.send(run, { type: 'pause' });
     else run.child.stdout.pause();
     this.setState(run.watchId, 'paused', reason);
   }
@@ -592,8 +601,8 @@ export class WatchSupervisor {
 
   private exitedRun(run: Run, code: number | null, signal: NodeJS.Signals | null): void {
     if (run.stallTimer) clearTimeout(run.stallTimer);
-    for (const settle of run.acts.values()) settle({ ok: false, error: 'the plugin exited before it answered' });
-    run.acts.clear();
+    for (const settle of run.calls.values()) settle({ ok: false, error: 'the plugin exited before it answered' });
+    run.calls.clear();
     const slot = this.slotFor(run.watchId);
     if (slot.run === run) slot.run = undefined;
     this.spoke(run.watchId);

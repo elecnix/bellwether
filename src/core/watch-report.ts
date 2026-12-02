@@ -4,7 +4,7 @@
 // `warn` line for a machine whose watches wait on a daemon nothing starts
 // after a reboot. Pure over what it is given, so a test states each line.
 import type { ParentRecord } from './types.ts';
-import type { WatchRecord } from './watch-types.ts';
+import type { AttachedPlugin, WatchRecord } from './watch-types.ts';
 
 /** How long an owner may be away before doctor says so. */
 export const OWNER_AWAY_MS = 24 * 60 * 60_000;
@@ -57,4 +57,15 @@ export function watchLines(input: WatchReportInput): string[] {
   const armed = input.watches.filter(({ record }) => record.watchState !== 'done');
   if (armed.length && input.serviceUnit === false) lines.push(`warn  watch: ${armed.length} watch${armed.length === 1 ? '' : 'es'} on this machine, and no service manager starts the daemon, so after a reboot no watch runs until a session connects. docs/watches.md shows a user unit that starts it`);
   return lines;
+}
+
+/** One `plugin:` line per attached plugin: its state, visibility, tools, last message and refusals. */
+export function pluginLines(grants: readonly AttachedPlugin[], now: number): string[] {
+  return grants.map((grant) => {
+    const tools = Object.keys(grant.declaredTools);
+    const who = grant.visibility === 'owner' ? `owner ${grant.owner ?? '?'}` : grant.visibility === 'sessions' ? `sessions ${(grant.sessions ?? []).join(', ')}` : 'machine';
+    const level = grant.connectionState === 'connected' ? 'ok  ' : 'info';
+    const state = grant.connectionState === 'never' ? 'never connected' : `${grant.connectionState} since ${grant.connectionSince}`;
+    return `${level}  plugin: ${grant.name}${grant.alias ? ` (alias ${grant.alias})` : ''}, ${state}, visibility ${who}, ${tools.length} tool${tools.length === 1 ? '' : 's'}${tools.length ? ` (${tools.join(', ')})` : ''}, last message ${age(now, grant.lastMessageAt)}, ${grant.messageRefusals} refused`;
+  });
 }

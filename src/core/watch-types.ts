@@ -5,6 +5,8 @@
 // supervisor, the protocol and the adapters share them without importing the
 // owner module.
 
+import type { ToolSpec } from './plugin-tools.ts';
+
 /** A cursor is opaque: the plugin hands it over, the daemon stores it with its event and hands it back. */
 export type WatchCursor = unknown;
 
@@ -58,6 +60,13 @@ export interface WatchRecord {
   readonly lastEventAt?: string;
   /** Why the source ended, once the plugin said `done`. */
   readonly doneReason?: string;
+  /** Who sees the plugin's tools: its owner, or every session here when a preset said `machine`. */
+  readonly visibility?: 'owner' | 'machine';
+  /**
+   * Set on the inbox that holds an attached plugin's messages to one session,
+   * which uses a watch's inbox, delivery and receipts but runs no process.
+   */
+  readonly messagesFrom?: string;
 }
 
 /** One event in a watch's inbox, as the store keeps it. */
@@ -105,4 +114,35 @@ export interface WatchAppend {
 export interface WatchInboxSize {
   unread: number;
   bytes: number;
+}
+
+/** Which sessions see an attached plugin's tools, and which it may message. */
+export type PluginVisibility = 'machine' | 'owner' | 'sessions';
+
+/**
+ * An attached plugin: a service that runs on its own and connects to the
+ * daemon with a token a person granted (docs/design/watch-plugins.md, "An
+ * attached plugin is a running service"). src/core/plugins.ts is the only
+ * module that writes it. The token itself is never stored, only its SHA-256.
+ */
+export interface AttachedPlugin {
+  readonly name: string;
+  readonly alias?: string;
+  readonly visibility: PluginVisibility;
+  /** For `owner`: the registry id of the one session. */
+  readonly owner?: string;
+  /** For `sessions`: the registry ids of the sessions. */
+  readonly sessions?: readonly string[];
+  readonly tokenSha256: string;
+  readonly grantedAt: string;
+  /** Whether a plugin with `feedback` hears when its message reaches the session and when the model reads it. */
+  readonly feedback?: boolean;
+  readonly connectionState: 'connected' | 'disconnected' | 'never';
+  readonly connectionSince: string;
+  readonly connectionPid?: number;
+  /** The tools its latest `plugin-hello` or `plugin-tools` declared, by their part after the namespace. */
+  readonly declaredTools: Readonly<Record<string, ToolSpec>>;
+  readonly lastMessageAt?: string;
+  /** How many messages the daemon refused, for doctor. */
+  readonly messageRefusals: number;
 }

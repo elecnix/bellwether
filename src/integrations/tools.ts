@@ -1167,11 +1167,11 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (name === GIVE_TOOL) {
       const to = optionalString(args['to']);
       if (!to) throw new Error(`agent_give needs a session to give the child to, as \`to\``);
-      return giveChild(hooks, ctx.parentId, caller, { child: target, to, ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) }, hellos);
+      return giveChild(hooks, ctx.parentId, { child: target, to, ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) }, hellos);
     }
     const reason = optionalString(args['reason']);
     if (!reason) throw new Error('agent_return needs a reason: it says why the child cannot stay with this session');
-    return returnChild(hooks, ctx.parentId, caller, { child: target, reason, ...(optionalString(args['to']) ? { to: optionalString(args['to']) } : {}) });
+    return returnChild(hooks, ctx.parentId, { child: target, reason, ...(optionalString(args['to']) ? { to: optionalString(args['to']) } : {}) });
   }
 
   if (name === FREE_TOOL) {

@@ -35,7 +35,7 @@ import { listForwards, readRelayRecord, saveForward, updateRelayRecord } from '.
 import { secretLedger } from './secrets.ts';
 import { messageChild, type Inbox, type MessageInput } from './send.ts';
 import { store } from './store/index.ts';
-import type { CallerIdentity, ChildRecord, GiftEntry, GivenChild, Harness, ParentRecord, SpoolReport } from './types.ts';
+import type { ChildRecord, GiftEntry, GivenChild, Harness, ParentRecord, SpoolReport } from './types.ts';
 
 export const GIVE_TOOL = 'agent_give';
 export const RETURN_TOOL = 'agent_return';
@@ -425,7 +425,7 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
   let doubt: string | undefined;
   if (host !== LOCAL_HOST) {
     if (!hooks.relayGive) {
-      undoGive(giver.id, recipient.id, child, giver);
+      undoGive(giver.id, recipient.id, child);
       throw new GiveRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the move there. Nothing changed.`);
     }
     try {
@@ -433,7 +433,7 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
     } catch (error) {
       const why = (error as Error).message.replace(/\.$/, '');
       if (hooks.relayLost?.(error) !== true) {
-        undoGive(giver.id, recipient.id, child, giver);
+        undoGive(giver.id, recipient.id, child);
         throw new GiveRefused(`Giving ${child.name} stopped before this session changed its registry: ${why}. This session still holds ${child.name}.`);
       }
       // That machine may hold the move, and it may not. The child stays with the recipient here, and this
@@ -475,7 +475,7 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
  * history forgets it. A refusal there reaches this before any report could have
  * followed the move, because the giver's own copy stays where reports land.
  */
-function undoGive(giverId: string, recipientId: string, child: ChildRecord, giver: ParentRecord): void {
+function undoGive(giverId: string, recipientId: string, child: ChildRecord): void {
   mutateParent(recipientId, (kept) => {
     kept.children = kept.children.filter((each) => each.id !== child.id);
   });
@@ -489,18 +489,16 @@ function undoGive(giverId: string, recipientId: string, child: ChildRecord, give
       kept.depth = child.depth;
     });
   }
-  void giver;
 }
 
 /** Give one of this session's children to one of its children or a peer. */
-export async function giveChild(hooks: GiveHooks, giverId: string, caller: CallerIdentity, input: { child: string; to: string; reason?: string }, hellos: readonly string[] = []): Promise<string> {
+export async function giveChild(hooks: GiveHooks, giverId: string, input: { child: string; to: string; reason?: string }, hellos: readonly string[] = []): Promise<string> {
   const giver = readParent(giverId);
   if (!giver) throw new Error(`No Bellwether registry for ${giverId}.`);
   const child = giver.children.find((entry) => entry.id === input.child || entry.name === input.child || entry.paneId === input.child);
   if (!child) throw new GiveRefused(`No child of this session matches "${input.child}". Call agent_list to see them. Nothing changed.`);
   const to = input.to?.trim();
   if (!to) throw new GiveRefused(`agent_give needs a session to give ${child.name} to: one of this session's children, or a peer whose registry is on this machine. Nothing changed.`);
-  void caller;
   return withChildLock(child.id, `${child.name} (child ${child.id})`, 'give', () => giveUnderLock(hooks, giverId, child.id, to, input.reason, 'given', hellos), undefined, undefined, { action: 'given' });
 }
 
@@ -523,14 +521,13 @@ function returningTo(child: ChildRecord, to: string): Recipient {
 }
 
 /** Hand one child back to the session that gave it, with the reason the caller states. */
-export async function returnChild(hooks: GiveHooks, holderId: string, caller: CallerIdentity, input: { child: string; reason?: string; to?: string }): Promise<string> {
+export async function returnChild(hooks: GiveHooks, holderId: string, input: { child: string; reason?: string; to?: string }): Promise<string> {
   const holder = readParent(holderId);
   if (!holder) throw new Error(`No Bellwether registry for ${holderId}.`);
   const child = holder.children.find((entry) => entry.id === input.child || entry.name === input.child || entry.paneId === input.child);
   if (!child) throw new GiveRefused(`No child of this session matches "${input.child}". Call agent_list to see them. Nothing changed.`);
   const reason = input.reason?.trim();
   if (!reason) throw new GiveRefused(`agent_return needs a reason: it says why ${child.name} could not stay with this session, and the session that gave it reads it. A return is rare and discouraged, so the reason is what makes it count. Nothing changed.`);
-  void caller;
   return withChildLock(child.id, `${child.name} (child ${child.id})`, 'return', () => giveUnderLock(hooks, holderId, child.id, input.to?.trim() ?? '', reason, 'returned', []), undefined, undefined, { action: 'given' });
 }
 

@@ -13,7 +13,7 @@ import { briefsOf, nextBrief, type NextBrief } from './brief-history.ts';
 import { archivedRecord, findArchived, forgetArchived } from './exited.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { removeChildFiles } from './mcp-config.ts';
-import { LOCAL_HOST } from './machine.ts';
+import { hostOf, LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { clearRetirement, declaredWorktree, removedWorktree } from './retire.ts';
@@ -308,13 +308,20 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
     const route = routeSettings(launch.config, launch.route, kind);
-    const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n);
+    const far = hostOf(child) !== LOCAL_HOST;
+    const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n, far ? { ...(child.channelPlan ? { plan: child.channelPlan } : {}), ...(child.channels?.length ? { reported: child.channels } : {}) } : {});
     registered = there;
     toolsChosen(child, files.toolSource);
     // A resume loads what a restart would: this harness's list, what the
-    // session reported, and what a restart added or removed (issues #561, #572).
-    const listed = launchList(kind);
-    launched = launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: listed.list, config: listed.config, ...(child.cwd ? { cwd: child.cwd } : {}) });
+    // session reported, and what a restart added or removed (issues #561,
+    // #572). A child on another machine has that machine decide, from its own
+    // list and its own installs (issue #574), and its answer is the line.
+    const listed = far ? undefined : launchList(kind);
+    launched = listed
+      ? launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: listed.list, config: listed.config, ...(child.cwd ? { cwd: child.cwd } : {}) })
+      : files.launchChannels
+        ? { channels: files.launchChannels, plan: files.channelPlan ?? {}, added: [], removed: [], ...(files.channelNote ? { note: files.channelNote } : {}) }
+        : undefined;
     const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
     // A child whose harness ended in a pane that still shows its shell comes
     // back in that pane, so the tab keeps its id, its place and its label. The
@@ -369,7 +376,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
-    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched.channels.length ? { channels: launched.channels } : {}) });
+    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}) });
     const place = keptPane ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
   } catch (error) {

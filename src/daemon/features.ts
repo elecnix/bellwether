@@ -65,6 +65,9 @@ const PR_KNOWLEDGE_CONSULT = 557;
 /** The pull request that let a session with no adapter adopt a pane from its own shell (issue #575). */
 const PR_ADOPT_SHELL = 578;
 
+/** The pull request that made a channel resolve on the machine that runs the child (issue #574). */
+const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
+
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;
 
@@ -408,6 +411,17 @@ const BASE: readonly Feature[] = [
     'agent_restart.remove_channels': "A restart takes channel entries off a session's launch line, and its record keeps them off every later restart.",
     'relay-restart.channels': 'A restart of a child on another machine loads the channel entries the parent decided, and Bellwether refuses it by name when that machine predates the field.',
   }, [PR_CHANNELS]),
+  // A channel resolves on the machine that runs the child, as a route does
+  // (issue #574). A spawn names the entries it adds, and the machine that runs
+  // the child resolves each against its own settings and refuses one it cannot
+  // load. A restart on another machine carries the change, and that machine
+  // decides from its own list. A daemon that predates either ignores it, and
+  // the launch it serves carries this machine's list instead, so the client
+  // refuses each by name.
+  ...brought('argument', 6, '0.1.27', {
+    'agent_spawn.add_channels': "A spawn adds channel entries to a child's launch line, and the machine that runs the child resolves each one against its own settings before the tab opens.",
+    'relay-restart.channel-change': 'A restart of a child on another machine sends a channel change from its caller, and that machine resolves the entries against its own list and its own installs.',
+  }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
   // A session registers a watch at runtime, and each event of its plugin
   // reaches the session through the adapter it already loaded
   // (docs/design/watch-plugins.md, issue #536). A daemon that predates the

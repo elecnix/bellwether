@@ -32,7 +32,7 @@ import { STARTUP_TIMEOUT_MS } from '../core/spawn.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
 import { retireAnswerReceipt } from '../core/relay-records.ts';
-import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk } from '../core/restart.ts';
+import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRestartChild } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 
@@ -512,7 +512,7 @@ export class RelayLinks {
     // A change the caller asked for cannot happen on a daemon that predates the
     // field, so this refuses it by name. A restart that asks for none goes on,
     // as it always did, and that machine carries what it can (issue #561).
-    const feature = ask.child.channelsAsked ? 'relay-restart.channels' : undefined;
+    const feature = channelAsk(ask.child) ? 'relay-restart.channel-change' : undefined;
     const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...ask, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature);
     const answer = JSON.parse(text) as Partial<RelayRestartAnswer>;
     if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return answer as RelayRestartAnswer;
@@ -1168,6 +1168,15 @@ export class RelayLinks {
   private iso(): string {
     return new Date(this.now()).toISOString();
   }
+}
+
+/**
+ * Whether a restart asks that machine to decide the child's channels: a change
+ * the caller named, or a plan an earlier launch kept, both of which a daemon
+ * from before 0.1.27 would drop without saying so (issue #574).
+ */
+function channelAsk(child: RelayRestartChild): boolean {
+  return Boolean(child.channelChange?.add?.length || child.channelChange?.remove?.length || child.channelPlan?.added?.length || child.channelPlan?.removed?.length);
 }
 
 /** One sentence that says a far daemon is too old for a request, and which release brings it. */

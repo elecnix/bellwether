@@ -11,6 +11,8 @@ import { describeRoutes, readRoutes, resolveRouteHere, routeSettingsFrom } from 
 import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { addChannel, describeChannelConfig, listChannelConfig, migrateLegacyChannels, oneArgumentRefusal, removeChannel } from './core/channel-config.ts';
+import { ChannelRefused } from './core/channels.ts';
+import { decideFarChannels, parseChannelAsk } from './core/far-channels.ts';
 import { workspaceColumn } from './core/workspace.ts';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -765,7 +767,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'adopt', text: '  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it' },
   { verb: 'knowledge', text: '  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
   { verb: 'claude-hook', text: '  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout' },
-  { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]' },
+  { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--brief-stdin yes]' },
   { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
   { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
   { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
@@ -1347,11 +1349,24 @@ function farEnd(command: string, run: () => number): number {
  * machine, which it names in `envDropped`. The record holds none of them.
  */
 function relayRegister(argv: string[]): number {
-  const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'settings', 'brief-stdin']);
+  const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'settings', 'channels', 'brief-stdin']);
   const childId = values['child'];
   const parentId = values['parent'];
   if (!childId || !parentId) throw new Error('relay-register needs --child and --parent');
   const cwd = values['cwd'];
+  // The channels this machine's launch line loads, decided here because this
+  // is the machine that would load them (issue #574). A name that cannot load
+  // here is refused before a record, a file or a tab is written, so the
+  // parent's spawn fails with this sentence rather than the pane's later one.
+  const asked = parseChannelAsk(values['channels'], values['kind'] ?? 'other');
+  const channels = asked ? decideFarChannels(asked) : undefined;
+  if (channels && channels.ok === false) {
+    // The answer goes on standard output as its own JSON line, so the parent's
+    // daemon reads the refusal as a decision rather than as a failed command,
+    // and says that machine's sentence about the name it cannot load.
+    console.log(JSON.stringify({ channels }));
+    throw new ChannelRefused(channels.why);
+  }
   // The child's tools, as its harness's entry says: a Claude Code child's own
   // server, with whatever keeps this machine's other Bellwether servers from
   // adding a second set, or the extension a pi child loads, which fails here,
@@ -1367,7 +1382,7 @@ function relayRegister(argv: string[]): number {
     brief = cwd ? writeBriefIn(cwd, childId, text) : writeBrief(childId, text);
   }
   saveRelayRecord({ schema: RELAY_SCHEMA, childId, name: values['name'] ?? childId, kind: values['kind'] ?? 'other', parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt: new Date().toISOString() });
-  console.log(JSON.stringify({ record: relayChildPath(childId), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, ...(brief ? { brief } : {}), ...(tools?.mcpConfigFile ? { mcpConfig: tools.mcpConfigFile, ...(tools.claudeSettingsFile ? { claudeSettings: tools.claudeSettingsFile } : {}), toolSource: tools.toolSource } : {}), ...(tools.piExtension ? { piExtension: tools.piExtension } : {}), env, ...(dropped.length ? { envDropped: dropped } : {}) }));
+  console.log(JSON.stringify({ record: relayChildPath(childId), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, ...(brief ? { brief } : {}), ...(tools?.mcpConfigFile ? { mcpConfig: tools.mcpConfigFile, ...(tools.claudeSettingsFile ? { claudeSettings: tools.claudeSettingsFile } : {}), toolSource: tools.toolSource } : {}), ...(tools.piExtension ? { piExtension: tools.piExtension } : {}), ...(channels ? { channels } : {}), env, ...(dropped.length ? { envDropped: dropped } : {}) }));
   return 0;
 }
 

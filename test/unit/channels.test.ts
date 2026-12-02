@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { ChannelRefused, checkChannelChange, launchChannels } from '../../src/core/channels.ts';
+import { ChannelRefused, checkChannelChange, describeChannels, launchChannels } from '../../src/core/channels.ts';
 import { piExtensionEntries, piSourceIsBellwether } from '../../src/core/pi-extension.ts';
 
 const CLAUDE_OWN = 'server:bellwether';
@@ -127,4 +127,43 @@ test('a change names one entry once, and a list that is not a list is refused', 
   assert.throws(() => checkChannelChange('server:example-a', undefined), /takes a list of channel entries/);
   assert.throws(() => checkChannelChange(['  '], undefined), /names an empty channel entry/);
   assert.throws(() => checkChannelChange(['server:example-a'], ['server:example-a']), /named both to add and to remove/);
+});
+
+test('a far launch checks each entry it names on the machine that would load it, and a local one does not (issue #574)', () => {
+  const scratch = fs.mkdtempSync('/tmp/bw-channels-unit-');
+  const missing = path.join(scratch, 'example-review.ts');
+  const far = (): ReturnType<typeof launchChannels> => launchChannels({ kind: 'pi', machine: 'child-box', list: [], change: { add: [`extension:${missing}`] } });
+  assert.throws(far, (error: Error) => error instanceof ChannelRefused && /does not exist on machine child-box/.test(error.message), 'that machine cannot load a path its disk lacks');
+  // The same entry on this machine goes on the line as it always did.
+  assert.deepEqual(launchChannels({ kind: 'pi', list: [], change: { add: [`extension:${missing}`] } }).channels, [`extension:${missing}`]);
+  fs.writeFileSync(missing, 'export default function () {}\n');
+  assert.deepEqual(far().channels, [`extension:${missing}`], 'a file that machine has loads there');
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+test('a Claude Code entry must be one that machine defines or has installed, and a scope it cannot read refuses nothing', () => {
+  const scratch = fs.mkdtempSync('/tmp/bw-channels-claude-');
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: path.join(scratch, '.claude') };
+  const previous = { config: process.env['CLAUDE_CONFIG_DIR'] };
+  fs.mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true });
+  process.env['CLAUDE_CONFIG_DIR'] = env.CLAUDE_CONFIG_DIR;
+  try {
+    // With no state file, Bellwether cannot judge what that machine has, so it starts the child as it is.
+    assert.deepEqual(launchChannels({ kind: 'claude', machine: 'child-box', list: [], change: { add: ['server:example-inbox'] } }).channels, ['server:example-inbox', CLAUDE_OWN]);
+    // A state file it can read says whether the name is there.
+    fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, '.claude.json'), JSON.stringify({ mcpServers: {} }));
+    assert.throws(() => launchChannels({ kind: 'claude', machine: 'child-box', list: [], change: { add: ['server:example-inbox'] } }), (error: Error) => error instanceof ChannelRefused && /names no server Claude Code on machine child-box knows/.test(error.message) && /claude mcp add example-inbox/.test(error.message));
+    assert.throws(() => launchChannels({ kind: 'claude', machine: 'child-box', list: [], change: { add: ['plugin:example-tools@example-market'] } }), /machine child-box has not installed/);
+    fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, '.claude.json'), JSON.stringify({ mcpServers: { 'example-inbox': { command: 'example-inbox-server', args: [] } } }));
+    assert.deepEqual(launchChannels({ kind: 'claude', machine: 'child-box', list: [], change: { add: ['server:example-inbox'] } }).channels, ['server:example-inbox', CLAUDE_OWN], 'a server that machine defines loads there');
+  } finally {
+    if (previous.config === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
+    else process.env['CLAUDE_CONFIG_DIR'] = previous.config;
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('agent_list names what the last launch decided, and a child with no plan is left out', () => {
+  const child = (name: string, plan?: { added?: string[]; removed?: string[]; listed?: string[] }) => ({ name, channelPlan: plan }) as never;
+  assert.deepEqual(describeChannels([child('plain'), child('kept', { listed: ['server:example-inbox'] }), child('asked', { added: ['extension:/work/review.ts'], removed: ['server:example-old'] })]), ['kept: from the list on the machine that ran it server:example-inbox.', 'asked: added extension:/work/review.ts; removed server:example-old.']);
 });

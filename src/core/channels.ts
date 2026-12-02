@@ -16,7 +16,7 @@
 // entry the list no longer names then goes away, and an entry the session's own
 // line named stays, because the list never gave it.
 import { harnesses, requireHarness } from './harnesses/index.ts';
-import type { ChannelChange, ChannelPlan } from './types.ts';
+import type { ChannelChange, ChannelPlan, ChildRecord } from './types.ts';
 
 /** A refusal a channel entry earns, in the sentence a caller reads. */
 export class ChannelRefused extends Error {
@@ -138,6 +138,14 @@ export interface ChannelLaunch {
   change?: ChannelChange;
   /** The target's working directory, for a source a record kept relative. */
   cwd?: string;
+  /**
+   * The machine that runs the target, when that is not the machine deciding:
+   * a child another machine will start (issue #574). That machine is where
+   * each named entry has to be able to load, so this asks the harness's own
+   * `installed` check here, on the machine that would run it. A launch on the
+   * caller's own machine leaves it out and keeps the rule it had.
+   */
+  machine?: string;
 }
 
 /** The sentence a launch reply gives for every line of the config file it had to skip. */
@@ -220,6 +228,18 @@ export function launchChannels(launch: ChannelLaunch): ChannelOutcome {
   // off: a removal that names it would read as done and change nothing.
   const missing = remove.filter((one) => !onTheLine(one) && !removedBefore.includes(one));
   if (missing.length) throw new ChannelRefused(removalRefusal(launch.kind, missing, form.removalLimit));
+  // A child another machine runs loads what that machine can: each entry this
+  // launch names by hand, and each one an earlier launch added, is checked on
+  // the machine that would run it (issue #574). The check reads that machine's
+  // own installs, so a name it cannot load stops the spawn or the restart
+  // before anything opens, rather than failing in the pane after a reply that
+  // said nothing.
+  if (launch.machine && form.installed) {
+    for (const one of [...add, ...addedBefore.filter((entry) => !remove.includes(entry))]) {
+      const problem = form.installed(one, { ...(launch.cwd ? { cwd: launch.cwd } : {}), env: process.env, machine: launch.machine });
+      if (problem) throw new ChannelRefused(problem);
+    }
+  }
   const loading = [...base, ...listed, ...added].filter((one) => !removed.includes(one));
   const channels = [...loading, ...own];
   const plan: ChannelPlan = {};
@@ -237,6 +257,28 @@ export function launchChannels(launch: ChannelLaunch): ChannelOutcome {
     removed: removed.filter((one) => !removedBefore.includes(one)),
     ...(note ? { note } : {}),
   };
+}
+
+/**
+ * The children whose last launch decided something beyond their own line, one
+ * line each, for agent_list: what the machine that ran the child took from its
+ * list, what the caller added, and what a restart took off (issues #561,
+ * #574). A child with no plan is left out, because a line saying "nothing" for
+ * every child would bury the one that has something.
+ */
+export function describeChannels(children: readonly ChildRecord[]): string[] {
+  const lines: string[] = [];
+  for (const child of children) {
+    const plan = child.channelPlan;
+    if (!plan || !Object.keys(plan).length) continue;
+    const parts = [
+      ...(plan.added?.length ? [`added ${plan.added.join(', ')}`] : []),
+      ...(plan.removed?.length ? [`removed ${plan.removed.join(', ')}`] : []),
+      ...(plan.listed?.length ? [`from the list on the machine that ran it ${plan.listed.join(', ')}`] : []),
+    ];
+    if (parts.length) lines.push(`${child.name}: ${parts.join('; ')}.`);
+  }
+  return lines;
 }
 
 /** An entry this harness loads, or the refusal that says which forms it does. */

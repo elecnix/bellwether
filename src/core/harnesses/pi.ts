@@ -2,6 +2,7 @@
 // loads the Bellwether extension of the package that spawned it with -e, and
 // runs on a provider and model pair, which it inherits from its parent unless
 // the caller names both.
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { argValue } from '../args.ts';
@@ -56,6 +57,15 @@ const piChannels: ChannelForm = {
     return source !== undefined && piSourceIsBellwether(source);
   },
   secondCopy: 'a second copy registers the same tools twice, and pi exits when two extensions do',
+  // A path is the one pi source this machine can check: an npm, git or builtin
+  // source is resolved by pi itself at every start, and Bellwether does not
+  // read pi's installed packages (issue #574).
+  installed(entry, where) {
+    const source = piEntrySource(entry);
+    if (source === undefined || !path.isAbsolute(source)) return undefined;
+    if (fs.existsSync(source)) return undefined;
+    return `${entry} does not exist on machine ${where.machine}: pi would load ${source} there, and that file is not on its disk. Install the extension there, or drop the entry from add_channels.`;
+  },
   args: (entries) => entries.flatMap((entry) => {
     const source = piEntrySource(entry);
     return source === undefined ? [] : ['-e', source];

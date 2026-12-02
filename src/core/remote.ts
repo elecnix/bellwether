@@ -24,6 +24,8 @@ import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
 import type { RouteSettings } from './harnesses/types.ts';
 import type { PlacedRoute, RouteConfig, RouteRequest } from './routes.ts';
 import type { ChildRoute } from './types.ts';
+import { channelsFlag, FarChannelRefused, predatesChannels, readFarChannelAnswer, refuseFarChannels, requiredFarChannels, type FarChannelAnswer, type FarChannelAsk } from './far-channels.ts';
+import type { ChannelPlan } from './types.ts';
 
 /** What the child's machine wrote when it registered the child. */
 export interface RemoteRegistration {
@@ -49,11 +51,25 @@ export interface RemoteRegistration {
   version?: string;
   /** The build there, its commit. An install from before builds were named leaves it out. */
   build?: string;
+  /**
+   * What that machine's launch line decided about channels (issue #574): its
+   * own list, each name the caller gave, and the install check for each. An
+   * install from before it answers leaves it out, and `channelNote` says why.
+   */
+  channelPlan?: ChannelPlan;
+  /** Every entry that machine's launch line names, which is what the child loads. */
+  launchChannels?: string[];
+  /** Why that machine could not decide them, for the reply, when it is older than the question. */
+  channelNote?: string;
 }
 
 export interface RemoteOps {
-  /** Register a child on its machine, and copy its brief there when there is one. */
-  register(parent: Pick<ParentRecord, 'id'>, child: ChildRecord, brief?: string, settings?: RouteSettings): Promise<RemoteRegistration>;
+  /**
+   * Register a child on its machine, copy its brief there, and let that
+   * machine decide the child's channels, when the launch has any to decide
+   * (issue #574).
+   */
+  register(parent: Pick<ParentRecord, 'id'>, child: ChildRecord, brief?: string, settings?: RouteSettings, channels?: FarChannelAsk): Promise<RemoteRegistration>;
   /**
    * Ask a machine what its own routes file says, for a child that will run
    * there. Only the name, the kind, the tier and the key file's path cross;
@@ -80,9 +96,9 @@ export interface RemoteOps {
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
-export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<ChildRecord, 'id' | 'name' | 'kind' | 'cwd' | 'reads'>, withBrief = false, settings?: RouteSettings): string[] {
+export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<ChildRecord, 'id' | 'name' | 'kind' | 'cwd' | 'reads'>, withBrief = false, settings?: RouteSettings, channels?: FarChannelAsk): string[] {
   // A far daemon that predates --reads or --settings refuses the flag, so each goes only with a child that needs it.
-  return ['relay-register', '--child', child.id, '--name', child.name, '--kind', child.kind, '--parent', parent.id, ...(child.cwd ? ['--cwd', child.cwd] : []), ...(child.reads?.length ? ['--reads', JSON.stringify(child.reads)] : []), ...(settings?.values.length ? ['--settings', JSON.stringify(settings)] : []), ...(withBrief ? ['--brief-stdin', 'yes'] : [])];
+  return ['relay-register', '--child', child.id, '--name', child.name, '--kind', child.kind, '--parent', parent.id, ...(child.cwd ? ['--cwd', child.cwd] : []), ...(child.reads?.length ? ['--reads', JSON.stringify(child.reads)] : []), ...(settings?.values.length ? ['--settings', JSON.stringify(settings)] : []), ...(channels ? channelsFlag(channels) : []), ...(withBrief ? ['--brief-stdin', 'yes'] : [])];
 }
 
 /**
@@ -90,7 +106,7 @@ export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<Chil
  * loads the extension that machine names, and a Bellwether there that predates
  * it names none, so the child would start with no tools: that is refused.
  */
-export function parseRegistration(target: string, stdout: string, kind?: string): RemoteRegistration {
+export function parseRegistration(target: string, stdout: string, kind?: string, stale?: string): RemoteRegistration {
   const line = stdout.trim().split('\n').filter(Boolean).pop() ?? '';
   let parsed: Record<string, unknown>;
   try {
@@ -100,6 +116,14 @@ export function parseRegistration(target: string, stdout: string, kind?: string)
   }
   const text = (key: string): string | undefined => (typeof parsed[key] === 'string' && parsed[key] ? (parsed[key] as string) : undefined);
   const registration: RemoteRegistration = {};
+  // The channels that machine decided, or why it could not (issue #574).
+  const answer: FarChannelAnswer | undefined = readFarChannelAnswer(parsed['channels']);
+  if (answer?.ok) {
+    registration.channelPlan = answer.plan;
+    registration.launchChannels = answer.channels;
+  }
+  const why = answer && !answer.ok ? answer.why : stale;
+  if (why) registration.channelNote = why;
   if (text('mcpConfig')) registration.mcpConfig = text('mcpConfig');
   if (text('claudeSettings')) registration.claudeSettings = text('claudeSettings');
   const source = parsed['toolSource'];
@@ -199,13 +223,29 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
       const result = await runRemoteBellwether(profile.target, routeFlags(host, request), options);
       return routeFromAnswer(profile.target, host, readRouteAnswer(result.stdout), result.code, describeFailure(profile.target, result));
     },
-    async register(parent, child, brief, settings) {
+    async register(parent, child, brief, settings, channels) {
       const profile = await resolve(child.host);
       const withBrief = brief !== undefined;
-      const result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief, settings), { ...options, ...(withBrief ? { input: brief } : {}) });
+      let result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief, settings, channels), { ...options, ...(withBrief ? { input: brief } : {}) });
+      // A machine from before 0.1.27 does not know the channel flag (issue
+      // #574). A launch that names an entry, or keeps one an earlier launch
+      // added, cannot go on without that machine's decision: the failure below
+      // refuses it by name, with the release that brings the flag. A launch
+      // with nothing of its own starts as it always did, and the reply says
+      // that machine's list could not be read.
+      let stale: string | undefined;
+      if (result.code !== 0 && predatesChannels(`${result.stderr}\n${result.stdout}`) && !(channels && requiredFarChannels(channels.change, channels.plan))) {
+        stale = `machine ${child.host} runs a Bellwether from before 0.1.27, so it cannot say what its channel list holds, and the child loads only the channels its own launch line names beside Bellwether's own.`;
+        result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief, settings), { ...options, ...(withBrief ? { input: brief } : {}) });
+      }
+      // A refusal that machine worded about a channel leads, so the spawn
+      // fails with the name it cannot load rather than with a failed command
+      // that buries it (issue #574).
+      const refused = refuseFarChannels(result.stdout);
+      if (refused) throw new FarChannelRefused(refused);
       // The far end's own error leads, with the release that brings what it lacked when that is the cause.
       if (result.code !== 0) throw new Error(describeFailure(profile.target, result));
-      const registration = parseRegistration(profile.target, result.stdout, child.kind);
+      const registration = parseRegistration(profile.target, result.stdout, child.kind, stale);
       if (withBrief && !registration.brief) throw new Error(`bellwether relay-register on ${profile.target}, ${installedThere(registration)}, wrote no brief. Upgrade @elecnix/bellwether on that machine.`);
       return registration;
     },

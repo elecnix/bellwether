@@ -1,0 +1,239 @@
+// Tier 2: a channel resolves on the machine where the child runs, as a route
+// does (issue #574). Two machines are two Bellwether homes in one temporary
+// root, joined by the fake ssh, as in far-route.test.ts and
+// remote-report.test.ts. The parent's daemon runs in this process, and the
+// child's machine runs this checkout's CLI for every remote command, reading
+// the config file that machine's shell names.
+//
+// The child's machine decides what its launch line loads: its own list for
+// that harness, and each entry a caller names, which crosses by name alone.
+// That machine checks that a named entry can load there, and a name it cannot
+// load stops the spawn before the tab opens. A child on this machine keeps the
+// rule it had: this machine's list, and a named entry with no check.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { remoteOps } from '../../src/core/remote.ts';
+import { spawnChild } from '../../src/core/spawn.ts';
+import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
+import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { LIVE_HOME } from '../fixtures/isolation.ts';
+
+const machines = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
+
+interface Homes {
+  childHome: string;
+  /** The child's machine's HOME, where `~` resolves there. */
+  childUserHome: string;
+  ssh: FakeSsh;
+  herdr: FakeHerdr;
+  client: HerdrClient;
+}
+
+/** Each machine's config document: the parent's in this process, the child's in that machine's shell. */
+interface HomesOptions {
+  parentConfig?: Record<string, unknown>;
+  farConfig?: Record<string, unknown>;
+}
+
+function channelsFor(kind: string, entries: string[]): Record<string, unknown> {
+  return { harnesses: { [kind]: { channels: entries } } };
+}
+
+async function homes(t: test.TestContext, options: HomesOptions = {}): Promise<Homes> {
+  // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
+  const root = fs.mkdtempSync('/tmp/bw-chan-');
+  assert.ok(!root.startsWith(LIVE_HOME));
+  const parentHome = path.join(root, 'parent', '.bellwether');
+  const childHome = path.join(root, 'child', '.bellwether');
+  for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
+  const childUserHome = path.dirname(childHome);
+  const parentConfig = path.join(root, 'parent-config.json');
+  const farConfig = path.join(childUserHome, 'config.json');
+  if (options.parentConfig) fs.writeFileSync(parentConfig, JSON.stringify(options.parentConfig));
+  if (options.farConfig) fs.writeFileSync(farConfig, JSON.stringify(options.farConfig));
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: childUserHome, env: { BELLWETHER_CONFIG: farConfig, CLAUDE_CONFIG_DIR: path.join(childUserHome, '.claude') } } });
+
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'], config: process.env['BELLWETHER_CONFIG'] };
+  process.env['BELLWETHER_HOME'] = parentHome;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
+  // The parent's own file, which a far child must never be started from.
+  process.env['BELLWETHER_CONFIG'] = parentConfig;
+  let herdr: FakeHerdr | undefined;
+  t.after(async () => {
+    await ssh.drop();
+    await herdr?.stop();
+    process.env['BELLWETHER_HOME'] = saved.home;
+    process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
+    if (saved.config === undefined) delete process.env['BELLWETHER_CONFIG'];
+    else process.env['BELLWETHER_CONFIG'] = saved.config;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // herdr finds the harness in the typed line, says so, and reports it working.
+  let started: FakeHerdr | undefined;
+  started = await startFakeHerdr({
+    respond: (request: RecordedRequest) => {
+      if (request.method !== 'pane.send_input') return undefined;
+      const paneId = String(request.params['pane_id'] ?? '');
+      const emit = (frame: unknown): void => started?.send(frame);
+      setTimeout(() => emit({ event: 'pane_agent_detected', data: { pane_id: paneId, agent: 'pi', workspace_id: 'w1' } }), 20);
+      setTimeout(() => emit({ event: 'pane_agent_status_changed', data: { pane_id: paneId, agent: 'pi', workspace_id: 'w1', agent_status: 'working' } }), 40);
+      return undefined;
+    },
+  });
+  herdr = started;
+  return { childHome, childUserHome, ssh, herdr: started, client: new HerdrClient({ socketPath: started.socketPath }) };
+}
+
+/** The line Bellwether typed at the shell prompt of the child's pane. */
+function typedLine(herdr: FakeHerdr): string {
+  const sent = herdr.requests.filter((request) => request.method === 'pane.send_input' && Array.isArray(request.params['keys']) && (request.params['keys'] as string[]).includes('Enter'));
+  assert.equal(sent.length, 1, `one launch line went into the pane: ${JSON.stringify(sent.map((request) => request.params['text']))}`);
+  return String(sent[0]?.params['text'] ?? '');
+}
+
+function parent() {
+  return saveParent(emptyParent('claude-code', 'channel-spawner', '/work', { workspaceId: 'w1' }));
+}
+
+const BARE_PAIR = { model: 'example-deep', provider: 'example-provider' };
+
+test("a child on another machine loads that machine's channel list, not the parent's", async (t) => {
+  const w = await homes(t, { parentConfig: channelsFor('pi', ['extension:npm:example-parent-tools']), farConfig: channelsFor('pi', ['extension:npm:example-far-tools']) });
+  const holder = parent();
+  const ops = remoteOps(machines);
+  const { child } = await spawnChild(w.client, holder, { kind: 'pi', name: 'far-lister', host: 'child-box', ...BARE_PAIR }, undefined, {
+    registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+  });
+
+  const line = typedLine(w.herdr);
+  assert.ok(line.includes('-e npm:example-far-tools'), `the child loads its machine's list: ${line}`);
+  assert.ok(!line.includes('example-parent-tools'), `the parent's list never reaches a child on another machine: ${line}`);
+  // The record says what the machine that ran the child decided.
+  assert.deepEqual(child.channelPlan, { listed: ['extension:npm:example-far-tools'] });
+  assert.deepEqual(readParent(holder.id)?.children[0]?.channelPlan, { listed: ['extension:npm:example-far-tools'] });
+  // Nothing of the parent's list crossed to that machine.
+  const register = w.ssh.remoteCalls().find((call) => call.argv[0] === 'relay-register')?.argv ?? [];
+  assert.ok(!register.join(' ').includes('example-parent-tools'), register.join(' '));
+});
+
+test('a named channel the child\'s machine cannot load stops the spawn before the tab opens, and the refusal names it', async (t) => {
+  const w = await homes(t, { farConfig: channelsFor('pi', []) });
+  const holder = parent();
+  const ops = remoteOps(machines);
+  // The file exists on this machine and not under that machine's home.
+  const missing = path.join(w.childUserHome, 'example-review.ts');
+  await assert.rejects(
+    spawnChild(w.client, holder, { kind: 'pi', name: 'far-named', host: 'child-box', addChannels: [`extension:${missing}`], ...BARE_PAIR }, undefined, {
+      registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+      cleanupRemote: (entry) => ops.cleanup(entry),
+    }),
+    (error: Error) => {
+      assert.match(error.message, /^far-named was not started on machine child-box: /, error.message);
+      assert.match(error.message, /Install the extension there, or drop the entry from add_channels\./, error.message);
+      assert.ok(error.message.includes(`extension:${missing}`), `the refusal gives the name: ${error.message}`);
+      assert.ok(error.message.includes('does not exist on machine child-box'), error.message);
+      return true;
+    },
+  );
+  assert.equal(w.herdr.requests.filter((request) => request.method === 'tab.create').length, 0, 'no tab was opened');
+  assert.deepEqual(readParent(holder.id)?.children, [], 'the record went with the refusal');
+});
+
+test("a named channel crosses by name to the child's machine, which resolves it there, and the record shows it", async (t) => {
+  const w = await homes(t, { parentConfig: channelsFor('pi', ['extension:npm:example-parent-tools']), farConfig: channelsFor('pi', ['extension:npm:example-far-tools']) });
+  // `~` is that machine's home there, so only the machine that runs the child resolves the path.
+  const review = path.join(w.childUserHome, 'example-review.ts');
+  fs.writeFileSync(review, 'export default function () {}\n');
+  const holder = parent();
+  const ops = remoteOps(machines);
+  const { child } = await spawnChild(w.client, holder, { kind: 'pi', name: 'far-adder', host: 'child-box', addChannels: ['extension:~/example-review.ts'], ...BARE_PAIR }, undefined, {
+    registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+  });
+
+  // 1. Only the name crossed, as the caller wrote it.
+  const register = w.ssh.remoteCalls().find((call) => call.argv[0] === 'relay-register')?.argv ?? [];
+  const sent = JSON.parse(register[register.indexOf('--channels') + 1] ?? '{}') as { change?: { add?: string[] } };
+  assert.deepEqual(sent.change?.add, ['extension:~/example-review.ts'], `the name crossed as written: ${register.join(' ')}`);
+  assert.ok(!register.join(' ').includes('example-parent-tools'), register.join(' '));
+
+  // 2. That machine resolved it, and the line loads it beside that machine's list.
+  const line = typedLine(w.herdr);
+  assert.ok(line.includes(`-e ${review}`), line);
+  assert.ok(line.includes('-e npm:example-far-tools'), line);
+  assert.ok(!line.includes('example-parent-tools'), line);
+
+  // 3. The record shows what that machine loaded.
+  assert.deepEqual(child.channelPlan, { added: [`extension:${review}`], listed: ['extension:npm:example-far-tools'] });
+  assert.deepEqual(readParent(holder.id)?.children[0]?.channelPlan, child.channelPlan);
+});
+
+test('a child on this machine loads this machine\'s list, and a named channel is not checked', async (t) => {
+  const w = await homes(t, { parentConfig: channelsFor('pi', ['extension:npm:example-parent-tools']), farConfig: channelsFor('pi', ['extension:npm:example-far-tools']) });
+  const holder = parent();
+  // The path exists nowhere, and a child here starts with it on its line as it always did.
+  const missing = path.join(w.childUserHome, 'example-absent.ts');
+  const { child } = await spawnChild(w.client, holder, { kind: 'pi', name: 'near', addChannels: [`extension:${missing}`], ...BARE_PAIR });
+  const line = typedLine(w.herdr);
+  assert.ok(line.includes('-e npm:example-parent-tools'), `a child here loads this machine's list: ${line}`);
+  assert.ok(line.includes(`-e ${missing}`), line);
+  assert.ok(!line.includes('example-far-tools'), line);
+  assert.deepEqual(child.channelPlan, { added: [`extension:${missing}`], listed: ['extension:npm:example-parent-tools'] });
+  assert.equal(w.ssh.remoteCalls().length, 0, 'nothing ran on another machine');
+});
+
+/**
+ * Make the child's machine run a Bellwether from before 0.1.27: its CLI
+ * refuses the channel flag and runs everything else as this checkout does.
+ * The shim is the far end's own CLI, so it stands in for that install.
+ */
+function olderThere(w: Homes): void {
+  const shim = path.join(w.ssh.dir, 'bellwether');
+  const real = fs.readFileSync(shim, 'utf8');
+  fs.writeFileSync(shim, `#!/bin/sh
+for word in "$@"; do
+  if [ "$word" = "--channels" ]; then
+    echo "bellwether relay-register: unknown argument --channels; expected --child, --name, --kind, --parent, --cwd, --reads, --settings, --brief-stdin" >&2
+    exit 1
+  fi
+done
+${real.split('\n').slice(1).join('\n')}
+`, { mode: 0o755 });
+}
+
+test('a child on a machine from before 0.1.27 starts without its list, and the reply says why', async (t) => {
+  // That machine cannot say what its list holds, and this one's list is not
+  // the answer, so the child loads only what its own line names (issue #574).
+  const w = await homes(t, { parentConfig: channelsFor('pi', ['extension:npm:example-parent-tools']), farConfig: channelsFor('pi', ['extension:npm:example-far-tools']) });
+  olderThere(w);
+  const holder = parent();
+  const ops = remoteOps(machines);
+  const { child, channelNote } = await spawnChild(w.client, holder, { kind: 'pi', name: 'far-old', host: 'child-box', ...BARE_PAIR }, undefined, {
+    registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+  });
+  const line = typedLine(w.herdr);
+  assert.ok(!line.includes('example-far-tools'), `that machine's list was never read: ${line}`);
+  assert.ok(!line.includes('example-parent-tools'), `and this machine's list does not stand in for it: ${line}`);
+  assert.match(channelNote ?? '', /machine child-box runs a Bellwether from before 0\.1\.27, so it cannot say what its channel list holds/);
+  assert.equal(child.channelPlan, undefined, 'no plan was decided anywhere');
+});
+
+test('a named channel for a machine from before 0.1.27 is refused by name, with the release that brings it', async (t) => {
+  const w = await homes(t, { farConfig: channelsFor('pi', []) });
+  olderThere(w);
+  const holder = parent();
+  const ops = remoteOps(machines);
+  await assert.rejects(
+    spawnChild(w.client, holder, { kind: 'pi', name: 'far-old-named', host: 'child-box', addChannels: ['extension:npm:example-review'], ...BARE_PAIR }, undefined, {
+      registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+      cleanupRemote: (entry) => ops.cleanup(entry),
+    }),
+    /relay-register --channels came with Bellwether 0\.1\.27/,
+  );
+  assert.equal(w.herdr.requests.filter((request) => request.method === 'tab.create').length, 0, 'no tab was opened');
+  assert.deepEqual(readParent(holder.id)?.children, [], 'the record went with the refusal');
+});

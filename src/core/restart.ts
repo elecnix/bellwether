@@ -548,12 +548,14 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
   // A child on another machine has its route decided there, by the same rule a
   // spawn follows: that machine's file describes the launcher that runs there.
   const change = options.change ?? child.restartRoute ?? {};
-  // Every channel entry the new launch names, decided here, before anything is
+  // Every channel entry the new launch names, decided before anything is
   // written and before the old pane closes: a channel the harness cannot load
-  // leaves the child running as it was (issue #561). A child on another
-  // machine gets the list this machine decided, because this is where the
-  // child's record and the user's list are.
-  const decided: RestartOptions = { ...options, change, channels: restartChannels(child, change.channels) };
+  // leaves the child running as it was (issue #561). A channel resolves on the
+  // machine that runs the child, as a route does, so a child on another
+  // machine has that machine decide, from its own list and its own installs
+  // (issue #574).
+  const far = hostOf(child) !== LOCAL_HOST;
+  const decided: RestartOptions = far ? options : { ...options, change, channels: restartChannels(child, change.channels) };
   // A new read set goes on the record before the start files are written, which list it.
   if (change.reads !== undefined) {
     const entry = requireHarness(child.kind);
@@ -565,7 +567,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
       else delete record.reads;
     });
   }
-  if (hostOf(child) !== LOCAL_HOST) return restartRemoteChild(parent, child, session, change, hooks, decided);
+  if (far) return restartRemoteChild(parent, child, session, change, hooks, decided);
   const launch = nextLaunch(child, change, 'restarted');
 
   const store: RestartStore = {
@@ -915,6 +917,16 @@ export interface RelayRestartChild {
    * always did, and that machine then loses the entries it cannot carry.
    */
   channelsAsked?: boolean;
+  /**
+   * What the caller asked this restart to add or remove, which the machine
+   * that runs the child resolves against its own list and its own installs
+   * (issue #574). A daemon there that predates it is refused by name.
+   */
+  channelChange?: ChannelChange;
+  /** Every entry the child's own command line reported, which its machine cannot read from here. */
+  reported?: string[];
+  /** The machine's label, as the parent names it, for a refusal about an entry there that says whose machine it is. */
+  machine?: string;
   /** What that launch decided about them, which the parent's record keeps once the answer says the child came back. */
   channelPlan?: ChannelPlan;
 }
@@ -1042,8 +1054,13 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       ...(child.route ? { route: child.route } : {}),
       ...(child.model ? { model: { provider: child.model.provider, id: child.model.id } } : {}),
       change: { via: change.via, model: change.model, keyFile: change.keyFile, provider: change.provider },
-      ...(options.channels ? { channels: options.channels.channels, channelPlan: options.channels.plan } : {}),
-      ...(change.channels ? { channelsAsked: true } : {}),
+      // Only what the caller asked to change crosses. The list and the plan an
+      // earlier launch kept are that machine's to read, because it is where
+      // the child runs and where an entry has to be able to load (issue #574).
+      ...(change.channels ? { channelChange: change.channels, channelsAsked: true } : {}),
+      ...(child.channelPlan ? { channelPlan: child.channelPlan } : {}),
+      ...(child.channels?.length ? { reported: child.channels } : {}),
+      machine: host,
     },
     machine: host,
     ...(waitTimeoutMs === undefined ? {} : { waitTimeoutMs }),
@@ -1082,7 +1099,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     // The request went out and its answer did not come back. The far side may
     // have closed the old pane and started the session in a new one, so the
     // record claims neither until that side's kept answer arrives.
-    const doubt: RestartInDoubt = { host, requestId, at: new Date().toISOString(), oldPane, ...(oldTab ? { oldTab } : {}), error: message, launch: requestedLaunch(child, change, options.channels?.plan) };
+    const doubt: RestartInDoubt = { host, requestId, at: new Date().toISOString(), oldPane, ...(oldTab ? { oldTab } : {}), error: message, launch: requestedLaunch(child, change, child.channelPlan) };
     updateChild(parent.id, child.id, (entry) => {
       paneClosed(entry);
       releaseEvents(entry);
@@ -1092,7 +1109,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     logRestart({ outcome: 'unknown', target: 'child', host, parent: parent.id, child: child.id, name: child.name, oldPane, session: session.value, requestId, error: message });
     throw new RestartRefused(`${child.name} runs on machine ${host}, and the connection to ${host} ended after the restart request went out and before its answer came back, so Bellwether does not know whether ${host} restarted it: ${message}. The daemon on ${host} keeps its answer, and this daemon takes it when the connection returns. Until then the record marks the outcome as unknown.`);
   }
-  return settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change, options.channels?.plan), answer, hooks, { undo: restore, refused });
+  return settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change, child.channelPlan), answer, hooks, { undo: restore, refused });
 }
 
 /**
@@ -1391,10 +1408,24 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     startFiles: async (child) => farChildFiles(child, routeSettings(launch.config, launch.route, child.kind)),
   };
   const hooks = options.hooks ?? {};
-  // The parent's daemon decided the channels, because it holds the child's
-  // record and the user's list (issue #561). A request from before that field
-  // reads this machine's list instead, as a spawn here would.
-  const decided: ChannelOutcome | undefined = wanted.channels ? { channels: wanted.channels, plan: wanted.channelPlan ?? {}, added: [], removed: [] } : undefined;
+  // The channels resolve here, on the machine that runs the child, as a route
+  // does (issue #574): this machine's list, each name the caller gave, and an
+  // install check for each entry an earlier launch added. A request from a
+  // daemon that decided the line itself, from before this rule, carries the
+  // entries it named in `channels`, and they go on the line as it sent them.
+  const machine = wanted.machine ?? options.machine ?? 'this machine';
+  let decided: ChannelOutcome | undefined;
+  if (wanted.channels) {
+    decided = { channels: wanted.channels, plan: wanted.channelPlan ?? {}, added: [], removed: [] };
+  } else {
+    try {
+      const listed = launchList(wanted.kind);
+      decided = launchChannels({ kind: wanted.kind, machine, plan: wanted.channelPlan, list: listed.list, config: listed.config, ...(wanted.channelChange ? { change: wanted.channelChange } : {}), ...(wanted.reported?.length ? { reported: wanted.reported } : {}), ...(cwd ? { cwd } : {}) });
+    } catch (error) {
+      if (error instanceof ChannelRefused) return { restarted: false, reason: error.message };
+      throw error;
+    }
+  }
   try {
     const outcome = await withChildLock(childId, `${wanted.name} (child ${childId})`, `restart of ${wanted.name} for a parent on another machine`, () =>
       restartInPlace(client, store, held, session, launch, hooks, { wait: options.waitTimeoutMs !== undefined, ...(options.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.waitTimeoutMs }), ...(decided ? { channels: decided } : {}) }), undefined, undefined, { action: 'restarted' });

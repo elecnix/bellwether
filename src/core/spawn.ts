@@ -29,10 +29,11 @@ import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, 
 import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
+import { FarChannelRefused, type FarChannelAsk } from './far-channels.ts';
 import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree } from './retire.ts';
-import type { ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
+import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
 import { firstRun, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
 import { agentNamed, firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
@@ -73,6 +74,14 @@ export interface SpawnOptions {
   stuckMinutes?: number;
   /** Paths the child reads beside its working directory and the Bellwether home, checked by `checkReads`. */
   reads?: string[];
+  /**
+   * Channel entries this launch adds to the child's line beside the list its
+   * machine holds (issue #574). A child on this machine takes them as they
+   * are; a child on another machine sends the names, and that machine checks
+   * that each one can load there before the tab opens. The record keeps them,
+   * so every later restart keeps them on the line.
+   */
+  addChannels?: string[];
   /**
    * Minutes of no observable activity before the parent is told. Defaults to
    * five and is clamped to one minute through twenty-four hours. It cannot
@@ -227,7 +236,7 @@ export function modelNote(child: Pick<ChildRecord, 'name' | 'kind' | 'model' | '
  * Record a child on the machine it runs on, so that machine's daemon carries
  * its reports back here, and copy its brief there when it has one.
  */
-export type RegisterRemote = (child: ChildRecord, brief?: string, settings?: RouteSettings) => Promise<RemoteRegistration>;
+export type RegisterRemote = (child: ChildRecord, brief?: string, settings?: RouteSettings, channels?: FarChannelAsk) => Promise<RemoteRegistration>;
 
 export interface SpawnHooks {
   /** Drop whatever the watcher holds for a child whose spawn failed. */
@@ -251,11 +260,31 @@ export interface SpawnHooks {
 }
 
 /** The files a child starts with, wherever it runs. */
+/** What a launch knows about the channels a child on another machine will load (issue #574). */
+export interface ChannelStart {
+  /** What this launch asks to change, which only a spawn does. */
+  change?: ChannelChange;
+  /** What the child's record says an earlier launch decided. */
+  plan?: ChannelPlan;
+  /** Every entry the child's own command line reported. */
+  reported?: string[];
+}
+
 export interface ChildStartFiles extends ChildFiles {
   /** Whether the child's machine holds files that must go with the child. */
   registered: boolean;
   /** The variables of the harness entry that the child's machine left out of its tab. */
   envDropped?: DroppedVariable[];
+  /**
+   * What the child's machine decided about its channels (issue #574), when it
+   * decided there. Undefined for a child on this machine, whose launch the
+   * caller builds, and for a machine that predates the question.
+   */
+  channelPlan?: ChannelPlan;
+  /** Why that machine could not decide them, for the spawn reply. */
+  channelNote?: string;
+  /** Every entry that machine's launch line names, which is what the child loads. */
+  launchChannels?: string[];
 }
 
 /**
@@ -274,7 +303,7 @@ export interface ChildStartFiles extends ChildFiles {
  * (`promptPath(child.id, briefNumber)`), wherever the harness reads it, so a
  * person and a later resume find each one the child was given.
  */
-export async function childStartFiles(parent: ParentRecord, child: ChildRecord, prompt: string | undefined, register?: RegisterRemote, piExtension?: () => string, model?: string, settings?: RouteSettings, briefNumber = 1): Promise<ChildStartFiles> {
+export async function childStartFiles(parent: ParentRecord, child: ChildRecord, prompt: string | undefined, register?: RegisterRemote, piExtension?: () => string, model?: string, settings?: RouteSettings, briefNumber = 1, channels?: ChannelStart): Promise<ChildStartFiles> {
   const entry = requireHarness(child.kind);
   const reports = entry.reports;
   if (reports.via === 'none') throw new Error(spawnRefusal(entry, child.name));
@@ -291,10 +320,25 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
     if (prompt !== undefined) throw new Error(`${child.name} was not started on machine ${child.host}: this session cannot register children there, so its brief cannot reach that machine.`);
     throw new Error(withoutIdentity(child, 'this session cannot register children there'));
   }
+  // The channels this launch names, decided on the machine that will load
+  // them (issue #574). Only names cross, and that machine checks each one can
+  // load there, so a name it cannot load fails here, before the tab opens.
+  const ask: FarChannelAsk = {
+    kind: child.kind,
+    machine: child.host ?? LOCAL_HOST,
+    ...(child.cwd ? { cwd: child.cwd } : {}),
+    ...(channels?.change ? { change: channels.change } : {}),
+    ...(channels?.plan ? { plan: channels.plan } : {}),
+    ...(channels?.reported?.length ? { reported: channels.reported } : {}),
+  };
   let registration: RemoteRegistration;
   try {
-    registration = await register(child, prompt, settings);
+    registration = await register(child, prompt, settings, ask);
   } catch (error) {
+    // The machine that would run the child refused an entry it cannot load, and
+    // worded why. It leads, because the caller can drop that entry or install it
+    // there (issue #574).
+    if (error instanceof FarChannelRefused) throw new Error(`${child.name} was not started on machine ${child.host}: ${error.message}`);
     if (needsExtension) throw new Error(`${child.name} was not started on machine ${child.host}, because Bellwether could not register it there to name the ${entry.label} extension it would load: ${(error as Error).message}`);
     if (prompt !== undefined) throw new Error(`${child.name} was not started on machine ${child.host}, because its brief could not be copied there: ${(error as Error).message}`);
     throw new Error(withoutIdentity(child, `Bellwether could not register it there: ${(error as Error).message}`));
@@ -312,6 +356,9 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
     ...(needsExtension && registration.piExtension ? { piExtension: registration.piExtension } : {}),
     ...(registration.env && Object.keys(registration.env).length ? { env: registration.env } : {}),
     ...(registration.envDropped?.length ? { envDropped: registration.envDropped } : {}),
+    ...(registration.channelPlan ? { channelPlan: registration.channelPlan } : {}),
+    ...(registration.launchChannels ? { launchChannels: registration.launchChannels } : {}),
+    ...(registration.channelNote ? { channelNote: registration.channelNote } : {}),
     registered: true,
   };
 }
@@ -422,12 +469,16 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const id = newChildId();
   // Every session Bellwether starts loads its harness's channel list beside
   // the channels its own line names (issues #561, #572). This comes first, so
-  // the record keeps what the launch decided before anything is written.
-  const listed = launchList(options.kind);
-  const launched = launchChannels({ kind: options.kind, list: listed.list, config: listed.config, ...(options.cwd ? { cwd: options.cwd } : {}) });
-  const channels = launched.channels;
+  // the record keeps what the launch decided before anything is written. A
+  // child on another machine has that machine decide instead (issue #574), and
+  // its plan lands on the record before the tab opens.
+  const far = host !== LOCAL_HOST;
+  const channelChange: ChannelChange | undefined = options.addChannels?.length ? { add: options.addChannels } : undefined;
+  const listed = far ? undefined : launchList(options.kind);
+  const launched = listed ? launchChannels({ kind: options.kind, list: listed.list, config: listed.config, ...(options.cwd ? { cwd: options.cwd } : {}), ...(channelChange ? { change: channelChange } : {}) }) : undefined;
+  let channels = launched?.channels ?? [];
   const child: ChildRecord = {
-    ...(Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
+    ...(launched && Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
     ...(chosen ? { model: chosen } : {}),
     ...(resolved.route ? { route: resolved.route } : {}),
     id,
@@ -463,10 +514,24 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   let envNote: string | undefined;
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
+  let farChannelNote: string | undefined;
   try {
-    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, prompt, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind));
+    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, prompt, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind), 1, channelChange ? { change: channelChange } : {});
     const { briefFile } = files;
     registered = there;
+    // What the machine that runs the child decided about its channels, kept on
+    // the record before the tab opens: `agent_list`, a later restart and the
+    // reply read that machine's decision, never this one's list (issue #574).
+    if (far) {
+      channels = files.launchChannels ?? [];
+      farChannelNote = files.channelNote;
+      updateChild(parent.id, child.id, (entry) => {
+        if (files.channelPlan && Object.keys(files.channelPlan).length) entry.channelPlan = files.channelPlan;
+        else delete entry.channelPlan;
+      });
+      if (files.channelPlan && Object.keys(files.channelPlan).length) child.channelPlan = files.channelPlan;
+      else delete child.channelPlan;
+    }
     envNote = droppedNote(child.name, host, envDropped);
     toolsChosen(child, files.toolSource);
     keptBrief = store ? briefFile : undefined;
@@ -631,7 +696,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const startNote = started.confirmed ? undefined : unconfirmedNote(child, entry.label, started.waitedMs);
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
   const routeNote = routeSource(child.route, resolved);
-  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}), ...(launched.note ? { channelNote: launched.note } : {}) };
+  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}), ...(launched?.note ?? farChannelNote ? { channelNote: launched?.note ?? farChannelNote } : {}) };
 }
 
 /**

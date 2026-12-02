@@ -23,6 +23,9 @@ export const FAR_COMMANDS: readonly FarCommand[] = [
   { command: 'relay-register', version: '0.1.4' },
   // After 0.1.4: the brief travels on standard input, and the parent's daemon dials out.
   { command: 'relay-register', argument: '--brief-stdin', version: '0.1.5' },
+  // A spawn or a resume lets the machine that runs the child decide its
+  // channels from its own list and its own installs (issue #574).
+  { command: 'relay-register', argument: '--channels', version: '0.1.27' },
   { command: 'relay-cleanup', version: '0.1.5' },
   { command: 'relay-bridge', version: '0.1.5' },
   // A parent asks the machine that will run a child what its routes file says (issue #344).

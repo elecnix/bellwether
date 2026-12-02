@@ -34,6 +34,7 @@ import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
 import { answerLost } from '../../src/core/incarnation.ts';
+import { FEATURES } from '../../src/daemon/features.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
 const CHILD_ID = 'child-far';
@@ -100,6 +101,12 @@ interface RoomOptions {
   farHerdrSocket?: string;
   /** Leave the child's session off the far machine. */
   noTranscript?: boolean;
+  /** What the child's machine holds in its channel config file, under its own BELLWETHER_CONFIG. */
+  farChannels?: Record<string, unknown>;
+  /** What that machine's Claude Code settings define, written as its own `.claude.json`. */
+  farSettings?: Record<string, unknown>;
+  /** Every plugin id that machine's Claude Code record holds as installed. */
+  farPlugins?: string[];
 }
 
 async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Room> {
@@ -125,7 +132,21 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
 
   const routesFile = path.join(user, 'routes.json');
   if (options.routes) fs.writeFileSync(routesFile, JSON.stringify({ routes: options.routes }));
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: user, env: { HERDR_SOCKET_PATH: options.farHerdrSocket ?? far.socketPath, CLAUDE_CONFIG_DIR: claudeConfig, BELLWETHER_ROUTES: routesFile } } });
+  // That machine's own channel list and Claude Code settings, which its shell
+  // names so no file of this machine's reaches it (issue #574).
+  const farConfig = path.join(user, 'config.json');
+  if (options.farChannels) fs.writeFileSync(farConfig, JSON.stringify(options.farChannels));
+  // Claude Code reads its user scope beside CLAUDE_CONFIG_DIR when one is set.
+  if (options.farSettings) {
+    fs.mkdirSync(claudeConfig, { recursive: true });
+    fs.writeFileSync(path.join(claudeConfig, '.claude.json'), JSON.stringify(options.farSettings));
+  }
+  if (options.farPlugins) {
+    fs.mkdirSync(path.join(claudeConfig, 'plugins'), { recursive: true });
+    const plugins = Object.fromEntries(options.farPlugins.map((id) => [id, [{ installPath: path.join(claudeConfig, 'plugins', 'cache', id), scope: 'user' }]]));
+    fs.writeFileSync(path.join(claudeConfig, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins }));
+  }
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: user, env: { HERDR_SOCKET_PATH: options.farHerdrSocket ?? far.socketPath, CLAUDE_CONFIG_DIR: claudeConfig, BELLWETHER_CONFIG: farConfig, BELLWETHER_ROUTES: routesFile } } });
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
@@ -304,7 +325,15 @@ test("a freed child's former parent restarts nothing over the relay that outlive
 });
 
 /** A daemon on the child's machine from 0.1.9: it serves the relay and answers anything newer with unknown_type. */
-async function olderDaemon(socketPath: string, seen: string[] = []): Promise<() => Promise<void>> {
+interface DaemonHello {
+  version: string;
+  build: string;
+  protocol: number;
+  /** Every feature it lists. Absent leaves it without a list, and then only its protocol answers. */
+  features?: string[];
+}
+
+async function olderDaemon(socketPath: string, seen: string[] = [], hello: DaemonHello = { protocol: 4, version: '0.1.9', build: '150094f' }): Promise<() => Promise<void>> {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
@@ -321,7 +350,7 @@ async function olderDaemon(socketPath: string, seen: string[] = []): Promise<() 
         const request = JSON.parse(line) as { type: string };
         seen.push(request.type);
         if (request.type === 'relay-subscribe') {
-          socket.write(`${JSON.stringify({ type: 'relay-hello', protocol: 4, pid: process.pid, waiting: 0, version: '0.1.9', build: '150094f' })}\n`);
+          socket.write(`${JSON.stringify({ type: 'relay-hello', protocol: hello.protocol, pid: process.pid, waiting: 0, version: hello.version, build: hello.build, ...(hello.features ? { features: hello.features } : {}) })}\n`);
           socket.write(`${JSON.stringify({ type: 'relay-drained', sent: 0 })}\n`);
         } else {
           socket.write(`${JSON.stringify({ type: 'error', code: 'unknown_type', message: `unknown request type ${JSON.stringify(request.type)}` })}\n`);
@@ -486,4 +515,52 @@ test('a far daemon that predates relay-restart-again leaves the doubt in place a
   await until('the relay to child-box', () => space.links.state('child-box')?.status === 'connected');
   assert.equal(child().restartInDoubt?.requestId, LOST, 'an answer that cannot come leaves the doubt as it was');
   assert.equal(child().paneId, PANE);
+});
+
+test("a restart of a child on another machine loads that machine's channel list, and the record says what it decided", async (t) => {
+  // The parent's own file names one channel, and that machine's names another.
+  // Only the machine the child runs on decides what its line carries (issue #574).
+  const space = await room(t, { farChannels: { harnesses: { claude: { channels: ['server:example-inbox'] } } } });
+  const reply = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(reply, /Restarted first-mate/, reply);
+  const [start] = harnessStarts(space.far);
+  assert.ok(start, 'the harness started in the new pane');
+  const line = start.args.join(' ');
+  assert.ok(line.includes('--dangerously-load-development-channels=server:example-inbox'), `that machine's list reached the line: ${line}`);
+  assert.deepEqual(child().channelPlan, { listed: ['server:example-inbox'] }, 'the record keeps what that machine loaded');
+});
+
+test('a restart that adds a channel another machine cannot load is refused there by name, and nothing closes', async (t) => {
+  // The parent asks for a server that machine's Claude Code never defines.
+  const space = await room(t, { farSettings: { mcpServers: {} }, farPlugins: [] });
+  const before = child();
+  await assert.rejects(space.parent.tool('agent_restart', { target: NAME, add_channels: ['server:example-inbox'] }), (error: Error) => {
+    assert.match(error.message, /first-mate runs on machine child-box, and it was not restarted: /, error.message);
+    assert.ok(error.message.includes('server:example-inbox'), `the refusal names the entry: ${error.message}`);
+    assert.match(error.message, /claude mcp add example-inbox/, `and says what to install there: ${error.message}`);
+    return true;
+  });
+  unchanged(space, before);
+});
+
+test('a restart that adds a channel another machine has installed loads it there, and the record keeps it', async (t) => {
+  // That machine's user scope defines the server, so the name resolves there.
+  const space = await room(t, { farSettings: { mcpServers: { 'example-inbox': { command: 'example-inbox-server', args: [] } } }, farPlugins: [] });
+  const reply = await space.parent.tool('agent_restart', { target: NAME, add_channels: ['server:example-inbox'] });
+  assert.match(reply, /server:example-inbox/, reply);
+  const [start] = harnessStarts(space.far);
+  assert.ok(start?.args.join(' ').includes('--dangerously-load-development-channels=server:example-inbox'), start?.args.join(' '));
+  assert.deepEqual(child().channelPlan, { added: ['server:example-inbox'] });
+});
+
+test('a far daemon that predates the channel change is refused by name, with the release that brings it, and nothing changes', async (t) => {
+  // That machine runs 0.1.26: it serves the restart, and lists no channel
+  // change, which a change it cannot resolve must not be dropped silently for.
+  const seen: string[] = [];
+  const features = FEATURES.map((feature) => feature.name).filter((name) => name !== 'relay-restart.channel-change');
+  const space = await room(t, { farDaemon: (socketPath) => olderDaemon(socketPath, seen, { protocol: 6, version: '0.1.26', build: 'abc1234', features }) });
+  const before = child();
+  await assert.rejects(space.parent.tool('agent_restart', { target: NAME, add_channels: ['server:example-inbox'] }), /does not serve relay-restart\.channel-change: that takes the relay-restart\.channel-change request, which came with bellwether 0\.1\.27/);
+  assert.equal(seen.includes('relay-restart'), false, 'the request never went out');
+  unchanged(space, before);
 });

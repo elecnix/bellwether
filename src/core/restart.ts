@@ -57,7 +57,8 @@ import { HerdrApiError, HerdrClient, resolveSocketPath, type HerdrEvent, type He
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { freedEntry, freedNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
-import { ChannelRefused, channelArgsFor, launchChannels, readChannelList, type ChannelOutcome } from './channels.ts';
+import { launchList } from './channel-config.ts';
+import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { sameSession } from './pane-fate.ts';
@@ -224,6 +225,8 @@ export interface RestartOutcome {
   channels?: string[];
   /** What the restart changed about those entries, in the words its reply uses. */
   channelChange?: string;
+  /** Every line of the machine's channel config this launch skipped, for the reply (issue #572). */
+  channelNote?: string;
   /** The machine the child runs on, when it is another one. */
   host?: string;
 }
@@ -844,7 +847,7 @@ function markRestarted(entry: ChildRecord, back: { session: ChildSession; status
 }
 
 /** What a restart's reply says about the channels its launch line names (issue #561). */
-function channelOutcome(launched: ChannelOutcome, kind: string): Pick<RestartOutcome, 'channels' | 'channelChange'> {
+function channelOutcome(launched: ChannelOutcome, kind: string): Pick<RestartOutcome, 'channels' | 'channelChange' | 'channelNote'> {
   const entry = requireHarness(kind);
   const flags = launched.channels.length ? channelArgsFor(kind, launched.channels).join(' ') : '';
   const added = launched.added.length ? `added ${launched.added.join(', ')}` : '';
@@ -854,6 +857,7 @@ function channelOutcome(launched: ChannelOutcome, kind: string): Pick<RestartOut
   return {
     ...(launched.channels.length ? { channels: launched.channels } : {}),
     channelChange: `${said ? ` The launch ${said}.` : ''}${flags ? ` The launch line names ${flags}.` : ''}${limit}`,
+    ...(launched.note ? { channelNote: launched.note } : {}),
   };
 }
 
@@ -863,7 +867,8 @@ function channelOutcome(launched: ChannelOutcome, kind: string): Pick<RestartOut
  */
 function restartChannels(child: ChildRecord, change: ChannelChange | undefined): ChannelOutcome {
   try {
-    return launchChannels({ kind: child.kind, plan: child.channelPlan, reported: child.channels, list: readChannelList().entries, ...(change ? { change } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
+    const listed = launchList(child.kind);
+    return launchChannels({ kind: child.kind, plan: child.channelPlan, reported: child.channels, list: listed.list, config: listed.config, ...(change ? { change } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
   } catch (error) {
     if (error instanceof ChannelRefused) throw new RestartRefused(`${child.name} (child ${child.id}) was not restarted: ${error.message}`);
     throw error;
@@ -1539,7 +1544,8 @@ function parentLaunch(record: ParentRecord, change: RouteChange): NextLaunch {
  */
 function parentChannels(record: ParentRecord, change: RouteChange | undefined): ChannelOutcome {
   try {
-    return launchChannels({ kind: parentSessionPlan(record).kind, parent: true, plan: record.channelPlan, reported: record.channels, list: readChannelList().entries, ...(change?.channels ? { change: change.channels } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) });
+    const listed = launchList(parentSessionPlan(record).kind);
+    return launchChannels({ kind: parentSessionPlan(record).kind, parent: true, plan: record.channelPlan, reported: record.channels, list: listed.list, config: listed.config, ...(change?.channels ? { change: change.channels } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) });
   } catch (error) {
     if (error instanceof ChannelRefused) throw new RestartRefused(`This session was not restarted: ${error.message}`);
     throw error;
@@ -2110,7 +2116,7 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}) });
     const where = outcome.samePane ? `kept ${paneWords(outcome)} and started ${outcome.kind} there` : `closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (resolved.kind === 'parent') {
     // A session restarts itself under a change as a child does: the request is
@@ -2120,7 +2126,7 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     const where = outcome.samePane ? `kept ${paneWords(outcome)}` : `${outcome.oldPane ? `closed pane ${outcome.oldPane}, ` : ''}started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
     const started = outcome.samePane ? ` and started ${outcome.kind} there` : '';
-    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (changing) throw new RestartRefused(`via, model, key_file, provider, reads, add_channels and remove_channels change how a session starts, and pane ${resolved.pane.paneId} holds no session a Bellwether registry names. Drop them, or name a child or a parent session.`);
   const pane = resolved.pane;
@@ -2218,7 +2224,8 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   hooks.hold?.(true);
   hooks.defer(`child:${child.id}`, () => deferredChildRestart(client, ownParentId, parent.id, child.id, paneId, child.tabId, hooks));
   const moved = routeMove(child.route, launch);
-  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon closes pane ${paneId} and starts ${child.kind} in a new tab with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue.${moved ? ` ${moved}` : ''}${channelOutcome(launched, child.kind).channelChange ?? ''} Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the new pane carries on this session.`;
+  const channels = channelOutcome(launched, child.kind);
+  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon closes pane ${paneId} and starts ${child.kind} in a new tab with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue.${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the new pane carries on this session.`;
 }
 
 function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: CallerIdentity, hooks: RestartHooks, change?: RouteChange): string {

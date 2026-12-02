@@ -49,7 +49,7 @@ Without the flag, tools still work, but child events wait in the outbox and no t
 
 Install the plugin for the sessions you start yourself. A Claude Code child that Bellwether starts gets its own MCP server from the spawn, so it works without a plugin or an `mcpServers` entry in your settings.
 
-Another channel, such as an inbox plugin, reaches the sessions Bellwether starts through the user-level list: `bellwether channels add server:example-inbox` writes `~/.bellwether/channels.txt`, and every session Bellwether starts or restarts loads it. [channels.md](channels.md) gives the forms and the commands.
+Another channel, such as an inbox plugin, reaches the sessions Bellwether starts through the machine's channel config: `bellwether channels add claude server:example-inbox` writes `~/.config/bellwether/config.json`, and every Claude Code session Bellwether starts or restarts loads it. [channels.md](channels.md) gives the forms and the commands.
 
 Bellwether gives each Claude Code child one set of tools, from its own server, which is the only server that holds its child id. The spawn turns the Bellwether plugin off for that child alone, in the settings file it passes with `--settings`.
 

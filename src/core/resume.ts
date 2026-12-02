@@ -3,7 +3,8 @@
 // session's resume flag, and puts the new pane under the same child id. The
 // child's outbox entries and receipts are keyed by that id, so they continue.
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
-import { launchChannels, readChannelList, type ChannelOutcome } from './channels.ts';
+import { launchList } from './channel-config.ts';
+import { launchChannels, type ChannelOutcome } from './channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -141,6 +142,8 @@ export interface ResumeResult {
   brief?: NextBrief;
   /** Which path carried the brief, for the reply. */
   briefNote?: string;
+  /** Every line of the machine's channel config this launch skipped, for the reply (issue #572). */
+  channelNote?: string;
   /** For a resume that carried a teleport's notice: how it arrived. */
   notice?: NoticeOutcome;
 }
@@ -308,9 +311,10 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n);
     registered = there;
     toolsChosen(child, files.toolSource);
-    // A resume loads what a restart would: the user's list, what the session
-    // reported, and what a restart added or removed (issue #561).
-    launched = launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: readChannelList().entries, ...(child.cwd ? { cwd: child.cwd } : {}) });
+    // A resume loads what a restart would: this harness's list, what the
+    // session reported, and what a restart added or removed (issues #561, #572).
+    const listed = launchList(kind);
+    launched = launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: listed.list, config: listed.config, ...(child.cwd ? { cwd: child.cwd } : {}) });
     const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
     // A child whose harness ended in a pane that still shows its shell comes
     // back in that pane, so the tab keeps its id, its place and its label. The
@@ -450,5 +454,5 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
 
   const saved = readParent(parent.id)?.children.find((entry) => entry.id === child.id) ?? child;
   const routed = routeSource(saved.route, launch.from);
-  return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(notice ? { notice } : {}) };
+  return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(launched?.note ? { channelNote: launched.note } : {}), ...(notice ? { notice } : {}) };
 }

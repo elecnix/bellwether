@@ -70,6 +70,8 @@ export type SpawnResumeResult =
       brief?: NextBrief;
       /** Which path carried the brief. */
       briefNote?: string;
+      /** Every line of the machine's channel config this launch skipped (issue #572). */
+      channelNote?: string;
     };
 
 function sessionTarget(value: string): HarnessSession {
@@ -159,7 +161,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       }
       resumeArgs(request.kind, wanted);
       const resumed = await resumeChild(client, record, { session: wanted, kind: request.kind, name: request.name, cwd: request.cwd, host, ownsWorktree: request.ownsWorktree }, options, signal);
-      return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}) };
+      return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
     }
 
     const child = record.children.find((entry) => entry.id === known.id) ?? known;
@@ -219,7 +221,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       runEnds(child, { at });
     }
     const resumed = await resumeChild(client, record, { child }, options, signal);
-    return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}) };
+    return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
   }));
 }
 

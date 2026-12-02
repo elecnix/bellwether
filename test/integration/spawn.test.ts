@@ -10,6 +10,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { channelEntry } from '../../src/core/mcp-config.ts';
 import { stablePath } from '../../src/core/stable-path.ts';
 import { DIALOG_NOTIFICATIONS, cliEntry } from '../../src/core/claude-hooks.ts';
+import { configPath } from '../../src/core/channel-config.ts';
 import { claudeSettingsPath } from '../../src/core/paths.ts';
 import { mcpConfigPath, promptPath } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
@@ -193,13 +194,16 @@ test('a Claude Code spawn hands the child its own MCP server through a private -
   }
 });
 
-test('a spawn loads the user-level channel list, and the record says which entries the list gave it', async () => {
+test('a spawn loads the user-level channel list, and the record says which entries the list gave it', async (t) => {
   const idle = idleOnStart();
   const space = await room(idle.options);
   idle.bind(space.herdr);
   try {
-    // The file a person writes, or `bellwether channels add` writes for them (issue #561).
-    fs.writeFileSync(path.join(space.home, 'channels.txt'), '# every session loads these\nserver:example-inbox\n');
+    // The file a person writes, or `bellwether channels add` writes for them (issues #561, #572).
+    const config = configPath();
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, `${JSON.stringify({ harnesses: { claude: { channels: ['server:example-inbox'] } } }, null, 2)}\n`);
+    t.after(() => fs.rmSync(config, { force: true }));
     const { child } = await spawnChild(space.client, space.parent, { kind: 'claude', name: 'reporter', prompt: brief });
     const args = startArgs(space.herdr);
     assert.deepEqual(

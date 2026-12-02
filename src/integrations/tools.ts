@@ -987,6 +987,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const repeated = repeatedBriefNote(child, result.brief);
     if (repeated) lines.push(repeated);
     if (result.briefNote) lines.push(result.briefNote);
+    if (result.channelNote) lines.push(result.channelNote);
     lines.push(`herdr link: ${result.link}`);
     return lines.join('\n');
   }
@@ -1021,7 +1022,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (!options.name) throw new Error('agent_spawn needs a name for a new child, or resume to message an earlier one.');
     // Resolve the machine before anything is written, so a typo leaves no record.
     const client = await clientFor(ctx, options.host ?? LOCAL_HOST);
-    const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, integrationNote, inheritNote, decisions } = await spawnChild(client, record, options, undefined, {
+    const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, channelNote, integrationNote, inheritNote, decisions } = await spawnChild(client, record, options, undefined, {
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
@@ -1047,6 +1048,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (harnessNote) lines.push(harnessNote);
     if (startNote) lines.push(startNote);
     if (envNote) lines.push(envNote);
+    if (channelNote) lines.push(channelNote);
     if (integrationNote) lines.push(integrationNote);
     if (decisions?.length) lines.push(describeDecisions(child.name, decisions));
     return lines.join('\n');

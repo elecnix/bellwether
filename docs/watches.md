@@ -150,6 +150,46 @@ While the daemon has paused the watch, the plugin keeps reading into the spool, 
 
 The plugin loses a line only if it stops after `gh monitor` writes the line and before the spool takes it. A line can arrive twice if the plugin stops after the daemon stores it and before `gh monitor` stores its cursor.
 
+### `slack-channel`
+
+`slack-channel` reads the Slack channels a preset lists, at an interval, and sends one event for each rule a new message matches. It sends nothing to Slack. Rules come from the preset, and the plugin has no pattern of its own. Each preset supplies its token as `SLACK_TOKEN`, so a call adds it with `preset`:
+
+```json
+{
+  "presets": {
+    "ops-alerts": {
+      "plugin": "slack-channel",
+      "params": {
+        "channels": ["C0EXAMPLE1", "C0EXAMPLE2"],
+        "intervalSeconds": 60,
+        "rules": [
+          { "kind": "alert", "pattern": "^Title: \\[(Triggered|Warn)" },
+          { "kind": "deploy", "pattern": "deploy failed", "fields": ["attachments"], "channels": ["C0EXAMPLE2"] }
+        ]
+      },
+      "secrets": { "SLACK_TOKEN": "file:~/.config/example/tokens.env#SLACK_BOT_TOKEN" }
+    }
+  }
+}
+```
+
+| Parameter | What it takes |
+| --- | --- |
+| `channels` | Up to 50 channel ids to read. |
+| `intervalSeconds` | Seconds between reads, from 10 to 3600. The default is 60. |
+| `rules` | Up to 100 rules. Each has a `kind` for its events and a `pattern`, a regular expression. |
+| `rules[].flags` | Any of `i`, `m`, `s` and `u`. |
+| `rules[].fields` | The parts of a message the pattern reads: `text`, `attachments`, `blocks` and `username`. The default is the first three. |
+| `rules[].channels` | Channels that the rule covers, when it covers only some of them. |
+
+The token needs the `channels:history` scope, and `groups:history` for a private channel. Its app must be a member of each channel. A rule that doesn't compile ends the watch with the reason, before the plugin calls Slack.
+
+A message that rules of two kinds match gives one event for each kind. Each event's text is the message's text, its attachments and its blocks. Its metadata gives the channel and the message's `ts`. The event's id is the channel, the `ts` and the kind, so the daemon drops one it already holds.
+
+The cursor holds one position per channel, which the daemon stores with each event. A new watch starts at `now`. `since=beginning` reads each channel's whole history, and an ISO time reads from that time. A channel added to the preset later starts at the time its watch next starts. Bellwether moves the cursor past messages that no rule matches, so a restart doesn't read them again.
+
+Slack's answers change the watch's state. After a rate limit, the watch waits the number of seconds Slack returns, and it is `degraded` meanwhile. A channel Slack refuses, such as one the app hasn't joined, leaves the watch `degraded` with the channel and Slack's code, and the other channels go on. A token Slack refuses stops the plugin. The log then holds Slack's code, and the supervisor starts the plugin again, reading the preset's secret afresh.
+
 ## Presets and secrets
 
 Presets live in `~/.config/bellwether/watches.json`, or in the file that `BELLWETHER_WATCHES` names, on the machine that runs the watch. Bellwether refuses the file when another user can write it.

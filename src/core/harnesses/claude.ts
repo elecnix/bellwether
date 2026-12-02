@@ -7,7 +7,7 @@ import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
-import { backgroundWorkIn, lastTranscriptModel, lastTurnError, locateClaudeTranscript } from '../transcript.ts';
+import { backgroundWorkIn, lastTranscriptModel, lastTurnError, locateClaudeTranscript, openCallIn } from '../transcript.ts';
 import { BELLWETHER_VERSION, claudePluginsFile } from '../version.ts';
 import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
@@ -195,7 +195,7 @@ export const claude: HarnessEntry = {
   // Claude Code writes a turn its provider could not take as a synthetic
   // assistant message flagged `isApiErrorMessage`, which is where a refused
   // credential shows up (#471).
-  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError, lastModel: lastTranscriptModel, backgroundWork: backgroundWorkIn },
+  conversation: { locate: locateClaudeTranscript, turnError: lastTurnError, lastModel: lastTranscriptModel, backgroundWork: backgroundWorkIn, openCall: openCallIn },
   resume: {
     args: (session) => ['--resume', session.kind === 'path' ? path.basename(session.value, '.jsonl') : session.value],
     // Claude Code names the file after the session id.

@@ -19,7 +19,10 @@ import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixture
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const PANE = 'w1:p1';
-const LIMITS = { idleMs: 40, blockedMs: 20, stuckMs: 60_000 };
+// The child's record already shows a minute of quiet when the watcher seeds it,
+// and these cases are about the turn's outcome, so the stuck threshold stays well
+// past that: a stuck event would arrive first and hide the idle one.
+const LIMITS = { idleMs: 40, blockedMs: 20, stuckMs: 600_000 };
 const REFUSED = 'API key auth failed for provider "example-host": Failed to resolve API key for provider "example-host" from environment variable: EXAMPLE_ROUTER_KEY';
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

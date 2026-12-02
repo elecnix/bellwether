@@ -3,6 +3,7 @@
 // line becomes one event whose id stays the same when the spool sends it again,
 // and the spool keeps every line the daemon has not acknowledged.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -15,6 +16,11 @@ type Made = ReturnType<typeof eventFromLine>;
 function asEvent(made: Made): Extract<NonNullable<Made>, { kind: string }> {
   assert.ok(made && 'kind' in made, `the line made ${JSON.stringify(made)}, not an event`);
   return made;
+}
+
+/** The id a status line takes: the hash of the whole line, as an event's. */
+function asStatusId(line: string): string {
+  return `gh-${createHash('sha256').update(line).digest('hex').slice(0, 32)}`;
 }
 
 const PLUGIN_DIR = path.resolve(import.meta.dirname, '../../plugins/gh-monitor');
@@ -61,8 +67,12 @@ test('a line becomes one event: its kind is the type, its text the message and d
 });
 
 test('a degraded line is a status, a first poll says nothing, and a line that is not JSON still arrives', () => {
-  assert.deepEqual(eventFromLine(JSON.stringify({ type: 'degraded', message: 'GitHub answered 502', timestamp: '2026-12-02T10:00:00Z' })), { status: 'degraded', reason: 'GitHub answered 502' });
-  assert.deepEqual(eventFromLine(JSON.stringify({ type: 'degraded', message: '✅ back', notice: '✅ recovered', timestamp: '2026-12-02T10:00:00Z' })), { status: 'ok', reason: '✅ back' });
+  const down = JSON.stringify({ type: 'degraded', message: 'GitHub answered 502', timestamp: '2026-12-02T10:00:00Z' });
+  const back = JSON.stringify({ type: 'degraded', message: '✅ back', notice: '✅ recovered', timestamp: '2026-12-02T10:00:00Z' });
+  assert.deepEqual(eventFromLine(down), { id: asStatusId(down), status: 'degraded', reason: 'GitHub answered 502' });
+  assert.deepEqual(eventFromLine(back), { id: asStatusId(back), status: 'ok', reason: '✅ back' });
+  // Two status lines in one millisecond keep ids of their own, so the spool drops neither.
+  assert.notEqual(eventFromLine(down)?.id, eventFromLine(back)?.id);
   assert.equal(eventFromLine(JSON.stringify({ type: 'first-poll', message: 'Monitoring' })), undefined);
   const plain = asEvent(eventFromLine('not json at all'));
   assert.equal(plain.kind, 'line');

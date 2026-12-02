@@ -67,9 +67,10 @@ await runPlugin(async (host) => {
       buffered = buffered.slice(end + 1);
       if (!line.trim()) continue;
       const made = eventFromLine(line);
-      if (made && 'kind' in made) lastMessage = made.text.split('\n')[0] ?? '';
-      const id = made && 'id' in made ? made.id : `gh-status-${Date.now()}`;
-      if (spool.add(id, line)) queue.push({ id, line });
+      // The first poll's banner says nothing, so it never enters the spool.
+      if (!made) continue;
+      if ('kind' in made) lastMessage = made.text.split('\n')[0] ?? '';
+      if (spool.add(made.id, line)) queue.push({ id: made.id, line });
     }
     void pump();
   });

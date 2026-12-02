@@ -410,6 +410,7 @@ export class WatchSupervisor {
     this.send(run, {
       type: 'init',
       watch: { id: record.id, name: record.name },
+      owner: record.ownerId,
       params: record.params,
       secrets,
       ...(committed ? { cursor: committed.cursor } : {}),

@@ -63,6 +63,7 @@ test('an event is committed with its cursor before its ack, and goes to the owne
     await waitFor('two events', () => ids(id).length === 2);
     assert.deepEqual(ids(id), ['e1', 'e2']);
     assert.deepEqual(store().watchCursor(id), { cursor: { n: 1 } });
+    assert.match(trace(id), new RegExp(`owner=${OWNER} `), 'init names the owner, for a plugin that tells others who holds a resource');
     await waitFor('the acks in the trace', () => trace(id).includes('ack e2'));
     assert.match(trace(id), /ack e1\nack e2/);
     assert.equal(store().watch(id)?.watchState, 'running');

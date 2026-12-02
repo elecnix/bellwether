@@ -26,6 +26,8 @@ import type { ToolCaller } from './watch-protocol.ts';
 
 export interface HostInit {
   watch: { id: string; name: string };
+  /** The registry id of the session that receives the watch's events. */
+  owner?: string;
   params: Record<string, unknown>;
   secrets: Record<string, string>;
   cursor?: WatchCursor;

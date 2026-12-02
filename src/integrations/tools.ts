@@ -951,6 +951,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (held && args['owns_worktree'] !== undefined) {
       throw new Error(`owns_worktree applies to a child that starts now: ${held.name} keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree.`);
     }
+    if (args['add_channels'] !== undefined) {
+      throw new Error(`add_channels starts a channel on a launch that builds a line now, and a resume continues one: call agent_restart on ${held?.name ?? target} with add_channels, which keeps the same session and names the entry on its next launch.`);
+    }
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
       target: optionalString(args['resume']) ?? '',
       prompt: optionalString(args['prompt']),

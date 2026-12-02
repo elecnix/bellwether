@@ -99,6 +99,23 @@ Read more with the plugin's own tools. Reply through them, never in the message 
 
 Bellwether never types a plugin message into a pane.
 
+## Resume on request
+
+An answer to a card can arrive after the agent that posted the card retired. A trusted plugin can then ask Bellwether to bring that agent's session back, with the answer as its first message:
+
+```js
+const answer = await client.resume({ key: `${card.id}/${reply.id}`, to: `child:${card.childId}`, text: reply.text, card: card.id });
+```
+
+- **Who may ask.** Any attached plugin a person granted may ask, and a supervised plugin only when its preset sets `"mayResume": true`. Either one reaches only a session its visibility includes.
+- **The target.** `to` takes the same forms a message does. Bellwether resolves it against the registry and each parent's archive of exited children, and refuses a target that two agents answer to, naming both.
+- **Under whom.** The resume runs as the act of the parent that owned the agent, the path `bellwether resume` takes. It never makes a new parent, and it never moves the agent under the plugin.
+- **The worktree.** Retirement usually removed a retired agent's worktree, once its work was safe. Bellwether rebuilds it at the head SHA its record keeps, fetched from the branch or from `refs/pull/<n>/head`, on a fresh local branch named after the old one. When neither holds that SHA, or the record keeps none, Bellwether refuses with `worktree unrecoverable`.
+- **Guards.** A machine whose load band is `high` refuses with the reading. At most two resumes run at once, and a third request gets `queued` with its place in line, then its outcome. A session that still runs gets `already live`, and Bellwether never starts a second copy.
+- **Once per key.** The plugin sets each request's key from the card and the answer. Bellwether keeps a key a day, or among the last 1,000, and a repeated key gets the first outcome back, so two answers to one card resume the agent once.
+
+The plugin hears `resumed` with the new pane and session, or `refused` with one of `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live` or `not allowed`. The resumed session reads the answer from its inbox, fenced as data from the plugin, with the card it answers named.
+
 ## Doctor
 
 `bellwether doctor` prints one `plugin:` line per grant, with its state, visibility, tools, last message and refused messages, next to the `watch:` lines.

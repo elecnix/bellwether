@@ -29,7 +29,8 @@ export type PluginFrame =
   | { type: 'status'; status: PluginStatus; reason?: string }
   | { type: 'heartbeat' }
   | { type: 'result'; request: string; ok: boolean; text?: string; error?: string }
-  | { type: 'done'; reason: string };
+  | { type: 'done'; reason: string }
+  | { type: 'resume-request'; key: string; to: string; text: string; card?: string };
 
 export type DaemonFrame =
   | { type: 'init'; watch: { id: string; name: string }; params: Record<string, unknown>; secrets: Record<string, string>; cursor?: WatchCursor; hasCursor: boolean; since: string; stateDir: string; instance?: string }
@@ -39,7 +40,8 @@ export type DaemonFrame =
   | { type: 'call'; request: string; tool: string; args: Record<string, unknown>; caller: ToolCaller }
   | { type: 'pause' }
   | { type: 'resume' }
-  | { type: 'stop' };
+  | { type: 'stop' }
+  | { type: 'resume-result'; key: string; outcome: 'resumed' | 'queued' | 'refused'; paneId?: string; session?: string; position?: number; reason?: string };
 
 /** A frame the daemon refused, with a code the log and the health event name. */
 export class FrameError extends Error {
@@ -162,6 +164,13 @@ export function parsePluginFrame(line: string): PluginFrame {
     }
     case 'done':
       return { type: 'done', reason: shortString(frame, 'reason', 500, false) ?? 'the source ended' };
+    case 'resume-request': {
+      const key = shortString(frame, 'key', 500) as string;
+      const to = shortString(frame, 'to', 300) as string;
+      if (typeof frame['text'] !== 'string') throw bad('resume-request needs text as a string');
+      const card = shortString(frame, 'card', 200, false);
+      return { type: 'resume-request', key, to, text: frame['text'], ...(card ? { card } : {}) };
+    }
     default:
       throw new FrameError('unknown_type', `a frame of type ${JSON.stringify(frame['type'])} is not in plugin/1`);
   }

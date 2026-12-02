@@ -247,3 +247,17 @@ test('a pi session registers a plugin tool pushed after its start and runs it th
   const result = await tool.execute('c2', { text: 'from pi' }, undefined, undefined, ctx);
   assert.match(result.content[0]?.text ?? '', /echo: from pi \(for pi-pi-tools-session\)/);
 });
+
+test('an attached plugin asks to resume over the wire: refusals come back by name, and a repeated key keeps its first answer', async (t) => {
+  const space = await room(t);
+  const token = newPluginToken();
+  await daemonPluginGrant({ name: 'example-inbox', visibility: 'machine', tokenSha256: tokenHash(token) }, { socketPath: space.socketPath, home: space.home });
+  const { client: plugin } = await PluginClient.connect({ name: 'example-inbox', token, socketPath: space.socketPath });
+  const live = await session(t, space, 'live-session');
+  assert.match((await plugin.resume({ key: 'card-1/answer-1', to: 'child:c-nobody', text: 'yes' })).reason ?? '', /^no such agent: nothing on this machine answers to child:c-nobody/);
+  assert.match((await plugin.resume({ key: 'card-1/answer-1', to: `session:${live.id}`, text: 'a second answer' })).reason ?? '', /^no such agent/, 'a key keeps the outcome it had');
+  const narrow = newPluginToken();
+  await daemonPluginGrant({ name: 'example-narrow', visibility: 'owner', owner: 'pi-someone-else', tokenSha256: tokenHash(narrow) }, { socketPath: space.socketPath, home: space.home });
+  const { client: other } = await PluginClient.connect({ name: 'example-narrow', token: narrow, socketPath: space.socketPath });
+  assert.match((await other.resume({ key: 'card-2/answer-1', to: `session:${live.id}`, text: 'yes' })).reason ?? '', /^not allowed: the visibility of plugin example-narrow does not include session:/);
+});

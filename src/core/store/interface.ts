@@ -69,7 +69,7 @@ export interface StoreCheck {
 }
 
 /** One named small record: a peer book, an observer, the last prune, what this machine knows of its hosts. */
-export type MetaKind = 'peer' | 'observer' | 'prune' | 'relay-hosts';
+export type MetaKind = 'peer' | 'observer' | 'prune' | 'relay-hosts' | 'resume';
 
 /** The metadata records the daemon keeps, each kind with the key its one record goes by when it has one. */
 export const META_PRUNE_KEY = 'last';

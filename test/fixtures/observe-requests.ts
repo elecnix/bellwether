@@ -54,6 +54,7 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   heartbeat: { type: 'heartbeat' },
   'plugin-grant': { type: 'plugin-grant', id: 'g1', name: 'example-inbox', visibility: 'machine', tokenSha256: 'a'.repeat(64) },
   'plugin-revoke': { type: 'plugin-revoke', id: 'r1', name: 'example-inbox' },
+  'resume-request': { type: 'resume-request', key: 'card-1/answer-1', to: 'child:c1', text: 'yes' },
 };
 
 export function requestSamples(): { type: string; request: Record<string, unknown> }[] {

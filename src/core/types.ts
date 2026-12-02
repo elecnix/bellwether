@@ -898,6 +898,13 @@ export interface ChildRecord {
    * where they went. Written only by `src/core/disposition.ts`.
    */
   readonly childrenDisposition?: ChildrenDisposition;
+  /**
+   * The head a retirement removed with the worktree: its SHA, its branch and
+   * the pull request whose head it was, when one was. A resume on request
+   * rebuilds the worktree from it (docs/design/watch-plugins.md). Optional and
+   * additive: a record without it resumes only where its directory remains.
+   */
+  readonly retireHead?: { readonly sha: string; readonly branch: string; readonly pr?: number };
 }
 
 /**

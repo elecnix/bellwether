@@ -47,6 +47,8 @@ import {
   spoolPath,
   attachedPluginPath,
   attachedPluginsDir,
+  resumeKeyPath,
+  resumeKeysDir,
   watchDir,
   watchesDir,
   watchInboxPath,
@@ -695,7 +697,13 @@ export class FilesStore implements Store {
 
   meta<T>(kind: MetaKind, key: string): T | undefined {
     const file = this.metaPath(kind, key);
-    return file === undefined ? undefined : this.readJson<T>(file);
+    if (file === undefined) return undefined;
+    // A resume key's file is named by the key's digest, so the file carries the key beside its value.
+    if (kind === 'resume') {
+      const kept = this.readJson<{ key: string; value: T }>(file);
+      return kept && kept.key === key ? kept.value : undefined;
+    }
+    return this.readJson<T>(file);
   }
 
   putMeta(kind: MetaKind, key: string, value: unknown): void {
@@ -704,6 +712,7 @@ export class FilesStore implements Store {
     // A peer book and an observer record hold a token's hash under a directory
     // only its owner may list; the prune summary and the host memory do not.
     if (kind === 'peer' || kind === 'observer') this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+    else if (kind === 'resume') this.io.writeAtomic(file, `${JSON.stringify({ key, value })}\n`, { mode: 0o600, dirMode: 0o700 });
     else this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
   }
 
@@ -716,6 +725,16 @@ export class FilesStore implements Store {
         .flatMap((file) => {
           const value = this.readJson<T>(path.join(dir, file));
           return value === undefined ? [] : [{ key: file.slice(0, -'.json'.length), value }];
+        });
+    }
+    if (kind === 'resume') {
+      const dir = resumeKeysDir(this.home);
+      return this.io
+        .list(dir)
+        .filter((file) => file.endsWith('.json'))
+        .flatMap((file) => {
+          const kept = this.readJson<{ key: string; value: T }>(path.join(dir, file));
+          return kept && typeof kept.key === 'string' ? [{ key: kept.key, value: kept.value }] : [];
         });
     }
     const key = kind === 'prune' ? 'last' : 'hosts';
@@ -827,6 +846,7 @@ export class FilesStore implements Store {
     if (kind === 'peer') return peerBookPath(key, this.home);
     if (kind === 'observer') return observerPath(key, this.home);
     if (kind === 'prune') return hygienePath(this.home);
+    if (kind === 'resume') return resumeKeyPath(key, this.home);
     return relayHostsPath(this.home);
   }
 }

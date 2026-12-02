@@ -78,6 +78,9 @@ import { WatchService, ownedBy, type OwnerConnection } from './watch-service.ts'
 import { PluginBus, type PluginConnection, type SessionKey } from './plugin-bus.ts';
 import { attachedNamespaces, grantPlugin, removePlugin as removePluginGrant } from '../core/plugins.ts';
 import { pluginToolName } from '../core/plugin-tools.ts';
+import { ResumeService, type Requester, type ResumeAnswer } from './resume-service.ts';
+import { readPresets } from '../core/watch-plugins.ts';
+import { visibleTo } from '../core/plugins.ts';
 
 /**
  * The roster for entries about to reach a parent, when one is due. Only an
@@ -283,7 +286,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // A watch that ends takes its plugin's tools out of its sessions' lists.
     if (event.kind === 'health' && event.meta?.['state'] === 'done') pushTools();
   };
-  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent });
+  // A plugin's resume request, which the resume service answers once it exists below.
+  let resumeService: ResumeService | undefined;
+  const onSupervisedResume = (watchId: string, request: { key: string; to: string; text: string; card?: string }, reply: (frame: { type: 'resume-result'; key: string; outcome: 'resumed' | 'queued' | 'refused'; paneId?: string; session?: string; position?: number; reason?: string }) => void): void => {
+    const record = homeStore().watch(watchId);
+    const preset = record?.preset ? readPresets()[record.preset] : undefined;
+    const requester: Requester = {
+      plugin: record?.plugin ?? watchId,
+      // A preset a person wrote grants it, read now, so editing the preset takes it back.
+      mayResume: preset?.mayResume === true,
+      sees: (owner) => Boolean(record && (record.visibility === 'machine' || ownedBy(record, { ownerId: owner.ownerId, ...(owner.ownerChildId ? { childId: owner.ownerChildId } : {}) }))),
+    };
+    const answer = (result: ResumeAnswer): void => reply({ type: 'resume-result', key: request.key, ...result });
+    void (resumeService as ResumeService).request(request, requester, answer).then(answer);
+  };
+  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume });
   /** A connection as the watch service sees it. */
   const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
     push: (frame) => {
@@ -305,6 +322,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         .map(([socket, entry]) => watchConnection(socket, entry)),
   });
   bus = new PluginBus({ supervisor, watches: watchService, log, now, toolsChanged: () => pushTools() });
+  resumeService = new ResumeService({ watches: watchService, clientFor: (host) => machineClients(herdrOfThisMachine())(host), log, now });
   /** The attached plugin each plugin connection speaks for. */
   const pluginSockets = new Map<net.Socket, { name: string; connection: PluginConnection }>();
   /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */
@@ -1806,13 +1824,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
           return;
         }
+        if (request.type === 'resume-request') {
+          // A granted attached plugin may ask, for a session its grant's visibility includes.
+          const grant = homeStore().plugin(attachedHere.name);
+          const requester: Requester = { plugin: attachedHere.name, mayResume: Boolean(grant), sees: (owner) => Boolean(grant && visibleTo(grant, owner)) };
+          const answer = (result: ResumeAnswer): void => reply({ type: 'resume-result', key: request.key, ...result });
+          void (resumeService as ResumeService).request(request, requester, answer).then(answer);
+          return;
+        }
         if (request.type === 'message') {
           const answer = (bus as PluginBus).message(attachedHere.name, request);
           reply({ type: 'message-result', id: request.id, ...answer });
           return;
         }
         const id = 'id' in request && typeof request.id === 'string' ? request.id : undefined;
-        reply({ type: 'error', ...(id ? { id } : {}), code: 'plugin_cannot_act', message: `plugin ${attachedHere.name} speaks only its own frames on this connection: plugin-tools, message, tool-result, heartbeat and bye` });
+        reply({ type: 'error', ...(id ? { id } : {}), code: 'plugin_cannot_act', message: `plugin ${attachedHere.name} speaks only its own frames on this connection: plugin-tools, message, resume-request, tool-result, heartbeat and bye` });
         return;
       }
       if (request.type === 'plugin-hello') {
@@ -1839,7 +1865,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'plugin-ready', name: request.name, protocol: 'plugin/1', tools: Object.keys(answer.record.declaredTools).map((tool) => pluginToolName(answer.record, tool)) });
         return;
       }
-      if (request.type === 'plugin-tools' || request.type === 'tool-result' || request.type === 'message' || request.type === 'heartbeat') {
+      if (request.type === 'plugin-tools' || request.type === 'tool-result' || request.type === 'message' || request.type === 'heartbeat' || request.type === 'resume-request') {
         reply({ type: 'error', code: 'not_a_plugin', message: `${request.type} comes from an attached plugin, after its plugin-hello` });
         return;
       }

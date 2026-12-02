@@ -362,11 +362,15 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
   const at = new Date().toISOString();
   const cardDir = entry.card.cwd;
   const cwd = request.cwd ? path.resolve(request.cwd) : cardDir;
-  const movedFrom = plan.copy && cardDir && path.resolve(cardDir) !== cwd ? cardDir : undefined;
+  // A directory the caller named that differs from the one the session ran in
+  // is where the session must now sit, so the copy goes there. The same
+  // directory needs no second copy of the same file.
+  const needsCopy = plan.copy && Boolean(cwd) && path.resolve(cardDir ?? '') !== cwd;
+  const movedFrom = needsCopy && cardDir ? cardDir : undefined;
 
   // The copy is made before the marker, so a copy that fails leaves the entry as it was.
   let copied: { files: WrittenFile[]; sessionFile: string; bytes: number } | undefined;
-  if (plan.copy) {
+  if (needsCopy) {
     let bundle: SessionBundle;
     try {
       bundle = exportSession({ harness, session: entry.card.session, ...(cardDir ? { cwd: cardDir } : {}) });
@@ -410,6 +414,7 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
         ...(entry.card.model ? { model: entry.card.model.model, provider: entry.card.model.provider } : {}),
         ...hooks,
       },
+      hooks.signal,
     );
     learnConsulted(entry.card, { address: request.caller.address, name: request.caller.name, host: request.caller.host }, at);
     if (copied) {
@@ -521,9 +526,10 @@ export async function knowledgeResumeForRelay(deps: RelayConsultDeps, ask: Relay
   const at = new Date().toISOString();
   const cardDir = entry.card.cwd;
   const cwd = ask.cwd ? path.resolve(ask.cwd) : cardDir;
-  const movedFrom = probe.facts.cwdGiven && cardDir && path.resolve(cardDir) !== cwd ? cardDir : undefined;
+  const needsCopy = probe.facts.cwdGiven && Boolean(cwd) && path.resolve(cardDir ?? '') !== cwd;
+  const movedFrom = needsCopy && cardDir ? cardDir : undefined;
   let copied: { files: WrittenFile[]; sessionFile: string; bytes: number } | undefined;
-  if (probe.facts.cwdGiven) {
+  if (needsCopy) {
     let bundle: SessionBundle;
     try {
       bundle = exportSession({ harness: harness as 'claude-code' | 'pi', session: entry.card.session, ...(cardDir ? { cwd: cardDir } : {}) });

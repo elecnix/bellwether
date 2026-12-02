@@ -73,7 +73,7 @@ const PR_ADOPT_SHELL = 578;
 const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
 
 /** The pull request that brought a give, which moves a child to another session in one call (issue #600). */
-const PR_GIVE = 601;
+const PR_GIVE = 611;
 
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;

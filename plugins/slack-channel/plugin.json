@@ -1,0 +1,38 @@
+{
+  "name": "slack-channel",
+  "description": "Events for the Slack messages that match a preset's rules, polled from the channels the preset names.",
+  "command": ["node", "main.js"],
+  "protocol": "plugin/1",
+  "params": {
+    "type": "object",
+    "properties": {
+      "channels": { "type": "array", "maxItems": 50, "items": { "type": "string", "pattern": "^[A-Z0-9]{2,32}$" } },
+      "intervalSeconds": { "type": "integer", "minimum": 10, "maximum": 3600 },
+      "rules": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "maxLength": 32 },
+            "pattern": { "type": "string", "maxLength": 2000 },
+            "flags": { "type": "string", "maxLength": 4 },
+            "fields": { "type": "array", "maxItems": 4, "items": { "type": "string", "enum": ["text", "attachments", "blocks", "username"] } },
+            "channels": { "type": "array", "maxItems": 50, "items": { "type": "string", "pattern": "^[A-Z0-9]{2,32}$" } }
+          },
+          "required": ["kind", "pattern"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": ["channels", "rules"],
+    "additionalProperties": false
+  },
+  "secrets": ["SLACK_TOKEN"],
+  "tools": {},
+  "requires": ["node"],
+  "exclusive": null,
+  "heartbeatSeconds": 300,
+  "feedback": false,
+  "env": ["BELLWETHER_SLACK_API_URL", "HTTPS_PROXY", "NO_PROXY"]
+}

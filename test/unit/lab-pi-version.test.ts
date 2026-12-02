@@ -34,7 +34,10 @@ test('the lab skips its pi case, and says why, when the pi on PATH is older than
   // This file runs as a child of the unit runner, and a runner that inherits
   // the variable would act as a child too.
   delete env['NODE_TEST_CONTEXT'];
-  const args = ['--test', '--test-concurrency=1', '--import', './test/fixtures/isolation.ts', '--disable-warning=ExperimentalWarning', '--test-name-pattern=^pi calls', 'test/lab/plugin-tools-lab.test.ts'];
+  // TAP, so this case reads one shape whether or not the runner has a
+  // terminal: the spec reporter's tick and the TAP header line both carry the
+  // case's title, and only the TAP result line carries its skip reason.
+  const args = ['--test', '--test-reporter=tap', '--test-concurrency=1', '--import', './test/fixtures/isolation.ts', '--disable-warning=ExperimentalWarning', '--test-name-pattern=^pi calls', 'test/lab/plugin-tools-lab.test.ts'];
   let output: string;
   try {
     const { stdout, stderr } = await run(process.execPath, args, { cwd: root, env, timeout: 60_000 });
@@ -43,9 +46,9 @@ test('the lab skips its pi case, and says why, when the pi on PATH is older than
     const failed = error as { code?: number; stdout?: string; stderr?: string };
     assert.fail(`the lab file failed with ${failed.code} under an old pi, where it should skip:\n${failed.stdout ?? ''}${failed.stderr ?? ''}`);
   }
-  const line = output.split('\n').find((text) => text.includes('pi calls a plugin tool'));
-  assert.ok(line !== undefined, `the pi case ran:\n${output}`);
-  assert.ok(!line.trimStart().startsWith('✖'), `the pi case passed or skipped, not failed:\n${output}`);
+  const line = output.split('\n').find((text) => /^ok \d+ - pi calls a plugin tool/.test(text));
+  assert.ok(line !== undefined, `the pi case skipped, with its reason:\n${output}`);
+  assert.match(line, / # SKIP /);
   assert.match(line, new RegExp(`pi 0\\.61\\.1 at ${path.join(dir, 'pi').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is older than ${PI_LAB_FLOOR.replace(/\./g, '\\.')}`));
 });
 

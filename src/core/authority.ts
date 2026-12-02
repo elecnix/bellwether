@@ -31,16 +31,16 @@
 // in docs/authority.md for an operator, and test/unit/authority.test.ts pins
 // every cell:
 //
-//   standing     message  restart  resume  move    teleport  retire  free
-//   started      yes      yes      yes     yes     yes       yes     yes
+//   standing     message  restart  resume  move    teleport  retire  free   give
+//   started      yes      yes      yes     yes     yes       yes     yes    yes
 //                (a spawn, a resume, or an adopted child a resume relaunched)
-//   adopted      yes      yes      yes     no      no        no      no
-//   claimed      yes      yes      yes     no      no        no      no
+//   adopted      yes      yes      yes     no      no        no      yes    yes (11)
+//   claimed      yes      yes      yes     no      no        no      yes    yes (11)
 //   stale        as the child's holding row (started, adopted or claimed)
-//   unconfirmed  no       no       no      no      no        no      no
-//   contested    no       no       no      no      no        no      no
-//   replaced     no       no       no      no      no        no      no
-//   freed        no       no       no      no      no        no      no
+//   unconfirmed  no       no       no      no      no        no      no     no
+//   contested    no       no       no      no      no        no      no     no
+//   replaced     no       no       no      no      no        no      no     no
+//   freed        no       no       no      no      no        no      no     no
 //
 // A "yes" is this module's answer only. The act's own module still refuses
 // for its own reasons, such as a child that is moving or has no session.
@@ -67,10 +67,10 @@ export type Holding = 'started' | 'adopted' | 'claimed';
 export type Standing = Holding | 'stale' | 'unconfirmed' | 'contested' | 'replaced' | 'freed';
 
 /** The acts a parent asks for, the columns of the decision table. */
-export type Act = 'message' | 'restart' | 'resume' | 'move' | 'teleport' | 'retire' | 'free' | 'watch';
+export type Act = 'message' | 'restart' | 'resume' | 'move' | 'teleport' | 'retire' | 'free' | 'give' | 'watch';
 
 export const STANDINGS: readonly Standing[] = ['started', 'adopted', 'claimed', 'stale', 'unconfirmed', 'contested', 'replaced', 'freed'];
-export const ACTS: readonly Act[] = ['message', 'restart', 'resume', 'move', 'teleport', 'retire', 'free', 'watch'];
+export const ACTS: readonly Act[] = ['message', 'restart', 'resume', 'move', 'teleport', 'retire', 'free', 'give', 'watch'];
 
 /** What an act needs beyond the record: where a carry goes. */
 export interface ActContext {
@@ -101,6 +101,7 @@ const VERB: Record<Act, string> = {
   teleport: 'agent_teleport',
   retire: 'retirement',
   free: 'agent_free',
+  give: 'agent_give',
   watch: 'a watch',
 };
 
@@ -115,22 +116,25 @@ const notStarted = {
 /** Every act refused for one reason, which names the act. */
 function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule> {
   const rule = (act: Act): Refusal => (child) => reason(child, act);
-  return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free'), watch: rule('watch') };
+  return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free'), give: rule('give'), watch: rule('watch') };
 }
 
 // A restart of an adopted child quits its harness in its own pane and starts
 // the session there, so it closes nothing a person opened (issue #419). A move
 // closes the pane it leaves and a retirement removes the worktree, so those
 // stay refused, as does a freeing's own pane, which it never closes.
-const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: 'permit', resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit', watch: notStarted.watch };
+// A give moves a record between registries on one machine and closes nothing, so an adopted
+// child moves as a started one does; the record keeps how the child came, and the recipient
+// holds it the same way, so no rule of the adopter's own is exceeded (issue #600, item 11).
+const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: 'permit', resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit', give: 'permit', watch: notStarted.watch };
 
 /** The decision table. A cell that refuses gives its reason, so a refusal never reads as a bug. */
 export const DECISIONS = {
-  started: { message: 'permit', restart: 'permit', resume: 'permit', move: 'permit', teleport: 'permit', retire: 'permit', free: 'permit', watch: 'permit' },
+  started: { message: 'permit', restart: 'permit', resume: 'permit', move: 'permit', teleport: 'permit', retire: 'permit', free: 'permit', give: 'permit', watch: 'permit' },
   adopted: adoptedRow,
   claimed: adoptedRow,
   // The child's machine lost its record, as after a reboot, and nobody else holds the pane there: the parent's own record still stands.
-  stale: { message: 'as-held', restart: 'as-held', resume: 'as-held', move: 'as-held', teleport: 'as-held', retire: 'as-held', free: 'as-held', watch: 'as-held' },
+  stale: { message: 'as-held', restart: 'as-held', resume: 'as-held', move: 'as-held', teleport: 'as-held', retire: 'as-held', free: 'as-held', give: 'as-held', watch: 'as-held' },
   unconfirmed: refuseAll((child, act) => {
     const doubt = child.adoptInDoubt;
     const open = child.claimUnconfirmed;

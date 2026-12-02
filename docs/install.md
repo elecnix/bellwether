@@ -35,6 +35,8 @@ The plugin runs Bellwether's MCP server and declares it a channel, which carries
 
 It installs from the elecnix plugin marketplace, `elecnix/claude-plugins`, as `bellwether@elecnix-plugins`.
 
+The plugin runs compiled JavaScript from its own copy of this repository, so it starts in Claude Code's plugin cache, where nothing installs `node_modules`. Claude Code may also install the package's Node dependencies from its lockfile, and the plugin starts whether that step runs or not.
+
 Claude Code channels are a research preview, and Claude Code loads a plugin's channel only when you start the session with this flag:
 
 ```sh

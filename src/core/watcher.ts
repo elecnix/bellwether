@@ -16,7 +16,7 @@ import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { Outbox } from './outbox.ts';
 import { store } from './store/index.ts';
 import { describeDecisions, mutateParent, readParent, recordDecisions, takeUntoldDecisions, updateChild } from './registry.ts';
-import { learnChild, learnTranscript, learnWorkedTurn } from './knowledge-lineage.ts';
+import { endConsultation, learnChild, learnTranscript, learnWorkedTurn } from './knowledge-lineage.ts';
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
@@ -31,7 +31,8 @@ import { sameSession } from './pane-fate.ts';
 import { resumedChildFor } from './adopted-session.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
-import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, RelayHostState, ReportVia, SpoolReport } from './types.ts';
+import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, ParentRecord, RelayHostState, ReportVia, SpoolReport } from './types.ts';
+import { giftReceipt, giftedHolder } from './give.ts';
 import { backInPane } from './adopt.ts';
 import { parsePane, type HerdrPane } from './herdr-client.ts';
 import { ClaimRefused, FarPredates, claimantOf, decideClaim, type StartedHold } from './pane-claims.ts';
@@ -665,6 +666,8 @@ export class Watcher {
       tabClosed(entry, new Date().toISOString());
     });
     removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child) });
+    // A consultation stops being one when its child leaves (issue #501).
+    if (child.session?.value) endConsultation({ kind: child.kind, session: child.session.value }, child.id);
     void this.releaseWorkspace(child);
     void this.retire(child.id);
   }
@@ -859,6 +862,8 @@ export class Watcher {
     child = viewOf(child, { ...(harnessEnded ? { harnessEnded } : {}), ...(detail.session || detail.reason ? { paneEnd: { pane: child.paneId, how, at: new Date().toISOString(), ...detail } } : {}) });
     // A brief nothing shows the child read stays for the resume that hands it over (issue #132).
     removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child) });
+    // A consultation stops being one when its child exits, and its later work counts again (issue #501).
+    if (child.session?.value) endConsultation({ kind: child.kind, session: child.session.value }, child.id);
     if (hostOf(child) !== LOCAL_HOST && this.cleanupRemote) {
       const left = child;
       const cleanup = this.cleanupRemote(child).catch((error: unknown) => {
@@ -1809,9 +1814,15 @@ export class Watcher {
 
   private acceptReport(report: SpoolReport): void {
     if (report.peer) return this.acceptPeer(report, report.peer);
+    if (report.gift) return this.acceptGift(report, report.gift);
     const record = readParent(this.parentId);
     const child = record?.children.find((entry) => entry.id === report.childId || entry.name === report.childName);
-    if (!child) return;
+    if (!child) {
+      // The child was given away while this line waited: it belongs to the session that took it now (issue #600).
+      const handed = record && report.childId ? giftedHolder(record, report.childId) : undefined;
+      if (handed) this.forwardGiven(report, handed);
+      return;
+    }
     updateChild(this.parentId, child.id, (entry) => {
       entry.lastReport = { status: report.status, text: report.text, at: report.at, seq: report.seq, ...(report.via ? { via: report.via } : {}), ...(report.toolOffered !== undefined ? { toolOffered: report.toolOffered } : {}) };
       // A report from the child is proof that an adapter is there now (issue #149).
@@ -1828,6 +1839,42 @@ export class Watcher {
     const path = report.via ? `, ${reportViaLine(report.via, report.toolOffered)}` : '';
     this.offer(child, 'report', `${childLabel(child)} reported ${label}${path}:\n${report.text}`, report.via);
     this.publish();
+  }
+
+  /**
+   * A give this session made, read from the spool line it wrote for the
+   * recipient: the recipient hears once that it has a new child, and takes no
+   * action for it (issue #600).
+   */
+  private acceptGift(report: SpoolReport, gift: NonNullable<SpoolReport['gift']>): void {
+    const child = readParent(this.parentId)?.children.find((entry) => entry.id === gift.childId);
+    if (!child) return;
+    const label = childLabel(child);
+    this.offer(child, 'given', `${label} is now your child, given by ${gift.fromName} (${gift.from}) at ${gift.at}${gift.reason ? `, because ${gift.reason}` : ''}.\n${report.text.split('\n').slice(1).join('\n')}`);
+    this.publish();
+  }
+
+  /**
+   * A report the giver's spool still held when the child was given away
+   * (issue #600). It is written into the recipient's spool with a receipt, so
+   * a line read twice applies once, and the recipient sees it as its child's.
+   */
+  private forwardGiven(report: SpoolReport, to: { parent: ParentRecord; child: ChildRecord }): void {
+    if (!report.childId) return;
+    const written = store().appendReport({
+      parentId: to.parent.id,
+      ...(to.parent.paneId ? { parentPaneId: to.parent.paneId } : {}),
+      childId: to.child.id,
+      childName: to.child.name,
+      ...(report.paneId ? { paneId: report.paneId } : {}),
+      status: report.status,
+      text: report.text,
+      at: report.at,
+      receipt: giftReceipt(report),
+      ...(report.via ? { via: report.via } : {}),
+      ...(report.toolOffered !== undefined ? { toolOffered: report.toolOffered } : {}),
+    });
+    if (!written.duplicate) this.log(`gave ${report.childId} to ${to.parent.id} before its report was read, so the report followed it`);
   }
 
   /**

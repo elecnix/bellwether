@@ -58,13 +58,17 @@ import { updateChild } from '../core/registry.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
 import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
+import { endStaleConsultations } from '../core/knowledge-lineage.ts';
+import { knowledgeResumeForRelay } from '../core/knowledge-resume.ts';
 import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
-import { addPeer, findPeer, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
+import { addPeer, findPeer, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
+import { acceptRelayGive } from '../core/give.ts';
+import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
@@ -200,7 +204,7 @@ function scopeOf(parent: ParentHello): ToolScope {
   // An adopted session that was freed keeps the child id its own record took at the freeing, so it loses the child's tools from then on.
   const mine = parent.childId ?? adopted?.childId ?? readParent(parentIdOf(parent))?.childId;
   // A freed agent answers to nobody, so it gets no child's tools (issue #262).
-  if (freedOf(mine)) return {};
+  if (freeNow(mine)) return {};
   if (parent.reportsTo || parent.childId) return { ...(parent.reportsTo ? { reportsTo: parent.reportsTo } : {}), ...(parent.childId ? { childId: parent.childId } : {}) };
   return adopted ? { reportsTo: adopted.parentId } : {};
 }
@@ -267,6 +271,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   } catch (error) {
     log(`channels: could not move the 0.1.25 list: ${(error as Error).message}`);
   }
+
+  // A consultation that a daemon stopped during leaves its marker on the entry
+  // (issue #501). The first pass here clears each marker whose child no record
+  // holds, so the session's next ordinary turn counts as work again.
+  const consultationHolds = (childId: string): boolean => listParents().some((parent) => parent.children.some((child) => child.id === childId && !child.retireOutcome)) || readRelayRecord(childId) !== undefined;
+  for (const key of endStaleConsultations(consultationHolds)) log(`knowledge: cleared a consultation marker on ${key}, whose child no record holds`);
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
   fs.rmSync(options.socketPath, { force: true });
@@ -1235,6 +1245,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     void (async (): Promise<void> => {
       try {
         await pruneState({ connected: new Set(services.keys()), now: now(), log, ...(links ? { drainedAt: (host: string) => links.drainedAt(host) } : {}) });
+        // A far child that exits takes its relay record, and its consultation ends with it (issue #501).
+        for (const key of endStaleConsultations(consultationHolds)) log(`knowledge: cleared a consultation marker on ${key}, whose child no record holds`);
         for (const id of pruneWatches(homeStore(), now())) log(`watch ${id}: its source ended a day ago and its last event was read, so the prune removed it`);
       } catch (error) {
         log(`prune failed: ${(error as Error).message}`);
@@ -1356,7 +1368,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const relayCall = async (args: Record<string, unknown>, caller: CallerIdentity, session: string | undefined): Promise<string | undefined> => {
     const adopted = caller.childId ? undefined : adoptedParentOf({ paneId: caller.paneId, session });
     const childId = caller.childId ?? (adopted?.where === 'away' ? adopted.childId : undefined);
-    if (!childId || !readRelayRecord(childId) || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || !readRelayRecord(childId) || localParentOf(childId) || freeNow(childId)) return undefined;
     const status = typeof args['status'] === 'string' ? args['status'].trim() : undefined;
     const text = typeof args['text'] === 'string' ? args['text'].trim() : '';
     if (!status || !text) throw new Error('parent_report needs both status and text');
@@ -1376,7 +1388,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const relayRetire = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
-    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.adopted || record.retiredAt) return undefined;
     const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
@@ -1409,7 +1421,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const relayFreeSelf = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
-    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
     const target = typeof args['child'] === 'string' ? (args['child'] as string).trim() : '';
@@ -1430,7 +1442,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const relayTeleport = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
-    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     if (typeof args['child'] === 'string' && args['child'].trim()) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
@@ -1480,7 +1492,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const relaySecretRequest = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
-    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.adopted || record.retiredAt) return undefined;
     const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
@@ -1500,7 +1512,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   /** secret_taken from a child whose record belongs to another machine: the outcome waits in the outbox for that machine's daemon. */
   const relaySecretTaken = (args: Record<string, unknown>, caller: CallerIdentity): string | undefined => {
     const childId = caller.childId;
-    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
     const request = typeof args['request'] === 'string' ? args['request'].trim() : '';
@@ -1521,7 +1533,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const relaySecretDropped = (args: Record<string, unknown>, caller: CallerIdentity): string | undefined => {
     const childId = caller.childId;
-    if (!childId || localParentOf(childId) || freedOf(childId)) return undefined;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
     const request = typeof args['request'] === 'string' ? args['request'].trim() : '';
@@ -2154,7 +2166,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (request.type === 'relay-adopt') {
         // A parent on another machine adopts a pane here. This machine holds both its own parents and the claims of parents elsewhere, so it answers who watches the pane.
         try {
-          const answer = claimPane({ parentId: request.parentId, childId: request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) });
+          // A session another parent freed keeps the address its adapter already names, so a report it sends under
+          // that id reaches the adopter from the instant of the adoption (issue #600).
+          const freed = request.session && !localParentOf(request.childId) ? freedBookOfSession(request.session)?.address : undefined;
+          const answer = claimPane({ parentId: request.parentId, childId: freed ?? request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) });
           log(`relay-adopt: pane ${request.paneId} ${answer.held ? 'was already' : 'is now'} a child of ${request.parentId} on another machine, as ${answer.childId}`);
           // The adopted session's adapter, when one is connected here, now answers to that parent.
           pushTools();
@@ -2196,6 +2211,38 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A parent's daemon on another machine, for a child this machine holds a relay record for.
         const answer = await relayMessage(request);
         log(`${request.type} ${request.message.id} for child ${request.childId}: ${answer.delivered ? (answer.unanswered ? `pushed to its session, which ${answer.unanswered.replace(/^its session /, '')}` : `taken by its session (${answer.via})`) : answer.reason}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-knowledge-resume') {
+        // A parent's daemon on another machine asks this one to resume a knowledge entry it holds as a consultation (issue #501).
+        // The notice goes into the child's session through the same path a parent's message takes, never into its pane.
+        const answer = await knowledgeResumeForRelay(
+          {
+            log,
+            send: async (message) => {
+              const id = `consult-${message.childId}-${Date.now().toString(36)}`;
+              const ask = { type: 'relay-message' as const, id, parentId: message.parentId, childId: message.childId, message: { id, from: 'Bellwether', text: message.text, at: new Date().toISOString() } };
+              // A session already connected takes the notice now, and its adapter answers.
+              // One still connecting gets it kept on the relay record, which its hello
+              // replays, so a notice is never typed into a pane and never lost.
+              return relayMessage({ ...ask, ...(inboxSocket(message.childId) ? { awaitSession: true } : { hold: true }) });
+            },
+            ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}),
+          },
+          {
+            parentId: request.parentId,
+            childId: request.childId,
+            key: request.key,
+            name: request.name,
+            ...(request.cwd ? { cwd: request.cwd } : {}),
+            ...(request.acceptUndescribed ? { acceptUndescribed: true } : {}),
+            caller: request.caller,
+            depth: request.depth,
+            ...(request.prompt ? { prompt: request.prompt } : {}),
+          },
+        );
+        log(`relay-knowledge-resume of ${request.key} for ${request.parentId}: ${answer.resumed ? `started it in pane ${answer.paneId}` : answer.reason.split('\n')[0]}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
@@ -2250,6 +2297,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         );
         log(`relay-restart-again ${request.requestId} of child ${request.childId} for ${request.parentId}: ${answer.restarted ? `the session runs in ${answer.outcome.newPane}` : answer.reason}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-give') {
+        // A parent's daemon on another machine gives its child to another parent (issue #600). This machine's
+        // relay record is what routes the child's reports, so it names the recipient once this returns.
+        try {
+          const answer = acceptRelayGive(request, log);
+          // The child's own session, when one is connected here, now answers to a parent that may differ, so its tools are read again.
+          pushTools();
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        } catch (error) {
+          log(`relay-give of child ${request.childId} from parent ${request.from} for parent ${request.to}: refused: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
         return;
       }
       if (request.type === 'relay-free') {

@@ -205,7 +205,10 @@ export interface FreeingHere {
  */
 export function freeingOf(where: { childId?: string; session?: string }): FreeingHere | undefined {
   if (where.childId) {
+    // A record that holds the child again is the later word: the address is its own, and the freeing is history (issue #600).
+    if (localParentOf(where.childId)) return undefined;
     const record = readRelayRecord(where.childId);
+    if (record && !record.freed) return undefined;
     const book = freedOf(where.childId);
     const freed = record?.freed ?? book?.freed;
     if (freed) return { name: record?.name ?? book?.name ?? where.childId, address: record?.childId ?? book?.address ?? where.childId, by: freed.by, at: freed.at };
@@ -213,6 +216,20 @@ export function freeingOf(where: { childId?: string; session?: string }): Freein
   if (!where.session) return undefined;
   const book = listPeerBooks().find((each) => each.freed?.session === where.session);
   return book?.freed ? { name: book.name, address: book.address, by: book.freed.by, at: book.freed.at } : undefined;
+}
+
+/**
+ * The freeing a child id went through, when nothing holds the child now. A
+ * child a parent freed and another session adopted keeps its freed book, which
+ * is the history of the freeing, and its live record is what answers for it:
+ * the address is its own, and the record wins (issue #600).
+ */
+export function freeNow(childId: string | undefined): PeerBook | undefined {
+  if (!childId) return undefined;
+  if (localParentOf(childId)) return undefined;
+  const record = readRelayRecord(childId);
+  if (record && !record.freed) return undefined;
+  return freedOf(childId);
 }
 
 /**
@@ -541,7 +558,8 @@ export async function freeHeldChild(hooks: FreeHooks, parentId: string, childId:
  * this same function when it collects the request.
  */
 export async function freeSelfFromParent(hooks: FreeHooks, childId: string, input: { reason?: string } = {}): Promise<string> {
-  const already = freedOf(childId);
+  const alive = localParentOf(childId);
+  const already = alive ? undefined : freedOf(childId);
   if (already) throw new FreeRefused(alreadyFree({ ...already, freed: already.freed ? { byName: already.freed.byName, ...(already.freed.askedBy ? { askedBy: already.freed.askedBy } : {}) } : undefined, peers: already.peers }));
   const found = localParentOf(childId);
   if (!found) throw new FreeRefused(`This machine's registry holds no parent for child ${childId}, so there is no supervision here to end.`);

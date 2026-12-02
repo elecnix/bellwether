@@ -31,16 +31,16 @@ Each child has one standing, read from its record:
 
 Standings label the rows, and the acts a parent requests label the columns. A "yes" records only the authority's answer, since the act's own module can still refuse, such as when the child is moving or has no recorded session.
 
-| Standing | message | restart | resume | move | teleport | retire | free | watch |
-|---|---|---|---|---|---|---|---|---|
-| started | yes | yes | yes | yes | yes | yes | yes | yes |
-| adopted | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | no (10) |
-| claimed | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | no (10) |
-| stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
-| unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
-| contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
-| replaced | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) |
-| freed | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) |
+| Standing | message | restart | resume | move | teleport | retire | free | give | watch |
+|---|---|---|---|---|---|---|---|---|---|
+| started | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| adopted | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | yes (11) | no (10) |
+| claimed | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | yes (11) | no (10) |
+| stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
+| unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
+| contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
+| replaced | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) | no (8) |
+| freed | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) | no (9) |
 
 The reasons:
 
@@ -63,6 +63,12 @@ The reasons:
 9. This child has no holding parent. Reach it with `peer_send` at its address.
 
 10. Text from an outside source would enter the child's session, which started under someone else's settings. That session can still add its own watch with `watch_add` ([watches](watches.md)).
+
+11. Giving moves a record between registries on one machine and closes no pane, so it asks no more of a parent than a freeing does. The child keeps how it came, so the recipient holds it as adopted or claimed, and the acts of that row still apply to it there.
+
+This cell carries three conditions of its own. Both sessions have to be on this machine. The child has to have read its brief, and the giver must revoke any live secret grant first, because only the session that asked may revoke one. A child that holds children of its own moves only to a session at the same depth, since a deeper one would change what those children may do.
+
+A recipient can send a child back with `agent_return` and a reason, and only to the session that gave it. Returns are rare and discouraged: a child that does not suit the recipient is usually better freed or given to the session that needs it. A child that came back by a return does not go back again.
 
 Stale rows answer as the row for how the parent holds the child: started, adopted or claimed.
 

@@ -12,6 +12,7 @@ import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import type { ChildRecord, ParentRecord } from '../core/types.ts';
 import { archivedRecord } from '../core/exited.ts';
+import { adoptArchived, dispositionOf } from '../core/disposition.ts';
 import { holdsSession, sessionOf } from '../core/resume.ts';
 import { LOCAL_HOST, hostOf } from '../core/machine.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
@@ -62,7 +63,7 @@ export interface Requester {
 
 /** One agent a target names. */
 type Resolved =
-  | { kind: 'child'; parent: ParentRecord; child: ChildRecord; owner: { ownerId: string; ownerChildId: string } }
+  | { kind: 'child'; parent: ParentRecord; child: ChildRecord; owner: { ownerId: string; ownerChildId: string }; adoptFrom?: string }
   | { kind: 'session'; record: ParentRecord; owner: { ownerId: string; registryId: string } };
 
 export interface ResumeServiceOptions {
@@ -146,6 +147,8 @@ export class ResumeService {
         if (await this.liveInHerdr(child)) return refuse('already live', `herdr shows the session of ${child.name} in a pane now`);
         const recovered = await this.recover(child);
         if (recovered && 'refused' in recovered) return recovered.refused;
+        // A child its retired parent's archive kept moves to the adopter first, so the resume is the adopter's act.
+        if (resolved.adoptFrom) adoptArchived(parent, resolved.adoptFrom, child);
         const started = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(parent, child);
         this.firstMessage(requester.plugin, resolved.owner, request);
         return { outcome: 'resumed', ...started };
@@ -256,27 +259,38 @@ export function resolveResumeTarget(to: string, store: Store, parents: readonly 
   const value = at > 0 ? to.slice(at + 1) : '';
   if (!value || !['session', 'child', 'pane', 'name'].includes(kind)) return { error: `to is session:<registry id>, child:<child id>, pane:<pane id> or name:<agent name>, and ${JSON.stringify(to)} is none of them`, refusal: 'no such agent' };
   const found = new Map<string, { label: string; resolved: Resolved | { error: string; refusal: ResumeRefusal } }>();
-  const asChild = (parent: ParentRecord | undefined, child: ChildRecord, parentId: string): void => {
+  const asChild = (parent: ParentRecord, child: ChildRecord, archived: boolean): void => {
     const key = `child:${child.id}`;
     if (found.has(key)) return;
-    found.set(key, {
-      label: `child ${child.id} of ${parentId}`,
-      // The parent's record is what the resume acts for: without it, nobody owns the act.
-      resolved: parent ? { kind: 'child', parent, child, owner: { ownerId: key, ownerChildId: child.id } } : { error: `${parentId} holds child ${child.id} no longer`, refusal: 'no parent record' },
-    });
+    const owner = { ownerId: key, ownerChildId: child.id };
+    // A parent session that retired named what became of its children. Adopted
+    // ones resume as the adopter's act; freed ones have no parent to act for them.
+    const disposition = dispositionOf(parent, parents);
+    let resolved: Resolved | { error: string; refusal: ResumeRefusal } = { kind: 'child', parent, child, owner };
+    if (disposition?.kind === 'freed') resolved = { error: `${parent.id} retired and freed its children, so no parent acts for child ${child.id}`, refusal: 'no parent record' };
+    else if (disposition?.kind === 'adopted') {
+      const adopter = parents.find((candidate) => candidate.id === disposition.to);
+      resolved = adopter ? { kind: 'child', parent: adopter, child, owner, ...(archived ? { adoptFrom: parent.id } : {}) } : { error: `${parent.id} retired and handed its children to ${disposition.to}, whose record this machine no longer holds`, refusal: 'no parent record' };
+    }
+    found.set(key, { label: `child ${child.id} of ${parent.id}`, resolved });
   };
   for (const parent of parents) {
     const self = { kind: 'session' as const, record: parent, owner: { ownerId: parent.id, registryId: parent.id } };
     const sessionMatches = (kind === 'session' && parent.id === value) || (kind === 'pane' && parent.paneId === value) || (kind === 'name' && parent.agentName === value);
     if (sessionMatches) found.set(`session:${parent.id}`, { label: `session ${parent.id}`, resolved: self });
     for (const child of parent.children) {
-      if ((kind === 'child' && child.id === value) || (kind === 'pane' && child.paneId === value) || (kind === 'name' && (child.agentName === value || child.name === value))) asChild(parent, child, parent.id);
+      if ((kind === 'child' && child.id === value) || (kind === 'pane' && child.paneId === value) || (kind === 'name' && (child.agentName === value || child.name === value))) asChild(parent, child, false);
     }
     for (const entry of store.archived(parent.id)) {
       const matches = (kind === 'child' && entry.id === value) || (kind === 'pane' && entry.paneId === value) || (kind === 'name' && (entry.agentName === value || entry.name === value));
       if (!matches) continue;
       const child = archivedRecord(parent.id, entry.id);
-      if (child) asChild(parent, child, parent.id);
+      if (child) asChild(parent, child, true);
+    }
+    // A child its parent freed answers to nobody, and a resume has no parent to run as.
+    for (const freed of parent.freed ?? []) {
+      const matches = (kind === 'child' && freed.id === value) || (kind === 'pane' && freed.paneId === value) || (kind === 'name' && freed.name === value);
+      if (matches && !found.has(`child:${freed.id}`)) found.set(`child:${freed.id}`, { label: `child ${freed.id}, freed by ${parent.id}`, resolved: { error: `${parent.id} freed child ${freed.id}, so no parent acts for it`, refusal: 'no parent record' } });
     }
   }
   const matches = [...found.values()];

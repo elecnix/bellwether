@@ -19,6 +19,7 @@ import { freeHeldChild, ownRecordsOf, type FreeHooks } from './free.ts';
 import { describePaneEnd } from './pane-fate.ts';
 import { readPeerBook, type PeerEntry } from './peers.ts';
 import { listParents, mutateParent, readParent, updateChild, upsertChild } from './registry.ts';
+import { forgetArchived } from './exited.ts';
 import type { ChildRecord, ChildSession, ChildrenDisposition, ParentRecord } from './types.ts';
 
 /** The record field this module alone writes. */
@@ -291,6 +292,32 @@ export function adoptHeld(target: ParentRecord, from: ParentRecord, child: Child
   mutateParent(from.id, (kept) => {
     kept.children = kept.children.filter((each) => each.id !== child.id);
   });
+}
+
+/**
+ * Move a child the retired parent's archive kept to the registry that adopted
+ * that parent's children, for a resume on request that brings it back under
+ * its adopter (docs/design/watch-plugins.md). A disposition moves the children
+ * the record holds; one the prune had archived stays in the archive until a
+ * resume needs it. The target is written first, so a crash between the two
+ * writes leaves the child in both places and never in neither.
+ */
+export function adoptArchived(target: ParentRecord, fromId: string, child: ChildRecord): ChildRecord {
+  const moved: ChildRecord = { ...child, depth: target.depth + 1, ...acquired('adopt') };
+  upsertChild(target.id, moved);
+  forgetArchived(fromId, child.id);
+  return moved;
+}
+
+/** The disposition a parent session's retirement recorded, read from the record that holds that session as a child. */
+export function dispositionOf(parent: ParentRecord, parents: readonly ParentRecord[] = listParents()): ChildrenDisposition | undefined {
+  const own = parent.childId;
+  if (!own) return undefined;
+  for (const holder of parents) {
+    const entry = holder.children.find((child) => child.id === own);
+    if (entry?.childrenDisposition) return entry.childrenDisposition;
+  }
+  return undefined;
 }
 
 /** Write a disposition a machine that holds the children applied onto the record the parent's machine keeps. */

@@ -8,9 +8,11 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runWatchHost } from '../../src/core/watch-host.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 test('a module emits through the host, which waits for each ack, answers a call and ends on done', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-host-'));
+  // Under the preload's root, which goes when the process exits, even after a failure.
+  const dir = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'host-'));
   const module = path.join(dir, 'main.mjs');
   fs.writeFileSync(module, `export default async function (host) {
     host.onCall(async (tool, args, caller) => ({ ok: true, text: tool + ':' + args.text + ':' + caller.session }));

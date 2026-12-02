@@ -7,12 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { recoverWorktree, WorktreeUnrecoverable } from '../../src/core/worktree-recover.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' } }).trim();
 
 /** An origin with a commit on a branch and the same commit under a pull request ref, and a clone that has neither. */
 function repos(): { origin: string; clone: string; sha: string; root: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-recover-'));
+  // Under the preload's root, which goes when the process exits, even after a failure.
+  const root = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'recover-'));
   const origin = path.join(root, 'origin');
   fs.mkdirSync(origin);
   git(origin, 'init', '-q', '-b', 'main');

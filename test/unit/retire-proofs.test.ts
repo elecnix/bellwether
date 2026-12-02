@@ -40,19 +40,19 @@ const ask = (script: Script) => {
 
 test('proof 1: a branch whose tip the default branch contains is merged', async () => {
   const { safety } = await ask({ ancestor: true, unpushed: 3 });
-  assert.deepEqual(safety, { safe: true, how: 'branch feat is merged into origin/main' });
+  assert.deepEqual(safety, { safe: true, how: 'branch feat is merged into origin/main', sha: 'abc123def4567890' });
 });
 
 test('proof 2: a branch whose every commit is on a remote branch is safe, and gh is not asked', async () => {
   const { safety, calls } = await ask({ unpushed: 0 });
-  assert.deepEqual(safety, { safe: true, how: 'every commit on branch feat is on a remote branch' });
+  assert.deepEqual(safety, { safe: true, how: 'every commit on branch feat is on a remote branch', sha: 'abc123def4567890' });
   assert.ok(calls.some((call) => call.join(' ') === `git --git-dir=${REPO} rev-list --count ${TIP} --not --remotes`));
   assert.ok(!calls.some((call) => call[0] === 'gh'));
 });
 
 test('proof 3: a merged pull request whose head is the tip is safe; a closed one is not', async () => {
   const merged = await ask({ unpushed: 2, prs: [{ number: 5, state: 'MERGED', headRefOid: TIP }] });
-  assert.deepEqual(merged.safety, { safe: true, how: 'branch feat is pushed and pull request #5 is merged' });
+  assert.deepEqual(merged.safety, { safe: true, how: 'branch feat is pushed and pull request #5 is merged', sha: 'abc123def4567890', pr: 5 });
 
   const closed = await ask({ unpushed: 2, prs: [{ number: 6, state: 'CLOSED', headRefOid: TIP }] });
   assert.deepEqual(closed.safety, { safe: false, how: 'branch feat has 2 commit(s) on no remote, and pull request #6 was closed without merging' });

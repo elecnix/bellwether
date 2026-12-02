@@ -159,6 +159,7 @@ test('a clean, merged child that asks to be retired is removed once its pane is 
   assert.ok(child.retiredAt);
   assert.equal(child.retireReason, undefined);
   assert.equal(child.retireStage, 'branch-deleted');
+  assert.deepEqual(child.retireHead, { sha: 'abc123def456', branch: 'feat/x' }, 'the head the removal took, which a resume on request rebuilds the worktree at');
   assert.deepEqual(w.git.calls, [`worktree remove ${WORKTREE}`, 'branch -D feat/x']);
   assert.equal(w.git.worktrees.has(WORKTREE), false);
   assert.equal(w.git.worktrees.has(MAIN), true, 'the main worktree stays');

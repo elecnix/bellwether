@@ -10,11 +10,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import { emptyParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { store } from '../../src/core/store/index.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from '../../src/daemon/resume-service.ts';
 import type { WatchService } from '../../src/daemon/watch-service.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 const trusted: Requester = { plugin: 'example-inbox', mayResume: true, sees: () => true };
 
@@ -84,7 +86,8 @@ test('two resumes run at once, and a third waits in line, says where it stands, 
 });
 
 test('a removed worktree comes back at the head retirement recorded, and one with no head is refused by name', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-resume-wt-'));
+  // Under the preload's root, which goes when the process exits, even after a failure.
+  const root = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'resume-wt-'));
   const env = { ...process.env, GIT_AUTHOR_NAME: 'Example', GIT_AUTHOR_EMAIL: 'example@example.invalid', GIT_COMMITTER_NAME: 'Example', GIT_COMMITTER_EMAIL: 'example@example.invalid' };
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
@@ -103,4 +106,43 @@ test('a removed worktree comes back at the head retirement recorded, and one wit
   assert.equal(execFileSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), sha);
   assert.deepEqual(resumed, ['c-wt']);
   assert.match(((await service.request({ key: 'nohead', to: 'child:c-nohead', text: 'x' }, trusted)) as { reason: string }).reason, new RegExp(`^worktree unrecoverable: ${gone} is gone, and retirement recorded no head SHA for it`));
+});
+
+/** A retired parent session P, held as a child by G, whose retirement named a disposition, and a child X its archive kept. */
+function retired(disposition: 'adopted' | 'freed'): { service: ResumeService; parents: string[]; actedFor: string[]; p: string; t: string } {
+  const tag = Math.random().toString(36).slice(2, 8);
+  const t = saveParent(emptyParent('pi', `adopter-${tag}`, os.tmpdir(), {})).id;
+  const p = saveParent({ ...emptyParent('pi', `retired-${tag}`, os.tmpdir(), {}), childId: `p-self-${tag}` }).id;
+  const g = saveParent(emptyParent('pi', `grand-${tag}`, os.tmpdir(), {})).id;
+  const at = new Date().toISOString();
+  upsertChild(g, child(`p-self-${tag}`, { childrenDisposition: disposition === 'adopted' ? { kind: 'adopted', to: t, toName: 'adopter', at, childIds: [] } : { kind: 'freed', at, childIds: [] } }));
+  store().archiveChild(p, child(`x-${tag}`), { unreadBrief: false });
+  const actedFor: string[] = [];
+  const service = new ResumeService({
+    watches: { deliver: () => {} } as unknown as WatchService,
+    clientFor: async () => ({ paneList: async () => [] }) as never,
+    reading: () => ({ at: 'now', load: 0.1 }),
+    resumeChild: async (parent, target) => {
+      actedFor.push(`${parent.id}:${target.id}`);
+      return { text: 'resumed' };
+    },
+  });
+  return { service, parents: [p, g, t], actedFor, p, t };
+}
+
+test('a child whose retired parent handed its children to an adopter resumes as the adopter\'s act, moved out of the archive', async () => {
+  const { service, actedFor, p, t } = retired('adopted');
+  const x = store().archived(p)[0]?.id as string;
+  assert.equal((await service.request({ key: `adopt-${x}`, to: `child:${x}`, text: 'yes' }, trusted)).outcome, 'resumed');
+  assert.deepEqual(actedFor, [`${t}:${x}`], 'the adopter acts, not the parent that spawned it');
+  assert.ok(readParent(t)?.children.some((entry) => entry.id === x), 'the adopter\'s registry holds the child');
+  assert.equal(store().archived(p).length, 0, 'and the retired parent\'s archive no longer does');
+});
+
+test('a child whose retired parent freed its children, or one a parent freed, has no parent record to resume under', async () => {
+  const { service, p } = retired('freed');
+  const x = store().archived(p)[0]?.id as string;
+  assert.match(((await service.request({ key: `freed-${x}`, to: `child:${x}`, text: 'yes' }, trusted)) as { reason: string }).reason, /^no parent record: .* retired and freed its children, so no parent acts for child /);
+  const holder = saveParent({ ...emptyParent('pi', `freer-${Math.random()}`, os.tmpdir(), {}), freed: [{ id: 'c-free', name: 'loose', kind: 'pi', harness: 'pi', host: LOCAL_HOST, startedAt: new Date().toISOString(), paneId: 'w1:p7', freedAt: new Date().toISOString() }] } as never).id;
+  assert.match(((await service.request({ key: 'freed-c', to: 'child:c-free', text: 'yes' }, trusted)) as { reason: string }).reason, new RegExp(`^no parent record: ${holder} freed child c-free, so no parent acts for it`));
 });

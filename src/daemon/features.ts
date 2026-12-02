@@ -66,7 +66,7 @@ const PR_KNOWLEDGE_CONSULT = 557;
 const PR_ADOPT_SHELL = 578;
 
 /** The pull request that made a channel resolve on the machine that runs the child (issue #574). */
-const PR_CHANNELS_WHERE_CHILD_RUNS = 0;
+const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
 
 /** The pull request that brought freeing (issue #262). */
 const PR_FREE = 282;

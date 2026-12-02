@@ -415,19 +415,13 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     let notice: NoticeOutcome | undefined;
 
     const copy = async (from: SessionBundle): Promise<void> => {
-      const prepared = prepare(from, targetCwd);
-      let result: ImportResult;
-      try {
-        result = await targetEnd.importSession({ harness, childId: child.id, cwd: targetCwd, fileName: from.fileName, files: prepared.map((file) => ({ rel: file.rel, data: file.data.toString('base64') })) });
-      } catch (error) {
-        throw new Error(`the copy to ${where(target)} failed: ${(error as Error).message}`);
-      }
-      // A file the first copy created stays created, whatever the second finds.
-      for (const file of result.files) written.set(file.path, { path: file.path, created: written.get(file.path)?.created ?? file.created });
-      mark({ files: settle.files() });
-      verifyCopy(prepared, result, target);
+      const result = await copyVerified(targetEnd, from, { childId: child.id, cwd: targetCwd }, (files) => {
+        // A file the first copy created stays created, whatever the second finds.
+        for (const file of files) written.set(file.path, { path: file.path, created: written.get(file.path)?.created ?? file.created });
+        mark({ files: settle.files() });
+      });
       sessionFile = result.sessionFile;
-      bytes = prepared.reduce((sum, file) => sum + file.bytes, 0);
+      bytes = result.bytes;
     };
     const settle = { childId: child.id, files: () => [...written.values()] };
     const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}) });

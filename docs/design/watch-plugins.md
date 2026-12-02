@@ -507,9 +507,11 @@ Secret resolver file modes, a stubbed keychain and the stderr redaction. Store c
 
 **Field test.** A fresh agent with no stake in the code installs the release and registers real plugins, then reports what it observed. It uses the Slack app Cookie's bot already runs, because the operator declined a second app. The bot's token file and allow list serve the test, and a direct message to the operator exercises it.
 
-Slack spreads an app's events across every connection the app has open, so a second Socket Mode connection takes some messages from the first without saying so. The plugin takes the bot through the claim that the channel server already offers. The test session claims the bot, which ends any other connection. The plugin starts only while its owner holds the claim, and a start that finds another holder stays disconnected. The report gives `claim_status` at both ends.
+Slack spreads an app's events across every connection the app has open, so a second Socket Mode connection takes some messages from the first without saying so. The channel server keeps this to one connection through a lock file and a claim port on loopback. The plugin joins that hand-off and claims in its own right, never through its owner's channel server. It takes the lock and the port when it connects, and releases them when it stops.
 
-During the test, Cookie's alerts come through the alert preset, which uses the Slack MCP rather than the bot. Afterwards the plugin releases the claim and Cookie's channel takes it back.
+A start that finds another holder stays disconnected and names that holder in a health event. The `takeOver` parameter sends a release request to the holder first, and that request ends the holder's connection. A release request sent to the plugin disconnects it, and it stays disconnected until its watch starts again. The report gives `claim_status` before and after the test.
+
+During the test, Cookie's alerts come through the alert preset, which reads channel history on its own token. Afterwards the test removes the watch, releases the claim, and Cookie's session claims the bot again.
 
 - a direct message to the bot arrives once, with the emoji added in Slack;
 - a past alert, read back with `since` from a channel the preset names, arrives once, without a post to Slack;

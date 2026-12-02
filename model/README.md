@@ -540,7 +540,7 @@ Three steps can go wrong, and each is one constant:
 
 Each of `Consulting-<Invariant>.cfg` runs one invariant against the change, and each `Consulting<Assumption>-<Invariant>.cfg` turns one step wrong. `Consulting.cfg` runs all four together.
 
-### The give, at 8fab336
+### The give, at 6ee1635
 
 `Give.tla` came with the change that hands a child to another session in one call (issue [#600](https://github.com/elecnix/bellwether/issues/600)). Between the freeing and the adoption it replaces, the child had no parent, and a freeing that raced an adoption could leave it in no registry.
 

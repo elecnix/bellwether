@@ -54,3 +54,9 @@ test('the shipped bundles carry their dependencies, so no import goes missing at
     assert.ok(code.length > 1_000, `${file} holds the SDK's code`);
   }
 });
+
+test('the bundled command runs from the tree, and names the version of the manifest above it', () => {
+  const version = (JSON.parse(fs.readFileSync(path.join(repository, 'package.json'), 'utf8')) as { version: string }).version;
+  const out = execFileSync(process.execPath, [path.join(shipped, 'dist', 'cli.js'), '--version'], { encoding: 'utf8' });
+  assert.ok(out.startsWith(`${version} (`), `the command prints the install's version: ${out.trim()}`);
+});

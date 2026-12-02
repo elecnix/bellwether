@@ -62,6 +62,10 @@ const PR_CHANNELS = 567;
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
 
+/** The pull request that let `agent_spawn` resume an entry as a consulting child, on the machine its card names (issue #501). */
+const PR_KNOWLEDGE_RESUME = 607;
+
+
 /** The pull request that let a session with no adapter adopt a pane from its own shell (issue #575). */
 const PR_ADOPT_SHELL = 578;
 
@@ -448,6 +452,14 @@ const BASE: readonly Feature[] = [
     'relay-watch': "A parent adds a watch for a child on another machine, and that machine's daemon runs the plugin and delivers to the child there.",
     'watch-remove': '`bellwether watch remove` ends a watch for a person, whichever session owns it.',
   }, [PR_WATCHES]),
+  // A parent's daemon asks the machine that holds a knowledge entry to resume
+  // it as a consultation there, which is one request rather than a local half
+  // that would turn away every entry a card places elsewhere (issue #501). A
+  // daemon that predates it answers unknown_type, and the parent refuses by
+  // machine, version and the release that serves it.
+  ...brought('request', 6, '0.1.27', {
+    'relay-knowledge-resume': 'An `agent_spawn` with a knowledge entry key brings that session back as a consulting child of the caller, where the session ran, and a start on another machine crosses as one relay request that answers with the pane.',
+  }, [PR_KNOWLEDGE_RESUME]),
   // A plugin's tools join a session's list while it runs, and an attached
   // service connects with a token a person granted (docs/plugins.md). A daemon
   // that predates these answers unknown_type, and the plugin or the command

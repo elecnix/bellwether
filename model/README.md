@@ -37,6 +37,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, and the wrong order that loses the child |
+| `Consulting.tla` | The marker a consultation leaves on a knowledge entry (issue #501): the entry, the consultation's turn, the exit that clears it, a daemon that stops with it set, and the pass a new daemon makes. Three constants turn one step wrong: a turn that moves `knownAsOf`, an exit that leaves the marker, and a daemon that keeps a marker whose child has gone |
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
 | `Subscribe.tla` | What a parent's daemon puts on the relay wire (issue #465): the child list in its registry, the list the link recorded as sent, the list the other machine keeps, the subscribe in flight, the link's three states, and the reconcile a change and a hello each ask for |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
@@ -518,3 +519,22 @@ The spec has two entries, two actors, and one lock. Four constants turn one guar
 | `DeletedOnlyWhenHeld` | Breaks `HandOver, Take, CommandCleanup` with `DeleteEarly` on | **Holds**, 156 states | **The delete follows a read-back.** The move writes the document, reads it again, and deletes the text file only when every line it held is there. |
 
 Each of `ChannelConfig-<Invariant>.cfg` runs one invariant against the change, and each `ChannelConfig<Assumption>-<Invariant>.cfg` turns one guard off. `ChannelConfig.cfg` runs all four together. The spec does not model the `unattributed` list, because no launch reads it: its lines never reach a launch line, and `doctor` is what asks a person to file or delete each one.
+
+### A consultation's marker, before its release
+
+A consultation resumes a retired session as a child of the session that asked, and its turns are answers about the work rather than the work itself (issue [#501](https://github.com/elecnix/bellwether/issues/501)). One end-of-turn event feeds `knownAsOf`, so the only thing that separates the two kinds of turn is the `consulting` marker the resume writes on the entry before the harness starts.
+
+Three steps can go wrong, and each is one constant:
+
+- `ConsultTurnMoves`: a turn that writes `knownAsOf` while the marker stands.
+- `ExitLeavesMarker`: an exit that forgets to clear the marker.
+- `DaemonKeepsStale`: a first pass that keeps a marker whose child a crash took with it.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `KnownAsOfIsWork` | Breaks `Begin, ConsultTurn` with `ConsultTurnMoves` on | **Holds**, 43 generated and 14 distinct states | **No consultation answer moves the last working turn.** The marker goes on before the harness starts, so no turn of the consultation reaches the entry as work. |
+| `NoMarkerAfterExit` | Breaks `Begin, Exit` with `ExitLeavesMarker` on | **Holds**, 14 distinct states | **An exit or a stop clears the marker.** The watcher clears it on the same pass that records the exit, so a later start of the same session counts its turns as work. |
+| `DaemonClearsStale` | Breaks `Begin, Crash, DaemonStart` with `DaemonKeepsStale` on | **Holds**, 14 distinct states | **A daemon that starts clears a marker whose child no record holds.** A daemon that stopped between a consultation's start and its child's exit leaves a marker nothing else would clear. |
+| `MarkerNeedsChild` | Breaks `Begin, Exit` with `ExitLeavesMarker` on | **Holds**, 14 distinct states | **No marker stands over a child that has gone**, once no crash is in flight. |
+
+Each of `Consulting-<Invariant>.cfg` runs one invariant against the change, and each `Consulting<Assumption>-<Invariant>.cfg` turns one step wrong. `Consulting.cfg` runs all four together.

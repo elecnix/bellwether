@@ -10,7 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { configPath } from '../../src/core/channel-config.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
+import { isolate } from '../fixtures/isolated.ts';
 import { defaultDaemonSocket } from '../../src/daemon/client.ts';
 import { boundsConcurrency, LIVE_HOME, LIVE_SOCKET, LiveBellwetherError } from '../fixtures/isolation.ts';
 
@@ -102,4 +104,12 @@ test('a connection to the live daemon socket is refused before it leaves the pro
   assert.throws(() => net.connect({ path: LIVE_SOCKET }), LiveBellwetherError);
   const server = net.createServer();
   assert.throws(() => server.listen(LIVE_SOCKET), LiveBellwetherError);
+});
+
+test('the channel config resolves under the scratch root, never the operator\'s own', (t) => {
+  const preload = path.resolve(configPath());
+  assert.ok(preload.startsWith(path.resolve(os.tmpdir())), `the preload points the channel config at ${preload}`);
+  assert.ok(!preload.startsWith(LIVE_HOME), `the channel config is ${preload}, under the live home`);
+  const { root } = isolate(t, 'bw-config-isolation-');
+  assert.equal(configPath(), path.join(root, '.config', 'bellwether', 'config.json'), 'a case that changes the channel list writes its own file');
 });

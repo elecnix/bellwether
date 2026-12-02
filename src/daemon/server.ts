@@ -6,6 +6,7 @@
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
 import { locateHerdr } from '../core/herdr-bin.ts';
+import { migrateLegacyChannels } from '../core/channel-config.ts';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -245,6 +246,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (await canConnect(options.socketPath)) throw new DaemonRunning(options.socketPath, home, readLock(home));
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
+
+  // The machine's channel list moved from a text file to the JSON config with
+  // 0.1.26 (issue #572). A daemon from this release is the first process that
+  // may delete the old file, because only a newer client hands over to it, so
+  // the move happens here, before any launch reads either file.
+  try {
+    const moved = migrateLegacyChannels({ home });
+    if (moved.status === 'moved') log(`channels: moved ${moved.legacy} into ${moved.file}`);
+    else if (moved.status === 'refused' && moved.reason) log(`channels: ${moved.reason}`);
+  } catch (error) {
+    log(`channels: could not move the 0.1.25 list: ${(error as Error).message}`);
+  }
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
   fs.rmSync(options.socketPath, { force: true });

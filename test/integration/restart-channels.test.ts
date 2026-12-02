@@ -6,11 +6,13 @@
 // can and cannot do, and says it in the reply rather than approximating it.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { channelsPath } from '../../src/core/channels.ts';
+import { configPath } from '../../src/core/channel-config.ts';
+import { harnessKindsFor } from '../../src/core/channels.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import { bellwetherHome, registryPath } from '../../src/core/paths.ts';
+import { registryPath } from '../../src/core/paths.ts';
 import { piExtensionEntry } from '../../src/core/pi-extension.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
@@ -85,10 +87,20 @@ function channelFlags(fake: FakeHerdr): string[] {
   return (harnessStarts(fake).at(-1)?.args ?? []).filter((arg) => arg.startsWith('--dangerously-load-development-channels=')).map((arg) => arg.slice('--dangerously-load-development-channels='.length));
 }
 
+/**
+ * The machine's channel list, one entry per harness that loads it, which is
+ * what the 0.1.25 migration filed (issue #572).
+ */
 function writeList(...entries: string[]): string {
-  const file = channelsPath(bellwetherHome());
-  fs.mkdirSync(bellwetherHome(), { recursive: true });
-  fs.writeFileSync(file, `${entries.join('\n')}\n`);
+  const file = configPath();
+  const harnesses: Record<string, { channels: string[] }> = {};
+  for (const entry of entries) {
+    for (const kind of harnessKindsFor(entry)) {
+      (harnesses[kind] ??= { channels: [] }).channels.push(entry);
+    }
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ harnesses }, null, 2)}\n`);
   return file;
 }
 

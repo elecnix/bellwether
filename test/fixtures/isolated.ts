@@ -18,7 +18,7 @@ import { LIVE_SOCKET } from './isolation.ts';
 export const LIVE_HERDR_SOCKET = path.join(os.userInfo().homedir, '.config', 'herdr', 'herdr.sock');
 
 const HERDR_VARIABLES = ['HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HERDR_SESSION', 'HERDR_BIN_PATH'];
-const OWNED = ['HOME', 'BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET', 'XDG_CONFIG_HOME', 'PI_CODING_AGENT_DIR', 'CLAUDE_CONFIG_DIR', 'CLINE_DIR', ...HERDR_VARIABLES];
+const OWNED = ['HOME', 'BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET', 'BELLWETHER_CONFIG', 'XDG_CONFIG_HOME', 'PI_CODING_AGENT_DIR', 'CLAUDE_CONFIG_DIR', 'CLINE_DIR', ...HERDR_VARIABLES];
 
 /** Throw when the herdr or daemon socket this process would use is a live one, or sits outside `root`. */
 export function assertIsolated(root: string): void {
@@ -48,6 +48,9 @@ export function isolate(t: { after: (fn: () => void) => void }, prefix = 'bellwe
   process.env['CLINE_DIR'] = path.join(root, '.cline');
   process.env['BELLWETHER_HOME'] = home;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(home, 'daemon.sock');
+  // The machine's channel config, which a case that changes it writes here and
+  // no other case reads (issue #572).
+  process.env['BELLWETHER_CONFIG'] = path.join(root, '.config', 'bellwether', 'config.json');
   t.after(() => {
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];

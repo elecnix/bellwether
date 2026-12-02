@@ -21,7 +21,8 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
-import { launchChannels, readChannelList } from './channels.ts';
+import { launchList } from './channel-config.ts';
+import { launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
 import { recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
@@ -132,6 +133,8 @@ export interface SpawnResult {
   routeNote?: string;
   /** That the child inherited its parent's route, and why, for the spawn reply. */
   inheritNote?: string;
+  /** Every line of the machine's channel config this launch skipped, for the spawn reply (issue #572). */
+  channelNote?: string;
 }
 
 /** How long the watcher holds the events of a new child that shows startup dialogs. Longer than the dialog wait. */
@@ -417,10 +420,11 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   });
   const now = new Date().toISOString();
   const id = newChildId();
-  // Every session Bellwether starts loads the user's channel list beside the
-  // channels its own line names (issue #561). This comes first, so a list entry
-  // no launch could load is refused before anything is written.
-  const launched = launchChannels({ kind: options.kind, list: readChannelList().entries, ...(options.cwd ? { cwd: options.cwd } : {}) });
+  // Every session Bellwether starts loads its harness's channel list beside
+  // the channels its own line names (issues #561, #572). This comes first, so
+  // the record keeps what the launch decided before anything is written.
+  const listed = launchList(options.kind);
+  const launched = launchChannels({ kind: options.kind, list: listed.list, config: listed.config, ...(options.cwd ? { cwd: options.cwd } : {}) });
   const channels = launched.channels;
   const child: ChildRecord = {
     ...(Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
@@ -627,7 +631,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const startNote = started.confirmed ? undefined : unconfirmedNote(child, entry.label, started.waitedMs);
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
   const routeNote = routeSource(child.route, resolved);
-  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}) };
+  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}), ...(launched.note ? { channelNote: launched.note } : {}) };
 }
 
 /**

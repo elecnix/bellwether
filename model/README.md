@@ -33,6 +33,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
+| `ChannelConfig.tla` | The machine's channel list moving from a text file to the JSON config (issue #572): the daemon's migration and `channels add` as two writers of one document, the lock and the rename they share, the read-back before the text file goes, a crash between the two writes, and the 0.1.25 daemon that still reads the old file |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, and the wrong order that loses the child |
@@ -78,6 +79,10 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `NoLoss` | An item a restart would not send again is in the inbox, unread or read | **Holds** at this change, 5,606,379 generated and 883,630 distinct states; breaks `Emit, EarlyAck` with `AckBeforeCommit` on |
 | `OnceRead` | The model reads each watch event at most once | **Holds** at this change, 45,934 states, when no adapter process ends between a push and the model's read; breaks `Emit, Commit, AdapterHello, Push, ModelReads, AdapterDrop, AdapterHello, Push, ModelReads` with `TranscriptCheck` off, and `Emit, Commit, AdapterHello, Push, AdapterDrop, AdapterHello, Push, ModelReads, ModelReads` with `RestartWhileQueued` on |
 | `CursorBehind` | The committed cursor never runs ahead of the events on disk | **Holds** at this change, 883,630 states; breaks `Emit` with `CursorFromEmit` on |
+| `NoLoss` | No channel entry a writer wrote is in neither the text file nor the config | **Holds**, 444 generated and 156 distinct states; breaks `HandOver, Take, Take, DaemonWrite, DaemonDelete, CommandWrite` with `Unlocked` on |
+| `OnceEach` | The config lists an entry once, however many times the migration runs | **Holds**, 156 states; breaks `Take, DaemonWrite, Crash, Take, DaemonWrite` with `NoDedupe` on |
+| `LegacyKeptWhileOld` | The 0.1.25 text file stays while a 0.1.25 daemon runs | **Holds**, 156 states; breaks `HandOver, Take, CommandCleanup` with `CommandDeletes` on |
+| `DeletedOnlyWhenHeld` | A line leaves the text file only once the config holds it | **Holds**, 156 states; breaks `HandOver, Take, CommandCleanup` with `DeleteEarly` on |
 | `OneRunner` | At most one process runs a watch, across a daemon crash and a hand-over | **Holds** at this change, 883,630 states; breaks `DaemonCrash, DaemonStart, Start` with `OrphanCheck` off |
 | `NeverSilent` | While a daemon runs it, a watch nobody removed runs, waits out a backoff, or its owner has a health event that specifies its state | **Holds** at this change, 883,630 states; breaks `Stall` with `HealthEvents` off |
 | `NoStaleDecision` | A decision compares only readings no older than the freshness window | Breaks: `Read`, `Tick`, `Tick`, `Decide`; **holds** in `LoadSettled`, 71,024 states |
@@ -136,7 +141,7 @@ The `Plugin` liveness properties hold in their configurations: `EventsSettle` at
 
 Four `Plugin` invariants hold between sessions, so each has a two-session pair at a smaller bound, run under a 10G ceiling on a 12-core Linux machine. `VisibilityHonored` holds in `Plugin-TwoSession-VisibilityHonored` at 483,344 states and breaks in `Plugin-TwoSessionNoVisibility-VisibilityHonored` at 2,226; `MessageAddressed` holds at 175,312 and breaks at 21; `OneLiveCopy` holds at 1,062,864 and breaks at 2,642; `OneResumePerRequest` holds at 87,120 and breaks at 1,922.
 
-One hundred two configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
+One hundred six configurations hold, and three more run past the 4G ceiling without a breach, as their rows say. Each one shows what a breach depends on:
 
 - `ClaimsFree-ClaimHasOwner.cfg` holds on the spec as written, and `ClaimsFreeKeepsClaim-ClaimHasOwner.cfg` breaks in 45 states on the code before the freeing answered with the ids it dropped (issue [#397](https://github.com/elecnix/bellwether/issues/397)).
 
@@ -152,6 +157,7 @@ One hundred two configurations hold, and three more run past the 4G ceiling with
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
 - `Observer-NoActingObserver.cfg`, `Observer-SeenOnce.cfg`, `Observer-SeenAll.cfg` and `Observer-RevokeEndsStream.cfg` hold on the spec as written, at one connection, one observer name, three changes and three record generations. Each one's calibration turns off the condition the code keeps: `Observer-NoActingObserverUngated.cfg` reads the role after the act, `Observer-SeenOnceUnflushed.cfg` attaches ahead of the pending read, and `Observer-RevokeEndsStreamUnchecked.cfg` trusts the record it read at attach.
+- `ChannelConfig-NoLoss.cfg`, `ChannelConfig-OnceEach.cfg`, `ChannelConfig-LegacyKeptWhileOld.cfg` and `ChannelConfig-DeletedOnlyWhenHeld.cfg` hold on the spec as written, at 444 generated and 156 distinct states. Each calibration turns one guard off: `ChannelConfigUnlocked` writes the document without the lock, `ChannelConfigNoDedupe` adds a line the document already holds, `ChannelConfigDeleteEarly` deletes before it reads back, and `ChannelConfigCommandDeletes` deletes while a 0.1.25 daemon still reads the file.
 - `PaneFollow-SettledNamesHerdr.cfg`, `PaneFollow-HelloDoesNotUndo.cfg`, `PaneFollow-EndedSettled.cfg` and `PaneFollow-ConnectedNeverEnded.cfg` hold on the spec as written, at 290 generated and 75 distinct states. Each calibration turns one guard off: `PaneFollowSilentMove` has herdr move a session without reporting it, `PaneFollowHelloNoGuard` writes a stale hello back, `PaneFollowRecordsNoEnd` keeps a record at a pane that closed, and `PaneFollowPassFails` asks a herdr that does not answer.
 - `Plugin-<Invariant>.cfg` holds on the spec as written at the one-session bound its file declares, and each breaking configuration turns one design condition off: a split commit, a missing dedupe, a stale list, a dropped refusal or a second resume. The four invariants that hold between sessions also have a `Plugin-TwoSession-*` pair at a smaller bound, and `RecoverableResumes` has its own pair. The liveness ones run `SPECIFICATION FairSpec`, and `PluginNoRefusal-CallsSettle.cfg` breaks `CallsSettle` at exit 13.
 - `Disposition.cfg` holds on the spec as written, at 8 states. `DispositionNoDisposition-RetiredHoldsNothing.cfg` is the code before the disposition, which retires a session with its child record still pointing at it, and `DispositionDropsSource-Somewhere.cfg` is an adoption that drops the source before writing the target.
@@ -492,3 +498,23 @@ constants turn one way of getting the order or the guard wrong on, alone:
 Each of `PaneFollow-<Invariant>.cfg` runs one invariant against the change, and
 each `<Name>-<Invariant>.cfg` turns one guard off. `PaneFollow.cfg` runs all four
 together.
+
+### The channel config, before its release
+
+The channel list moved from a text file in Bellwether's home to a JSON document in the operator's config directory, one list per harness (issue [#572](https://github.com/elecnix/bellwether/issues/572)). Two writers touch that document: the daemon moves the old text file into it at its first start, and `bellwether channels add` changes one section. Each reads a copy, changes it, and writes the whole document, so two writers that read the same copy lose one of the two changes.
+
+The spec has two entries, two actors, and one lock. Four constants turn one guard off, alone:
+
+- `Unlocked`: a writer that changes the document without taking the lock.
+- `NoDedupe`: a migration that adds a line the document already holds.
+- `DeleteEarly`: a migration that deletes the text file from what it meant to write, rather than from what it read back.
+- `CommandDeletes`: `channels add` that deletes the text file without handing a 0.1.25 daemon over first.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoLoss` | Breaks `HandOver, Take, Take, DaemonWrite, DaemonDelete, CommandWrite` with `Unlocked` on, and `HandOver, Take, CommandCleanup` with `DeleteEarly` on | **Holds**, 444 generated and 156 distinct states | **Every writer reads under the lock, and the text file goes only after the document holds its lines.** A command's copy taken before the daemon's write, written back after it, drops the migrated entries, which is the interleaving the lock rules out. |
+| `OnceEach` | Breaks `Take, DaemonWrite, Crash, Take, DaemonWrite` with `NoDedupe` on | **Holds**, 156 states | **The move adds an entry only when its section lacks it.** A crash between the write and the delete leaves both files, and the second pass adds nothing. |
+| `LegacyKeptWhileOld` | Breaks `HandOver, Take, CommandCleanup` with `CommandDeletes` on | **Holds**, 156 states | **Only a 0.1.26 process deletes the text file.** The daemon's move runs at its own start, which follows the hand-over, and a command hands a running daemon over before it moves the file. |
+| `DeletedOnlyWhenHeld` | Breaks `HandOver, Take, CommandCleanup` with `DeleteEarly` on | **Holds**, 156 states | **The delete follows a read-back.** The move writes the document, reads it again, and deletes the text file only when every line it held is there. |
+
+Each of `ChannelConfig-<Invariant>.cfg` runs one invariant against the change, and each `ChannelConfig<Assumption>-<Invariant>.cfg` turns one guard off. `ChannelConfig.cfg` runs all four together. The spec does not model the `unattributed` list, because no launch reads it: its lines never reach a launch line, and `doctor` is what asks a person to file or delete each one.

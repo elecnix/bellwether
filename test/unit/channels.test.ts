@@ -8,9 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { ChannelRefused, addChannelEntry, checkChannelChange, describeChannels, launchChannels, readChannelList, removeChannelEntry } from '../../src/core/channels.ts';
+import { ChannelRefused, checkChannelChange, launchChannels } from '../../src/core/channels.ts';
 import { piExtensionEntries, piSourceIsBellwether } from '../../src/core/pi-extension.ts';
-import { isolate } from '../fixtures/isolated.ts';
 
 const CLAUDE_OWN = 'server:bellwether';
 const CLAUDE_PLUGIN = 'plugin:bellwether@elecnix-plugins';
@@ -105,24 +104,6 @@ test('a pi child loads the extension entries and says what a removal cannot reac
   assert.equal(piSourceIsBellwether('npm:example-tools'), false);
 });
 
-test('a pi extension source written relative is skipped at launch and said by doctor, and one a session reported becomes absolute', (t) => {
-  // The user list names one directory for every session, so a relative source
-  // cannot mean one thing. It skips the launch, and doctor names it (issue #561).
-  assert.deepEqual(launchChannels({ kind: 'pi', list: ['extension:./review.ts'] }).channels, [], 'a launch never fails on a line a person wrote by hand');
-  const { home } = isolate(t, 'bellwether-channels-unit-');
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'channels.txt'), 'extension:./review.ts\n');
-  const list = readChannelList(home);
-  assert.ok(describeChannels(list).some((line) => line.startsWith('fail') && /extension:\.\/review\.ts/.test(line) && /is a relative path/.test(line)), describeChannels(list).join('\n'));
-  assert.throws(
-    () => launchChannels({ kind: 'pi', list: [], change: { add: ['extension:./review.ts'] } }),
-    /is a relative path, and pi reads it from the directory it runs in/,
-    'a change this call names is refused instead',
-  );
-  const reported = launchChannels({ kind: 'pi', list: [], reported: ['extension:review.ts'], cwd: '/work/repo' });
-  assert.deepEqual(reported.channels, ['extension:/work/repo/review.ts'], 'what a session reported resolves against the directory pi ran in');
-});
-
 test('pi reports the extensions its own command line named, less Bellwether\'s own copy', () => {
   const own = '/opt/bellwether/dist/integrations/pi/extension.js';
   // The tab names the extension it started, as a spawn's does.
@@ -136,40 +117,6 @@ test('pi reports the extensions its own command line named, less Bellwether\'s o
   assert.deepEqual(piExtensionEntries(['pi', '-e', 'review.ts']), [], 'with no directory to resolve it against, nothing is recorded');
   assert.deepEqual(piExtensionEntries(['pi', '--', '-e', 'builtin:mcp']), [], 'nothing after -- is a flag');
   delete process.env['BELLWETHER_PI_EXTENSION'];
-});
-
-test('the user list reads one entry per line, keeps a line it cannot use aside, and writes back what a person wrote', (t) => {
-  const { home } = isolate(t, 'bellwether-channels-');
-  const file = path.join(home, 'channels.txt');
-  fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(file, '# channels every session loads\n\nserver:example-inbox\nnot an entry\nserver:example-inbox\n');
-  const list = readChannelList(home);
-  assert.deepEqual(list.entries, ['server:example-inbox'], 'the comments, the blank line and the repeat say nothing, and the entry is once');
-  assert.equal(list.bad.length, 1, 'the line that names no entry is kept aside');
-  assert.equal(list.missing, false);
-
-  const lines = describeChannels(list);
-  assert.ok(lines.some((line) => line.includes(`channels: ${file} loads server:example-inbox into every session`)), lines.join('\n'));
-  assert.ok(lines.some((line) => line.startsWith('fail') && line.includes('line 4')), 'doctor fails on the line a person must fix');
-
-  const added = addChannelEntry('plugin:example-inbox@example-owner', home);
-  assert.equal(added.changed, true);
-  assert.deepEqual(added.entries, ['server:example-inbox', 'plugin:example-inbox@example-owner']);
-  assert.match(fs.readFileSync(file, 'utf8'), /not an entry/, 'the line a person wrote stays where it is');
-
-  assert.throws(() => addChannelEntry('server:bellwether', home), /names Bellwether itself/, 'the command refuses Bellwether\'s own entry');
-  assert.throws(() => addChannelEntry('nonsense', home), /is not a channel entry any harness Bellwether starts loads/);
-  assert.throws(() => removeChannelEntry('server:example-absent', home), /lists no server:example-absent/);
-  removeChannelEntry('server:example-inbox', home);
-  assert.deepEqual(readChannelList(home).entries, ['plugin:example-inbox@example-owner']);
-});
-
-test('a list that does not exist says which file it would have read', (t) => {
-  const { home } = isolate(t, 'bellwether-channels-');
-  const list = readChannelList(home);
-  assert.equal(list.missing, true);
-  assert.deepEqual(list.entries, []);
-  assert.match(describeChannels(list)[0] ?? '', new RegExp(`^info {2}channels: ${path.join(home, 'channels.txt')} does not exist`));
 });
 
 test('a change names one entry once, and a list that is not a list is refused', () => {

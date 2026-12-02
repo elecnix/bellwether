@@ -2,25 +2,48 @@
 
 A channel lets a Claude Code session take a message from somewhere beside its own prompt. Bellwether's own server is one, and it carries child events and the answers to a session's questions. An inbox plugin is another. Since a session loads a channel only through its launch line, the one that started with Bellwether's server alone can never gain a second channel by itself.
 
-Bellwether is not the only channel in the world. A user-level list and a per-restart change give a session another one, and they work together.
+Bellwether is not the only channel in the world. The machine's channel configuration and a per-restart change give a session another one, and they work together.
 
-## The user-level list
+## The machine's channel config
 
-The list is a file in Bellwether's home on the machine that starts the session: `~/.bellwether/channels.txt`, one entry per line. Every session Bellwether starts or restarts loads it, so an entry added once arrives in every future session.
+Each harness has its own list, in `~/.config/bellwether/config.json` on the machine that starts the session, or in the file `BELLWETHER_CONFIG` names:
 
-```sh
-bellwether channels add server:example-inbox
-bellwether channels list
-bellwether channels remove server:example-inbox
+```json
+{
+  "harnesses": {
+    "claude": {
+      "channels": ["server:example-inbox", "plugin:example-inbox@example-marketplace"]
+    },
+    "pi": {
+      "channels": ["extension:npm:example-tools"]
+    }
+  }
+}
 ```
 
-The file is plain text, so you can edit it by hand. A blank line says nothing, and neither does a line whose first character is `#`. When a line does not give a usable entry, it stays where it is and `bellwether doctor` fails on it with the line number, so one typo never stops every session on the machine.
+A harness key is the harness's `kind`, the same word `agent_spawn` takes: `pi`, `claude`, `codex`, `opencode`, `kilo`, `cline` or `omp`. Each section is an object, so a later per-harness setting can join `channels` without a new file.
 
-`bellwether doctor` prints the file it read and every entry in it.
+The file lives beside `routes.json`, because a setting a person writes once per machine belongs where a wiped home leaves it alone. [routes.md](routes.md) gives the same reason for the launcher file.
+
+Every session Bellwether starts or restarts loads its own harness's list, so an entry added once arrives in every future session of that harness:
+
+```sh
+bellwether channels add claude server:example-inbox
+bellwether channels add pi extension:npm:example-tools
+bellwether channels list
+bellwether channels list claude
+bellwether channels remove claude server:example-inbox
+```
+
+`add` and `remove` take the harness first, in the order of the path `harnesses.claude.channels`. `add` refuses an entry the harness cannot load, and its sentence gives the command that works instead. `remove` matches the exact text the section contains.
+
+`list` prints the file, then each harness section, and marks every entry its harness cannot load with the reason. With a harness argument it prints that section alone. It exits 1 when it marked an entry, which makes it a gate a person can put in front of a script that reads the list.
+
+An entry keeps the text it uses everywhere else: `server:<name>`, `plugin:<name>@<marketplace>` or `extension:<source>`. That is what `agent_restart` takes as `add_channels`, what the child record keeps in `channelPlan`, what a restart reply prints in its launch line, and what this file contains, so one string works in all of those places. A person copies an entry from `doctor` into a restart without translating it, and a record written before this release keeps a value this release still reads.
 
 ## The entry forms
 
-The form follows the harness, because the two harnesses load a channel in different ways.
+The form follows the harness, because the harnesses load a channel in different ways.
 
 | Harness | Entry | What it loads |
 | --- | --- | --- |
@@ -28,9 +51,37 @@ The form follows the harness, because the two harnesses load a channel in differ
 | Claude Code | `plugin:<name>@<marketplace>` | A plugin's channel from a marketplace |
 | pi | `extension:<source>` | A pi extension, such as `extension:builtin:mcp`, `extension:npm:example-tools` or `extension:/path/to/extension.ts` |
 
-A harness ignores an entry in another harness's form, so one list serves both. Bellwether refuses a relative pi source, because pi reads it from the directory it runs in and the next session may run elsewhere: write the path in full, or as an `npm:`, `git:` or `builtin:` source.
+An entry belongs to the section a person put it in. From the text alone Bellwether never guesses a harness, so it skips `extension:builtin:mcp` under `claude` and names it rather than moving it to `pi`. A harness whose registry entry has no channel form, such as `codex`, takes none at all, and `doctor` says so for a section it finds there.
 
-Bellwether puts its own channel on every session it starts, so it refuses an entry that names Bellwether itself, with the reason. That covers `server:bellwether` and `plugin:bellwether@…` for Claude Code, and Bellwether's own pi package for pi.
+Bellwether refuses a relative pi source, because pi reads it from the directory it runs in and the next session may run elsewhere: write the path in full, or as an `npm:`, `git:` or `builtin:` source.
+
+Its own channel goes on every session Bellwether starts, so it refuses an entry that names Bellwether itself, with the reason. That covers `server:bellwether` and `plugin:bellwether@…` for Claude Code, and Bellwether's own pi package for pi.
+
+## A line the file cannot use
+
+A launch never fails because of this file. Bellwether skips a misfiled entry, a refused form, an unknown key, and every line of a document that will not parse, and the reply of the spawn or restart that skipped them gives each line. `bellwether doctor` prints the same lines with their place in the file:
+
+```text
+fail  harnesses.claude.channels: extension:builtin:mcp reads as a pi entry, and Claude Code takes `server:<name>` or `plugin:<name>@<marketplace>`. Run `bellwether channels remove claude extension:builtin:mcp` and `bellwether channels add pi extension:builtin:mcp`.
+fail  harnesses.codex.channels: Codex takes no channel on its launch line, so no launch loads these 2 entries. Remove the section.
+fail  harnesses.cluade: Bellwether knows no cluade harness. The kinds it knows are pi, claude, codex, opencode, kilo, cline, omp.
+```
+
+A document that will not parse changes more than one entry. Each launch ignores the whole file and says which one it ignored, and the session then starts as it would with an empty list. `channels add` and `channels remove` refuse to write over such a file and give the parser's position, because a fresh document would throw away what a person was in the middle of typing.
+
+Bellwether never moves or fixes an entry by itself. It prints the command to type, and `doctor` reports.
+
+## Upgrading from the text file
+
+Release 0.1.25 kept the list in `~/.bellwether/channels.txt`, one entry per line, and filtered it at each launch by its form. The 0.1.26 daemon moves that file into the config at its first start, at the hand-over to the new daemon, without waiting for a command.
+
+Each entry goes under every harness whose launch loaded it in 0.1.25. A `server:` or `plugin:` line lands under `harnesses.claude.channels`, and an `extension:` line under `harnesses.pi.channels`, so every session loads the same channels on the day of the upgrade as the day before. Every other line lands under a top-level `unattributed` list exactly as a person wrote it. That covers a comment, a typo, an entry in no harness's form, Bellwether's own entry and a relative pi source. `doctor` fails on each of those lines until a person files or deletes it. A launch reads only the harness sections.
+
+The migration waits for the next start.
+
+It writes the config, reads it back, and only then deletes the text file. A crash between the two leaves both files, and the next run finds every line already filed. Only the daemon deletes the old file, because a 0.1.25 daemon still reads it at every launch. `bellwether channels add` and `channels remove` hand a running daemon over first, and move the file themselves when no daemon runs.
+
+Once the migration finishes, the machine has one file, and `~/.bellwether/channels.txt` has left the disk. `doctor` and `channels list` print the config's path. A downgrade to 0.1.25 finds the text file missing, so its sessions load only the channels their launch lines name until a person writes one again, and the 0.1.26 release note says so.
 
 ## Channels for one restart
 
@@ -43,14 +94,18 @@ bellwether restart reaper --remove-channel server:example-inbox
 
 The child's record keeps the result, so every later restart of that child loads the same entries. The reply prints the launch line it built. A removal of an entry the launch line did not have fails the restart, and nothing changes.
 
-A removal takes an entry off that one target. The user-level list still gives the entry to every other session, so removing it there is the way to take it away from all of them.
+A removal takes an entry off that one target. The machine's list still gives the entry to every other session, so removing it there is the way to take it away from all of them.
 
 ## What pi cannot do
 
 pi has no channel of its own. Its equivalent is the extension list on its launch line, which `-e` adds one extension at a time, and Bellwether treats an `extension:` entry the same way it treats a channel.
 
-pi also loads the extensions its own settings list, in `extensions` or in a package it installed, whatever a launch line names. No launch flag switches one of those off: `--no-extensions` disables every extension at once, and `-e` can only add. A removal here changes only what the launch line names, and an extension pi's own settings load comes back anyway. The reply to `bellwether restart --remove-channel` says that, and `pi remove <source>` is the way to stop one of those, which changes every pi session on the machine.
+pi also loads the extensions its own settings list, in `extensions` or in a package it installed, whatever a launch line contains. `--no-extensions` disables every extension at once, and `-e` can only add, so a launch can switch off every extension or none. A removal here changes only what the launch line names, and an extension pi's own settings load comes back anyway. The reply to `bellwether restart --remove-channel` says that, and `pi remove <source>` is the way to stop one of those, which changes every pi session on the machine.
 
 ## The channel plan on the record
 
-The child record holds what its own command line reported as `channels`, and what Bellwether decided as `channelPlan`. In the plan, `added` lists the entries a restart added and `removed` lists those a restart removed. `listed` holds the user-level entries of the last launch, which lets a later launch tell an entry the list gave from one the session's own line named, so an entry taken out of the list goes away and an entry the session named stays. [recovery.md](recovery.md#restarting-an-agent) gives the restart around it.
+The child record keeps two things: what its own command line reported as `channels`, and what Bellwether decided as `channelPlan`. In the plan, `added` lists the entries a restart added and `removed` lists those a restart removed. `listed` records the machine's entries of the last launch, which lets a later launch tell an entry the list gave from one the session's own line named, so an entry taken out of the list goes away and an entry the session named stays. [recovery.md](recovery.md#restarting-an-agent) gives the restart around it.
+
+## A child on another machine
+
+A child on another machine gets the list that the parent's machine decides, because the child's record is there and a restart settles its channels there. A route follows the opposite rule: the machine that runs the child resolves it, because the operator installs the launcher there. [Issue #574](https://github.com/elecnix/bellwether/issues/574) covers that difference, and this release does not change it.

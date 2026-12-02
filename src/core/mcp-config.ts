@@ -6,9 +6,9 @@
 // Nothing about the child's identity rides in the server's environment.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { removeBrief, removeBriefAt, workdirBriefPath } from './brief.ts';
 import { childReadSet, removeClaudeSettings, writeClaudeSettings } from './claude-hooks.ts';
+import { entryFile } from './layout.ts';
 import type { RouteSettings } from './harnesses/types.ts';
 import { adoptedMcpConfigPath, mcpConfigPath, mcpDir } from './paths.ts';
 import { CHILD_SERVER_NAME, findAmbientServers, planToolSource, type ToolSource } from './tool-source.ts';
@@ -18,16 +18,16 @@ import { nodeCommand, stablePath } from './stable-path.ts';
 export const MCP_SERVER_NAME = CHILD_SERVER_NAME;
 
 /**
- * The packaged channel entry point. From the sources this file is
- * mcp-config.ts and the entry is channel.ts; from the build, both end in .js.
+ * The packaged channel entry point, resolved from the install's layout so a
+ * bundled copy starts the file it ships.
  */
 export function channelEntry(): string {
-  return fileURLToPath(new URL(`../integrations/claude/channel${path.extname(import.meta.url)}`, import.meta.url));
+  return entryFile('integrations/claude/channel');
 }
 
 /** The server that takes over a duplicate Bellwether server's name in a child's config, and offers no tools. */
 export function standDownEntry(): string {
-  return fileURLToPath(new URL(`../integrations/claude/stand-down${path.extname(import.meta.url)}`, import.meta.url));
+  return entryFile('integrations/claude/stand-down');
 }
 
 /**

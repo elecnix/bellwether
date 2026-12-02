@@ -17,7 +17,10 @@
   ],
   "mcpServers": {
     "bellwether": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/bellwether-mcp.js"
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/plugin/dist/integrations/claude/channel.js"
+      ]
     }
   },
   "channels": [

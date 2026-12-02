@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { entryFile } from './layout.ts';
 import { stablePath } from './stable-path.ts';
 
 /**
@@ -20,11 +20,11 @@ export const PI_EXTENSION_ENV = 'BELLWETHER_PI_EXTENSION';
 export const BELLWETHER_PACKAGE = '@elecnix/bellwether';
 
 /**
- * The packaged pi extension. From the sources this file is pi-extension.ts and
- * the entry is extension.ts; from the build, both end in .js.
+ * The packaged pi extension, resolved from the install's layout so a bundled
+ * copy starts the file it ships.
  */
 export function piExtensionEntry(): string {
-  return fileURLToPath(new URL(`../integrations/pi/extension${path.extname(import.meta.url)}`, import.meta.url));
+  return entryFile('integrations/pi/extension');
 }
 
 /**

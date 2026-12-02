@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
-import { bellwetherHome } from './core/paths.ts';
+import { bellwetherHome, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
@@ -137,15 +137,17 @@ function num(flags: Flags, key: string): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/** The registry this CLI run works against: an explicit id, the environment, or the newest. */
+/** The registry this CLI run works against: an explicit id, the environment, or this folder's own. */
 function parentFor(flags: Flags): { id: string; created: boolean } {
   const explicit = str(flags, 'parent') ?? process.env['BELLWETHER_PARENT'];
   if (explicit) return { id: explicit, created: false };
-  const name = `cli-${path.basename(process.cwd())}`;
-  const existing = readParent(name);
-  if (existing) return { id: existing.id, created: false };
+  const session = `cli-${path.basename(process.cwd())}`;
+  // The daemon names a session's registry after its harness and its session, so this folder's takes the same name and every later command here finds what an earlier one wrote (issue #569).
+  const name = parentRecordId('pi', session);
+  if (readParent(name)) return { id: name, created: false };
+  // os.hostname() answers where $HOSTNAME is empty, which it is in a non-interactive shell, and a hello whose parent has no host is refused (issue #569).
   saveParent({
-    ...emptyParent('pi', name, process.cwd(), { host: process.env['HOSTNAME'] ?? '', paneId: process.env['HERDR_PANE_ID'], workspaceId: process.env['HERDR_WORKSPACE_ID'] }),
+    ...emptyParent('pi', session, process.cwd(), { host: hostName(), paneId: process.env['HERDR_PANE_ID'], workspaceId: process.env['HERDR_WORKSPACE_ID'] }),
     id: name,
   });
   return { id: name, created: true };
@@ -726,6 +728,81 @@ async function migrateBeforeWrite(home: string): Promise<void> {
   }
 }
 
+/** One line of `bellwether help`, with the verb it belongs to, so `bellwether <verb> --help` prints its own (issue #569). */
+interface HelpLine {
+  verb: string;
+  text: string;
+}
+
+const HELP_USAGE: string[] = [
+  'Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|adopt|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]',
+  '  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count',
+  '  <verb> --help                            print that verb\'s own lines, without a parent registry or a daemon',
+];
+
+/** The verbs that answer from this machine and its files, whatever parent registry this folder has. */
+const HELP_WITHOUT_REGISTRY = 'Without a parent registry, these answer from this machine and its files:';
+
+/** The verbs that act for one registry, and the order they take it from (issue #569). */
+const HELP_FOR_REGISTRY = 'For a parent registry, these act on one: --parent ID, else BELLWETHER_PARENT, else this folder\'s own registry, which the first of these commands here writes. `bellwether parents` lists this machine\'s:';
+
+const HELP_MACHINE: HelpLine[] = [
+  { verb: 'daemon', text: '  daemon [--socket PATH]                   run the local daemon in the foreground' },
+  { verb: 'drain', text: '  drain  [--socket PATH] [--stop]          replace the running daemon with this install\'s once its calls finish; with --stop, leave the next client to start it' },
+  { verb: 'version', text: '  version                                  print the installed version and the commit it was built from (also --version), without asking the daemon' },
+  { verb: 'resume', text: '  resume SESSION [--label L]                bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane' },
+  { verb: 'watch', text: '  watch list | remove ID                    the watches on this machine, and how to end one whichever session owns it' },
+  { verb: 'watch-host', text: '  watch-host MODULE                         run a watch plugin written as a JavaScript module; a plugin manifest names it as its command' },
+  { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
+  { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
+  { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },
+  { verb: 'ancestry', text: '  ancestry AGENT [--json] [--socket PATH]  the agent\'s ancestors, nearest first, and which still run; AGENT is <harness>:<session>, such as claude:<id> or pi:<id>' },
+  { verb: 'doctor', text: '  doctor [--unreachable warn|fail] [--debug]  what this machine and its machines look like; a machine ssh cannot reach warns, and --unreachable fail counts it' },
+  { verb: 'observer', text: '  observer add NAME [--out FILE]           make an observer credential, printed once, or written to FILE with mode 0600' },
+  { verb: 'observer', text: '  observer list | remove NAME              the observers this machine knows, and how to end one' },
+  { verb: 'observe', text: '  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it' },
+  { verb: 'report', text: '  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]' },
+  { verb: 'adopt', text: '  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it' },
+  { verb: 'knowledge', text: '  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
+  { verb: 'claude-hook', text: '  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout' },
+  { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]' },
+  { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
+  { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
+  { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
+  { verb: 'move-probe', text: '  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH' },
+  { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon   the machine side of a parent session\'s crossing (issue #383): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
+];
+
+const HELP_REGISTRY: HelpLine[] = [
+  { verb: 'spawn', text: '  spawn  --kind KIND --name NAME [--cwd DIR] [--prompt TEXT] [--model M] [--provider P] [--machine M] [--stuck-minutes N] [--inactive-minutes N] [--max-depth N] [--workspace new|ID|LABEL [--workspace-label L]] [--parent ID] [--focus]' },
+  { verb: 'spawn', text: '         --parent ID                        act for this registry; it must be one of this machine\'s parents, which `bellwether parents` prints. A parent on another machine starts its children there, so its id is not one to name here' },
+  { verb: 'spawn', text: '         --workspace new                   start the child in a workspace of its own, on its machine, where its own children open too; Bellwether closes it once it is empty' },
+  { verb: 'watch', text: '  watch  [--parent ID] [--tick-ms N]       one line per child event, then keeps reading' },
+  { verb: 'list', text: '  list   [--parent ID]                     the children of the registry this command acts for; `bellwether parents` names the registries this machine has' },
+  { verb: 'read', text: '  read   CHILD [--lines N]' },
+  { verb: 'send', text: '  send   CHILD [--text TEXT | --keys KEY,...]' },
+  { verb: 'stop', text: '  stop   CHILD [--force]' },
+  { verb: 'move', text: '  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation' },
+  { verb: 'teleport', text: '  teleport CHILD [--to MACHINE] [--cwd DIR] [--reason TEXT]  copy a child\'s session to another machine and resume it there, live or stopped, keeping its id' },
+  { verb: 'free', text: '  free   CHILD [--reason TEXT]             make a child a peer: it stops reporting to you, and the two of you keep each other\'s address' },
+  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E]  restart a child or session with the channels its launch line names changed; E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>' },
+];
+
+function printHelp(verb?: string): void {
+  const lines = [...HELP_MACHINE, ...HELP_REGISTRY];
+  if (verb) {
+    const own = lines.filter((line) => line.verb === verb);
+    if (!own.length) throw new Error(`no such command; \`bellwether help\` lists the ones this release has`);
+    for (const line of own) console.log(line.text);
+    return;
+  }
+  for (const line of HELP_USAGE) console.log(line);
+  console.log(HELP_WITHOUT_REGISTRY);
+  for (const line of HELP_MACHINE) console.log(line.text);
+  console.log(HELP_FOR_REGISTRY);
+  for (const line of HELP_REGISTRY) console.log(line.text);
+}
+
 async function main(argv: string[], options: { sessionDetail?: boolean } = {}): Promise<number> {
   const [command = 'help', ...rest] = argv;
   const { positional, flags } = parseArgs(rest);
@@ -737,40 +814,13 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   }
 
   if (command === 'help' || command === '--help') {
-    console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|resume|report|adopt|channels|knowledge|parents|ancestry|observer|observe|doctor|version> [--debug]');
-    console.log('  --debug                                  print the stack trace of a failure, as BELLWETHER_DEBUG=1 does; for doctor, also list each session it would otherwise count');
-    console.log('  daemon [--socket PATH]                   run the local daemon in the foreground');
-    console.log('  drain  [--socket PATH] [--stop]         replace the running daemon with this install\'s once its calls finish; with --stop, leave the next client to start it');
-    console.log('  version                                  print the installed version and the commit it was built from (also --version), without asking the daemon');
-    console.log('  spawn  --kind KIND --name NAME [--cwd DIR] [--prompt TEXT] [--model M] [--provider P] [--machine M] [--stuck-minutes N] [--inactive-minutes N] [--max-depth N] [--workspace new|ID|LABEL [--workspace-label L]] [--parent ID] [--focus]');
-    console.log('         --workspace new                   start the child in a workspace of its own, on its machine, where its own children open too; Bellwether closes it once it is empty');
-    console.log('  watch  [--parent ID] [--tick-ms N]      one line per child event, then keeps reading');
-    console.log('  watch list | remove ID                   the watches on this machine, and how to end one whichever session owns it');
-    console.log('  watch-host MODULE                        run a watch plugin written as a JavaScript module; a plugin manifest names it as its command');
-    console.log('  list   [--parent ID]');
-    console.log('  read   CHILD [--lines N]');
-    console.log('  send   CHILD [--text TEXT | --keys KEY,...]');
-    console.log('  stop   CHILD [--force]');
-    console.log('  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation');
-    console.log('  resume SESSION [--label L]               bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane');
-    console.log('  restart TARGET [--add-channel E] [--remove-channel E]  restart a child or session with the channels its launch line names changed; E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>');
-    console.log('  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG');
-    console.log('  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>');
-    console.log('  ancestry AGENT [--json] [--socket PATH]  the agent\'s ancestors, nearest first, and which still run; AGENT is <harness>:<session>, such as claude:<id> or pi:<id>');
-    console.log('  doctor [--unreachable warn|fail] [--debug]  what this machine and its machines look like; a machine ssh cannot reach warns, and --unreachable fail counts it');
-    console.log('  observer add NAME [--out FILE]           make an observer credential, printed once, or written to FILE with mode 0600');
-    console.log('  observer list | remove NAME              the observers this machine knows, and how to end one');
-    console.log('  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it');
-    console.log('  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]');
-    console.log('  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it');
-    console.log('  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions');
-    console.log('  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout');
-    console.log('  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--brief-stdin yes]');
-    console.log('  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote');
-  console.log('  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH');
-    console.log('  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH');
-    console.log('  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH');
-    console.log('  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon   the machine side of a parent session\'s crossing (issue #383): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH');
+    printHelp(positional[0]);
+    return 0;
+  }
+
+  // A verb's own help answers before any registry or daemon, because what the verb needs is what the person came for (issue #569).
+  if (rest[0] === '--help') {
+    printHelp(command);
     return 0;
   }
 
@@ -855,14 +905,21 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if ((MOVE_VERBS as readonly string[]).includes(command)) return moveVerb(command as MoveVerb);
   if ((CROSSING_VERBS as readonly string[]).includes(command)) return crossingVerb(command);
 
+  // A word this release does not know used to reach the daemon as if it acted for a session, and start one. The help is where it belongs (issue #569).
+  if (!HELP_REGISTRY.some((line) => line.verb === command)) throw new Error('no such command; `bellwether help` lists the ones this release has');
   const { id: parentId } = parentFor(flags);
   const parent = readParent(parentId);
-  if (!parent) throw new Error(`no parent registry ${parentId} in ${path.join(bellwetherHome(), 'parents')}; bellwether parents lists the ones there`);
+  if (!parent) throw new Error(`no parent ${parentId} on this machine, whose registries sit in ${path.join(bellwetherHome(), 'parents')}; \`bellwether parents\` lists the ones here, and a parent on another machine starts its children there`);
+  // The daemon's invalid_hello names no record, so the registry that lacks a field is named here, before the hello (issue #569).
+  const missing = (['session', 'cwd'] as const).filter((field) => !parent[field]);
+  if (missing.length) throw new Error(`the parent registry ${parentId} has no ${missing.join(' and ')}, and a hello needs a session, cwd, host and herdr socket; \`bellwether parents\` lists the registries here, and a command run without --parent writes this folder's own with all four`);
+  // A record an earlier release wrote holds that empty $HOSTNAME, and this command answers for it rather than refusing every command after it (issue #569).
+  const host = parent.host && parent.host !== 'unknown' ? parent.host : hostName();
   const daemon = await DaemonClient.connect({
     harness: parent.harness,
     session: parent.session,
     cwd: parent.cwd,
-    host: parent.host,
+    host,
     paneId: parent.paneId,
     workspaceId: parent.workspaceId,
     depth: parent.depth,
@@ -943,8 +1000,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
       const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
       console.log(await daemon.tool('agent_restart', { target, ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}), ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}) }));
     } else {
-      console.log('Usage: bellwether <daemon|drain|spawn|watch|list|read|send|stop|restart|move|teleport|free|report|adopt|channels|parents|doctor|version>');
-      return 1;
+      // Every verb the help lists has a branch above, so a word that reaches here was added to the table alone.
+      throw new Error(`${command} has no handler in this release; \`bellwether help\` lists the ones it has`);
     }
   } finally {
     await daemon.close();

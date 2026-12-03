@@ -340,6 +340,8 @@ test('a relay that meets a daemon from before this fix steps its offer down, and
   await until(() => links.state(HOST)?.status === 'connected', 'the relay to come up');
   assert.deepEqual(far.offers, [DAEMON_PROTOCOL, 5], 'the newer offer was refused by name, and the same connection carried the lower one');
   assert.equal(far.speaking(), 1, 'both offers went down one connection, so the refusal never ended it');
+  // The link comes up on the hello, and the report crosses after it, so wait for the report itself.
+  await until(() => taken.length > 0, 'the report to cross');
   assert.deepEqual(taken, ['Back online.'], 'the report crossed the pair the two agreed');
   await until(() => far.acks.includes('rp-0000000000000c01'), 'the acknowledgement to cross back');
   assert.equal(links.state(HOST)?.farProtocol, 5);

@@ -79,6 +79,16 @@ test('spawn --help says --parent must be one of this machine\'s parents', async 
   assert.match(line, /another machine/);
 });
 
+test('spawn --help says --args repeats, one harness argument per flag', async (t) => {
+  isolate(t, 'bellwether-cli-help-');
+  const { stdout } = await run(['spawn', '--help'], shellEnv());
+  const line = stdout.split('\n').find((entry) => /^ +--args ARG/.test(entry));
+  assert.ok(line, stdout);
+  assert.match(line, /repeat/);
+  assert.match(line, /--args -e --args PATH/);
+  assert.match(stdout, /\[--args ARG\]\.\.\./);
+});
+
 test('an id no registry here holds is refused as a parent of this machine it is not', async (t) => {
   isolate(t, 'bellwether-cli-help-');
   const { status, stderr } = await run(['spawn', '--parent', 'pi-from-elsewhere', '--name', 'probe'], shellEnv());

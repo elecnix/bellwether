@@ -26,6 +26,12 @@ export const INBOX_MAX_BYTES = 4 * 1024 * 1024;
 /** Exits within the window that put a watch in `failing`. */
 export const FAILING_EXITS = 5;
 export const FAILING_WINDOW_MS = 10 * 60_000;
+/**
+ * The owner of a watch the daemon starts from a preset with `owner: "daemon"`
+ * (issue #595). It is no registry id, since a registry id is
+ * `<harness>-<session>`, so no session holds it and no retirement removes it.
+ */
+export const DAEMON_OWNER = 'daemon';
 /** A watch's name: short, so the fence quotes it as it is. */
 export const WATCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 

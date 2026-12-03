@@ -99,6 +99,14 @@ test('presets come from a file only its owner can write, and give plugin, parame
   assert.match(refusal(() => readPresets(dirs.presets)), /another user can write/);
 });
 
+test('a preset the daemon owns says owner daemon, and any other owner reads as none', () => {
+  const dirs = roots();
+  fs.writeFileSync(dirs.presets, JSON.stringify({ presets: { 'example-spawner': { plugin: 'inbox-spawner', owner: 'daemon', mayResume: true }, 'example-other': { plugin: 'inbox-spawner', owner: 'example-session' } } }), { mode: 0o600 });
+  const presets = readPresets(dirs.presets);
+  assert.deepEqual(presets['example-spawner'], { plugin: 'inbox-spawner', params: {}, mayResume: true, owner: 'daemon' });
+  assert.deepEqual(presets['example-other'], { plugin: 'inbox-spawner', params: {} });
+});
+
 test('a secret reference reads a whole file or one line of it, and refuses a file others can read', () => {
   const dirs = roots();
   const whole = path.join(path.dirname(dirs.presets), 'token.txt');

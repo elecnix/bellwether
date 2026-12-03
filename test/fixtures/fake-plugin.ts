@@ -135,7 +135,7 @@ async function runPlugin(): Promise<void> {
       const line = buffered.slice(0, at);
       buffered = buffered.slice(at + 1);
       at = buffered.indexOf('\n');
-      let frame: { type?: string; id?: string; request?: string; tool?: string; args?: { text?: string }; caller?: { session?: string }; params?: Script; cursor?: { n?: number }; owner?: string; stateDir?: string; secrets?: Record<string, string> };
+      let frame: { type?: string; id?: string; request?: string; tool?: string; args?: { text?: string }; caller?: { session?: string }; params?: Script; cursor?: { n?: number }; owner?: string; stateDir?: string; secrets?: Record<string, string>; machines?: string[] };
       try {
         frame = JSON.parse(line);
       } catch {
@@ -147,13 +147,13 @@ async function runPlugin(): Promise<void> {
         trace = path.join(frame.stateDir ?? '.', 'trace.log');
         const runs = Number(fs.existsSync(path.join(frame.stateDir ?? '.', 'runs')) ? fs.readFileSync(path.join(frame.stateDir ?? '.', 'runs'), 'utf8') : '0') + 1;
         fs.writeFileSync(path.join(frame.stateDir ?? '.', 'runs'), String(runs));
-        note(`init run=${runs} cursor=${JSON.stringify(frame.cursor ?? null)} owner=${frame.owner ?? ''} secrets=${Object.keys(frame.secrets ?? {}).join(',')} env=${Object.keys(process.env).filter((key) => /TOKEN|KEY|SECRET/.test(key)).join(',')}`);
+        note(`init run=${runs} cursor=${JSON.stringify(frame.cursor ?? null)} owner=${frame.owner ?? ''} machines=${(frame.machines ?? []).join(',')} secrets=${Object.keys(frame.secrets ?? {}).join(',')} env=${Object.keys(process.env).filter((key) => /TOKEN|KEY|SECRET/.test(key)).join(',')}`);
         if (script.printSecret) for (const value of Object.values(frame.secrets ?? {})) process.stderr.write(`the secret is ${value}\n`);
         (script as Script & { run?: number }).run = runs;
         inited?.();
         continue;
       }
-      note(`${frame.type}${frame.id ? ` ${frame.id}` : ''}${frame.request ? ` ${frame.request}` : ''}`);
+      note(`${frame.type}${frame.id ? ` ${frame.id}` : ''}${frame.request ? ` ${frame.request}` : ''}${frame.machines ? ` ${frame.machines.join(',')}` : ''}`);
       if (frame.type === 'ack' && frame.id) {
         acks.add(frame.id);
         ackWaiter?.();

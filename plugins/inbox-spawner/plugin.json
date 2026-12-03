@@ -1,0 +1,14 @@
+{
+  "name": "inbox-spawner",
+  "description": "This machine's spawner for the person's inbox: it dials the inbox, and resumes the session a start request names through this daemon.",
+  "command": ["node", "main.js"],
+  "protocol": "plugin/1",
+  "params": { "type": "object", "properties": {}, "additionalProperties": false },
+  "secrets": [],
+  "tools": {},
+  "requires": ["node"],
+  "exclusive": "machine",
+  "heartbeatSeconds": 300,
+  "feedback": false,
+  "env": ["YOUR_ATTENTION_URL", "YOUR_ATTENTION_HOME", "HTTPS_PROXY", "NO_PROXY"]
+}

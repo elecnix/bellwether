@@ -88,9 +88,9 @@ A command may name `{instance}` and `{stateDir}` in an argument. Bellwether fill
 
 Each frame is one line of JSON, 64 KiB at most.
 
-The daemon sends `init` first. It carries the watch's id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` with `hasCursor`, `since`, `stateDir` and `instance`. After that, the daemon sends `ack` once an event and its cursor are on disk. Other frames are `delivered` and `read` for a plugin with feedback, `call`, `pause`, `resume` and `stop`.
+The daemon sends `init` first. It carries the watch's id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` with `hasCursor`, `since`, `stateDir` and `instance`. A daemon watch's `init` also carries `machines`, the other machines where the daemon holds child records. After that, the daemon sends `ack` once an event and its cursor are on disk. Other frames are `delivered` and `read` for a plugin with feedback, `call`, `resume-result`, `pause`, `resume` and `stop`, and `machines` when that list changes.
 
-The plugin sends `event` with `id`, `cursor`, `at`, `kind`, `text`, and optional `meta`, `coalesce` and `files`. Besides that, it sends `cursor` for progress with no event, `status` with `ok`, `degraded` or `waiting` and a reason, `heartbeat`, `result` for a call, and `done` with a reason.
+The plugin sends `event` with `id`, `cursor`, `at`, `kind`, `text`, and optional `meta`, `coalesce` and `files`. Besides that, it sends `cursor` for progress with no event, `status` with `ok`, `degraded` or `waiting` and a reason, `heartbeat`, `result` for a call, `resume-request` for a preset with `mayResume`, and `done` with a reason.
 
 A plugin's limit is 32 events in flight without an `ack`.
 
@@ -111,7 +111,7 @@ export default async function plugin(host) {
 }
 ```
 
-`emit` resolves once the daemon has the event on disk. It waits while 32 events are in flight or the daemon has paused the plugin. Heartbeats go out while the module's event loop turns. `host.onCall` answers a call to one of the plugin's tools, `host.onFeedback` hears `delivered` and `read`, and `host.signal` aborts on `stop`.
+`emit` resolves once the daemon has the event on disk. It waits while 32 events are in flight or the daemon has paused the plugin. Heartbeats go out while the module's event loop turns. `host.onCall` answers a call to one of the plugin's tools, `host.onFeedback` hears `delivered` and `read`, and `host.signal` aborts on `stop`. `host.resume` sends a resume request and settles with its outcome, and `host.machines` with `host.onMachines` read a daemon watch's list of machines.
 
 ## The packaged plugins
 
@@ -190,6 +190,10 @@ The cursor holds one position per channel, which the daemon stores with each eve
 
 Slack's answers change the watch's state. After a rate limit, the watch waits the number of seconds Slack returns, and it is `degraded` meanwhile. A channel Slack refuses, such as one the app hasn't joined, leaves the watch `degraded` with the channel and Slack's code, and the other channels go on. A token Slack refuses stops the plugin. The log then holds Slack's code, and the supervisor starts the plugin again, reading the preset's secret afresh.
 
+### `inbox-spawner`
+
+`inbox-spawner` serves the person's inbox as this machine's spawner: it dials the inbox, and resumes the session a start request names through this daemon. The daemon runs it from a preset with `owner: "daemon"`, and [the inbox spawner page](inbox-spawner.md) gives the preset, the pairing and each step.
+
 ### `slack-bot`
 
 `slack-bot` opens one Socket Mode connection for one Slack app. It forwards direct messages, mentions and replies in threads the bot joined, from the senders on its allow list. Each message the session receives gets an emoji reaction in Slack. On each connect, the plugin reads direct-message history, so a direct message sent while it was down arrives once. The plugin offers two tools, `slack-bot__reply` and `slack-bot__react`, and it does not relay tool approvals.
@@ -252,6 +256,13 @@ Presets live in `~/.config/bellwether/watches.json`, or in the file that `BELLWE
 
 A call with `preset` takes the preset's plugin, parameters and secrets. The caller may add only `name`, `since` and `instance`. A call with `plugin` supplies no secrets, so `watch_add` refuses a plugin that needs one. A preset keeps channel ids, patterns and host names out of the conversation and out of any repository.
 
+With `"owner": "daemon"`, a preset makes a daemon watch:
+
+- It serves the whole machine, with the visibility `machine`.
+- The daemon starts it at each of its own starts and keeps it across a hand-over. Once the preset loses that owner, the next start removes it.
+- `watch_add` refuses such a preset to a session.
+- The daemon refuses one whose plugin declares tools, since no session would call them.
+
 A secret reference takes one of three forms: `file:<path>` for a whole file, `file:<path>#NAME` for one `NAME=value` or `export NAME=value` line, or `keychain:<service>/<account>` for the macOS login keychain. Bellwether refuses a file that a group or other users can read. A daemon started outside the login session cannot read the keychain, and the error says to use a file instead.
 
 The daemon reads each secret when the plugin starts and hands it over in `init`. No command line, environment, record, log, tool reply or event carries the value, and the plugin's standard error has every secret value replaced by its name before it reaches the log. A plugin that prints a secret into an event puts it in the conversation, and Bellwether does not scan event text for secrets.
@@ -268,7 +279,7 @@ A watch is in one of eight states: `starting`, `running`, `degraded`, `waiting`,
 - A watch that cannot start waits, and the daemon tries again. Causes are a missing binary, a preset that no longer exists, or another watch that holds an exclusive plugin.
 - A daemon that starts after a crash ends a leftover plugin process whose pid, start time and command all match the pid file, before it starts a new one.
 
-A watch continues until `watch_remove`, `bellwether watch remove <id>`, the plugin saying `done`, or the retirement of its owner. A `done` watch stays listed, so its last event can arrive. The prune removes it a day after the owner reads its last event. A watch whose owner never comes back stays until someone removes it. No timer removes it, and `bellwether doctor` warns once the owner has been away a day.
+A watch continues until `watch_remove`, `bellwether watch remove <id>`, the plugin saying `done`, or the retirement of its owner. No session retires a daemon watch, and the next daemon start adds it again while its preset remains. A `done` watch stays listed, so its last event can arrive. The prune removes it a day after the owner reads its last event. A watch whose owner never comes back stays until someone removes it. No timer removes it, and `bellwether doctor` warns once the owner has been away a day.
 
 ### Back-pressure
 

@@ -74,11 +74,11 @@ import { spoolHasReceipt, writeReport } from '../core/report.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
-import { pruneWatches } from '../core/watches.ts';
+import { DAEMON_OWNER, pruneWatches } from '../core/watches.ts';
 import type { WatchEvent } from '../core/watch-types.ts';
 import { store as homeStore } from '../core/store/index.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
-import { WatchService, ownedBy, type OwnerConnection } from './watch-service.ts';
+import { WatchService, machinesWithChildren, ownedBy, type OwnerConnection } from './watch-service.ts';
 import { PluginBus, type PluginConnection, type SessionKey } from './plugin-bus.ts';
 import { attachedNamespaces, grantPlugin, removePlugin as removePluginGrant } from '../core/plugins.ts';
 import { pluginToolName } from '../core/plugin-tools.ts';
@@ -310,7 +310,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const answer = (result: ResumeAnswer): void => reply({ type: 'resume-result', key: request.key, ...result });
     void (resumeService as ResumeService).request(request, requester, answer).then(answer);
   };
-  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume });
+  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
   /** A connection as the watch service sees it. */
   const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
     push: (frame) => {
@@ -1222,6 +1222,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     links.stop();
     stopListening();
     stopLinkListening();
+    stopMachines();
     fs.rmSync(options.socketPath, { force: true });
     release(home, pid);
     await serverClosed;
@@ -2641,8 +2642,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   repairTools();
   // A child whose session is not connected has no watcher, so this daemon reads the panes once at its start (issue #428).
   reconcileQuiet();
-  // Every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
+  // The watches the daemon owns come from their presets first (issue #595), then every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
+  await watchService.armDaemonWatches();
   supervisor.armAll();
+  // A watch the daemon owns hears of each machine that gains or loses child records.
+  const stopMachines = onStoreChanged(() => supervisor.tellMachines());
 
   return {
     socketPath: options.socketPath,

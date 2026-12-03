@@ -108,7 +108,7 @@ export function resumeRequestOf(start) {
 /**
  * The inbox's reason for a daemon refusal, `<reason>: <detail>`. The daemon
  * words a session file that has gone as a refusal of its own, and the plugin
- * names it `transcript gone`, as it names a consultation `consulted now`. A
+ * names it `transcript gone`. A
  * session that ran on another machine is `no such agent` here, so the inbox
  * passes the request on to the spawner of that machine; `not allowed` would
  * end it.
@@ -120,7 +120,6 @@ export function refusalOf(given) {
   const head = at > 0 ? given.slice(0, at) : given;
   const detail = (at > 0 ? given.slice(at + 2) : given).slice(0, DETAIL_MAX);
   if (/session file is gone|transcript .*is gone/.test(detail)) return { reason: 'transcript gone', detail };
-  if (head === 'already live' && /consult/i.test(detail)) return { reason: 'consulted now', detail };
   if (head === 'not allowed' && /whose own daemon resumes it there/.test(detail)) return { reason: 'no such agent', detail };
   return { reason: head.slice(0, 64), detail };
 }

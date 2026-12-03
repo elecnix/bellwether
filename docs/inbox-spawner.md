@@ -75,9 +75,9 @@ Each step goes back to the inbox as one frame:
 | `resumed` | `start-started`, with this machine and the pane, or the session when the answer has no pane |
 | `refused` | `start-refused`, with the first words of the daemon's answer as the reason |
 
-A refusal keeps the daemon's reasons: `no such agent`, `already live`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`.
+A refusal keeps the daemon's reasons: `no such agent`, `already live`, `consulted now`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`.
 
-A session that ran on another machine gets `no such agent`, so the inbox passes the request on to the spawner of that machine, while `not allowed` stays for a refusal on authority. An `already live` refusal about a consultation becomes `consulted now`.
+A session that ran on another machine gets `no such agent`, so the inbox passes the request on to the spawner of that machine, while `not allowed` stays for a refusal on authority.
 
 `starts.json` keeps the steps of the last 500 keys. A key seen before gets the same steps again, under the new request's id, and nothing starts. After each hello, the plugin sends `start-state` with the state of each key it keeps.
 

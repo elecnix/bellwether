@@ -1,0 +1,97 @@
+// How a bellwether command reads its flags, and what `spawn` makes of them.
+// The command line is one argv word per token, so a flag that takes a value
+// takes exactly the next word, and a repeated flag accumulates rather than
+// replacing the one before it (issue #624).
+
+export interface Flags {
+  [key: string]: string | number | boolean | string[] | undefined;
+}
+
+export function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
+  const positional: string[] = [];
+  const flags: Flags = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index] as string;
+    if (!token.startsWith('--')) {
+      positional.push(token);
+      continue;
+    }
+    const key = token.slice(2);
+    const next = argv[index + 1];
+    // --args takes the next word as it stands, even one that begins with
+    // dashes, and the second --args adds to the first. An option that takes a
+    // value is therefore two flags: `--args -e --args PATH`.
+    if (key === 'args') {
+      if (next === undefined) throw new Error('--args needs a value; repeat the flag for each argument the harness takes');
+      const before = flags['args'];
+      flags['args'] = [...(Array.isArray(before) ? before : []), next];
+      index += 1;
+      continue;
+    }
+    // --json takes no value, so the word after it stays positional, as in `ancestry --json claude:<id>`.
+    if (next === undefined || next.startsWith('--') || key === 'json') {
+      flags[key] = true;
+      continue;
+    }
+    if (key === 'stuck-minutes' || key === 'inactive-minutes' || key === 'max-depth' || key === 'lines') {
+      flags[key] = Number(next);
+    } else {
+      flags[key] = next;
+    }
+    index += 1;
+  }
+  return { positional, flags };
+}
+
+export function str(flags: Flags, key: string): string | undefined {
+  const value = flags[key];
+  return typeof value === 'string' && value.length ? value : undefined;
+}
+
+export function num(flags: Flags, key: string): number | undefined {
+  const value = flags[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * The harness arguments from the command line, in the order the caller gave
+ * them. Each `--args` is one argv token, and the array is the one `agent_spawn`
+ * takes, so both entry points reach the harness with the same argv.
+ */
+export function harnessArgs(flags: Flags): string[] | undefined {
+  const value = flags['args'];
+  const args = Array.isArray(value) ? value : [];
+  for (const arg of args) {
+    // A dash word holding a space before any `=` is several arguments glued
+    // into one, which no harness can read. Splitting it would take an argument
+    // that holds a space away from every caller, so it is refused instead.
+    const equals = arg.indexOf('=');
+    const beforeEquals = equals === -1 ? arg : arg.slice(0, equals);
+    if (arg.startsWith('-') && /\s/.test(beforeEquals)) {
+      throw new Error(`--args takes one argument per flag, and "${arg}" holds several; repeat it for each one, as in \`--args -e --args PATH\``);
+    }
+  }
+  return args.length ? args : undefined;
+}
+
+/** The tool call `bellwether spawn` makes, from its flags. */
+export function spawnToolInput(flags: Flags): Record<string, unknown> {
+  const name = str(flags, 'name');
+  if (!name) throw new Error('spawn needs --name');
+  return {
+    kind: str(flags, 'kind') ?? 'pi',
+    name,
+    cwd: str(flags, 'cwd'),
+    prompt: str(flags, 'prompt'),
+    model: str(flags, 'model'),
+    provider: str(flags, 'provider'),
+    machine: str(flags, 'machine'),
+    focus: flags['focus'] === true,
+    stuck_minutes: num(flags, 'stuck-minutes'),
+    inactive_minutes: num(flags, 'inactive-minutes'),
+    max_depth: num(flags, 'max-depth'),
+    workspace: str(flags, 'workspace'),
+    workspace_label: str(flags, 'workspace-label'),
+    args: harnessArgs(flags),
+  };
+}

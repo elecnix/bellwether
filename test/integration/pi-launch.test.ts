@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { parseArgs, spawnToolInput } from '../../src/cli/flags.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
@@ -106,6 +107,21 @@ test('a caller\'s own arguments come after the approval, so a caller can refuse 
   await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-refused', prompt: 'report back', cwd: space.cwd, args: ['--no-approve'] });
   const args = startArgs(space.fake);
   assert.ok(args.indexOf('--approve') < args.indexOf('--no-approve'), `the caller's argument is not last: ${args.join(' ')}`);
+});
+
+test('a spawn from the command line reaches the harness with the same argv as agent_spawn with the same array', async (t) => {
+  const space = await room(t);
+  const extension = path.join(space.home, 'probe-extension.ts');
+  // An option that takes a value, which pi accepts only as two tokens, and a
+  // second option that begins with dashes.
+  const asks = ['-e', extension, '--no-approve'];
+  await runBellwetherTool(context(space), 'agent_spawn', { kind: 'pi', name: 'tool-pair', prompt: 'go', cwd: space.cwd, args: asks });
+  const { flags } = parseArgs(['spawn', '--kind', 'pi', '--name', 'cli-pair', '--cwd', space.cwd, '--prompt', 'go', '--args', '-e', '--args', extension, '--args', '--no-approve']);
+  await runBellwetherTool(context(space), 'agent_spawn', spawnToolInput(flags));
+  const [fromTool, fromCli] = harnessStarts(space.fake).map((start) => start.args as string[]);
+  assert.ok(fromTool && fromCli, 'both spawns reached herdr');
+  assert.deepEqual(fromCli.slice(-3), asks, `each --args arrives as its own token, in order: ${fromCli.join(' ')}`);
+  assert.deepEqual(fromCli, fromTool, `the command line and the tool call reach the harness with the same argv: ${fromCli.join(' ')} vs ${fromTool.join(' ')}`);
 });
 
 test('a pi spawn whose extension cannot be found fails, and leaves no tab, record or brief', async (t) => {

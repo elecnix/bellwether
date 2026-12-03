@@ -4,6 +4,7 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
+import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
@@ -81,38 +82,6 @@ import { newPluginToken, tokenHash } from './core/plugins.ts';
 import { isWatch } from './core/watches.ts';
 import { store as homeStore } from './core/store/index.ts';
 
-interface Flags {
-  [key: string]: string | number | boolean | undefined;
-}
-
-function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
-  const positional: string[] = [];
-  const flags: Flags = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index] as string;
-    if (!token.startsWith('--')) {
-      positional.push(token);
-      continue;
-    }
-    const key = token.slice(2);
-    const next = argv[index + 1];
-    // --json takes no value, so the word after it stays positional, as in `ancestry --json claude:<id>`.
-    if (next === undefined || next.startsWith('--') || key === 'json') {
-      flags[key] = true;
-      continue;
-    }
-    if (key === 'keys' || key === 'args') {
-      flags[key] = next;
-    } else if (key === 'stuck-minutes' || key === 'inactive-minutes' || key === 'max-depth' || key === 'lines') {
-      flags[key] = Number(next);
-    } else {
-      flags[key] = next;
-    }
-    index += 1;
-  }
-  return { positional, flags };
-}
-
 /**
  * Parse flags that each take the next word verbatim, whatever it starts with.
  * A report's text arrives from another machine and may begin with dashes.
@@ -129,16 +98,6 @@ function exactFlags(argv: string[], names: readonly string[]): Record<string, st
     index += 1;
   }
   return values;
-}
-
-function str(flags: Flags, key: string): string | undefined {
-  const value = flags[key];
-  return typeof value === 'string' && value.length ? value : undefined;
-}
-
-function num(flags: Flags, key: string): number | undefined {
-  const value = flags[key];
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /** The registry this CLI run works against: an explicit id, the environment, or this folder's own. */
@@ -782,9 +741,10 @@ const HELP_MACHINE: HelpLine[] = [
 ];
 
 const HELP_REGISTRY: HelpLine[] = [
-  { verb: 'spawn', text: '  spawn  --kind KIND --name NAME [--cwd DIR] [--prompt TEXT] [--model M] [--provider P] [--machine M] [--stuck-minutes N] [--inactive-minutes N] [--max-depth N] [--workspace new|ID|LABEL [--workspace-label L]] [--parent ID] [--focus]' },
+  { verb: 'spawn', text: '  spawn  --kind KIND --name NAME [--cwd DIR] [--prompt TEXT] [--model M] [--provider P] [--machine M] [--stuck-minutes N] [--inactive-minutes N] [--max-depth N] [--workspace new|ID|LABEL [--workspace-label L]] [--args ARG]... [--parent ID] [--focus]' },
   { verb: 'spawn', text: '         --parent ID                        act for this registry; it must be one of this machine\'s parents, which `bellwether parents` prints. A parent on another machine starts its children there, so its id is not one to name here' },
   { verb: 'spawn', text: '         --workspace new                   start the child in a workspace of its own, on its machine, where its own children open too; Bellwether closes it once it is empty' },
+  { verb: 'spawn', text: '         --args ARG                        one more argument for the child harness, appended after Bellwether\'s own in the order given; repeat the flag for an option that takes a value, as in `--args -e --args PATH`, because each --args is one argv token and a value holding a space stays one argument' },
   { verb: 'watch', text: '  watch  [--parent ID] [--tick-ms N]       one line per child event, then keeps reading' },
   { verb: 'list', text: '  list   [--parent ID]                     the children of the registry this command acts for; `bellwether parents` names the registries this machine has' },
   { verb: 'read', text: '  read   CHILD [--lines N]' },
@@ -985,24 +945,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
 
   try {
     if (command === 'spawn') {
-      const name = str(flags, 'name');
-      if (!name) throw new Error('spawn needs --name');
-      console.log(await daemon.tool('agent_spawn', {
-        kind: str(flags, 'kind') ?? 'pi',
-        name,
-        cwd: str(flags, 'cwd'),
-        prompt: str(flags, 'prompt'),
-        model: str(flags, 'model'),
-        provider: str(flags, 'provider'),
-        machine: str(flags, 'machine'),
-        focus: flags['focus'] === true,
-        stuck_minutes: num(flags, 'stuck-minutes'),
-        inactive_minutes: num(flags, 'inactive-minutes'),
-        max_depth: num(flags, 'max-depth'),
-        workspace: str(flags, 'workspace'),
-        workspace_label: str(flags, 'workspace-label'),
-        args: str(flags, 'args')?.split('\u0000'),
-      }));
+      console.log(await daemon.tool('agent_spawn', spawnToolInput(flags)));
     } else if (command === 'list') {
       console.log(await daemon.tool('agent_list', {}));
     } else if (command === 'read') {

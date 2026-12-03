@@ -83,6 +83,19 @@ export interface KnowledgeCard {
 }
 
 /** How an agent stood to another session, at one stage of its life. */
+/**
+ * The variable a consultation's harness starts with (issue #596). A
+ * your-attention client that reads it as `off` adds `deliver=off` to its
+ * stream, so the inbox keeps the card answers meant for the work away from a
+ * session that only answers questions about it.
+ */
+export const CONSULT_DELIVER_ENV = 'YOUR_ATTENTION_DELIVER';
+
+/** The environment a consultation's harness starts with, or none for any other start. */
+export function consultEnvironment(consulting: boolean): Record<string, string> {
+  return consulting ? { [CONSULT_DELIVER_ENV]: 'off' } : {};
+}
+
 export type KnowledgeRelationKind = 'spawned' | 'adopted' | 'freed' | 'resumed' | 'consulted';
 
 /**
@@ -95,16 +108,21 @@ export interface KnowledgeRelation {
   kind: KnowledgeRelationKind;
   /**
    * Who held it: the session id of the parent that spawned or adopted it, or,
-   * for a freeing, the peer address the agent answers to afterwards.
+   * for a freeing, the peer address the agent answers to afterwards. A resume
+   * on request names the holder it came back under, the peer address of a
+   * freed session, or `root` (issue #596).
    */
   address: string;
   /** The name the other side went by then. */
   name?: string;
   /**
    * For a freeing: the address of the session that freed it, so a reader can
-   * tell the peer the agent now answers to from the parent it lost.
+   * tell the peer the agent now answers to from the parent it lost. For a
+   * resume on request: `inbox` when a person's answer asked, or the plugin.
    */
   by?: string;
+  /** For a resume on request: the card whose answer brought the session back. */
+  card?: string;
   /** The machine, as `local` or a saved herdr machine. */
   host?: string;
   at: string;
@@ -225,7 +243,12 @@ export function rememberChildId(entry: KnowledgeEntry, childId: string): void {
  */
 export function addRelation(entry: KnowledgeEntry, relation: KnowledgeRelation): void {
   const newest = entry.lineage[0];
-  if (newest && newest.kind === relation.kind && newest.address === relation.address && newest.at === relation.at) return;
+  if (newest && newest.kind === relation.kind && newest.address === relation.address && newest.at === relation.at) {
+    // The same stage, written by a second writer that knows why it happened: the first copy keeps what it said and gains the rest.
+    if (relation.by && !newest.by) newest.by = relation.by;
+    if (relation.card && !newest.card) newest.card = relation.card;
+    return;
+  }
   entry.lineage.unshift(relation);
   if (entry.lineage.length > KNOWLEDGE_LINEAGE_MAX) entry.lineage.length = KNOWLEDGE_LINEAGE_MAX;
 }

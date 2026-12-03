@@ -72,6 +72,23 @@ A recipient can send a child back with `agent_return` and a reason, and only to 
 
 Stale rows answer as the row for how the parent holds the child: started, adopted or claimed.
 
+## The landing of a resume on request
+
+A plugin a person trusted can ask the daemon to bring a session back, such as when an answer arrives on a card the session posted before it retired ([plugins](plugins.md#resume-on-request)). The session comes back as a child of whatever holds it now, read from the records on this machine. It never becomes a child of the plugin or of the daemon. A plugin isn't a session and doesn't read reports, so a child of it would report to nobody while it looked supervised ([#596](https://github.com/elecnix/bellwether/issues/596)).
+
+A request whose `by` is `person` comes from a person's own act, such as an answer saved on a card. The daemon takes that field only from a plugin that may resume at all: a granted attached plugin, or a supervised one whose preset sets `mayResume`.
+
+| What the record says | A person asked | Another plugin asked |
+|---|---|---|
+| a parent that has not retired, running or not | that parent's child | that parent's child |
+| a parent that retired, and the adopter its retirement named | the adopter's child | the adopter's child |
+| an adopter whose record this machine dropped | a root | `no parent record` |
+| a freeing, by a retirement or by a person | a freed session, at its peer address | `no parent record` |
+| no parent at all, such as a root session | a root | a root |
+| any of these, while the session runs as a consultation | `consulted now` | `consulted now` |
+
+A session target whose own record runs as a child resolves to that child, so it comes back with its parent link rather than as a session of its own. A parent that gets a child back without asking hears a `resumed` event that specifies the plugin and the card. The daemon writes it to the parent's spool, so a parent that runs nowhere reads it once it comes back. A person's answer lets a session that lost its parent link come back without one, since a refusal would leave that answer waiting with no session to take it. A consultation refuses every row, because a resume beside it would be a second copy of one transcript. `resumeLanding` in `src/core/authority.ts` holds the table.
+
 ## Policies the daemon applies on its own
 
 Some decisions arise without an act from a parent. `heldByAdoption` decides each of them in one line, so a change for an adopted child happens in one place:

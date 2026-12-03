@@ -93,7 +93,7 @@ export class PluginClient {
    * message. `onQueued` hears a `queued` answer while the machine runs its cap,
    * and the promise settles with `resumed` or `refused`.
    */
-  async resume(request: { key: string; to: string; text: string; card?: string }, onQueued: (answer: Record<string, unknown>) => void = () => {}): Promise<{ outcome: 'resumed' | 'refused'; reason?: string; paneId?: string; session?: string }> {
+  async resume(request: { key: string; to: string; text: string; card?: string; by?: 'person' }, onQueued: (answer: Record<string, unknown>) => void = () => {}): Promise<{ outcome: 'resumed' | 'refused'; reason?: string; paneId?: string; session?: string }> {
     return new Promise((resolve) => {
       this.waiting.set(`r:${request.key}`, (answer) => {
         if (answer['outcome'] === 'queued') {

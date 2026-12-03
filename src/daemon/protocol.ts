@@ -914,6 +914,8 @@ export interface PluginResumeRequest {
   to: string;
   text: string;
   card?: string;
+  /** `person` when a person's own act asked, such as an answer saved on a card (issue #596). */
+  by?: 'person';
 }
 
 /** An attached plugin says it is alive, with nothing to say. */
@@ -2050,7 +2052,8 @@ export function parseRequest(line: string): DaemonRequest {
       const to = text(value['to']);
       if (!key || key.length > 500 || !to || typeof value['text'] !== 'string') throw new ProtocolError('invalid_resume_request', 'a resume-request needs a key of at most 500 characters, a to and a text');
       const card = text(value['card']);
-      return { type: 'resume-request', key, to, text: value['text'], ...(card ? { card } : {}) };
+      if (value['by'] !== undefined && value['by'] !== 'person') throw new ProtocolError('invalid_resume_request', 'a resume-request: by is person or absent');
+      return { type: 'resume-request', key, to, text: value['text'], ...(card ? { card } : {}), ...(value['by'] === 'person' ? { by: 'person' as const } : {}) };
     }
     case 'plugin-revoke': {
       const id = text(value['id']);

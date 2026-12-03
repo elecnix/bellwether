@@ -30,7 +30,7 @@ export type PluginFrame =
   | { type: 'heartbeat' }
   | { type: 'result'; request: string; ok: boolean; text?: string; error?: string }
   | { type: 'done'; reason: string }
-  | { type: 'resume-request'; key: string; to: string; text: string; card?: string };
+  | { type: 'resume-request'; key: string; to: string; text: string; card?: string; by?: 'person' };
 
 export type DaemonFrame =
   | { type: 'init'; watch: { id: string; name: string }; owner?: string; params: Record<string, unknown>; secrets: Record<string, string>; cursor?: WatchCursor; hasCursor: boolean; since: string; stateDir: string; instance?: string }
@@ -169,7 +169,9 @@ export function parsePluginFrame(line: string): PluginFrame {
       const to = shortString(frame, 'to', 300) as string;
       if (typeof frame['text'] !== 'string') throw bad('resume-request needs text as a string');
       const card = shortString(frame, 'card', 200, false);
-      return { type: 'resume-request', key, to, text: frame['text'], ...(card ? { card } : {}) };
+      // A person's act asked (issue #596). Any other value is refused, so a plugin cannot claim a third kind of asker.
+      if (frame['by'] !== undefined && frame['by'] !== 'person') throw bad('resume-request: by is person or absent');
+      return { type: 'resume-request', key, to, text: frame['text'], ...(card ? { card } : {}), ...(frame['by'] === 'person' ? { by: 'person' as const } : {}) };
     }
     default:
       throw new FrameError('unknown_type', `a frame of type ${JSON.stringify(frame['type'])} is not in plugin/1`);

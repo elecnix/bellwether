@@ -241,7 +241,9 @@ Only a plugin a person trusted may ask. The daemon accepts a resume request from
 
 A resume brings back the same harness session under the parent that owned it. The daemon finds the child's record and its parent, and runs the resume as that parent's act, the path `bellwether resume` takes today. When the record specifies an adopter, because the parent retired and a peer or the parent's own parent adopted the session, the resume runs as the adopter's act. It never creates a parent, and it never moves the agent under the requesting plugin.
 
-One refusal comes from that rule. When the record names neither a parent nor an adopter, the daemon refuses with `no parent record`. That answer stays with the plugin, which can post a card for a person or ask a new parent.
+One refusal comes from that rule. When the parent freed the session, or handed it to an adopter whose record this machine dropped, the daemon refuses with `no parent record`. That answer stays with the plugin, which can post a card for a person or ask a new parent.
+
+A request whose `by` is `person` comes from a person's own act, and the daemon resumes such a session anyway. A freed session comes back by its own record, at its peer address. A session whose adopter's record this machine dropped comes back as a root. A session that never had a parent comes back as a root for any plugin. A parent that gets a child back hears a `resumed` event through its spool, and the lineage records `resumed` with `by: inbox` and the card. [Authority](../authority.md#the-landing-of-a-resume-on-request) gives the table ([#596](https://github.com/elecnix/bellwether/issues/596)).
 
 Retirement removes a worktree only after proving the work is on a remote branch or in a merged pull request, so a retired agent that gets a card answer usually has no worktree. Refusing then would make resume useless in its main case.
 
@@ -257,7 +259,7 @@ A resume runs on the machine with the agent's record and its worktree, the daemo
 - **Cap.** At most two resumes run at once on one machine (`RESUME_CAP`). A request over the cap queues, and it says where it stands.
 - **One live copy.** A resume never starts a second copy of a session that still runs. The daemon checks the registry, the pane named on the record, and the harness's own session store before it starts anything.
 - **Dedupe.** Each request has a key, which the plugin sets from the card id and the answer's id. The daemon keeps the last 1,000 keys or a day, whichever is longer, and a repeated key returns the first outcome instead of resuming again. When two answers arrive for one card, the agent resumes once.
-- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live` or `not allowed`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it.
+- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now` or `not allowed`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it.
 
 ### The resumed message
 
@@ -298,7 +300,7 @@ A supervised plugin sends:
 | `status` | `ok`, `degraded`, or `waiting`, with a reason |
 | `heartbeat` | Still alive, with nothing to say |
 | `result` | The answer to a `call`, with `ok` and a text or an error |
-| `resume-request` | `key`, `to`, `text` and an optional `card`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
+| `resume-request` | `key`, `to`, `text`, an optional `card`, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
 | `done` | The source ended, with a reason |
 
 A supervised plugin may have up to 32 events without an `ack` in flight, and waits once the window fills. It emits events in cursor order. It exits when its standard input closes, so a daemon that exits takes its plugins with it.
@@ -309,7 +311,7 @@ An attached plugin sends `plugin-hello` first, with `name`, `token`, `protocol`,
 | --- | --- |
 | `plugin-tools` | The full tool list again, after a change |
 | `message` | `id`, `to`, `text`, `at` and optional `meta` |
-| `resume-request` | `key`, `to`, `text` and an optional `card`: asks Bellwether to resume a retired agent |
+| `resume-request` | `key`, `to`, `text`, an optional `card`, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent |
 | `heartbeat` | Still alive |
 | `tool-result` | The answer to a `tool-call`, with `ok` and a text or an error |
 | `bye` | Closing on purpose |

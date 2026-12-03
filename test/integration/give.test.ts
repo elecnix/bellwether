@@ -334,3 +334,16 @@ test('a freed child that another session adopts reports there under the id its a
   await kid(space, WRITER.id).client.tool('parent_report', { status: 'progress', text: 'Heard again.' });
   await until('the report at the adopter', () => kid(space, NANNY.id).events.find((entry) => entry.text.includes('Heard again.')));
 });
+
+test('a resume a plugin asked for reaches the session that holds the child once, as a resumed event that names who asked (issue #596)', async (t) => {
+  const space = await room(t, [WRITER]);
+  const { writeReport } = await import('../../src/core/report.ts');
+  writeReport({ parentId: space.parentId, childId: WRITER.id, childName: WRITER.name, status: 'progress', text: "writer came back as your child: the person's answer on card card-1 reached it through plugin example-inbox, and Bellwether resumed it in pane w1:p1. Its reports reach you as before.", resumed: { childId: WRITER.id, by: 'inbox', plugin: 'example-inbox', card: 'card-1', at: new Date().toISOString() } });
+  const told = await until('the resumed event', () => space.events.find((entry) => entry.event === 'resumed' && entry.childId === WRITER.id));
+  assert.match(told.text, /came back as your child: the person's answer on card card-1/);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const resumed = space.events.filter((entry) => entry.event === 'resumed');
+  // A push before the receipt lands can carry the entry again; the adapter reads it once, by its receipt.
+  assert.equal(new Set(resumed.map((entry) => entry.receipt)).size, 1, 'once');
+  assert.equal(space.events.filter((entry) => entry.event === 'report' && entry.childId === WRITER.id).length, 0, 'and never as a report from the child');
+});

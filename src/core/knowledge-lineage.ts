@@ -34,8 +34,8 @@ export interface Relater {
 }
 
 /** One relation, ready to add: what happened, with whom, on which machine and when. */
-export function relationOf(kind: KnowledgeRelationKind, who: Relater, at: string, extra: { by?: string; machine?: string } = {}): KnowledgeRelation {
-  return { kind, address: who.address, name: who.name, host: extra.machine ?? who.host, at, ...(extra.by ? { by: extra.by } : {}) };
+export function relationOf(kind: KnowledgeRelationKind, who: Relater, at: string, extra: { by?: string; machine?: string; card?: string } = {}): KnowledgeRelation {
+  return { kind, address: who.address, name: who.name, host: extra.machine ?? who.host, at, ...(extra.by ? { by: extra.by } : {}), ...(extra.card ? { card: extra.card } : {}) };
 }
 
 /** The relater a parent session is: the registry id it answers to, its name, and its machine. */
@@ -234,6 +234,21 @@ export function learnConsulted(card: KnowledgeCard, who: Relater, at: string): K
 }
 
 /**
+ * Record a resume a plugin asked for (issue #596): the holder the session came
+ * back under, the peer address of a freed session, or `root`; who asked, as
+ * `inbox` for a person's answer; and the card. The watcher may write the same
+ * stage when it learns the child's session, and the two copies become one.
+ */
+export function learnResumed(card: KnowledgeCard, holder: Relater, at: string, why: { by: string; card?: string }): KnowledgeEntry | undefined {
+  if (!card.session) return undefined;
+  const entry = ensureEntry(card);
+  return store().updateKnowledge(entry.key, (kept) => {
+    keepCard(kept, card);
+    addStage(kept, relationOf('resumed', holder, at, { by: why.by, ...(why.card ? { card: why.card } : {}) }));
+  });
+}
+
+/**
  * Record the transcript this machine found for the session, and whether the
  * file was there when it looked (issue #501). A search promises a resume only
  * for an entry whose last check found the file, so without this every
@@ -281,8 +296,6 @@ export function learnCard(card: KnowledgeCard): KnowledgeEntry | undefined {
 
 /** Add one stage unless the entry already holds that same stage as its newest. */
 function addStage(entry: KnowledgeEntry, relation: KnowledgeRelation): void {
-  const newest = entry.lineage[0];
-  if (newest && newest.kind === relation.kind && newest.address === relation.address && newest.at === relation.at) return;
   addRelation(entry, relation);
 }
 

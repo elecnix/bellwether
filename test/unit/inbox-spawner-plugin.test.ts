@@ -59,13 +59,16 @@ test("a daemon refusal keeps the reason it starts with, and names a gone transcr
   assert.equal(refusalOf('worktree unrecoverable: abc1234').reason, 'worktree unrecoverable');
   assert.equal(refusalOf('not allowed: session claude-code-x names claude-code session x, and its session file is gone (/example/x.jsonl does not exist), so there is nothing to resume.').reason, 'transcript gone');
   assert.equal(refusalOf('already live: session x is consulted now in pane w1:p2').reason, 'consulted now');
+  assert.deepEqual(refusalOf('not allowed: writer ran on machine example-far, whose own daemon resumes it there'), { reason: 'no such agent', detail: 'writer ran on machine example-far, whose own daemon resumes it there' }, 'another machine passes the request to its spawner');
+  assert.equal(refusalOf('not allowed: the visibility of plugin inbox-spawner does not include session:x').reason, 'not allowed', 'an authority refusal ends the request');
   assert.deepEqual(refusalOf('no parent record: example-parent freed child c1'), { reason: 'no parent record', detail: 'example-parent freed child c1' }, 'a reason outside the inbox list goes as given');
   assert.equal(refusalOf(`not allowed: ${'x'.repeat(900)}`).detail.length, 500);
 });
 
-test('the gone-transcript sentence the plugin reads is the one session-resume writes', () => {
-  const source = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', 'core', 'session-resume.ts'), 'utf8');
-  assert.match(source, /its session file is gone/);
+test('the sentences the plugin reads are the ones the daemon writes', () => {
+  const read = (file: string) => fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', ...file.split('/')), 'utf8');
+  assert.match(read('core/session-resume.ts'), /its session file is gone/);
+  assert.match(read('daemon/resume-service.ts'), /refuse\('not allowed', `\$\{child\.name\} ran on machine \$\{hostOf\(child\)\}, whose own daemon resumes it there`\)/);
 });
 
 test("a host is the machine name up to its first dot, as a card's origin gives it", () => {

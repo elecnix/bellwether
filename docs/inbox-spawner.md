@@ -45,7 +45,7 @@ The spawner pairs once. Its token is its own, with the role `spawner`, because a
 
 The hello lists this machine, by its name up to the first dot, and each saved herdr machine where this daemon holds child records. The daemon sends that list when the plugin starts, and again whenever it changes. The plugin then says hello again on a new socket.
 
-A hello never lists a host that the pairing didn't approve. To serve a machine added later, delete `pairing.json` and approve the new pairing card. Each machine's daemon resumes its own sessions, so a start for a session that ran on another machine gets `not allowed` from this daemon.
+A hello never lists a host that the pairing didn't approve. To serve a machine added later, delete `pairing.json` and approve the new pairing card. Each machine's daemon resumes its own sessions, so here a start for a session that ran on another machine gets `no such agent`, and the inbox sends the request on to the next spawner.
 
 ## A start request
 
@@ -75,7 +75,9 @@ Each step goes back to the inbox as one frame:
 | `resumed` | `start-started`, with this machine and the pane, or the session when the answer has no pane |
 | `refused` | `start-refused`, with the first words of the daemon's answer as the reason |
 
-A refusal keeps the daemon's reasons: `no such agent`, `already live`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`. An `already live` refusal about a consultation becomes `consulted now`.
+A refusal keeps the daemon's reasons: `no such agent`, `already live`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`.
+
+A session that ran on another machine gets `no such agent`, so the inbox passes the request on to the spawner of that machine, while `not allowed` stays for a refusal on authority. An `already live` refusal about a consultation becomes `consulted now`.
 
 `starts.json` keeps the steps of the last 500 keys. A key seen before gets the same steps again, under the new request's id, and nothing starts. After each hello, the plugin sends `start-state` with the state of each key it keeps.
 

@@ -437,3 +437,63 @@ export function authorityLines(parents: readonly ParentRecord[], claims: readonl
   }
   return lines;
 }
+
+// Where a resume on request lands (issue #596, the design's "The parent
+// link"). A session that comes back is a child of whatever holds it now, and
+// never a child of the plugin that asked or of the daemon: a plugin is not a
+// session and reads no reports, so a child of it would report to nobody while
+// it looked supervised. The resume service reads the record's link, and this
+// table decides.
+//
+//   the record's link                          a person asked       another plugin asked
+//   a parent that has not retired, running     that parent's child  that parent's child
+//     or not
+//   a parent that retired, and the adopter     the adopter's child  the adopter's child
+//     its retirement named
+//   that adopter's record is gone              a root               no parent record
+//   a freeing, by a retirement or a person     a freed session      no parent record
+//   no parent at all                           a root               a root
+//   any, while the session runs as a           consulted now        consulted now
+//     consultation
+//
+// A record with no parent at all resumes by its own record for any plugin, as
+// `bellwether resume` does. The person's own answer is what lets a session
+// whose parent link is gone come back without one: a refusal would leave that
+// answer waiting with no session to take it.
+
+/** What the record says about the session's parent, read by the resume service. */
+export type ResumeLink =
+  /** The parent that holds the record has not retired, whether it runs now or not. */
+  | { kind: 'parent'; holder: string }
+  /** The parent retired, and its retirement named this adopter, whose record this machine holds. */
+  | { kind: 'adopter'; holder: string }
+  /** The parent retired and named an adopter, whose record this machine no longer holds. */
+  | { kind: 'adopter-gone'; why: string }
+  /** A retirement freed the session, or a person did: it answers at its peer address. */
+  | { kind: 'freed'; address: string; why: string }
+  /** The record never had a parent, such as a root session or one a person started by hand. */
+  | { kind: 'none' };
+
+/** Where the session comes back, or why it does not. */
+export type ResumeLanding = { as: 'child'; holder: string } | { as: 'freed'; address: string } | { as: 'root' } | { refused: 'no parent record' | 'consulted now'; detail: string };
+
+/**
+ * Where a resume on request lands. `byPerson` is a request whose `by` is
+ * `person`, from a plugin a person trusted to resume; `consulted` is the
+ * sentence that says the session runs as a consultation now, when it does,
+ * because a resume beside it would be a second copy of one transcript.
+ */
+export function resumeLanding(link: ResumeLink, ask: { byPerson: boolean; consulted?: string }): ResumeLanding {
+  if (ask.consulted) return { refused: 'consulted now', detail: ask.consulted };
+  switch (link.kind) {
+    case 'parent':
+    case 'adopter':
+      return { as: 'child', holder: link.holder };
+    case 'adopter-gone':
+      return ask.byPerson ? { as: 'root' } : { refused: 'no parent record', detail: link.why };
+    case 'freed':
+      return ask.byPerson ? { as: 'freed', address: link.address } : { refused: 'no parent record', detail: link.why };
+    case 'none':
+      return { as: 'root' };
+  }
+}

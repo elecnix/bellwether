@@ -1815,6 +1815,7 @@ export class Watcher {
   private acceptReport(report: SpoolReport): void {
     if (report.peer) return this.acceptPeer(report, report.peer);
     if (report.gift) return this.acceptGift(report, report.gift);
+    if (report.resumed) return this.acceptResumed(report, report.resumed);
     const record = readParent(this.parentId);
     const child = record?.children.find((entry) => entry.id === report.childId || entry.name === report.childName);
     if (!child) {
@@ -1851,6 +1852,18 @@ export class Watcher {
     if (!child) return;
     const label = childLabel(child);
     this.offer(child, 'given', `${label} is now your child, given by ${gift.fromName} (${gift.from}) at ${gift.at}${gift.reason ? `, because ${gift.reason}` : ''}.\n${report.text.split('\n').slice(1).join('\n')}`);
+    this.publish();
+  }
+
+  /**
+   * A resume a plugin asked for, read from the spool line the daemon wrote: the
+   * parent hears once that its child came back without its asking, and who
+   * asked (issue #596). A parent that ran nowhere then reads it when it comes back.
+   */
+  private acceptResumed(report: SpoolReport, resumed: NonNullable<SpoolReport['resumed']>): void {
+    const child = readParent(this.parentId)?.children.find((entry) => entry.id === resumed.childId);
+    if (!child) return;
+    this.offer(child, 'resumed', report.text);
     this.publish();
   }
 

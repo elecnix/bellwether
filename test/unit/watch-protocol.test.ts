@@ -83,3 +83,9 @@ test('a line of a lines plugin becomes one event, and a JSON line may name its o
   assert.deepEqual(lineEvent('{"id":"p-9","kind":"pattern","text":"new pattern"}', { run: 'r1', n: 4, at: '2026-01-01T00:00:00.000Z', kind: 'line' }), { type: 'event', id: 'p-9', at: '2026-01-01T00:00:00.000Z', kind: 'pattern', text: 'new pattern' });
   assert.equal(lineEvent('   ', { run: 'r1', n: 5, at: '2026-01-01T00:00:00.000Z', kind: 'line' }), undefined, 'a blank line is no event');
 });
+
+test('a resume-request carries by: person and nothing else in by (issue #596)', () => {
+  assert.deepEqual(parsePluginFrame(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', card: 'c1', by: 'person' })), { type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', card: 'c1', by: 'person' });
+  assert.deepEqual(parsePluginFrame(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes' })), { type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes' });
+  assert.throws(() => parsePluginFrame(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', by: 'agent' })), /by is person or absent/);
+});

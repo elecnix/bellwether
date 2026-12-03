@@ -144,3 +144,40 @@ test('a working turn ends, and the entry keeps when, which the search sorts by',
   assert.equal(store().knowledge('pi:ses-1')?.knownAsOf, '2026-11-30T18:00:00.000Z', 'the newest working turn wins');
   assert.equal(learnWorkedTurn(child({ host: 'tower' })), undefined, "a far child's entry belongs to its own machine");
 });
+
+test('the child that runs a consultation starts with YOUR_ATTENTION_DELIVER=off, and no other child does (issue #596)', async () => {
+  const { childEnv } = await import('../../src/core/spawn.ts');
+  const { beginConsultation, cardOfChild, ensureEntry } = await import('../../src/core/knowledge-lineage.ts');
+  const { emptyParent } = await import('../../src/core/registry.ts');
+  const session = `sess-consult-env-${Math.random().toString(36).slice(2, 8)}`;
+  const base = { name: 'asked', kind: 'pi', harness: 'pi', host: 'local', depth: 1, startedAt: '2026-12-01T00:00:00.000Z', session: { kind: 'id', value: session } };
+  const consulting = { ...base, id: 'c-consulting' } as never;
+  const working = { ...base, id: 'c-working' } as never;
+  ensureEntry(cardOfChild(consulting));
+  beginConsultation(cardOfChild(consulting), { childId: 'c-consulting', by: 'pi-asker', at: '2026-12-01T00:00:00.000Z' });
+  const parent = emptyParent('pi', 'asker', '/tmp');
+  assert.equal(childEnv(parent, consulting)['YOUR_ATTENTION_DELIVER'], 'off');
+  assert.equal(childEnv(parent, working)['YOUR_ATTENTION_DELIVER'], undefined);
+});
+
+test('a resume on request and the watcher write one resumed stage between them, which names the inbox and the card (issue #596)', async () => {
+  const { learnResumed } = await import('../../src/core/knowledge-lineage.ts');
+  const holder = saveParent(emptyParent('pi', `holder-${Math.random().toString(36).slice(2, 8)}`, os.tmpdir()));
+  const at = '2026-12-02T10:00:00.000Z';
+  for (const order of ['request first', 'watcher first']) {
+    const session = `sess-merge-${order.replace(' ', '-')}-${Math.random().toString(36).slice(2, 8)}`;
+    const child = { id: `c-${session}`, name: 'back', kind: 'pi', harness: 'pi', host: 'local', depth: 1, startedAt: at, origin: 'resume', cwd: os.tmpdir(), session: { kind: 'id', value: session } } as unknown as ChildRecord;
+    const viaRequest = (): unknown => learnResumed(cardOfChild(child), parentRelater(holder), at, { by: 'inbox', card: 'card-1' });
+    const viaWatcher = (): unknown => learnChild(holder, child);
+    if (order === 'request first') {
+      viaRequest();
+      viaWatcher();
+    } else {
+      viaWatcher();
+      viaRequest();
+    }
+    const lineage = store().knowledge(knowledgeKey('pi', session))?.lineage ?? [];
+    assert.equal(lineage.length, 1, order);
+    assert.deepEqual({ kind: lineage[0]?.kind, address: lineage[0]?.address, by: lineage[0]?.by, card: lineage[0]?.card }, { kind: 'resumed', address: holder.id, by: 'inbox', card: 'card-1' }, order);
+  }
+});

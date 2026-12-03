@@ -178,6 +178,8 @@ test('a consultation starts the harness on the session, records the consulted st
   const args = started?.args ?? [];
   assert.deepEqual(args.slice(args.indexOf('--session'), args.indexOf('--session') + 2), ['--session', space.file], 'pi reopens the session the card names');
   assert.equal(record.restartNotice, undefined, 'a consultation reads no notice about a launch nobody changed');
+  const opened = space.fake.requests.filter((request) => request.method === 'tab.create' || request.method === 'workspace.create').at(-1);
+  assert.equal((opened?.params['env'] as Record<string, string> | undefined)?.['YOUR_ATTENTION_DELIVER'], 'off', 'a consultation never takes a card\'s answer (issue #596)');
 
   assert.match(consulted.stdout, new RegExp(`^Consulted writer \\(${before.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\): started pi on session ${SESSION} in pane ${record.paneId}, tab [^ ]+(, workspace [^,]+)?, with --session `));
   assert.match(consulted.stdout, /The entry records a consulted stage for claude-code session lead-session \(claude-code-lead-session\) on /);

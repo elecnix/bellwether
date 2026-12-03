@@ -178,3 +178,22 @@ test("a claim on a pane a parent here started is stale, because Bellwether opene
   const claim = { schema: 1, childId: 'c-far', name: 'far', kind: 'claude', parentId: 'pi-far', registeredAt: AT, paneId: 'w1:p2', adopted: true } as RelayRecord;
   assert.ok(!authorityLines([parent], [claim]).some((line) => line.startsWith('fail')));
 });
+
+test('a resume on request lands where the record\'s parent link says, and a person\'s request comes back where another plugin\'s is refused (issue #596)', async () => {
+  const { resumeLanding } = await import('../../src/core/authority.ts');
+  const person = { byPerson: true };
+  const plugin = { byPerson: false };
+  // A parent that has not retired, running or not, and an adopter its retirement named: the same for either requester.
+  for (const ask of [person, plugin]) {
+    assert.deepEqual(resumeLanding({ kind: 'parent', holder: 'pi-parent' }, ask), { as: 'child', holder: 'pi-parent' });
+    assert.deepEqual(resumeLanding({ kind: 'adopter', holder: 'pi-adopter' }, ask), { as: 'child', holder: 'pi-adopter' });
+    assert.deepEqual(resumeLanding({ kind: 'none' }, ask), { as: 'root' });
+  }
+  // A freeing, and an adopter whose record is gone: the person's answer brings the session back, and another plugin keeps the refusal.
+  assert.deepEqual(resumeLanding({ kind: 'freed', address: 'c-loose', why: 'pi-parent freed child c-loose' }, person), { as: 'freed', address: 'c-loose' });
+  assert.deepEqual(resumeLanding({ kind: 'freed', address: 'c-loose', why: 'pi-parent freed child c-loose' }, plugin), { refused: 'no parent record', detail: 'pi-parent freed child c-loose' });
+  assert.deepEqual(resumeLanding({ kind: 'adopter-gone', why: 'pi-adopter is gone' }, person), { as: 'root' });
+  assert.deepEqual(resumeLanding({ kind: 'adopter-gone', why: 'pi-adopter is gone' }, plugin), { refused: 'no parent record', detail: 'pi-adopter is gone' });
+  // A consultation that runs now refuses every row, for either requester.
+  for (const ask of [person, plugin]) assert.deepEqual(resumeLanding({ kind: 'parent', holder: 'pi-parent' }, { ...ask, consulted: 'it runs as a consultation' }), { refused: 'consulted now', detail: 'it runs as a consultation' });
+});

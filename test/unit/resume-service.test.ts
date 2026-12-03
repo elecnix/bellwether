@@ -146,3 +146,168 @@ test('a child whose retired parent freed its children, or one a parent freed, ha
   const holder = saveParent({ ...emptyParent('pi', `freer-${Math.random()}`, os.tmpdir(), {}), freed: [{ id: 'c-free', name: 'loose', kind: 'pi', harness: 'pi', host: LOCAL_HOST, startedAt: new Date().toISOString(), paneId: 'w1:p7', freedAt: new Date().toISOString() }] } as never).id;
   assert.match(((await service.request({ key: 'freed-c', to: 'child:c-free', text: 'yes' }, trusted)) as { reason: string }).reason, new RegExp(`^no parent record: ${holder} freed child c-free, so no parent acts for it`));
 });
+
+// Issue #596: where a resume the person asked for lands, row by row, and what
+// the lineage and the parent hear about it.
+
+const person = { by: 'person' as const };
+
+/** A service whose two resumes are stand-ins that record whom they acted for, with herdr's panes given. */
+function landing(panes: { agentSessionId: string }[] = []): { service: ResumeService; children: string[]; sessions: string[]; delivered: WatchEvent[] } {
+  const children: string[] = [];
+  const sessions: string[] = [];
+  const delivered: WatchEvent[] = [];
+  const service = new ResumeService({
+    watches: { deliver: (event: WatchEvent) => delivered.push(event) } as unknown as WatchService,
+    clientFor: async () => ({ paneList: async () => panes }) as never,
+    reading: () => ({ at: 'now', load: 0.1 }),
+    resumeChild: async (parent, target) => {
+      children.push(`${parent.id}:${target.id}`);
+      return { paneId: 'w1:p9', text: 'resumed' };
+    },
+    resumeSession: async (record) => {
+      sessions.push(record.id);
+      return { paneId: 'w1:p8', session: record.session, text: 'resumed' };
+    },
+  });
+  return { service, children, sessions, delivered };
+}
+
+function tag(): string {
+  return Math.random().toString(36).slice(2, 8);
+}
+
+function newestStage(kind: string, session: string): Record<string, unknown> | undefined {
+  return store().knowledge(`${kind}:${session}`)?.lineage[0] as Record<string, unknown> | undefined;
+}
+
+test('a person\'s answer brings a child back under its parent, which has not retired and runs nowhere now; the parent reads a resumed event from its spool and the lineage names the card', async () => {
+  const t = tag();
+  const parentId = saveParent(emptyParent('pi', `live-${t}`, os.tmpdir(), {})).id;
+  upsertChild(parentId, child(`c-live-${t}`, { session: { kind: 'id', value: `sess-live-${t}` } }));
+  const { service, children, sessions } = landing();
+  const answer = await service.request({ key: `k-live-${t}`, to: `child:c-live-${t}`, text: 'Ship it.', card: 'card-77', ...person }, trusted);
+  assert.equal(answer.outcome, 'resumed');
+  assert.deepEqual(children, [`${parentId}:c-live-${t}`], 'the parent acts, so the session comes back as its child');
+  assert.deepEqual(sessions, []);
+  const spool = store().reportsSince(parentId, { bytes: 0, units: 0 })?.reports ?? [];
+  const told = spool.find((report) => report.resumed);
+  assert.ok(told, 'the parent\'s spool holds the resumed notice, which a parent that is offline reads later');
+  assert.equal(told?.childId, `c-live-${t}`);
+  assert.deepEqual(told?.resumed, { childId: `c-live-${t}`, by: 'inbox', plugin: 'example-inbox', card: 'card-77', at: told?.resumed?.at });
+  assert.match(told?.text ?? '', /came back as your child/);
+  const stage = newestStage('claude', `sess-live-${t}`);
+  assert.equal(stage?.['kind'], 'resumed');
+  assert.equal(stage?.['address'], parentId);
+  assert.equal(stage?.['by'], 'inbox');
+  assert.equal(stage?.['card'], 'card-77');
+});
+
+test('a person\'s answer brings back a session target whose own record is a child of a live parent as that child, never by its own record', async () => {
+  const t = tag();
+  const parentId = saveParent(emptyParent('pi', `holder-${t}`, os.tmpdir(), {})).id;
+  upsertChild(parentId, child(`c-self-${t}`, { session: { kind: 'id', value: `sess-self-${t}` } }));
+  const own = saveParent({ ...emptyParent('claude-code', `sess-self-${t}`, os.tmpdir(), {}), childId: `c-self-${t}` }).id;
+  const { service, children, sessions } = landing();
+  assert.equal((await service.request({ key: `k-self-${t}`, to: `session:${own}`, text: 'x', ...person }, trusted)).outcome, 'resumed');
+  assert.deepEqual(children, [`${parentId}:c-self-${t}`]);
+  assert.deepEqual(sessions, []);
+});
+
+test('a person\'s answer brings back a child whose retired parent handed it to an adopter as the adopter\'s child, and the lineage names the adopter', async () => {
+  const { service, p, t } = retired('adopted');
+  const x = store().archived(p)[0]?.id as string;
+  assert.equal((await service.request({ key: `adopt-person-${x}`, to: `child:${x}`, text: 'yes', card: 'card-9', ...person }, trusted)).outcome, 'resumed');
+  assert.ok(readParent(t)?.children.some((entry) => entry.id === x));
+});
+
+test('a person\'s answer brings back a freed session by its own record at its peer address, where another plugin is refused', async () => {
+  const t = tag();
+  const at = new Date().toISOString();
+  const holder = saveParent({ ...emptyParent('pi', `freer-${t}`, os.tmpdir(), {}), freed: [{ id: `c-free-${t}`, name: 'loose', kind: 'claude', harness: 'claude-code', host: LOCAL_HOST, cwd: os.tmpdir(), startedAt: at, paneId: 'w1:p7', freedAt: at, freedBy: 'someone', session: { kind: 'id', value: `sess-free-${t}` } }] } as never).id;
+  const { service, children, sessions } = landing();
+  const refused = await service.request({ key: `k-free-plugin-${t}`, to: `child:c-free-${t}`, text: 'x' }, trusted);
+  assert.match((refused as { reason: string }).reason, new RegExp(`^no parent record: ${holder} freed child c-free-${t}`));
+  const answer = await service.request({ key: `k-free-${t}`, to: `child:c-free-${t}`, text: 'x', card: 'card-3', ...person }, trusted);
+  assert.equal(answer.outcome, 'resumed');
+  assert.deepEqual(children, [], 'no parent acts for it');
+  assert.equal(sessions.length, 1, 'its own record comes back');
+  assert.equal(readParent(sessions[0] as string)?.session, `sess-free-${t}`);
+  const stage = newestStage('claude', `sess-free-${t}`);
+  assert.equal(stage?.['kind'], 'resumed');
+  assert.equal(stage?.['address'], `c-free-${t}`, 'the peer address it answers at');
+  assert.equal(stage?.['by'], 'inbox');
+});
+
+test('a session that never had a parent comes back as a root, and the lineage says root', async () => {
+  const t = tag();
+  const root = saveParent(emptyParent('claude-code', `sess-root-${t}`, os.tmpdir(), {})).id;
+  const { service, sessions } = landing();
+  assert.equal((await service.request({ key: `k-root-${t}`, to: `session:${root}`, text: 'x', card: 'card-5', ...person }, trusted)).outcome, 'resumed');
+  assert.deepEqual(sessions, [root]);
+  const stage = newestStage('claude', `sess-root-${t}`);
+  assert.equal(stage?.['kind'], 'resumed');
+  assert.equal(stage?.['address'], 'root');
+  assert.equal(stage?.['card'], 'card-5');
+});
+
+test('a person\'s answer for a child whose adopter\'s record is gone brings it back as a root, where another plugin is refused', async () => {
+  const t = tag();
+  const p = saveParent({ ...emptyParent('pi', `gone-parent-${t}`, os.tmpdir(), {}), childId: `p-gone-${t}` }).id;
+  const g = saveParent(emptyParent('pi', `gone-grand-${t}`, os.tmpdir(), {})).id;
+  upsertChild(g, child(`p-gone-${t}`, { childrenDisposition: { kind: 'adopted', to: `pi-nowhere-${t}`, toName: 'nowhere', at: new Date().toISOString(), childIds: [] } }));
+  store().archiveChild(p, child(`x-gone-${t}`, { session: { kind: 'id', value: `sess-gone-${t}` } }), { unreadBrief: false });
+  const { service, children, sessions } = landing();
+  assert.match(((await service.request({ key: `k-gone-plugin-${t}`, to: `child:x-gone-${t}`, text: 'x' }, trusted)) as { reason: string }).reason, /^no parent record: .* whose record this machine no longer holds/);
+  assert.equal((await service.request({ key: `k-gone-${t}`, to: `child:x-gone-${t}`, text: 'x', ...person }, trusted)).outcome, 'resumed');
+  assert.deepEqual(children, []);
+  assert.equal(readParent(sessions[0] as string)?.session, `sess-gone-${t}`);
+  assert.equal(newestStage('claude', `sess-gone-${t}`)?.['address'], 'root');
+});
+
+test('a session that runs as a consultation now is refused as consulted now, never resumed beside it', async () => {
+  const t = tag();
+  const parentId = saveParent(emptyParent('pi', `consulted-${t}`, os.tmpdir(), {})).id;
+  const kid = child(`c-cons-${t}`, { session: { kind: 'id', value: `sess-cons-${t}` } });
+  upsertChild(parentId, kid);
+  const { beginConsultation, ensureEntry, cardOfChild } = await import('../../src/core/knowledge-lineage.ts');
+  ensureEntry(cardOfChild(kid));
+  beginConsultation(cardOfChild(kid), { childId: `c-asker-${t}`, by: 'pi-asker', at: new Date().toISOString() });
+  const { service, children } = landing([{ agentSessionId: `sess-cons-${t}` }]);
+  const answer = await service.request({ key: `k-cons-${t}`, to: `child:c-cons-${t}`, text: 'x', ...person }, trusted);
+  assert.match((answer as { reason: string }).reason, /^consulted now: /);
+  assert.deepEqual(children, []);
+});
+
+test('a parent that retires while the worktree comes back hands the child to its adopter, and the resume runs as the adopter\'s act (model/ResumeLink.tla, StaleLink)', async () => {
+  const t = tag();
+  const adopter = saveParent(emptyParent('pi', `late-adopter-${t}`, os.tmpdir(), {})).id;
+  const p = saveParent({ ...emptyParent('pi', `late-parent-${t}`, os.tmpdir(), {}), childId: `p-late-${t}` }).id;
+  const g = saveParent(emptyParent('pi', `late-grand-${t}`, os.tmpdir(), {})).id;
+  upsertChild(g, child(`p-late-${t}`));
+  const worktree = path.join(ISOLATION_ROOT, `late-wt-${t}`);
+  store().archiveChild(p, child(`x-late-${t}`, { cwd: worktree, retireIntent: { worktree, repo: ISOLATION_ROOT, branch: 'example-late' }, retireHead: { sha: 'abc1234', branch: 'example-late' } }), { unreadBrief: false });
+  let retired = false;
+  const actedFor: string[] = [];
+  const service = new ResumeService({
+    watches: { deliver: () => {} } as unknown as WatchService,
+    clientFor: async () => ({ paneList: async () => [] }) as never,
+    reading: () => ({ at: 'now', load: 0.1 }),
+    git: async (_repo, args) => {
+      // The parent retires, naming the adopter, while git rebuilds the worktree.
+      if (!retired) {
+        retired = true;
+        upsertChild(g, child(`p-late-${t}`, { childrenDisposition: { kind: 'adopted', to: adopter, toName: 'adopter', at: new Date().toISOString(), childIds: [] } }));
+      }
+      if (args[0] === 'worktree') fs.mkdirSync(worktree, { recursive: true });
+      return '';
+    },
+    resumeChild: async (parent, target) => {
+      actedFor.push(`${parent.id}:${target.id}`);
+      return { text: 'resumed' };
+    },
+  });
+  assert.equal((await service.request({ key: `late-${t}`, to: `child:x-late-${t}`, text: 'x' }, trusted)).outcome, 'resumed');
+  assert.ok(retired, 'the retirement ran during the rebuild');
+  assert.deepEqual(actedFor, [`${adopter}:x-late-${t}`], 'the adopter acts, not the parent that retired meanwhile');
+});

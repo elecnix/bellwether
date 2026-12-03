@@ -2,15 +2,22 @@
 // card answer can arrive after the agent that posted the card retired. A
 // trusted plugin asks the daemon to bring that agent's session back, and the
 // answer becomes the resumed session's first message. The daemon resolves the
-// target against its records, runs the resume as the act of the parent that
-// owned the agent, rebuilds a removed worktree at its recorded head, keeps
-// one live copy, keeps at most RESUME_CAP running at once, and answers each
-// key once.
+// target against its records, brings the session back where its parent link
+// says (`resumeLanding` in src/core/authority.ts, issue #596), rebuilds a
+// removed worktree at its recorded head, keeps one live copy, keeps at most
+// RESUME_CAP running at once, and answers each key once.
 import fs from 'node:fs';
-import { listParents } from '../core/registry.ts';
+import os from 'node:os';
+import { emptyParent, listParents, parentId, readParent, saveParent } from '../core/registry.ts';
 import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
-import type { ChildRecord, ParentRecord } from '../core/types.ts';
+import type { ChildRecord, FreedChild, Harness, ParentRecord } from '../core/types.ts';
+import { resumeLanding, type ResumeLanding, type ResumeLink } from '../core/authority.ts';
+import { knowledgeKey } from '../core/knowledge.ts';
+import { cardOfChild, cardOfSession, learnResumed, parentRelater, type Relater } from '../core/knowledge-lineage.ts';
+import { localMachineId } from '../core/machine-identity.ts';
+import { writeReport } from '../core/report.ts';
+import { hostName } from '../core/spawn.ts';
 import { archivedRecord } from '../core/exited.ts';
 import { adoptArchived, dispositionOf } from '../core/disposition.ts';
 import { holdsSession, sessionOf } from '../core/resume.ts';
@@ -38,7 +45,7 @@ export type ResumeAnswer =
   | { outcome: 'refused'; reason: string };
 
 /** The reasons a refusal starts with, which a plugin can branch on. */
-export type ResumeRefusal = 'no such agent' | 'worktree unrecoverable' | 'machine busy' | 'no parent record' | 'already live' | 'not allowed';
+export type ResumeRefusal = 'no such agent' | 'worktree unrecoverable' | 'machine busy' | 'no parent record' | 'already live' | 'consulted now' | 'not allowed';
 
 /** A request, as a plugin sends it. */
 export interface ResumeRequest {
@@ -48,8 +55,14 @@ export interface ResumeRequest {
   to: string;
   /** The answer, which becomes the resumed session's first message. */
   text: string;
-  /** The card the answer is for, which the message names. */
+  /** The card the answer is for, which the message and the lineage name. */
   card?: string;
+  /**
+   * `person` when a person's own act asked, such as an answer saved on a card
+   * (issue #596). It changes where a session whose parent link is gone comes
+   * back, and the daemon reads it only from a plugin that may resume.
+   */
+  by?: 'person';
 }
 
 /** Who asked: a plugin, by name, and the test the daemon applies to the target. */
@@ -61,10 +74,31 @@ export interface Requester {
   sees: (owner: { ownerId: string; ownerChildId?: string; registryId?: string }) => boolean;
 }
 
-/** One agent a target names. */
-type Resolved =
-  | { kind: 'child'; parent: ParentRecord; child: ChildRecord; owner: { ownerId: string; ownerChildId: string }; adoptFrom?: string }
-  | { kind: 'session'; record: ParentRecord; owner: { ownerId: string; registryId: string } };
+/** What a session's own record is made from when it has none: its harness, session, folder and launch. */
+interface SessionFacts {
+  harness: string;
+  session?: string;
+  cwd?: string;
+  route?: ChildRecord['route'];
+  model?: { provider: string; id: string };
+}
+
+type Owner = { ownerId: string; ownerChildId?: string; registryId?: string };
+
+/** One agent a target names, with the parent link its records give it. */
+type Resolved = {
+  label: string;
+  owner: Owner;
+  link: ResumeLink;
+  /** A child record a parent's registry or archive keeps. */
+  held?: { parent: ParentRecord; child: ChildRecord; archived: boolean };
+  /** The session's own record, when it has one. */
+  record?: ParentRecord;
+  /** What its own record is made from when it has none. */
+  facts?: SessionFacts;
+};
+
+type Resolution = Resolved | { error: string; refusal: ResumeRefusal };
 
 export interface ResumeServiceOptions {
   watches: WatchService;
@@ -76,7 +110,7 @@ export interface ResumeServiceOptions {
   /** This machine's load, which a test replaces. */
   reading?: () => Reading;
   git?: Git;
-  /** Run the resume of a child as its parent's act. A test replaces it. */
+  /** Run the resume of a child as its holder's act. A test replaces it. */
   resumeChild?: (parent: ParentRecord, child: ChildRecord) => Promise<{ paneId?: string; session?: string; text: string }>;
   /** Run the resume of a session's own record. A test replaces it. */
   resumeSession?: (record: ParentRecord) => Promise<{ paneId?: string; session?: string; text: string }>;
@@ -140,22 +174,30 @@ export class ResumeService {
     try {
       const band = bandOf((this.options.reading ?? readLocal)());
       if (band.band === 'high') return refuse('machine busy', `this machine's band is high (${band.because.join(', ')})`);
-      if (resolved.kind === 'child') {
-        const { parent, child } = resolved;
-        if (hostOf(child) !== LOCAL_HOST) return refuse('not allowed', `${child.name} ran on machine ${hostOf(child)}, whose own daemon resumes it there`);
-        if (!child.exitedAt) return refuse('already live', `${child.name} (child ${child.id}) still runs in pane ${child.paneId ?? 'unknown'}`);
-        if (await this.liveInHerdr(child)) return refuse('already live', `herdr shows the session of ${child.name} in a pane now`);
-        const recovered = await this.recover(child);
+      const held = resolved.held;
+      if (held && hostOf(held.child) !== LOCAL_HOST) return refuse('not allowed', `${held.child.name} ran on machine ${hostOf(held.child)}, whose own daemon resumes it there`);
+      if (held && !held.child.exitedAt) return refuse('already live', `${held.child.name} (child ${held.child.id}) still runs in pane ${held.child.paneId ?? 'unknown'}`);
+      const consulted = await this.runsNow(resolved);
+      if (consulted === 'live') return refuse('already live', `herdr shows the session of ${resolved.label} in a pane now`);
+      const byPerson = request.by === 'person';
+      const ask = { byPerson, ...(consulted ? { consulted } : {}) };
+      const first = resumeLanding(resolved.link, ask);
+      if ('refused' in first) return refuse(first.refused, first.detail);
+      if (held) {
+        const recovered = await this.recover(held.child);
         if (recovered && 'refused' in recovered) return recovered.refused;
-        // A child its retired parent's archive kept moves to the adopter first, so the resume is the adopter's act.
-        if (resolved.adoptFrom) adoptArchived(parent, resolved.adoptFrom, child);
-        const started = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(parent, child);
-        this.firstMessage(requester.plugin, resolved.owner, request);
-        return { outcome: 'resumed', ...started };
       }
-      const started = await (this.options.resumeSession ?? ((record) => this.resumeSessionHere(record)))(resolved.record);
-      this.firstMessage(requester.plugin, resolved.owner, request);
-      return { outcome: 'resumed', ...started };
+      // The link is read again with nothing left to await before the act, so a
+      // parent that retired while the worktree came back hands the child to the
+      // holder its retirement named, never to a registry that is gone
+      // (model/ResumeLink.tla, StaleLink).
+      const current = resolveResumeTarget(request.to, this.storeOf());
+      if ('error' in current) return refuse(current.refusal, current.error);
+      const landing = resumeLanding(current.link, ask);
+      if ('refused' in landing) return refuse(landing.refused, landing.detail);
+      const why = { by: byPerson ? 'inbox' : `plugin ${requester.plugin}`, plugin: requester.plugin, ...(request.card ? { card: request.card } : {}) };
+      if (landing.as === 'child') return await this.resumeAsChild(request, requester, current, landing.holder, why);
+      return await this.resumeOwnRecord(request, requester, current, landing, why);
     } catch (error) {
       const message = (error as Error).message;
       if (error instanceof WorktreeUnrecoverable) return refuse('worktree unrecoverable', message.replace(/^worktree unrecoverable: /, ''));
@@ -165,6 +207,36 @@ export class ResumeService {
       this.running -= 1;
       this.next();
     }
+  }
+
+  /** Bring a child back under the parent or adopter that holds it now, and tell that holder. */
+  private async resumeAsChild(request: ResumeRequest, requester: Requester, resolved: Resolved, holderId: string, why: Why): Promise<ResumeAnswer> {
+    const held = resolved.held as NonNullable<Resolved['held']>;
+    const asked = new Date(this.now()).toISOString();
+    // A child its retired parent's archive kept moves to the adopter first, so the resume is the adopter's act.
+    const holder = readParent(holderId);
+    if (!holder) return refuse('no parent record', `${holderId}, which holds ${held.child.name}, has no record on this machine now`);
+    if (holder.id !== held.parent.id && held.archived) adoptArchived(holder, held.parent.id, held.child);
+    const started = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(holder, held.child);
+    const now = readParent(holder.id)?.children.find((entry) => entry.id === held.child.id) ?? held.child;
+    const at = now.startedAt && now.startedAt >= asked ? now.startedAt : asked;
+    if (now.session?.value) learnResumed(cardOfChild(now), parentRelater(holder), at, why);
+    // The holder hears it from its spool, so a holder that runs nowhere now reads it when it comes back.
+    writeReport({ parentId: holder.id, childId: now.id, childName: now.name, status: 'progress', text: heldNotice(now.name, why, started.paneId), resumed: { childId: now.id, ...why, at } });
+    this.firstMessage(requester.plugin, resolved.owner, request);
+    return { outcome: 'resumed', ...started };
+  }
+
+  /** Bring a session back by its own record: a root, or a freed session at its peer address. */
+  private async resumeOwnRecord(request: ResumeRequest, requester: Requester, resolved: Resolved, landing: Exclude<ResumeLanding, { refused: unknown } | { as: 'child' }>, why: Why): Promise<ResumeAnswer> {
+    const record = resolved.record ?? ownRecord(resolved.facts);
+    if (!record) return refuse('no such agent', `${resolved.label} has no session on record to bring back by itself`);
+    const at = new Date(this.now()).toISOString();
+    const started = await (this.options.resumeSession ?? ((own) => this.resumeSessionHere(own)))(record);
+    const holder: Relater = landing.as === 'freed' ? { address: landing.address, name: `freed at ${landing.address}`, host: record.host } : { address: 'root', name: 'root', host: record.host };
+    learnResumed(cardOfSession(record), holder, at, why);
+    this.firstMessage(requester.plugin, { ownerId: record.id, registryId: record.id }, request);
+    return { outcome: 'resumed', ...started };
   }
 
   /** Start the oldest queued request that has not waited past its bound, now a place is free. */
@@ -182,16 +254,28 @@ export class ResumeService {
     }
   }
 
-  /** Whether herdr shows the child's harness session in a pane, which the registry may not know yet. */
-  private async liveInHerdr(child: ChildRecord): Promise<boolean> {
-    const session = sessionOf(child);
-    if (!session) return false;
+  /**
+   * Whether herdr shows the session in a pane now, which the registry may not
+   * know yet: `live` for a session at work, or the sentence that says it runs
+   * as a consultation (issue #596). Nothing when no pane holds it.
+   */
+  private async runsNow(resolved: Resolved): Promise<string | 'live' | undefined> {
+    const held = resolved.held?.child;
+    const session = held ? sessionOf(held) : resolved.record ? { value: resolved.record.session, kind: 'id' as const } : resolved.facts?.session ? { value: resolved.facts.session, kind: 'id' as const } : undefined;
+    if (!session) return undefined;
+    let shown = false;
     try {
-      const client = await this.options.clientFor(hostOf(child));
-      return (await client.paneList()).some((pane) => holdsSession(pane, session));
+      const client = await this.options.clientFor(held ? hostOf(held) : LOCAL_HOST);
+      shown = (await client.paneList()).some((pane) => holdsSession(pane, session));
     } catch {
-      return false;
+      return undefined;
     }
+    if (!shown) return undefined;
+    const kind = held?.kind ?? (resolved.record ? cardOfSession(resolved.record).kind : undefined);
+    const entry = kind ? this.storeOf().knowledge(knowledgeKey(kind, session.value)) : undefined;
+    if (entry?.consulting) return `${resolved.label} runs as a consultation that ${entry.consulting.by} started at ${entry.consulting.at}, and a resume beside it would be a second copy of one transcript`;
+    if (entry?.lineage[0]?.kind === 'consulted') return `${resolved.label} runs as the consultation ${entry.lineage[0].name ?? entry.lineage[0].address} started at ${entry.lineage[0].at}, and a resume beside it would be a second copy of one transcript`;
+    return 'live';
   }
 
   /**
@@ -220,7 +304,7 @@ export class ResumeService {
   }
 
   /** The answer, as the resumed session's first message, fenced as plugin data, through the inbox a message uses. */
-  private firstMessage(plugin: string, owner: { ownerId: string; ownerChildId?: string }, request: ResumeRequest): void {
+  private firstMessage(plugin: string, owner: Owner, request: ResumeRequest): void {
     const store = this.storeOf();
     const inbox = messageInbox(store, plugin, owner, this.now());
     const text = `${request.card ? `This answers card ${request.card}, which this session posted before it retired. ` : ''}Plugin ${plugin} asked Bellwether to resume this session with it.\n\n${request.text}`;
@@ -236,6 +320,15 @@ export class ResumeService {
   }
 }
 
+/** Who asked, as the lineage and the holder's notice record it: `inbox` for a person's act, otherwise the plugin. */
+type Why = { by: string; plugin: string; card?: string };
+
+/** What the holder reads when a child of its comes back without its asking. */
+function heldNotice(name: string, why: Why, paneId: string | undefined): string {
+  const asked = why.by === 'inbox' ? `the person's answer${why.card ? ` on card ${why.card}` : ''} reached it through plugin ${why.plugin}` : `plugin ${why.plugin} asked${why.card ? ` with card ${why.card}` : ''}`;
+  return `${name} came back as your child: ${asked}, and Bellwether resumed it${paneId ? ` in pane ${paneId}` : ''}. Its reports reach you as before.`;
+}
+
 function refuse(reason: ResumeRefusal, detail: string): ResumeAnswer {
   return { outcome: 'refused', reason: `${reason}: ${detail}` };
 }
@@ -248,36 +341,89 @@ export function recordedHead(child: ChildRecord): RecordedHead | undefined {
   return { repo: intent.repo, worktree: intent.worktree, branch: head.branch, sha: head.sha, ...(head.pr !== undefined ? { pr: head.pr } : {}) };
 }
 
+/** A session's own record, read or made from what its child record kept, for a resume that brings it back by itself. */
+function ownRecord(facts: SessionFacts | undefined): ParentRecord | undefined {
+  if (!facts?.session || !facts.cwd) return undefined;
+  const id = parentId(facts.harness as Harness, facts.session);
+  return (
+    readParent(id) ??
+    saveParent(
+      emptyParent(facts.harness as Harness, facts.session, facts.cwd, {
+        host: hostName() || os.hostname(),
+        machineId: localMachineId(),
+        ...(facts.route ? { route: facts.route } : {}),
+        ...(facts.model ? { model: { provider: facts.model.provider, id: facts.model.id, source: 'session' as const } } : {}),
+      }),
+    )
+  );
+}
+
+function factsOf(entry: Pick<ChildRecord, 'harness' | 'session' | 'cwd' | 'route' | 'model'> | FreedChild): SessionFacts {
+  const model = 'model' in entry ? entry.model : undefined;
+  const route = 'route' in entry ? entry.route : undefined;
+  return { harness: entry.harness, ...(entry.session?.value ? { session: entry.session.value } : {}), ...(entry.cwd ? { cwd: entry.cwd } : {}), ...(route ? { route } : {}), ...(model ? { model: { provider: model.provider, id: model.id } } : {}) };
+}
+
 /**
  * Resolve a resume target against the registry, each parent's archive of
- * exited children and the session records. A target two records answer to
- * is refused with both, never guessed.
+ * exited children, the freed lists and the session records, with the parent
+ * link each one has. A session whose own record is a child somewhere resolves
+ * to that child, so it comes back with its parent link. A target two records
+ * answer to is refused with both, never guessed.
  */
-export function resolveResumeTarget(to: string, store: Store, parents: readonly ParentRecord[] = listParents()): Resolved | { error: string; refusal: ResumeRefusal } {
+export function resolveResumeTarget(to: string, store: Store, parents: readonly ParentRecord[] = listParents()): Resolution {
   const at = to.indexOf(':');
   const kind = at > 0 ? to.slice(0, at) : '';
   const value = at > 0 ? to.slice(at + 1) : '';
   if (!value || !['session', 'child', 'pane', 'name'].includes(kind)) return { error: `to is session:<registry id>, child:<child id>, pane:<pane id> or name:<agent name>, and ${JSON.stringify(to)} is none of them`, refusal: 'no such agent' };
-  const found = new Map<string, { label: string; resolved: Resolved | { error: string; refusal: ResumeRefusal } }>();
+  const found = new Map<string, Resolution>();
+  // The session record each child id runs as, so the child brings its own record along.
+  const ownOf = (childId: string): ParentRecord | undefined => parents.find((record) => record.childId === childId || record.peerAddress === childId);
+  const linkOf = (parent: ParentRecord, child: ChildRecord): ResumeLink => {
+    // A parent session that retired named what became of its children.
+    const disposition = dispositionOf(parent, parents);
+    if (disposition?.kind === 'freed') return { kind: 'freed', address: child.id, why: `${parent.id} retired and freed its children, so no parent acts for child ${child.id}` };
+    if (disposition?.kind === 'adopted') {
+      const adopter = parents.find((candidate) => candidate.id === disposition.to);
+      return adopter ? { kind: 'adopter', holder: adopter.id } : { kind: 'adopter-gone', why: `${parent.id} retired and handed its children to ${disposition.to}, whose record this machine no longer holds` };
+    }
+    return { kind: 'parent', holder: parent.id };
+  };
   const asChild = (parent: ParentRecord, child: ChildRecord, archived: boolean): void => {
     const key = `child:${child.id}`;
     if (found.has(key)) return;
-    const owner = { ownerId: key, ownerChildId: child.id };
-    // A parent session that retired named what became of its children. Adopted
-    // ones resume as the adopter's act; freed ones have no parent to act for them.
-    const disposition = dispositionOf(parent, parents);
-    let resolved: Resolved | { error: string; refusal: ResumeRefusal } = { kind: 'child', parent, child, owner };
-    if (disposition?.kind === 'freed') resolved = { error: `${parent.id} retired and freed its children, so no parent acts for child ${child.id}`, refusal: 'no parent record' };
-    else if (disposition?.kind === 'adopted') {
-      const adopter = parents.find((candidate) => candidate.id === disposition.to);
-      resolved = adopter ? { kind: 'child', parent: adopter, child, owner, ...(archived ? { adoptFrom: parent.id } : {}) } : { error: `${parent.id} retired and handed its children to ${disposition.to}, whose record this machine no longer holds`, refusal: 'no parent record' };
+    const own = ownOf(child.id);
+    found.set(key, { label: `child ${child.id} of ${parent.id}`, owner: { ownerId: key, ownerChildId: child.id, ...(own ? { registryId: own.id } : {}) }, link: linkOf(parent, child), held: { parent, child, archived }, ...(own ? { record: own } : {}), facts: factsOf(child) });
+  };
+  const asFreed = (parent: ParentRecord, freed: FreedChild): void => {
+    const key = `child:${freed.id}`;
+    if (found.has(key)) return;
+    const own = ownOf(freed.id);
+    found.set(key, { label: `child ${freed.id}, freed by ${parent.id}`, owner: { ownerId: key, ownerChildId: freed.id, ...(own ? { registryId: own.id } : {}) }, link: { kind: 'freed', address: freed.id, why: `${parent.id} freed child ${freed.id}, so no parent acts for it` }, ...(own ? { record: own } : {}), facts: factsOf(freed) });
+  };
+  /** Where a child id is held now: a registry, an archive or a freed list. */
+  const holderOf = (childId: string): (() => void) | undefined => {
+    for (const parent of parents) {
+      const live = parent.children.find((entry) => entry.id === childId);
+      if (live) return () => asChild(parent, live, false);
+      if (store.archived(parent.id).some((entry) => entry.id === childId)) {
+        const child = archivedRecord(parent.id, childId);
+        if (child) return () => asChild(parent, child, true);
+      }
+      const freed = parent.freed?.find((entry) => entry.id === childId);
+      if (freed) return () => asFreed(parent, freed);
     }
-    found.set(key, { label: `child ${child.id} of ${parent.id}`, resolved });
+    return undefined;
   };
   for (const parent of parents) {
-    const self = { kind: 'session' as const, record: parent, owner: { ownerId: parent.id, registryId: parent.id } };
     const sessionMatches = (kind === 'session' && parent.id === value) || (kind === 'pane' && parent.paneId === value) || (kind === 'name' && parent.agentName === value);
-    if (sessionMatches) found.set(`session:${parent.id}`, { label: `session ${parent.id}`, resolved: self });
+    if (sessionMatches) {
+      const own = parent.childId ?? parent.peerAddress;
+      const held = own ? holderOf(own) : undefined;
+      if (held) held();
+      else if (parent.peerAddress) found.set(`session:${parent.id}`, { label: `session ${parent.id}`, owner: { ownerId: parent.id, registryId: parent.id }, link: { kind: 'freed', address: parent.peerAddress, why: `session ${parent.id} was freed and answers at ${parent.peerAddress}, so no parent acts for it` }, record: parent });
+      else found.set(`session:${parent.id}`, { label: `session ${parent.id}`, owner: { ownerId: parent.id, registryId: parent.id }, link: { kind: 'none' }, record: parent });
+    }
     for (const child of parent.children) {
       if ((kind === 'child' && child.id === value) || (kind === 'pane' && child.paneId === value) || (kind === 'name' && (child.agentName === value || child.name === value))) asChild(parent, child, false);
     }
@@ -287,14 +433,13 @@ export function resolveResumeTarget(to: string, store: Store, parents: readonly 
       const child = archivedRecord(parent.id, entry.id);
       if (child) asChild(parent, child, true);
     }
-    // A child its parent freed answers to nobody, and a resume has no parent to run as.
     for (const freed of parent.freed ?? []) {
       const matches = (kind === 'child' && freed.id === value) || (kind === 'pane' && freed.paneId === value) || (kind === 'name' && freed.name === value);
-      if (matches && !found.has(`child:${freed.id}`)) found.set(`child:${freed.id}`, { label: `child ${freed.id}, freed by ${parent.id}`, resolved: { error: `${parent.id} freed child ${freed.id}, so no parent acts for it`, refusal: 'no parent record' } });
+      if (matches) asFreed(parent, freed);
     }
   }
   const matches = [...found.values()];
   if (!matches.length) return { error: `nothing on this machine answers to ${to}`, refusal: 'no such agent' };
-  if (matches.length > 1) return { error: `${to} matches ${matches.map((match) => match.label).join(' and ')}; name one of them`, refusal: 'no such agent' };
-  return (matches[0] as { resolved: Resolved | { error: string; refusal: ResumeRefusal } }).resolved;
+  if (matches.length > 1) return { error: `${to} matches ${matches.map((match) => ('label' in match ? match.label : match.error)).join(' and ')}; name one of them`, refusal: 'no such agent' };
+  return matches[0] as Resolution;
 }

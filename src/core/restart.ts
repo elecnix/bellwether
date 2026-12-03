@@ -73,6 +73,7 @@ import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, staleEnvNames, startHarness, startWithRetry, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
+import { CONSULT_DELIVER_ENV, consultEnvironment } from './knowledge.ts';
 import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeSettings, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
@@ -1821,7 +1822,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     // its workspace that closed first had nowhere left to open.
     try {
       const workspaceLabel = workspaceNow ? await workspaceLabelOf(client, workspaceNow) : undefined;
-      opened = await openRestartTab(client, { mode: 'default', workspaceId: workspaceNow }, { cwd: live?.cwd ?? record.cwd, label, env: {}, focus: false }, workspaceLabel ?? label);
+      opened = await openRestartTab(client, { mode: 'default', workspaceId: workspaceNow }, { cwd: live?.cwd ?? record.cwd, label, env: consultEnvironment(options.consult === true), focus: false }, workspaceLabel ?? label);
     } catch (error) {
       throw new RestartRefused(`the new tab for session ${record.id} did not open, so the restart stopped before closing ${oldPane ? `pane ${oldPane}` : 'anything'} and nothing changed: ${(error as Error).message}`);
     }
@@ -1865,8 +1866,9 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     // A kept pane's line carries what its tab would have carried, and clears
     // the route variables this launch does not set, so a session that left a
     // route no longer reports one.
-    const env = routeEnvironment(launch.route);
-    const place = { ...(record.cwd ? { cwd: record.cwd } : {}), env, unset: [ROUTE_ENV, ROUTE_TIER_ENV, ROUTE_KEY_FILE_ENV].filter((name) => env[name] === undefined) };
+    // A consultation takes no card answer (issue #596), and any other start clears what an earlier consultation left in the shell.
+    const env = { ...routeEnvironment(launch.route), ...consultEnvironment(options.consult === true) };
+    const place = { ...(record.cwd ? { cwd: record.cwd } : {}), env, unset: [ROUTE_ENV, ROUTE_TIER_ENV, ROUTE_KEY_FILE_ENV, CONSULT_DELIVER_ENV].filter((name) => env[name] === undefined) };
     await startParentSession(client, { name: label, kind: plan.kind, paneId: newPane, args, launch, kept: change.via === undefined, ...(inPlace ? { inPlace: place } : {}) });
     if (startup) {
       await startup.answer();

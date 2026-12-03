@@ -298,7 +298,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
   // A plugin's resume request, which the resume service answers once it exists below.
   let resumeService: ResumeService | undefined;
-  const onSupervisedResume = (watchId: string, request: { key: string; to: string; text: string; card?: string }, reply: (frame: { type: 'resume-result'; key: string; outcome: 'resumed' | 'queued' | 'refused'; paneId?: string; session?: string; position?: number; reason?: string }) => void): void => {
+  const onSupervisedResume = (watchId: string, request: { key: string; to: string; text: string; card?: string; by?: 'person' }, reply: (frame: { type: 'resume-result'; key: string; outcome: 'resumed' | 'queued' | 'refused'; paneId?: string; session?: string; position?: number; reason?: string }) => void): void => {
     const record = homeStore().watch(watchId);
     const preset = record?.preset ? readPresets()[record.preset] : undefined;
     const requester: Requester = {

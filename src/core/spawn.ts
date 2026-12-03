@@ -12,7 +12,8 @@ import { newChildId } from './outbox.ts';
 import { PI_EXTENSION_ENV } from './pi-extension.ts';
 import { writeBrief, writeBriefIn } from './brief.ts';
 import { learnChild } from './knowledge-lineage.ts';
-import { KNOWLEDGE_BRIEF_LINE } from './knowledge.ts';
+import { store } from './store/index.ts';
+import { CONSULT_DELIVER_ENV, KNOWLEDGE_BRIEF_LINE, consultEnvironment, knowledgeKey } from './knowledge.ts';
 import { briefHoldMs, deliverBrief, deliveryNote } from './brief-delivery.ts';
 import type { Inbox } from './send.ts';
 import { promptPath } from './paths.ts';
@@ -766,7 +767,15 @@ export function childEnv(parent: ParentRecord, child: ChildRecord, piExtension?:
     // The route travels with the tab, so a session on any machine reports the
     // route it runs on and a child of its own can inherit it (#401).
     ...routeEnvironment(child.route),
+    // A child that runs a consultation takes no card answer (issue #596): the marker goes on before its harness starts.
+    ...consultEnvironment(consultedBy(child)),
   };
+}
+
+/** Whether the child runs a consultation now: the entry of its session names it as the consulting child. */
+function consultedBy(child: Pick<ChildRecord, 'id' | 'kind' | 'session'>): boolean {
+  if (!child.session?.value) return false;
+  return store().knowledge(knowledgeKey(child.kind, child.session.value))?.consulting?.childId === child.id;
 }
 
 /**
@@ -786,6 +795,7 @@ export const CHILD_ENV_NAMES: readonly string[] = [
   ROUTE_ENV,
   ROUTE_TIER_ENV,
   ROUTE_KEY_FILE_ENV,
+  CONSULT_DELIVER_ENV,
 ];
 
 /** The variables an in-place start clears, which this child does not set itself. */

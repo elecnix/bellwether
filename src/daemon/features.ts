@@ -114,6 +114,9 @@ const PR_PLUGIN_TOOLS = 542;
 /** The pull request that brought resume on request (issue #536). */
 const PR_RESUME = 545;
 
+/** The pull request that lets a person's answer bring a session back where its parent link says (issue #596). */
+const PR_RESUME_PERSON = 620;
+
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
   ...brought('request', 2, '0.1.3', {
@@ -497,6 +500,12 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.27', {
     'resume-request': 'A trusted plugin brings a retired agent back with an answer as its first message, under the parent that owned it, rebuilding a removed worktree at the head retirement recorded.',
   }, [PR_RESUME]),
+  // A request a person's act asked for brings back a session whose parent link
+  // is gone, as a root or a freed session, where another plugin's is refused
+  // (issue #596). A daemon that predates the field drops it and keeps the refusal.
+  ...brought('argument', 6, '0.1.28', {
+    'resume-request.by': "A plugin says a person's own act asked for the resume, so a freed session comes back at its peer address and one whose adopter's record this machine dropped as a root, and the lineage records the card.",
+  }, [PR_RESUME_PERSON]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

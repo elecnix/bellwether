@@ -104,17 +104,17 @@ Bellwether never types a plugin message into a pane.
 An answer to a card can arrive after the agent that posted the card retired. A trusted plugin can then ask Bellwether to bring that agent's session back, with the answer as its first message:
 
 ```js
-const answer = await client.resume({ key: `${card.id}/${reply.id}`, to: `child:${card.childId}`, text: reply.text, card: card.id });
+const answer = await client.resume({ key: `${card.id}/${reply.id}`, to: `child:${card.childId}`, text: reply.text, card: card.id, by: 'person' });
 ```
 
 - **Who may ask.** Any attached plugin a person granted may ask, and a supervised plugin only when its preset sets `"mayResume": true`. Either one reaches only a session its visibility includes.
 - **The target.** `to` takes the same forms a message does. Bellwether resolves it against the registry and each parent's archive of exited children, and refuses a target that two agents answer to, naming both. Each machine's daemon serves its own sessions, so a resume needs an agent whose record and worktree this machine holds. A child that ran on another machine gets `not allowed`, and that machine's daemon resumes it there.
-- **Under whom.** The resume runs as the act of the parent whose registry holds the agent now, the path `bellwether resume` takes. When that parent retired and named an adopter for its children, the adopter acts, and a child its archive kept moves to the adopter first. A freed child has no parent, so the request gets `no parent record`. Bellwether never makes a new parent, and it never moves the agent under the plugin.
+- **Under whom.** The resume runs as the act of the parent whose registry holds the agent now, the path `bellwether resume` takes. When that parent retired and named an adopter for its children, the adopter acts, and a child its archive kept moves to the adopter first. A freed child has no parent, so the request gets `no parent record`, unless its `by` is `person`: a person's answer brings a freed session back at its peer address, and a session whose adopter's record this machine dropped as a root. Bellwether never makes a new parent, and it never moves the agent under the plugin. A parent that gets its child back hears a `resumed` event, and [authority](authority.md#the-landing-of-a-resume-on-request) gives the whole table.
 - **The worktree.** Retirement usually removed a retired agent's worktree, once its work was safe. Retirement keeps the head it removed, and Bellwether rebuilds the worktree at that SHA, fetched from the branch or from `refs/pull/<n>/head`, on a fresh local branch named after the old one. When neither holds that SHA, or the record keeps none, Bellwether refuses with `worktree unrecoverable`.
 - **Guards.** A machine whose load band is `high` refuses with the reading. At most two resumes run at once, and a third request gets `queued` with its place in line, then its outcome. A session that still runs gets `already live`, and Bellwether never starts a second copy.
 - **Once per key.** The plugin sets each request's key from the card and the answer. Bellwether keeps a key a day, or among the last 1,000, and a repeated key gets the first outcome back, so two answers to one card resume the agent once.
 
-The plugin hears `resumed` with the new pane and session, or `refused` with one of `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live` or `not allowed`. The resumed session reads the answer from its inbox, fenced as data from the plugin, with the card it answers named.
+The plugin hears `resumed` with the new pane and session, or `refused` with one of `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now` or `not allowed`. The resumed session reads the answer from its inbox, fenced as data from the plugin, with the card it answers named.
 
 ## Doctor
 

@@ -83,6 +83,8 @@ A relation records one stage of the agent's life: spawned, adopted, freed, resum
 
 A freeing adds the peer address the agent answers to afterwards, so a reader can tell a child of a parent that still runs from a freed agent that answers to nobody.
 
+A resume on a plugin's request adds a `resumed` stage, and its address says where the session came back. A child gets its parent's or adopter's address, a freed session its peer address, and a session with no holder the word `root`. Its `by` reads `inbox` when a person's answer asked, or gives the plugin otherwise, and `card` gives the card that answer was for ([authority](authority.md#the-landing-of-a-resume-on-request)).
+
 The entry keeps the ten newest, and a hello that repeats a stage fills no slot.
 
 ## Search
@@ -110,6 +112,8 @@ A consultation resumes a retired agent so a session can put questions to it. `be
 The entry records one more stage, `consulted`, with the address of the session that asked, its machine and the time. That stage tells a reader how a consultation differs from a normal resume of the same session. A resume brings the agent back as a child of the session that resumes it and records `resumed`. A consultation starts a session that reports to nobody, and records `consulted`.
 
 A consultation changes nothing else on the entry.
+
+A consultation never takes a card's answer. Its harness starts with `YOUR_ATTENTION_DELIVER=off`, and a your-attention client there adds `deliver=off` to its stream, so the inbox keeps the answers meant for the work away from it. While the session runs as a consultation, a plugin's resume request gets `consulted now`, and nothing starts ([#596](https://github.com/elecnix/bellwether/issues/596)).
 
 The description stays as its author wrote it, and the last working turn stays where the work ended: the answers an agent gives now are not the work a reader wants.
 

@@ -360,7 +360,7 @@ export interface RestartStall {
 
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given';
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -1439,6 +1439,22 @@ export interface SpoolReport {
    * wrote the line checked the give before the record moved.
    */
   gift?: GiftNotice;
+  /**
+   * Set on a line that carries no report but a resume a plugin asked for
+   * (issue #596): the child came back under this parent without its asking,
+   * and the parent hears who asked and for which card.
+   */
+  resumed?: ResumedNotice;
+}
+
+/** What a resume on request tells the session that holds the child now (issue #596). */
+export interface ResumedNotice {
+  childId: string;
+  /** `inbox` when a person's answer asked, otherwise `plugin <name>`. */
+  by: string;
+  plugin: string;
+  card?: string;
+  at: string;
 }
 
 /** What a give's notice to the recipient carries: who gave the child, and why (issue #600). */

@@ -56,6 +56,8 @@ export interface SupervisorOptions {
   env?: NodeJS.ProcessEnv;
   /** A plugin asked to resume a retired agent. The daemon answers each frame it gives `reply`. */
   onResume?: (watchId: string, request: Extract<PluginFrame, { type: 'resume-request' }>, reply: (frame: Extract<DaemonFrame, { type: 'resume-result' }>) => void) => void;
+  /** The other machines a watch hears of in `init` and in `machines`, or nothing for a watch that hears of none. */
+  machinesFor?: (record: WatchRecord) => string[] | undefined;
 }
 
 /** What the supervisor holds for one running plugin. */
@@ -92,6 +94,8 @@ interface Slot {
   /** Consecutive crashes since the last healthy run, which double the wait. */
   crashes: number;
   stderrTail: string[];
+  /** The machines the run last heard of, so `tellMachines` sends only a change. */
+  machines?: string;
 }
 
 export class WatchSupervisor {
@@ -116,6 +120,19 @@ export class WatchSupervisor {
   /** Start every watch on this machine that is not done, as a daemon does when it starts. */
   armAll(): void {
     for (const record of this.storeOf().watches()) if (record.watchState !== 'done' && !record.messagesFrom) this.start(record.id);
+  }
+
+  /** Tell each running watch that hears of other machines the list, when it changed since the last one it heard. */
+  tellMachines(): void {
+    const machinesFor = this.options.machinesFor;
+    if (!machinesFor) return;
+    for (const [watchId, slot] of this.slots) {
+      const record = slot.run && this.storeOf().watch(watchId);
+      const machines = record ? machinesFor(record) : undefined;
+      if (!slot.run || !machines || machines.join(',') === slot.machines) continue;
+      slot.machines = machines.join(',');
+      this.send(slot.run, { type: 'machines', machines });
+    }
   }
 
   /** Whether any watch is armed here, which keeps the daemon from its idle exit. */
@@ -407,6 +424,8 @@ export class WatchSupervisor {
     });
     this.log(`watch ${record.id}: started plugin ${plugin.manifest.name} (pid ${child.pid ?? 'none'}) from ${plugin.dir}`);
     const committed = this.storeOf().watchCursor(record.id);
+    const machines = this.options.machinesFor?.(record);
+    slot.machines = machines ? machines.join(',') : undefined;
     this.send(run, {
       type: 'init',
       watch: { id: record.id, name: record.name },
@@ -418,6 +437,7 @@ export class WatchSupervisor {
       since: record.since,
       stateDir,
       instance: instanceOf(record),
+      ...(machines ? { machines } : {}),
     });
     this.armStall(run);
     // A lines plugin says nothing about its health, so a start counts as running.

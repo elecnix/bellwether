@@ -114,6 +114,8 @@ const answer = await client.resume({ key: `${card.id}/${reply.id}`, to: `child:$
 - **Guards.** A machine whose load band is `high` refuses with the reading. At most two resumes run at once, and a third request gets `queued` with its place in line, then its outcome. A session that still runs gets `already live`, and Bellwether never starts a second copy.
 - **Once per key.** The plugin sets each request's key from the card and the answer. Bellwether keeps a key a day, or among the last 1,000, and a repeated key gets the first outcome back, so two answers to one card resume the agent once.
 
+On this machine, [the inbox spawner](inbox-spawner.md) sends these requests for the person's inbox, with `by: "person"`.
+
 The plugin hears `resumed` with the new pane and session, or `refused` with one of `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now` or `not allowed`. The resumed session reads the answer from its inbox, fenced as data from the plugin, with the card it answers named.
 
 ## Doctor

@@ -52,6 +52,7 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 
 /** The pull request that brought the packaged slack-bot plugin and the owner in a plugin's init frame. */
 const PR_SLACK_BOT = 604;
+const PR_INBOX_SPAWNER = 621;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
@@ -546,6 +547,15 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.28', {
     'watch-init.owner': "A supervised plugin's `init` frame gives the owner's registry id as `owner`, so a plugin can tell other clients which session it serves.",
   }, [PR_SLACK_BOT]),
+  // A watch the daemon owns serves the machine, such as the inbox spawner, and
+  // hears which other machines hold child records (issue #595). A plugin that
+  // reads an older daemon's frames finds no list and serves this machine only;
+  // an older daemon ignores the preset's owner, so no session-owned watch
+  // starts from it until a session adds it.
+  ...brought('argument', 6, '0.1.28', {
+    'watch-init.machines': "A daemon watch's `init`, and then a `machines` frame, list the other machines where the daemon holds child records.",
+    'watch-preset.owner': 'A preset with `owner: "daemon"` gives its watch to the daemon, which starts it at each of its own starts and keeps it across a hand-over.',
+  }, [PR_INBOX_SPAWNER]),
 ];
 
 /**

@@ -222,6 +222,16 @@ The inbox service uses this path. When someone answers a card, the service sends
 
 A card answer sometimes arrives for an agent that has retired. Today nobody receives that answer. A plugin may ask Bellwether to bring the agent's session back with the answer as its first message, and the agent picks the work up where it stopped.
 
+### The direction reverses for the inbox
+
+This design first had the inbox dial into the daemon socket as an attached plugin and send `resume-request` there. That works for an inbox on the daemon's own computer. A hosted inbox runs where it cannot open a Unix socket on a machine behind a router, and the inbox would have to learn Bellwether's protocol for one spawner and another protocol for the next.
+
+So the connection for a resume now goes the other way, as [the inbox's spawner design](https://github.com/elecnix/your-attention/blob/main/docs/spawners.md) decides and [issue #595](https://github.com/elecnix/bellwether/issues/595) builds. A packaged supervised plugin, `inbox-spawner`, dials the inbox from the machine and keeps a WebSocket open. Each `start` frame on it becomes a `resume-request` with `by: "person"` to that plugin's own daemon. Only the connection moved: the request, its guards and its answers below stay as they are.
+
+That plugin serves the machine rather than one session, so a preset with `owner: "daemon"` makes it a daemon watch, which the daemon starts at each of its own starts and keeps across a hand-over. The `init` frame lists the other machines that hold child records, and a `machines` frame repeats the list when it changes. [docs/inbox-spawner.md](../inbox-spawner.md) gives what a person sees.
+
+The card tools keep the attached-plugin path: the inbox service still connects to the daemon socket with its grant to offer them on a machine where both run.
+
 ### Addressing
 
 The request specifies a target, and the daemon resolves it against its records:
@@ -288,6 +298,7 @@ The daemon sends to a supervised plugin:
 | `delivered`, `read` | The event arrived at the session, then the model, for a plugin with `feedback` |
 | `call` | A request id, a tool name and its arguments, already validated against the manifest |
 | `resume-result` | The answer to the plugin's `resume-request`: `queued`, then `resumed` or `refused` |
+| `machines` | For a daemon watch, the other machines where the daemon holds child records, sent when that list changes; `init` carries the first list |
 | `pause`, `resume` | Back-pressure |
 | `stop` | Finish the frame in flight and exit within 5 seconds |
 
@@ -464,7 +475,7 @@ The inbox becomes an attached plugin, and Bellwether sessions stop loading its c
 
 2. **Client.** The inbox service gains a Bellwether client that connects to the daemon socket and sends `plugin-hello`. It reconnects with backoff and speaks the frames above. It declares the card tools it exposes today.
 
-3. **Answers.** The client passes each tool call's caller identity to the card store. When someone answers a card, the service sends a `message` to the target it recorded, so the answer gets to the session that posted the card. That answer still arrives after a session restart. When the target has retired, the service sends a resume request instead, keyed by the card and the answer, and the resumed session receives the answer as its first message.
+3. **Answers.** The client passes each tool call's caller identity to the card store. When someone answers a card, the service sends a `message` to the target it recorded, so the answer gets to the session that posted the card. That answer still arrives after a session restart. A target that has retired comes back through the `inbox-spawner` plugin instead, which [the direction reverses for the inbox](#the-direction-reverses-for-the-inbox) describes.
 
 4. **Launcher.** The inbox's launcher stops adding its channel plugin and its pi extension for a session that Bellwether serves. A session keeps the inbox tools through Bellwether's own channel or extension, and nothing loads twice.
 

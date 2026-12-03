@@ -1,0 +1,78 @@
+// The inbox-spawner plugin's decisions that need no socket (issue #595):
+// which inbox it serves, how a start request becomes a resume request, and
+// which of the inbox's reasons a daemon refusal becomes.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { slug } from '../../src/core/paths.ts';
+import { findInbox, refusalOf, resumeRequestOf, shortHost } from '../../plugins/inbox-spawner/spawner.js';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
+
+function home(): string {
+  const dir = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-'));
+  fs.mkdirSync(path.join(dir, '.your-attention'), { mode: 0o700 });
+  return dir;
+}
+
+const write = (dir: string, file: string, value: unknown) => fs.writeFileSync(path.join(dir, '.your-attention', file), JSON.stringify(value), { mode: 0o600 });
+
+test('the spawner finds the inbox in your-attention order: the variable, then client.json, then server.json', () => {
+  const dir = home();
+  assert.equal(findInbox({}, dir), undefined, 'nothing configured, no inbox');
+  write(dir, 'server.json', { url: 'http://127.0.0.1:7010', port: 7010, pid: 1 });
+  assert.deepEqual(findInbox({}, dir), { url: 'http://127.0.0.1:7010', source: path.join(dir, '.your-attention', 'server.json') });
+  write(dir, 'client.json', { id: 'example-client', token: 'example-agent-token', url: 'https://inbox.example.com/i/example/' });
+  assert.deepEqual(findInbox({}, dir), { url: 'https://inbox.example.com/i/example', source: path.join(dir, '.your-attention', 'client.json') });
+  assert.deepEqual(findInbox({ YOUR_ATTENTION_URL: 'http://example.test:9' }, dir), { url: 'http://example.test:9', source: 'YOUR_ATTENTION_URL' });
+  const moved = home();
+  fs.mkdirSync(path.join(moved, 'elsewhere'), { mode: 0o700 });
+  fs.writeFileSync(path.join(moved, 'elsewhere', 'server.json'), JSON.stringify({ url: 'http://127.0.0.1:7011' }), { mode: 0o600 });
+  assert.equal(findInbox({ YOUR_ATTENTION_HOME: path.join(moved, 'elsewhere') }, moved)?.url, 'http://127.0.0.1:7011', 'YOUR_ATTENTION_HOME moves the files');
+  fs.writeFileSync(path.join(moved, 'elsewhere', 'server.json'), '{"url": "http://127.0.0.1:70', { mode: 0o600 });
+  assert.equal(findInbox({ YOUR_ATTENTION_HOME: path.join(moved, 'elsewhere') }, moved), undefined, 'a file written halfway is no inbox');
+});
+
+test("a start becomes a resume request for the session's registry id, as the person's act, with no answer text", () => {
+  const start = { type: 'start', id: 's_example1', key: 'c1:2', card: 'c1', agent: 'claude:8d93-example', harness: 'claude', session: '8d93-example', host: 'example-self', origin: {}, by: 'person', why: 'answer', at: 1 };
+  const request = resumeRequestOf(start);
+  assert.ok(request && !('refused' in request));
+  assert.equal(request.key, 'inbox:c1:2');
+  assert.equal(request.to, `session:claude-code-${slug('8d93-example')}`);
+  assert.equal(request.by, 'person');
+  assert.equal(request.card, 'c1');
+  assert.match(request.text, /answered card c1/);
+  assert.match(request.text, /delivers the answer once this session connects/);
+  const pi = resumeRequestOf({ ...start, harness: 'pi', session: '01a0e499-7d56-72d0', why: 'command' });
+  assert.ok(pi && !('refused' in pi));
+  assert.equal(pi.to, `session:pi-${slug('01a0e499-7d56-72d0')}`);
+  assert.match(pi.text, /pressed Start this session on card c1/);
+  assert.deepEqual(resumeRequestOf({ ...start, harness: 'codex' }), { refused: { reason: 'harness missing', detail: 'this spawner starts claude and pi sessions, and codex is neither' } });
+  assert.deepEqual(resumeRequestOf({ ...start, session: '../etc' }), { refused: { reason: 'not allowed', detail: 'the session id is not one a harness takes' } });
+  assert.deepEqual(resumeRequestOf({ ...start, by: 'agent' }), { refused: { reason: 'not allowed', detail: 'this spawner starts a session only when the person asks' } });
+});
+
+test("a daemon refusal keeps the reason it starts with, and names a gone transcript and another machine's session as the inbox's reasons", () => {
+  assert.deepEqual(refusalOf('already live: herdr shows the session of writer in a pane now'), { reason: 'already live', detail: 'herdr shows the session of writer in a pane now' });
+  assert.deepEqual(refusalOf('machine busy: this machine\'s band is high (load 9)'), { reason: 'machine busy', detail: "this machine's band is high (load 9)" });
+  assert.equal(refusalOf('no such agent: nothing on this machine answers to session:claude-code-x').reason, 'no such agent');
+  assert.equal(refusalOf('worktree unrecoverable: abc1234').reason, 'worktree unrecoverable');
+  assert.equal(refusalOf('not allowed: session claude-code-x names claude-code session x, and its session file is gone (/example/x.jsonl does not exist), so there is nothing to resume.').reason, 'transcript gone');
+  assert.deepEqual(refusalOf('consulted now: a knowledge consultation reads writer now'), { reason: 'consulted now', detail: 'a knowledge consultation reads writer now' });
+  assert.deepEqual(refusalOf('not allowed: writer ran on machine example-far, whose own daemon resumes it there'), { reason: 'no such agent', detail: 'writer ran on machine example-far, whose own daemon resumes it there' }, 'another machine passes the request to its spawner');
+  assert.equal(refusalOf('not allowed: the visibility of plugin inbox-spawner does not include session:x').reason, 'not allowed', 'an authority refusal ends the request');
+  assert.deepEqual(refusalOf('no parent record: example-parent freed child c1'), { reason: 'no parent record', detail: 'example-parent freed child c1' }, 'a reason outside the inbox list goes as given');
+  assert.equal(refusalOf(`not allowed: ${'x'.repeat(900)}`).detail.length, 500);
+});
+
+test('the sentences the plugin reads are the ones the daemon writes', () => {
+  const read = (file: string) => fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', ...file.split('/')), 'utf8');
+  assert.match(read('core/session-resume.ts'), /its session file is gone/);
+  assert.match(read('daemon/resume-service.ts'), /refuse\('not allowed', `\$\{[\w.]+\.name\} ran on machine \$\{hostOf\([\w.]+\)\}, whose own daemon resumes it there`\)/);
+});
+
+test("a host is the machine name up to its first dot, as a card's origin gives it", () => {
+  assert.equal(shortHost('hawthorne.example.lan'), 'hawthorne');
+  assert.equal(shortHost('example-self'), 'example-self');
+  assert.equal(shortHost(''), 'localhost');
+});

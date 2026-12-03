@@ -307,6 +307,8 @@ export interface Preset {
   visibility?: 'owner' | 'machine';
   /** Whether the watch's plugin may ask the daemon to resume a retired agent. Only a preset, which a person writes, grants it. */
   mayResume?: boolean;
+  /** `daemon`: the daemon starts the watch at its own start and owns it, because it serves the machine rather than one session. Only a preset, which a person writes, says so. */
+  owner?: 'daemon';
 }
 
 /** The presets on this machine, from a file only its owner can write. No file is no presets. */
@@ -325,7 +327,7 @@ export function readPresets(file = presetsPath()): Record<string, Preset> {
     if (!isRecord(preset) || typeof preset['plugin'] !== 'string') continue;
     const secrets = isRecord(preset['secrets']) ? Object.fromEntries(Object.entries(preset['secrets']).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && SECRET_NAME.test(entry[0]))) : undefined;
     const visibility = preset['visibility'] === 'machine' ? 'machine' : undefined;
-    out[name] = { plugin: preset['plugin'], params: isRecord(preset['params']) ? preset['params'] : {}, ...(secrets ? { secrets } : {}), ...(visibility ? { visibility } : {}), ...(preset['mayResume'] === true ? { mayResume: true } : {}) };
+    out[name] = { plugin: preset['plugin'], params: isRecord(preset['params']) ? preset['params'] : {}, ...(secrets ? { secrets } : {}), ...(visibility ? { visibility } : {}), ...(preset['mayResume'] === true ? { mayResume: true } : {}), ...(preset['owner'] === 'daemon' ? { owner: 'daemon' as const } : {}) };
   }
   return out;
 }

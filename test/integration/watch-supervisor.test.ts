@@ -267,3 +267,23 @@ test('a leftover plugin process whose pid, start time and command match is ended
   stranger.kill();
   void roots;
 });
+
+test('a watch that hears of other machines gets them in init, and a machines frame only when they change', async () => {
+  const { roots } = setup();
+  let machines = ['example-far'];
+  const supervisor = new WatchSupervisor({ roots, machinesFor: (record) => (record.ownerId === OWNER ? machines : undefined) });
+  const id = watch({ items: [] });
+  try {
+    supervisor.start(id);
+    await waitFor('the init', () => /init run=1 .*machines=example-far /.test(trace(id)));
+    supervisor.tellMachines();
+    machines = ['example-beta', 'example-far'];
+    supervisor.tellMachines();
+    supervisor.tellMachines();
+    await waitFor('the machines frame', () => trace(id).includes('machines example-beta,example-far'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(trace(id).match(/^machines /gm)?.length, 1, 'the same list goes once');
+  } finally {
+    await supervisor.stopAll();
+  }
+});

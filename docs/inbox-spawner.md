@@ -1,0 +1,86 @@
+# The inbox spawner
+
+Sometimes a person answers a card after the session that posted it has stopped. Your-attention stores the answer and sends a start request to the spawner on the session's machine, then delivers the answer once the session connects again. It never starts a process itself. [The inbox's design](https://github.com/elecnix/your-attention/blob/main/docs/spawners.md) gives the whole exchange.
+
+Bellwether's packaged plugin `inbox-spawner` is that spawner for one machine. It holds a WebSocket open to the inbox, and each start request it receives goes to this machine's daemon as a [resume request](plugins.md#resume-on-request). Every guard of a resume still applies, since the daemon runs it. Neither a card nor an answer passes through the plugin, and it never runs a command from a request.
+
+The connection runs the other way from an attached plugin's. An attached plugin connects to the daemon's socket, which a hosted inbox can't open on a machine behind a router. The spawner connects out from the machine, so the same plugin serves an inbox on this computer and the hosted one. The inbox's card tools stay an attached plugin, as [the plugins page](plugins.md#attached-plugins) describes.
+
+## Turning it on
+
+A person adds one preset to `~/.config/bellwether/watches.json`:
+
+```json
+{
+  "presets": {
+    "inbox-spawner": { "plugin": "inbox-spawner", "owner": "daemon", "mayResume": true }
+  }
+}
+```
+
+- `owner: "daemon"` makes it a daemon watch. A watch usually belongs to a session, and the retirement of that session removes it. This one serves the machine, so the daemon starts it each time the daemon starts, and keeps it across a hand-over to a newer release. `watch_add` refuses this preset to every session.
+- `mayResume: true` grants the plugin resume requests. Only a preset grants it, and an edit to the preset takes it back at the next request.
+
+When the daemon can't run the preset, it writes the reason to its log. Removing the preset, or its `owner`, removes the watch at the next daemon start. Each machine runs at most one `inbox-spawner` watch.
+
+A running watch keeps the daemon from its idle exit, so on a machine with this preset the daemon stays up. After a reboot, the daemon starts with the first session, or with a service unit, as [the watches page](watches.md#the-daemon-stays-up) shows.
+
+## Which inbox it serves
+
+The plugin serves the inbox that this machine's sessions post to, found in your-attention's order:
+
+1. `YOUR_ATTENTION_URL`, from the daemon's environment.
+2. The address in `client.json`, the agent pairing.
+3. The address in `server.json`, the inbox that this machine runs.
+
+Both files are in `~/.your-attention`, or in the directory from `YOUR_ATTENTION_HOME`. With none of these, the watch waits and checks again every minute.
+
+## Pairing
+
+The spawner pairs once. Its token is its own, with the role `spawner`, because an agent token must never start a session. The pairing request gives `Bellwether on <host>` and the hosts it serves, and the inbox posts a pairing card with a six-digit code and each of those hosts. Until the person answers, the watch's state shows the same code, in `bellwether doctor` and in the daemon log.
+
+`pairing.json`, in the watch's state directory with mode 0600, keeps the token, the inbox's address, the spawner id and the approved hosts. A changed inbox address pairs again, and so does a token that the person revoked. A denied or expired pairing waits an hour.
+
+## The hosts it declares
+
+The hello lists this machine, by its name up to the first dot, and each saved herdr machine where this daemon holds child records. The daemon sends that list when the plugin starts, and again whenever it changes. The plugin then says hello again on a new socket.
+
+A hello never lists a host that the pairing didn't approve. To serve a machine added later, delete `pairing.json` and approve the new pairing card. Each machine's daemon resumes its own sessions, so here a start for a session that ran on another machine gets `no such agent`, and the inbox sends the request on to the next spawner.
+
+## A start request
+
+Each `start` frame becomes one resume request:
+
+| Field | Value |
+| --- | --- |
+| `key` | `inbox:` and the start's key, so two answers to one card resume one session |
+| `to` | `session:<harness>-<session>`, the registry id, where `claude` is `claude-code` |
+| `text` | A notice that the person answered the card and that the inbox delivers the answer once the session connects |
+| `card` | The card id |
+| `by` | `person` |
+
+The plugin refuses these starts itself, before the daemon hears of them:
+
+- a `by` other than `person`, as `not allowed`;
+- a host outside the last hello, as `not allowed`;
+- a harness other than `claude` or `pi`, as `harness missing`;
+- a session id with a character other than a letter, a digit, a dash or an underscore, as `not allowed`.
+
+Each step goes back to the inbox as one frame:
+
+| The daemon's answer | The plugin's frame |
+| --- | --- |
+| none yet | `start-accepted`, once the plugin's own checks pass |
+| `queued` | `start-queued`, with the place in line and the reason |
+| `resumed` | `start-started`, with this machine and the pane, or the session when the answer has no pane |
+| `refused` | `start-refused`, with the first words of the daemon's answer as the reason |
+
+A refusal keeps the daemon's reasons: `no such agent`, `already live`, `consulted now`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`.
+
+A session that ran on another machine gets `no such agent`, so the inbox passes the request on to the spawner of that machine, while `not allowed` stays for a refusal on authority.
+
+`starts.json` keeps the steps of the last 500 keys. A key seen before gets the same steps again, under the new request's id, and nothing starts. After each hello, the plugin sends `start-state` with the state of each key it keeps.
+
+## Doctor and the log
+
+`bellwether doctor` prints the watch with the owner `daemon`, its state and its reason, such as the pairing code or a closed socket. The plugin's standard error goes to the watch's `stderr.log`, with one line for each connection and each pairing.

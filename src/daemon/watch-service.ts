@@ -9,7 +9,7 @@ import path from 'node:path';
 import { watchesDir } from '../core/paths.ts';
 import { cleanText, composeWatchEvent, pickMarker, type WatchPushEvent } from '../core/watch-fence.ts';
 import { findPlugin, listPlugins, missingBinaries, readPresets, validateParams, WatchRefused, type FoundPlugin, type PluginRoots } from '../core/watch-plugins.ts';
-import { addWatch, findWatch, isWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
+import { addWatch, DAEMON_OWNER, findWatch, isWatch, markEventQueued, markEventRead, removeWatch, watchesOf, WATCH_NAME } from '../core/watches.ts';
 import { store as openedStore } from '../core/store/index.ts';
 import type { Store } from '../core/store/interface.ts';
 import type { WatchEvent, WatchRecord } from '../core/watch-types.ts';
@@ -18,6 +18,8 @@ import { visibleTo } from '../core/plugins.ts';
 import { pluginLines } from '../core/watch-report.ts';
 import { pluginToolName } from '../core/plugin-tools.ts';
 import type { WatchSupervisor } from './watch-supervisor.ts';
+import { LOCAL_HOST, hostOf } from '../core/machine.ts';
+import type { ParentRecord } from '../core/types.ts';
 
 export const WATCH_ADD_TOOL = 'watch_add';
 export const WATCH_LIST_TOOL = 'watch_list';
@@ -31,6 +33,14 @@ const READ_DEFAULT = 20;
 /** How long `watch_add` waits for the plugin's first word before it answers. */
 const FIRST_WORD_MS = 3_000;
 const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * The machines other than this one where this daemon holds child records, as
+ * the records name them, which a watch the daemon owns hears of (issue #595).
+ */
+export function machinesWithChildren(parents: readonly ParentRecord[]): string[] {
+  return [...new Set(parents.flatMap((parent) => parent.children.map((child) => hostOf(child))).filter((host) => host !== LOCAL_HOST))].sort();
+}
 
 /** Who receives a watch's events: a session by its registry id, or a child by the id its spawn gave it. */
 export interface WatchOwner {
@@ -143,6 +153,7 @@ export class WatchService {
       if (args['params'] !== undefined) throw new WatchRefused(`A preset gives its own parameters, so watch_add with preset ${presetName} takes only name, since and instance.`);
       const preset = readPresets(this.options.presets)[presetName];
       if (!preset) throw new WatchRefused(`This machine's presets file has no preset named ${presetName}. watch_list names the presets it has.`);
+      if (preset.owner === 'daemon') throw new WatchRefused(`Preset ${presetName} belongs to the daemon, which starts its watch itself for the whole machine, so no session adds it.`);
       pluginName = preset.plugin;
       params = preset.params;
       if (preset.visibility === 'machine') visibility = 'machine';
@@ -255,6 +266,45 @@ export class WatchService {
     if (!target) throw new WatchRefused('watch_remove needs watch, by id or name.');
     const record = this.ownedWatch(owner, target, registeredBy);
     return this.removeRecord(record, 'watch_remove');
+  }
+
+  /**
+   * Start the watches the daemon owns, as it starts (issue #595): one per
+   * preset that says `owner: "daemon"`, kept across a restart or a hand-over
+   * by its record, and removed once its preset no longer says so. A preset
+   * this daemon cannot run is logged and left out, and the next start tries
+   * it again.
+   */
+  async armDaemonWatches(): Promise<void> {
+    const store = this.storeOf();
+    let presets: ReturnType<typeof readPresets> = {};
+    try {
+      presets = readPresets(this.options.presets);
+    } catch (error) {
+      this.log(`daemon watches: the presets file is refused, so this start adds none: ${(error as Error).message}`);
+      return;
+    }
+    const owned = store.watches().filter((record) => record.ownerId === DAEMON_OWNER);
+    for (const record of owned) {
+      const preset = record.preset ? presets[record.preset] : undefined;
+      if (preset?.owner === 'daemon' && preset.plugin === record.plugin) continue;
+      await this.removeRecord(record, `the daemon, since preset ${record.preset ?? '(none)'} no longer gives it to the daemon`);
+    }
+    for (const [name, preset] of Object.entries(presets)) {
+      if (preset.owner !== 'daemon' || owned.some((record) => record.preset === name && store.watch(record.id))) continue;
+      try {
+        if (!WATCH_NAME.test(name)) throw new WatchRefused(`${JSON.stringify(name)} is not a watch name: letters, digits, dots, dashes and underscores, up to 64.`);
+        const found = findPlugin(preset.plugin, this.options.roots);
+        validateParams(found.manifest, preset.params);
+        if (Object.keys(found.manifest.tools).length) throw new WatchRefused(`Plugin ${preset.plugin} declares tools, and a watch the daemon owns has no session to call them.`);
+        const holder = found.manifest.exclusive === 'machine' ? store.watches().find((record) => record.plugin === preset.plugin && record.watchState !== 'done') : undefined;
+        if (holder) throw new WatchRefused(`Plugin ${preset.plugin} allows one watch per machine, and watch "${holder.name}" (${holder.id}) of ${holder.ownerId} has it.`);
+        const record = addWatch(store, { name, ownerId: DAEMON_OWNER, plugin: preset.plugin, source: found.source, params: preset.params, preset: name, since: 'now', visibility: 'machine' }, this.now());
+        this.log(`watch ${record.id}: the daemon added it from preset ${name}, plugin ${preset.plugin}`);
+      } catch (error) {
+        this.log(`daemon watches: preset ${name} was not added: ${(error as Error).message}`);
+      }
+    }
   }
 
   /** Remove a watch by whoever may: the tool, retirement, `bellwether watch remove`. */

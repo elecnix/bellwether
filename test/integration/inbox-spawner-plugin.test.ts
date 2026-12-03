@@ -1,0 +1,206 @@
+// The inbox-spawner plugin against a fake inbox (issue #595, and the inbox's
+// SPEC.md, "Spawners"): it pairs once for a spawner token, keeps a socket
+// open, says hello with the hosts its pairing approved, and turns each start
+// request into one resume request to its daemon, answering every step.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { InboxSpawner } from '../../plugins/inbox-spawner/spawner.js';
+import { startFakeInbox, type FakeInbox, type Frame } from '../fixtures/fake-inbox.ts';
+import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
+
+type Answer = { outcome: 'resumed'; paneId?: string; session?: string; text: string } | { outcome: 'queued'; position: number; reason: string } | { outcome: 'refused'; reason: string };
+type Request = { key: string; to: string; text: string; card?: string; by?: string };
+
+interface Rig {
+  inbox: FakeInbox;
+  stateDir: string;
+  requests: Request[];
+  statuses: string[];
+  machines: string[];
+  answers: ((request: Request, queued: (answer: Answer) => void) => Promise<Answer>)[];
+  start(): { spawner: InboxSpawner; stop: () => Promise<void> };
+}
+
+async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: FakeInbox } = {}): Promise<Rig> {
+  const inbox = options.inbox ?? (await startFakeInbox());
+  if (!options.inbox) t.after(() => inbox.close());
+  const stateDir = options.stateDir ?? fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-state-'));
+  const home = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-home-'));
+  const self: Rig = {
+    inbox,
+    stateDir,
+    requests: [],
+    statuses: [],
+    machines: [],
+    answers: [],
+    start() {
+      const stop = new AbortController();
+      const spawner = new InboxSpawner({
+        stateDir,
+        env: { YOUR_ATTENTION_URL: inbox.url },
+        home,
+        hostname: 'example-self.example.lan',
+        machines: () => self.machines,
+        resume: (request: Request, queued: (answer: Answer) => void) => {
+          self.requests.push(request);
+          const answer = self.answers.shift();
+          return answer ? answer(request, queued) : Promise.resolve({ outcome: 'resumed', paneId: 'w1:p7', session: 'example-session', text: 'resumed' } as Answer);
+        },
+        status: (state: string, reason?: string) => self.statuses.push(`${state}${reason ? ` ${reason}` : ''}`),
+        log: () => {},
+        signal: stop.signal,
+        WebSocket: globalThis.WebSocket,
+        reconnectMs: 20,
+        pairPollMs: 10,
+      });
+      const running = spawner.run();
+      const halt = async () => {
+        stop.abort();
+        await running;
+      };
+      t.after(halt);
+      return { spawner, stop: halt };
+    },
+  };
+  return self;
+}
+
+const start = (overrides: Partial<Frame> = {}): Frame => ({ type: 'start', id: 's_example1', key: 'c1:1', card: 'c1', agent: 'claude:example-8d93', harness: 'claude', session: 'example-8d93', host: 'example-self', origin: { name: 'fix-login', cwd: '/example/fix-login' }, by: 'person', why: 'answer', at: 1764694922000, ...overrides });
+
+const steps = (inbox: FakeInbox, id = 's_example1') => inbox.frames.filter((frame) => frame['id'] === id && frame.type.startsWith('start-') && frame.type !== 'start-state').map(({ connection: _connection, ...frame }) => frame);
+
+/** Pair the rig's spawner, approving the card the inbox shows, and wait for its hello. */
+async function paired(r: Rig): Promise<ReturnType<Rig['start']>> {
+  const running = r.start();
+  await r.inbox.until('the pairing request', () => r.inbox.pairs.length === 1);
+  r.inbox.approve();
+  await r.inbox.until('the hello', () => r.inbox.framesOf('spawner-hello').length >= 1);
+  return running;
+}
+
+test('the spawner pairs once for its hosts, keeps the token private, and says hello with the hosts the pairing approved', async (t) => {
+  const r = await rig(t);
+  r.machines = ['example-far'];
+  const first = r.start();
+  const pair = await r.inbox.until('the pairing request', () => r.inbox.pairs[0]);
+  assert.equal(pair.role, 'spawner');
+  assert.deepEqual(pair.hosts, ['example-self', 'example-far'], 'this machine, then each machine with child records');
+  await r.inbox.until('the status that names the code', () => r.statuses.some((line) => /^waiting .*123456/.test(line)));
+  r.inbox.approve();
+  const hello = await r.inbox.until('the hello', () => r.inbox.framesOf('spawner-hello')[0]);
+  assert.deepEqual(r.inbox.framesOf('auth').length, 1, 'the token goes in a first frame, since a WebSocket in Node sets no header');
+  assert.equal(hello['protocol'], 1);
+  assert.equal(hello['self'], 'example-self');
+  assert.deepEqual(hello['hosts'], ['example-self', 'example-far']);
+  assert.deepEqual(hello['harnesses'], ['claude', 'pi']);
+  assert.deepEqual(hello['capabilities'], ['resume']);
+  await r.inbox.until('start-state after the hello', () => r.inbox.framesOf('start-state').length === 1);
+  await r.inbox.until('status ok', () => r.statuses.includes('ok'));
+  const file = path.join(r.stateDir, 'pairing.json');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as { token: string; url: string; id: string; hosts: string[] };
+  assert.equal(kept.url, r.inbox.url);
+  assert.match(kept.id, /^[A-Za-z0-9_-]{1,64}$/);
+  await first.stop();
+
+  r.machines = ['example-far', 'example-other'];
+  r.start();
+  await r.inbox.until('the second hello', () => r.inbox.framesOf('spawner-hello').length === 2);
+  assert.equal(r.inbox.pairs.length, 1, 'a second run keeps the pairing');
+  assert.deepEqual(r.inbox.framesOf('spawner-hello')[1]?.['hosts'], ['example-self', 'example-far'], 'never more hosts than the pairing approved');
+});
+
+test('a start resumes the session through the daemon once, and a second frame of its key answers the first outcome', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  r.inbox.start(start());
+  await r.inbox.until('start-started', () => steps(r.inbox).length === 2);
+  assert.deepEqual(steps(r.inbox), [
+    { type: 'start-accepted', id: 's_example1' },
+    { type: 'start-started', id: 's_example1', host: 'example-self', place: 'pane w1:p7' },
+  ]);
+  assert.equal(r.requests.length, 1);
+  assert.deepEqual({ ...r.requests[0], text: undefined }, { key: 'inbox:c1:1', to: 'session:claude-code-example-8d93', card: 'c1', by: 'person', text: undefined });
+  r.inbox.start(start({ id: 's_example2' }));
+  await r.inbox.until('the repeat', () => steps(r.inbox, 's_example2').length === 2);
+  assert.deepEqual(steps(r.inbox, 's_example2').map((frame) => frame.type), ['start-accepted', 'start-started']);
+  assert.equal(r.requests.length, 1, 'a key seen before starts nothing');
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('start-state on the next hello', () => r.inbox.framesOf('start-state').length === 2);
+  assert.deepEqual(r.inbox.framesOf('start-state')[1]?.['requests'], [{ id: 's_example2', state: 'started' }]);
+});
+
+test('a start the daemon queues reports its place, then starts', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  let release: (answer: Answer) => void = () => {};
+  r.answers.push((_request, queued) => {
+    queued({ outcome: 'queued', position: 1, reason: '2 resumes run on this machine now; this one is number 1 in line' });
+    return new Promise<Answer>((resolve) => (release = resolve));
+  });
+  r.inbox.start(start());
+  await r.inbox.until('start-queued', () => steps(r.inbox).length === 2);
+  assert.deepEqual(steps(r.inbox)[1], { type: 'start-queued', id: 's_example1', position: 1, reason: '2 resumes run on this machine now; this one is number 1 in line' });
+  r.inbox.start(start({ id: 's_example1' }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.requests.length, 1, 'a key in flight joins the first request');
+  release({ outcome: 'resumed', session: 'example-session', text: 'resumed' });
+  await r.inbox.until('start-started', () => steps(r.inbox).some((frame) => frame.type === 'start-started'));
+  assert.deepEqual(steps(r.inbox).at(-1), { type: 'start-started', id: 's_example1', host: 'example-self', place: 'session example-session' });
+});
+
+test("a refusal carries the inbox's reason, and a request outside the spawner's rules never reaches the daemon", async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  r.answers.push(async () => ({ outcome: 'refused', reason: 'already live: writer (child example-1) still runs in pane w1:p3' }));
+  r.inbox.start(start());
+  await r.inbox.until('the refusal', () => steps(r.inbox).length === 2);
+  assert.deepEqual(steps(r.inbox)[1], { type: 'start-refused', id: 's_example1', reason: 'already live', detail: 'writer (child example-1) still runs in pane w1:p3' });
+  r.inbox.start(start({ id: 's_example2', key: 'c2:1', by: 'extension' }));
+  r.inbox.start(start({ id: 's_example3', key: 'c3:1', host: 'example-unserved' }));
+  r.inbox.start(start({ id: 's_example4', key: 'c4:1', harness: 'codex' }));
+  await r.inbox.until('three refusals', () => [2, 3, 4].every((n) => steps(r.inbox, `s_example${n}`).length === 1));
+  assert.deepEqual([2, 3, 4].map((n) => steps(r.inbox, `s_example${n}`)[0]?.['reason']), ['not allowed', 'not allowed', 'harness missing']);
+  assert.equal(r.requests.length, 1, 'only the first reached the daemon');
+});
+
+test('a revoked token pairs again, and a socket the inbox closes reconnects', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('a reconnect', () => r.inbox.framesOf('spawner-hello').length === 2);
+  r.inbox.revoke();
+  await r.inbox.until('a second pairing request', () => r.inbox.pairs.length === 2);
+  r.inbox.approve(1);
+  await r.inbox.until('a hello on the new token', () => r.inbox.framesOf('spawner-hello').length === 3);
+});
+
+test('a pairing the person denies leaves the spawner waiting, with nothing sent to the inbox socket', async (t) => {
+  const r = await rig(t);
+  r.start();
+  await r.inbox.until('the pairing request', () => r.inbox.pairs.length === 1);
+  r.inbox.deny();
+  await r.inbox.until('the denial status', () => r.statuses.some((line) => /^waiting .*denied/.test(line)));
+  assert.equal(r.inbox.opened, 0);
+  assert.equal(fs.existsSync(path.join(r.stateDir, 'pairing.json')), false);
+});
+
+test('a machine that gains child records joins the hello on a new socket, within the hosts the pairing approved', async (t) => {
+  const r = await rig(t);
+  r.machines = ['example-far'];
+  const { spawner } = await paired(r);
+  r.inbox.closeSockets(1001, 'example restart');
+  r.machines = [];
+  await r.inbox.until('a hello without the far machine', () => r.inbox.framesOf('spawner-hello').length === 2);
+  assert.deepEqual(r.inbox.framesOf('spawner-hello')[1]?.['hosts'], ['example-self']);
+  r.machines = ['example-far'];
+  spawner.machinesChanged();
+  await r.inbox.until('a hello with it again', () => r.inbox.framesOf('spawner-hello').length === 3);
+  assert.deepEqual(r.inbox.framesOf('spawner-hello')[2]?.['hosts'], ['example-self', 'example-far']);
+  const opened = r.inbox.opened;
+  spawner.machinesChanged();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.inbox.opened, opened, 'the same hosts open no new socket');
+});

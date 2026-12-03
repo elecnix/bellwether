@@ -11,10 +11,12 @@
 // the plugin, and a heartbeat goes out while the event loop turns.
 
 /**
- * @typedef {{ watch: { id: string, name: string }, owner?: string, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string }} Init
+ * @typedef {{ watch: { id: string, name: string }, owner?: string, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string, machines?: string[] }} Init
  * @typedef {{ session: string, pane?: string, harness?: string, childId?: string }} Caller
  * @typedef {{ ok: boolean, text?: string, error?: string }} CallResult
  * @typedef {{ id: string, kind: string, text: string, at?: string, meta?: Record<string, string>, coalesce?: string, cursor?: any }} PluginEvent
+ * @typedef {{ key: string, to: string, text: string, card?: string, by?: 'person' }} ResumeRequest
+ * @typedef {{ outcome: 'resumed', paneId?: string, session?: string, text?: string } | { outcome: 'queued', position: number, reason: string } | { outcome: 'refused', reason: string }} ResumeAnswer
  * @typedef {object} Host
  * @property {Init} init
  * @property {(event: PluginEvent) => Promise<void>} emit Resolves once the daemon has the event on disk.
@@ -25,6 +27,9 @@
  * @property {() => boolean} paused Whether the daemon asked the plugin to stop reading its source.
  * @property {(handler: () => void) => void} onResume The one handler a resume calls; a later registration replaces it.
  * @property {(handler: (kind: 'delivered' | 'read', id: string) => void) => void} onFeedback Hears that an event reached the session, then the model, for a manifest with `feedback`.
+ * @property {(request: ResumeRequest, queued?: (answer: ResumeAnswer) => void) => Promise<ResumeAnswer>} resume Ask the daemon to resume a retired agent, for a preset with `mayResume`. A queued answer goes to `queued`, and the promise settles with the outcome.
+ * @property {() => string[]} machines The other machines where the daemon has child records, for a watch the daemon owns.
+ * @property {(handler: () => void) => void} onMachines The one handler a change of `machines` calls.
  * @property {AbortSignal} signal Aborted on `stop` or when standard input closes.
  */
 
@@ -55,6 +60,12 @@ export async function runPlugin(main, io = {}) {
   let paused = false;
   /** @type {((tool: string, args: Record<string, any>, caller: Caller) => Promise<CallResult>) | undefined} */
   let callHandler;
+  /** @type {Map<string, { queued?: (answer: ResumeAnswer) => void, settle: (answer: ResumeAnswer) => void }>} */
+  const resumes = new Map();
+  /** @type {string[]} */
+  let machines = [];
+  /** @type {(() => void) | undefined} */
+  let machinesHandler;
   /** @type {(init: Init) => void} */
   let gotInit = () => {};
   /** @type {Promise<Init>} */
@@ -78,8 +89,21 @@ export async function runPlugin(main, io = {}) {
       } catch {
         continue;
       }
-      if (frame?.type === 'init') gotInit(frame);
-      else if (frame?.type === 'ack' && typeof frame.id === 'string') {
+      if (frame?.type === 'init') {
+        machines = Array.isArray(frame.machines) ? frame.machines.map(String) : [];
+        gotInit(frame);
+      } else if (frame?.type === 'machines' && Array.isArray(frame.machines)) {
+        machines = frame.machines.map(String);
+        machinesHandler?.();
+      } else if (frame?.type === 'resume-result' && typeof frame.key === 'string') {
+        const waiting = resumes.get(frame.key);
+        const { type: _type, key: _key, ...answer } = frame;
+        if (answer.outcome === 'queued') waiting?.queued?.(answer);
+        else if (waiting) {
+          resumes.delete(frame.key);
+          waiting.settle(answer);
+        }
+      } else if (frame?.type === 'ack' && typeof frame.id === 'string') {
         acks.get(frame.id)?.();
         acks.delete(frame.id);
         wake();
@@ -141,6 +165,21 @@ export async function runPlugin(main, io = {}) {
     },
     onFeedback(handler) {
       feedbackHandler = handler;
+    },
+    resume(request, queued) {
+      return new Promise((settle) => {
+        const before = resumes.get(request.key);
+        // A second request of a key in flight hears the same outcome as the first.
+        resumes.set(request.key, {
+          queued: (answer) => (before?.queued?.(answer), queued?.(answer)),
+          settle: (answer) => (before?.settle(answer), settle(answer)),
+        });
+        if (!before) write({ type: 'resume-request', ...request });
+      });
+    },
+    machines: () => machines,
+    onMachines(handler) {
+      machinesHandler = handler;
     },
     signal: stop.signal,
   };

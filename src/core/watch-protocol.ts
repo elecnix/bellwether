@@ -33,7 +33,8 @@ export type PluginFrame =
   | { type: 'resume-request'; key: string; to: string; text: string; card?: string; by?: 'person' };
 
 export type DaemonFrame =
-  | { type: 'init'; watch: { id: string; name: string }; owner?: string; params: Record<string, unknown>; secrets: Record<string, string>; cursor?: WatchCursor; hasCursor: boolean; since: string; stateDir: string; instance?: string }
+  | { type: 'init'; watch: { id: string; name: string }; owner?: string; params: Record<string, unknown>; secrets: Record<string, string>; cursor?: WatchCursor; hasCursor: boolean; since: string; stateDir: string; instance?: string; machines?: string[] }
+  | { type: 'machines'; machines: string[] }
   | { type: 'ack'; id: string }
   | { type: 'delivered'; id: string }
   | { type: 'read'; id: string }

@@ -41,6 +41,8 @@ interface World {
   monitor: string;
   /** What `gh monitor --once` answers, the state read before any watch; the watch's answer by default. */
   once?: string;
+  /** How many checks the pull request's head carries; a checked pull request by default. */
+  checks?: number;
   dirty: string;
   ciConclusion: string;
   /** Each read of `gh run list`, in order; the last one repeats. */
@@ -175,6 +177,7 @@ async function harness(overrides: Partial<World> = {}) {
       return ok(world.treeNotes.filter((note) => note.addedBy).reverse().map((note) => `\0Add a note (#${note.addedBy})\n\n${note.file}\n`).join(''));
     }
     if (line.startsWith('git log --first-parent')) return ok(world.merged.map((pr) => `sha-${pr.number}\t${pr.title} (#${pr.subjectNumber ?? pr.number})\n`).reverse().join(''));
+    if (line.startsWith('gh pr view') && args.includes('statusCheckRollup')) return ok(`${world.checks ?? 2}\n`);
     if (line.startsWith('gh pr view')) {
       const pr = world.merged.find((each) => String(each.number) === args[2]);
       if (!pr) return { code: 1, stdout: '', stderr: `GraphQL: Could not resolve to a PullRequest with the number of ${args[2]}.` };
@@ -448,6 +451,16 @@ test('a pull request that is already green merges without a watch', async () => 
   const outcome = await release({ version: '0.1.4' }, h.deps);
   assert.equal(outcome.state, 'awaiting-approval');
   assert.ok(!h.calls.some((call) => call.includes('--until')), 'an already-green pull request is not watched');
+  assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
+});
+
+test('a pull request whose repository runs no checks merges without a watch', async () => {
+  // gh monitor reports no verdict for a pull request with no checks, so a watch
+  // would wait out its hour: the 0.1.28 marketplace pin stalled that way.
+  const h = await harness({ once: '{"type":"first-poll"}', monitor: '{"type":"timeout"}', checks: 0 });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  assert.ok(!h.calls.some((call) => call.includes('--until')), 'nothing is watched when there is no check to watch');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
 });
 

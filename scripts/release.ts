@@ -896,7 +896,12 @@ class Release {
   private async mergeWhenGreen(repo: string, pr: PullRequest): Promise<void> {
     if (pr.state === 'MERGED') return;
     const now = verdictOf(await this.must('gh', ['monitor', String(pr.number), '-R', repo, '--once']));
-    const verdict = now ?? verdictOf(await this.must('gh', ['monitor', String(pr.number), '-R', repo, '--until', 'ci-all-green,new-failing-checks,merged,closed', '--interval', '30', '--timeout', '3600']));
+    // A pull request whose repository runs no checks has no verdict to reach:
+    // gh monitor reports none, so a watch would wait out its hour. The pin pull
+    // request in elecnix/claude-plugins has no CI, and the 0.1.28 run stalled on
+    // it that way. An empty rollup means nothing to wait for, so it merges now.
+    const settled = now ?? ((await this.checks(repo, pr.number)) === 0 ? 'ci-all-green' : undefined);
+    const verdict = settled ?? verdictOf(await this.must('gh', ['monitor', String(pr.number), '-R', repo, '--until', 'ci-all-green,new-failing-checks,merged,closed', '--interval', '30', '--timeout', '3600']));
     if (verdict === 'merged') return;
     if (verdict === 'ci-all-green') {
       // Run outside any checkout, so --delete-branch removes the remote branch only.
@@ -906,6 +911,12 @@ class Release {
     }
     if (verdict === 'new-failing-checks') throw new ReleaseError(`${pr.url} has failing checks. Fix them, then run again.`);
     throw new ReleaseError(`${pr.url} ended ${verdict ?? 'without a CI verdict within an hour'}. Run again once it is settled.`);
+  }
+
+  /** How many checks the pull request's head carries, zero when the repository runs none. */
+  private async checks(repo: string, number: number): Promise<number> {
+    const out = await this.must('gh', ['pr', 'view', String(number), '-R', repo, '--json', 'statusCheckRollup', '--jq', '[.statusCheckRollup[]?] | length']);
+    return Number(out.trim());
   }
 
   // --- the Homebrew tap --------------------------------------------------

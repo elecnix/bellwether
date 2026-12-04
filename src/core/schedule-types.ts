@@ -1,0 +1,101 @@
+// The shapes of a scheduled job (docs/design/scheduled-spawns.md, "The job
+// record"). src/core/schedules.ts is the only module that writes one, and the
+// store keeps it behind the interface. The types live here so the store, the
+// clock, the tool list and `bellwether doctor` share them without importing
+// the owner module.
+
+/** When a job comes due: a five-field cron expression in a time zone, or an interval. */
+export type JobSchedule =
+  | { readonly cron: string; readonly zone: string }
+  | { readonly every: string };
+
+/** What `agent_spawn` takes, with nothing outside it. A route keeps its key's path, never the key. */
+export interface JobSpawn {
+  readonly kind: string;
+  readonly machine?: string;
+  readonly via?: string;
+  readonly model?: string | null;
+  readonly provider?: string;
+  readonly keyFile?: string;
+  readonly cwd: string;
+  readonly workspace?: 'new' | string;
+  readonly workspaceLabel?: string;
+}
+
+/** The agent the job's last spawn started, which is the only link between a job and an agent. */
+export interface JobCurrent {
+  readonly childId: string;
+  readonly session?: string;
+  readonly spawnedAt: string;
+  readonly tick: number;
+}
+
+/** A spawn that started and never recorded its result, which the next tick looks for before it spawns. */
+export interface JobPending {
+  readonly tick: number;
+  readonly startedAt: string;
+}
+
+/** What one tick did, with how many due times it stood for. */
+export type JobAction = 'spawned' | 'delivered' | 'held' | 'noop';
+
+/** One tick the job ran, kept in `history` for the last fifty. */
+export interface JobHistoryEntry {
+  readonly tick: number;
+  readonly dueAt: string;
+  /** How many due times this tick covers, which is more than one after downtime or a slow tick. */
+  readonly covers?: number;
+  readonly at: string;
+  readonly action: JobAction;
+  readonly childId?: string;
+  /** What told the tick the agent had ended, or why it held. */
+  readonly evidence?: string;
+  readonly coalesced?: number;
+}
+
+/** Where a job stands. An ended job stays readable for seven days. */
+export type JobState = 'active' | 'paused' | 'ended';
+
+/**
+ * One scheduled spawn. The daemon writes every field below through
+ * src/core/schedules.ts, so each is readonly here.
+ */
+export interface JobRecord {
+  readonly version: 1;
+  readonly id: string;
+  readonly name: string;
+  /** The session that created the job, by its registry id `<harness>-<session>`. */
+  readonly owner: string;
+  readonly createdAt: string;
+  readonly schedule: JobSchedule;
+  readonly until: string;
+  readonly spawn: JobSpawn;
+  readonly brief: string;
+  readonly retireWhen: string;
+  readonly tickText: string;
+  readonly current: JobCurrent | null;
+  readonly pending: JobPending | null;
+  /** The first due time after the last tick, which the daemon computes and a reader never parses cron for. */
+  readonly nextDueAt: string;
+  /** The id of the job's latest tick message, while that message is unread by the model. */
+  readonly unreadTick: string | null;
+  /** How many due times a tick stood for beyond its own, or a second tick took. */
+  readonly coalesced: number;
+  /** Spawns in a row whose child ended without a report, which pauses the job at three. */
+  readonly spawnsWithoutReport: number;
+  readonly state: JobState;
+  /** The last fifty ticks, oldest first. */
+  readonly history: readonly JobHistoryEntry[];
+}
+
+/** What `cron_add` decides about a job, before the record exists. */
+export interface JobDraft {
+  name: string;
+  owner: string;
+  schedule: JobSchedule;
+  until: string;
+  spawn: JobSpawn;
+  brief: string;
+  retireWhen: string;
+  tickText: string;
+}

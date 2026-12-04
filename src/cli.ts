@@ -77,6 +77,7 @@ import { knowledgeResumable, knowledgeUnresumable, searchKnowledge } from './cor
 import { store } from './core/store/index.ts';
 import { runWatchHost } from './core/watch-host.ts';
 import { serviceJobOf } from './daemon/service-unit.ts';
+import { scheduleLines } from './core/schedule-report.ts';
 import { pluginLines, watchLines } from './core/watch-report.ts';
 import { newPluginToken, tokenHash } from './core/plugins.ts';
 import { isWatch } from './core/watches.ts';
@@ -423,6 +424,15 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
     const lockRecord = readLock(bellwetherHome());
     const unit = lockRecord && daemonLive ? Boolean(await serviceJobOf(lockRecord.pid)) : undefined;
     const lines = watchLines({ watches: watchRecords.filter(isWatch).map((record) => ({ record, unread: homeStore().watchInboxSize(record.id).unread })), parents: listParents(), ...(listed ? { connected } : {}), ...(unit === undefined ? {} : { serviceUnit: unit }), now: Date.now() });
+    for (const line of lines) console.log(`  ${line}`);
+    failures += lines.filter((line) => line.startsWith('fail')).length;
+  }
+  // Each scheduled job, and whether the daemon that ticks it outlives this machine's reboot (docs/design/scheduled-spawns.md).
+  const jobRecords = homeStore().jobs();
+  if (jobRecords.length) {
+    const lockRecord = readLock(bellwetherHome());
+    const unit = lockRecord && daemonLive ? Boolean(await serviceJobOf(lockRecord.pid)) : undefined;
+    const lines = scheduleLines({ jobs: jobRecords, parents: listParents(), daemonRunning: Boolean(lockRecord && daemonLive), ...(unit === undefined ? {} : { serviceUnit: unit }), now: Date.now() });
     for (const line of lines) console.log(`  ${line}`);
     failures += lines.filter((line) => line.startsWith('fail')).length;
   }

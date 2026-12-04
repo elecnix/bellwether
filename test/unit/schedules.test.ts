@@ -1,0 +1,151 @@
+// Tier 1: the job record and its transitions, written only by
+// src/core/schedules.ts (docs/design/scheduled-spawns.md, "The job record").
+// The store keeps each job, and the fields these cases move are the ones the
+// owner module writes.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { openStore } from '../../src/core/store/index.ts';
+import { addJob, activeJobs, coalesceTick, dueWindow, findJob, jobsOf, JOB_FIELD_NAMES, JOB_HISTORY_LIMIT, newJobId, recordTick, rearmJob, ScheduleRefused } from '../../src/core/schedules.ts';
+import { nextDue, parseSchedule } from '../../src/core/schedule-time.ts';
+import type { JobDraft, JobRecord } from '../../src/core/schedule-types.ts';
+
+const OWNER = 'pi-01a21a27-7c4f-7700-b9d6-5ed4a695d25a';
+const AT = Date.parse('2026-12-04T15:00:00.000Z');
+
+function home(): string {
+  const dir = fs.mkdtempSync(path.join(process.env['TMPDIR'] ?? '/tmp', 'bellwether-schedules-'));
+  for (const name of ['parents', 'outbox', 'spool', 'relay', 'watches', 'schedules']) fs.mkdirSync(path.join(dir, name), { recursive: true });
+  return dir;
+}
+
+function draft(extra: Partial<JobDraft> = {}): JobDraft {
+  return {
+    name: 'nightly-triage',
+    owner: OWNER,
+    schedule: { cron: '0 7 * * 1-5', zone: 'America/Toronto' },
+    until: '2026-12-31T23:59:00.000Z',
+    spawn: { kind: 'pi', cwd: '/work/main' },
+    brief: 'Triage the issues opened since your last tick.',
+    retireWhen: 'the issue list holds no untriaged issue',
+    tickText: 'Triage what arrived since the last tick.',
+    ...extra,
+  };
+}
+
+test('a new job gets its id, its next due time and a version of one file', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  assert.match(job.id, /^j-[0-9a-f]{8}$/);
+  assert.equal(job.version, 1);
+  assert.equal(job.state, 'active');
+  assert.equal(job.createdAt, '2026-12-04T15:00:00.000Z');
+  assert.equal(job.nextDueAt, '2026-12-07T12:00:00.000Z', 'the next weekday 07:00 in Toronto');
+  assert.deepEqual(job.history, []);
+  assert.equal(job.coalesced, 0);
+  assert.equal(job.spawnsWithoutReport, 0);
+  assert.equal(job.pending, null);
+  assert.equal(job.unreadTick, null);
+  assert.deepEqual(store.jobs().map((entry) => entry.id), [job.id]);
+});
+
+test('a job file is one record under its id, read back unchanged, and one owner reads only its own', () => {
+  const store = openStore(home());
+  const mine = addJob(store, draft(), AT);
+  const other = addJob(store, draft({ owner: 'claude-2' }), AT);
+  assert.deepEqual(store.job(mine.id), mine);
+  assert.deepEqual(jobsOf(store, OWNER).map((job) => job.id), [mine.id]);
+  assert.deepEqual(activeJobs(store).map((job) => job.id).sort(), [mine.id, other.id].sort());
+  assert.equal(findJob(store, 'nightly-triage', OWNER)?.id, mine.id);
+  assert.equal(findJob(store, 'nightly-triage', 'claude-2')?.id, other.id);
+  assert.equal(findJob(store, 'missing', OWNER), undefined);
+  assert.equal(store.removeJob(mine.id), true);
+  assert.equal(store.job(mine.id), undefined);
+  assert.equal(store.removeJob(mine.id), false);
+});
+
+test('two jobs of one owner cannot share a name, and a name is short and plain', () => {
+  const store = openStore(home());
+  addJob(store, draft(), AT);
+  assert.throws(() => addJob(store, draft(), AT), (error: unknown) => error instanceof ScheduleRefused && /already has a job named nightly-triage/.test(error.message));
+  assert.throws(() => addJob(store, draft({ name: 'Has Space' }), AT), /a job name is/);
+  assert.throws(() => addJob(store, draft({ name: 'x'.repeat(33) }), AT), /a job name is/);
+  assert.throws(() => addJob(store, draft({ name: 'past', until: '2026-12-01T00:00:00.000Z' }), AT), /already past/);
+  assert.throws(() => addJob(store, draft({ name: 'minute', schedule: { every: '1m' } }), AT), /under five minutes/);
+  assert.throws(() => addJob(store, draft({ name: 'almost', schedule: { every: '4m59s' } }), AT), /under five minutes/);
+  assert.equal(addJob(store, draft({ name: 'five', schedule: { every: '5m' } }), AT).nextDueAt, '2026-12-04T15:05:00.000Z');
+  assert.throws(() => addJob(store, draft({ name: 'never', schedule: { cron: '0 0 31 2 *', zone: 'UTC' }, until: '2026-12-20T00:00:00.000Z' }), AT), /never comes due before/);
+  assert.throws(() => addJob(store, draft({ name: 'often', schedule: { cron: '* * * * *', zone: 'UTC' } }), AT), /under five minutes/);
+  assert.throws(() => addJob(store, draft({ name: 'long', until: '2027-06-01T00:00:00.000Z' }), AT), /more than 30 days/);
+});
+
+test('a tick appends its history, moves the next due time past the tick, and keeps the last fifty', () => {
+  const store = openStore(home());
+  const added = addJob(store, draft({ schedule: { cron: '0 * * * *', zone: 'UTC' } }), AT);
+  let job = added;
+  for (let n = 1; n <= 55; n += 1) {
+    job = recordTick(store, job.id, { action: 'noop', now: AT + n * 3_600_000 });
+  }
+  assert.equal(job.history.length, JOB_HISTORY_LIMIT, 'the history keeps the last fifty ticks');
+  assert.equal(job.history.at(-1)?.tick, 55);
+  assert.equal(job.history[0]?.tick, 6);
+  assert.equal(job.history.at(-1)?.dueAt, '2026-12-06T22:00:00.000Z');
+  assert.equal(job.history.at(-1)?.at, '2026-12-06T22:00:00.000Z');
+  assert.equal(job.nextDueAt, '2026-12-06T23:00:00.000Z', 'the next due time is the first after the tick');
+  assert.equal(job.history.filter((entry) => entry.action === 'noop').length, JOB_HISTORY_LIMIT);
+});
+
+test('a tick that covers several due times says how many and since when, and counts the extra ones', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft({ schedule: { cron: '0 * * * *', zone: 'UTC' } }), at('2026-12-04T15:00:00Z'));
+  const window = dueWindow(store.job(job.id) as JobRecord, at('2026-12-04T18:20:00Z'));
+  assert.deepEqual(window, { dueAt: at('2026-12-04T16:00:00Z'), covers: 3 });
+  const ticked = recordTick(store, job.id, { action: 'noop', now: at('2026-12-04T18:20:00Z') });
+  assert.deepEqual(ticked.history, [{ tick: 1, dueAt: '2026-12-04T16:00:00.000Z', covers: 3, at: '2026-12-04T18:20:00.000Z', action: 'noop' }]);
+  assert.equal(ticked.coalesced, 2, 'the due times the tick stands for beyond its own');
+  assert.equal(ticked.nextDueAt, '2026-12-04T19:00:00.000Z');
+});
+
+function at(iso: string): number {
+  return Date.parse(iso);
+}
+
+test('a tick whose job has ended writes nothing, and a second one for the same due time writes nothing twice', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft({ schedule: { every: '1h' } }), AT);
+  const first = recordTick(store, job.id, { action: 'noop', now: AT + 3_600_000 });
+  assert.equal(first.history.length, 1);
+  const again = recordTick(store, job.id, { action: 'noop', now: AT + 3_700_000 });
+  assert.equal(again.history.length, 1, 'the same due time is recorded once');
+  assert.equal(store.updateJob(job.id, (record) => ({ ...record, state: 'ended' }))?.state, 'ended');
+  const ended = recordTick(store, job.id, { action: 'noop', now: AT + 7_200_000 });
+  assert.equal(ended.history.length, 1, 'an ended job takes no tick');
+});
+
+test('a coalesced tick counts its lost tick and moves no due time, and a re-arm follows a clock that went back', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft({ schedule: { cron: '0 * * * *', zone: 'UTC' } }), AT);
+  assert.equal(coalesceTick(store, job.id, AT + 3_600_000).coalesced, 1);
+  assert.equal(coalesceTick(store, job.id, AT + 7_200_000).coalesced, 2);
+  assert.equal(store.job(job.id)?.nextDueAt, '2026-12-04T16:00:00.000Z', 'a coalesced tick moves no due time');
+  const back = rearmJob(store, job.id, AT - 6 * 3_600_000);
+  assert.equal(back.nextDueAt, '2026-12-04T10:00:00.000Z', 'a clock six hours back re-arms the job from that instant');
+  assert.equal(back.coalesced, 2, 'a re-arm drops nothing the record held');
+});
+
+test('a job writes its fields through the owner alone', () => {
+  assert.deepEqual([...JOB_FIELD_NAMES].sort(), ['coalesced', 'current', 'history', 'nextDueAt', 'pending', 'spawnsWithoutReport', 'state', 'unreadTick']);
+});
+
+test('a new job id is short, random and names its file', () => {
+  assert.match(newJobId(), /^j-[0-9a-f]{8}$/);
+  assert.notEqual(newJobId(), newJobId());
+});
+
+test('the schedule of a job is the one the record holds, not a second copy', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft({ schedule: { every: '10m' } }), AT);
+  assert.deepEqual(store.job(job.id)?.schedule, { every: '10m' });
+  assert.equal(nextDue(parseSchedule({ every: '10m' }), AT, Date.parse(job.createdAt)), AT + 600_000);
+});

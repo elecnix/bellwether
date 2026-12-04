@@ -26,6 +26,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy, the hello replay, a copy held for a session that connects late, and the turn a typed copy needs |
 | `Release.tla` | A release: both checks, merging pull requests between them, staging, the approval, and the note each merged change needs |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, the next daemon's recovery, and the child's watch plugins that cross with it |
+| `Schedule.tla` | The daemon's clock over a scheduled job (docs/design/scheduled-spawns.md, issue #628): the due time, the lock, the pending mark a spawn writes before the child starts, the spawn, the record with its next due time, a daemon that stops at any step, and the pass a starting daemon makes |
 | `Watch.tla` | One watch of a `watch/1` plugin ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md), issue #536): emitting, one store call for an event with its cursor, acking within a window, the push, the model's read and its receipt, the replay at a hello, a daemon crash that leaves its plugin running, a hand-over, a plugin crash or stall, the health events, a source that ends, and the removal |
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
@@ -586,3 +587,5 @@ Two children are needed, because a held notice rides only beside another child's
 Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and each `Inactivity<Assumption>-<Invariant>.cfg` turns one guard off. `Inactivity.cfg` runs all three together.
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
+
+

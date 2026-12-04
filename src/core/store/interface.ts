@@ -13,6 +13,7 @@ import type { ArchiveOptions, ArchivedChild } from '../archived-types.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../knowledge.ts';
+import type { JobRecord } from '../schedule-types.ts';
 import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../watch-types.ts';
 import type { ToolSpec } from '../plugin-tools.ts';
 
@@ -141,6 +142,16 @@ export interface Store {
   /** Read, change and write one entry in a single step, against the entry as it stands at the call. */
   updateKnowledge(key: string, change: (entry: KnowledgeEntry) => void): KnowledgeEntry | undefined;
   removeKnowledge(key: string): boolean;
+
+  // Schedules (docs/design/scheduled-spawns.md). One record per job, which
+  // src/core/schedules.ts is the one caller that writes.
+  job(id: string): JobRecord | undefined;
+  /** Every job on this machine, oldest first. */
+  jobs(): JobRecord[];
+  putJob(record: JobRecord): JobRecord;
+  /** Read, change and write one job in a single step, against the record as it stands at the call. */
+  updateJob(id: string, change: (record: JobRecord) => JobRecord): JobRecord | undefined;
+  removeJob(id: string): boolean;
 
   // Watches (docs/design/watch-plugins.md). One record per watch, and its
   // inbox with the cursor committed beside each event, so a crash leaves both

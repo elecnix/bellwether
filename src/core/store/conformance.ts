@@ -15,6 +15,7 @@ import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../typ
 import type { Store, SpoolCursor } from './interface.ts';
 import { newKnowledgeEntry, type KnowledgeDraft, type KnowledgeEntry } from '../knowledge.ts';
 import { findKnowledge, searchKnowledge } from './rules.ts';
+import type { JobRecord } from '../schedule-types.ts';
 import type { AttachedPlugin, WatchRecord } from '../watch-types.ts';
 import type { WatchEventDraft } from './interface.ts';
 
@@ -94,6 +95,33 @@ export function knowledgeEntry(key = 'pi:session-1', extra: Partial<KnowledgeEnt
 }
 
 const EMPTY_CURSOR: SpoolCursor = { bytes: 0, units: 0 };
+
+/** A job record as cron_add writes it, with a synthetic owner, brief and path. */
+export function jobRecord(id: string, extra: Partial<JobRecord> = {}): JobRecord {
+  const at = new Date(0).toISOString();
+  return {
+    version: 1,
+    id,
+    name: `job-${id}`,
+    owner: 'pi-session-owner',
+    createdAt: at,
+    schedule: { every: '1h' },
+    until: '2026-12-31T23:59:00.000Z',
+    spawn: { kind: 'pi', cwd: '/tmp/work' },
+    brief: 'Triage what arrived.',
+    retireWhen: 'nothing is left',
+    tickText: 'Triage what arrived.',
+    current: null,
+    pending: null,
+    nextDueAt: '2026-01-01T01:00:00.000Z',
+    unreadTick: null,
+    coalesced: 0,
+    spawnsWithoutReport: 0,
+    state: 'active',
+    history: [],
+    ...extra,
+  };
+}
 
 /** A watch record as watch_add writes it, with synthetic names. */
 export function watchRecord(id: string, extra: Partial<WatchRecord> = {}): WatchRecord {
@@ -585,6 +613,56 @@ export const CONFORMANCE: StoreCase[] = [
       assert.deepEqual(searchKnowledge(store.knowledgeEntries(), ['relay']).map((entry) => entry.key), ['pi:session-c1'], 'a term from the paragraph finds it');
       assert.equal(findKnowledge(store.knowledgeEntries(), 'session-c2')?.key, 'pi:session-c2', 'a session id names the entry');
       assert.deepEqual(searchKnowledge(harness.second().knowledgeEntries(), ['kubernetes']), [], 'a second reader of the same home answers the same way');
+    },
+  },
+
+  // Schedules
+  {
+    name: 'a job round-trips, changes against the record as it stands, and goes',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      store.putJob(jobRecord('j1'));
+      store.putJob(jobRecord('j2', { owner: 'pi-session-other', createdAt: '2026-01-02T00:00:00.000Z' }));
+      assert.deepEqual(store.job('j1'), jobRecord('j1'));
+      assert.deepEqual(store.jobs().map((job) => job.id), ['j1', 'j2'], 'every job on the machine, oldest first');
+      harness.second().updateJob('j1', (job) => ({ ...job, coalesced: 2 }));
+      const changed = store.updateJob('j1', (job) => ({ ...job, nextDueAt: '2026-01-01T02:00:00.000Z' }));
+      assert.equal(changed?.coalesced, 2, 'the change ran against the record a second writer left');
+      assert.equal(store.updateJob('missing', (job) => job), undefined);
+      assert.equal(store.removeJob('j1'), true);
+      assert.equal(store.removeJob('j1'), false, 'a second removal finds nothing');
+      assert.equal(harness.reopen().job('j1'), undefined);
+      assert.deepEqual(store.jobs().map((job) => job.id), ['j2']);
+    },
+  },
+  {
+    name: 'a job change a crash stopped is the before-state or the after-state',
+    promise: 'crash',
+    run(harness) {
+      for (const tear of [false, true]) {
+        const store = harness.fresh();
+        store.putJob(jobRecord('j1'));
+        const crashing = harness.crashing(0, { tear });
+        assert.throws(() => crashing.putJob(jobRecord('j1', { nextDueAt: '2026-01-01T05:00:00.000Z' })));
+        const next = harness.reopen();
+        assert.equal(next.job('j1')?.nextDueAt, '2026-01-01T01:00:00.000Z', `the record is the one before the call (tear ${tear})`);
+        next.putJob(jobRecord('j1', { nextDueAt: '2026-01-01T05:00:00.000Z' }));
+        assert.equal(harness.reopen().job('j1')?.nextDueAt, '2026-01-01T05:00:00.000Z', 'the next call commits');
+      }
+    },
+  },
+  {
+    name: 'a job one reader wrote is what a second reader of the home sees',
+    promise: 'visibility',
+    run(harness) {
+      const store = harness.fresh();
+      store.putJob(jobRecord('j1'));
+      const second = harness.second();
+      assert.equal(second.job('j1')?.name, 'job-j1');
+      second.putJob(jobRecord('j1', { state: 'paused' }));
+      assert.equal(store.job('j1')?.state, 'paused', 'and the first reader sees the second one\'s write');
+      assert.deepEqual(store.jobs().map((job) => job.id), ['j1']);
     },
   },
 

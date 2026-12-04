@@ -78,6 +78,7 @@ import { checkPublicKey, keyId } from '../core/sealed.ts';
 import { DAEMON_OWNER, pruneWatches } from '../core/watches.ts';
 import type { WatchEvent } from '../core/watch-types.ts';
 import { store as homeStore } from '../core/store/index.ts';
+import { ScheduleClock } from './schedule-clock.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
 import { WatchService, machinesWithChildren, ownedBy, type OwnerConnection } from './watch-service.ts';
 import { PluginBus, type PluginConnection, type SessionKey } from './plugin-bus.ts';
@@ -159,6 +160,12 @@ export interface DaemonOptions {
    * leaves it out.
    */
   protocol?: number;
+  /**
+   * The clock over the scheduled jobs, which a test brings with its own wait.
+   * Default: one over this home's jobs, started with the daemon and stopped
+   * with it (docs/design/scheduled-spawns.md).
+   */
+  scheduleClock?: ScheduleClock;
 }
 
 export interface Daemon {
@@ -312,6 +319,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     void (resumeService as ResumeService).request(request, requester, answer).then(answer);
   };
   const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
+  /** The clock over the scheduled jobs, which keeps the daemon up while a job ticks (docs/design/scheduled-spawns.md). */
+  const scheduleClock = options.scheduleClock ?? new ScheduleClock({ store: homeStore(), log, now });
   /** A connection as the watch service sees it. */
   const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
     push: (frame) => {
@@ -1212,6 +1221,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never
     // beside a plugin this one still runs.
     await supervisor.stopAll().catch((error: Error) => log(`could not stop every watch plugin: ${error.message}`));
+    await scheduleClock.stop().catch((error: Error) => log(`could not stop the schedule clock: ${error.message}`));
     const serverClosed = new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
     for (const stops of paneWatches.values()) for (const stop of stops) stop();
     paneWatches.clear();
@@ -1298,7 +1308,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     prune();
     // A report for a parent on another machine waits on disk, and that parent's daemon starts this one to collect it.
     // A daemon that runs a watch stays up, as one with a relay bridge connected does: nothing else would run its plugins.
-    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches()) {
+    // A job that still ticks keeps the daemon up, as an armed watch does: nothing else runs its clock.
+    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches() && !scheduleClock.holdsActiveJobs()) {
       log('idle: closing the daemon');
       void close();
     }
@@ -2655,6 +2666,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // The watches the daemon owns come from their presets first (issue #595), then every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
   await watchService.armDaemonWatches();
   supervisor.armAll();
+  // The clock reads every job at its first pass, which is the catch-up tick for each job that came due while no daemon ran (docs/design/scheduled-spawns.md).
+  void scheduleClock.start().catch((error: Error) => log(`the schedule clock stopped: ${error.message}`));
   // A watch the daemon owns hears of each machine that gains or loses child records.
   const stopMachines = onStoreChanged(() => supervisor.tellMachines());
 

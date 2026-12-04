@@ -12,6 +12,14 @@ import { approvalNotice, behaviorLine, bumpFormula, compareVersions, featureLine
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
+/** The marketplace document, whose bellwether entry pins the tag of the release before. */
+const MARKETPLACE = (ref: string): string => `${JSON.stringify({
+  name: 'elecnix-plugins',
+  plugins: [
+    { name: 'gh-monitor', source: { source: 'url', ref: 'v0.1.3' } },
+    { name: 'bellwether', source: { source: 'url', url: 'https://github.com/elecnix/bellwether.git', ref } },
+  ],
+}, null, 2)}\n`;
 const FORMULA = [
   'class Bellwether < Formula',
   '  url "https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.3.tgz"',
@@ -36,6 +44,8 @@ interface World {
   /** Each read of `gh run list`, in order; the last one repeats. */
   ciRuns: Array<{ status: string; conclusion: string }>;
   formulaOnMain: string;
+  /** The marketplace document on main, whose bellwether entry pins a tag. */
+  marketplaceOnMain: string;
   /** What `npm install --global` of the release tarball answers over the previous version, when it fails. */
   installOver?: RunResult;
   /** What the installed `bellwether --version` prints. */
@@ -83,6 +93,7 @@ async function harness(overrides: Partial<World> = {}) {
     ciConclusion: 'success',
     ciRuns: [{ status: 'completed', conclusion: overrides.ciConclusion ?? 'success' }],
     formulaOnMain: FORMULA,
+    marketplaceOnMain: MARKETPLACE('v0.1.3'),
     site: ['0.1.4'],
     treeFeatures: [],
     treeNotes: [],
@@ -200,7 +211,8 @@ async function harness(overrides: Partial<World> = {}) {
     }
     if (line.startsWith('gh pr list')) {
       const head = args[args.indexOf('--head') + 1]!;
-      return ok(JSON.stringify(world.prs.filter((pr) => pr.url.includes(head.startsWith('release/') ? 'bellwether/' : 'homebrew-tap/'))));
+      const repo = args[args.indexOf('-R') + 1]!;
+      return ok(JSON.stringify(world.prs.filter((pr) => pr.url.includes(head.startsWith('release/') ? 'bellwether/' : `${repo.split('/')[1]}/`))));
     }
     if (line.startsWith('gh pr create -R elecnix/bellwether')) {
       bodies.push(await readFile(args[args.indexOf('--body-file') + 1]!, 'utf8'));
@@ -211,15 +223,22 @@ async function harness(overrides: Partial<World> = {}) {
       world.prs.push({ number: 7, state: 'OPEN', url: 'https://github.com/elecnix/homebrew-tap/pull/7' });
       return ok();
     }
+    if (line.startsWith('gh pr create -R elecnix/claude-plugins')) {
+      world.prs.push({ number: 11, state: 'OPEN', url: 'https://github.com/elecnix/claude-plugins/pull/11' });
+      return ok();
+    }
     if (line.startsWith('gh monitor')) return ok(`{"type":"first-poll"}\n${world.monitor}\n`);
     if (line.startsWith('gh pr merge')) {
       for (const pr of world.prs) if (pr.state === 'OPEN') pr.state = 'MERGED';
       world.mainVersion = '0.1.4';
       return ok();
     }
+    if (line.includes('contents/.claude-plugin/marketplace.json?ref=main')) return content(world.marketplaceOnMain);
+    if (line.includes('contents/.claude-plugin/marketplace.json?ref=')) return content(world.marketplaceOnMain);
     if (line.includes('contents/Formula/bellwether.rb?ref=main')) return content(world.formulaOnMain);
     if (line.includes('contents/Formula/bellwether.rb?ref=')) return content(FORMULA);
     if (line.includes('git/ref/heads/bellwether-')) return { code: 1, stdout: '', stderr: 'Not Found' };
+    if (line.includes('repos/elecnix/claude-plugins/git/ref/heads/main')) return ok('base2\n');
     if (line.includes('git/ref/heads/main')) return ok('base1\n');
     if (line.startsWith('tar -xzOf')) return ok('export const DAEMON_PROTOCOL = 2;\n');
     if (line.startsWith('npm pack')) return ok(JSON.stringify([{ filename: 'elecnix-bellwether-0.1.4.tgz' }]));
@@ -451,7 +470,7 @@ test('a review that never finishes times out with an instruction to run again', 
 test('a published version opens and merges the tap pull request with the new url and sha256', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4' });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'merged', tapPr: 'https://github.com/elecnix/homebrew-tap/pull/7', tag: 'v0.1.4', tagged: true, site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'merged', tapPr: 'https://github.com/elecnix/homebrew-tap/pull/7', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current' });
   const put = h.calls.find((call) => call.startsWith('gh api -X PUT'))!;
   const text = Buffer.from(put.split('content=')[1]!, 'base64').toString('utf8');
   assert.match(text, new RegExp(`url "${TARBALL}"`));
@@ -462,14 +481,31 @@ test('a published version opens and merges the tap pull request with the new url
 test('a published version whose formula already points at it changes nothing', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: bumpFormula(FORMULA, TARBALL, 'b'.repeat(64)) });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
-  assert.ok(!h.calls.some((call) => call.startsWith('gh pr') || call.includes('-X')));
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current' });
+  assert.ok(!h.calls.some((call) => call.startsWith('gh pr') && call.includes('homebrew-tap')));
+  assert.ok(!h.calls.some((call) => call.includes('-X') && call.includes('contents/Formula/bellwether.rb')), h.calls.join('\n'));
+});
+
+test('a published version whose marketplace pin already points at it changes nothing there', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, marketplaceOnMain: MARKETPLACE('v0.1.4') });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
+  assert.ok(!h.calls.some((call) => call.includes('claude-plugins') && (call.startsWith('gh pr') || call.includes('-X'))), h.calls.join('\n'));
+});
+
+test('a published version moves the marketplace pin to its tag and merges that pull request', async () => {
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current' });
+  assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 11 -R elecnix/claude-plugins')), h.calls.join('\n'));
+  const put = h.calls.find((call) => call.includes('-X PUT') && call.includes('marketplace.json'));
+  assert.ok(put, h.calls.join('\n'));
 });
 
 test('an older published version leaves the tap alone, so the formula never moves backwards', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4' });
   const outcome = await release({ version: '0.1.3' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'skipped', tag: 'v0.1.3', tagged: true, site: 'superseded' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'skipped', pin: 'skipped', tag: 'v0.1.3', tagged: true, site: 'superseded' });
   assert.ok(!h.calls.some((call) => call.startsWith('gh')), 'the tap is not touched');
   assert.deepEqual(h.siteReads, [], 'the site names the newer version, so it is not read');
   assert.ok(h.calls.includes('git push origin refs/tags/v0.1.3'), 'a version npm serves still gets its tag');
@@ -481,7 +517,7 @@ test('an older published version leaves the tap alone, so the formula never move
 test('a publish on npm pushes exactly one tag, at the release commit, before the formula moves', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, site: ['0.1.4'] });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current' });
   const pushes = h.calls.filter((call) => call.startsWith('git push origin'));
   assert.deepEqual(pushes, ['git push origin refs/tags/v0.1.4'], 'one tag, and nothing else is pushed');
   assert.ok(h.calls.includes(`git tag v0.1.4 ${relSha('0.1.4')}`), h.calls.join('\n'));
@@ -494,7 +530,7 @@ test('a publish on npm pushes exactly one tag, at the release commit, before the
 test('a second run finds its own tag on the release commit, pushes nothing, and passes', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, remoteTag: `${relSha('0.1.4')}\trefs/tags/v0.1.4\n` });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: false, site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: false, site: 'current' });
   assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push')), h.calls.join('\n'));
   assert.ok(h.logs.includes(`v0.1.4 is already on ${relSha('0.1.4')}, which is the release commit`), h.logs.join('\n'));
 });
@@ -713,7 +749,7 @@ const CURRENT_FORMULA = bumpFormula(FORMULA, TARBALL, 'b'.repeat(64));
 test('a published release ends once the deployed site names the new version', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, site: ['0.1.3', '0.1.3', '0.1.4'] });
   const outcome = await release({ version: '0.1.4', sitePollMs: 30_000 }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current' });
   assert.deepEqual(h.siteReads, [SITE_URL, SITE_URL, SITE_URL]);
   assert.equal(h.sleeps(), 2, 'one wait between each pair of reads');
   assert.ok(h.logs.includes(`the documentation site at ${SITE_URL} names 0.1.4`), h.logs.join('\n'));
@@ -736,7 +772,7 @@ test('a deployed site that keeps the old version past the bound fails the releas
 test('--skip-site ends the release without reading the site, and says so', async () => {
   const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, site: ['0.1.3'] });
   const outcome = await release({ version: '0.1.4', skipSite: true }, h.deps);
-  assert.deepEqual(outcome, { state: 'published', formula: 'current', tag: 'v0.1.4', tagged: true, site: 'skipped' });
+  assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'skipped' });
   assert.deepEqual(h.siteReads, []);
   assert.ok(h.logs.some((line) => line.startsWith('--skip-site:') && line.includes(SITE_URL)), h.logs.join('\n'));
 });

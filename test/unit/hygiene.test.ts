@@ -348,13 +348,33 @@ test('the prune frees the children a parent record still holds, so none points a
 test('the prune keeps a parent record whose child it cannot free, and says why', async () => {
   const root = scratch();
   const old = NOW - 8 * DAY;
+  // The child's lock is held, as a resume or a restart holds it while it brings
+  // the child back, so the freeing cannot run and the record that names the
+  // child stays (an exited far child is freed whose lock is free).
+  const far = { ...child('fake-far-child', old), host: 'other-box' };
+  const parent = record('dead-with-far-child', [far], old);
+  persist(parent);
+  const lines: string[] = [];
+  await withChildLock('fake-far-child', 'fake-far-child', 'resume of fake-far-child', async () => {
+    await pruneState({ connected: new Set(), now: NOW, log: (line) => lines.push(line) });
+  });
+  assert.equal(fs.existsSync(registryPath(parent.id)), true, 'a record is never removed with a child record it could not dispose of');
+  assert.ok(lines.some((line) => /^prune: parent pi-dead-with-far-child: kept, because its child fake-far-child/.test(line)), lines.join('\n'));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('the prune frees an exited child on another machine and removes the record it pointed at ', async () => {
+  const root = scratch();
+  const old = NOW - 8 * DAY;
+  // Its own machine dropped its relay record at the exit, so a freeing that
+  // asked that machine used to stop there and the parent record stayed forever.
   const far = { ...child('fake-far-child', old), host: 'other-box' };
   const parent = record('dead-with-far-child', [far], old);
   persist(parent);
   const lines: string[] = [];
   await pruneState({ connected: new Set(), now: NOW, log: (line) => lines.push(line) });
-  assert.equal(fs.existsSync(registryPath(parent.id)), true, 'a record is never removed with a child record it could not dispose of');
-  assert.ok(lines.some((line) => /^prune: parent pi-dead-with-far-child: kept, because its child fake-far-child/.test(line)), lines.join('\n'));
+  assert.equal(fs.existsSync(registryPath(parent.id)), false, 'the record went with every child it held');
+  assert.ok(lines.some((line) => /^free: pi-dead-with-far-child freed fake-far-child \(fake-far-child\) on machine other-box/.test(line)), lines.join('\n'));
   fs.rmSync(root, { recursive: true, force: true });
 });
 

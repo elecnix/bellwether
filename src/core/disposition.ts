@@ -209,7 +209,11 @@ export function disposeChildren(ask: DispositionAsk, log?: (message: string) => 
   // this machine, and a far child's own machine holds the claim that names its
   // parent there, so a record move would leave the two disagreeing.
   if (value === 'adopted' || value.startsWith('adopted:')) {
-    const far = children.filter((child) => hostOf(child) !== LOCAL_HOST);
+    // A child on another machine that has exited has nothing left there to
+    // keep in step: its machine dropped the relay record at the exit, and a
+    // resume there registers it again. Its record moves like a
+    // local one.
+    const far = children.filter((child) => hostOf(child) !== LOCAL_HOST && !child.exitedAt);
     if (far.length) {
       throw new DispositionRefused(
         `${ask.retiring.name} holds ${listed(far)} on ${far.length === 1 ? 'another machine' : 'other machines'}, and an adoption moves records only between parents on one machine. Pass children: "freed" to free them, or hand them to a peer from the machine that runs them. Nothing was written.`,

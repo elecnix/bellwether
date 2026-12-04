@@ -101,6 +101,12 @@ process.env['BELLWETHER_CONFIG'] = path.join(ISOLATION_ROOT, 'config.json');
 // that needs them writes its own (docs/design/watch-plugins.md).
 process.env['BELLWETHER_WATCHES'] = path.join(ISOLATION_ROOT, 'watches.json');
 process.env['BELLWETHER_PLUGINS'] = path.join(ISOLATION_ROOT, 'plugins');
+// The inbox's client and server files name the operator's own inbox, which the
+// card gate asks before a retirement. A case that needs an inbox
+// writes its own there, and sets YOUR_ATTENTION_URL and YOUR_ATTENTION_TOKEN.
+process.env['YOUR_ATTENTION_HOME'] = path.join(ISOLATION_ROOT, 'your-attention');
+delete process.env['YOUR_ATTENTION_URL'];
+delete process.env['YOUR_ATTENTION_TOKEN'];
 // The operator may run the suite from inside a Bellwether child. Its identity
 // must not leak into the cases or the processes they start. The route travels
 // with that identity, and a case that leaves it in the environment starts its

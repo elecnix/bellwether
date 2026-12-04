@@ -32,7 +32,7 @@ import { STARTUP_TIMEOUT_MS } from '../core/spawn.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import type { RelayRetireAnswer, RelayRetireAsk } from '../core/retire.ts';
 import type { RelayGiveAnswer, RelayGiveAsk } from '../core/give.ts';
-import { retireAnswerReceipt } from '../core/relay-records.ts';
+import { retireAnswerReceipt, unheldAnswer } from '../core/relay-records.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from '../core/knowledge-resume.ts';
 import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRestartChild } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
@@ -459,7 +459,7 @@ export class RelayLinks {
     if (answer.delivered === true && typeof answer.via === 'string') return { delivered: true, via: answer.via, ...(typeof answer.unanswered === 'string' && answer.unanswered ? { unanswered: answer.unanswered } : {}) };
     const reason = typeof answer.reason === 'string' && answer.reason ? answer.reason : 'its session did not take the message';
     // A daemon there from before the flag says the same in its reason (issue #219).
-    const unheld = answer.unheld === true || reason.startsWith('this machine holds no running child ');
+    const unheld = answer.unheld === true || unheldAnswer(reason);
     return { delivered: false, reason, ...(unheld ? { unheld: true as const } : {}), ...(answer.held === true ? { held: true as const } : {}) };
   }
 

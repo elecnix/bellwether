@@ -28,10 +28,13 @@ const MINUTE = 60_000;
 function stubClient() {
   const launch = typedLaunchStub();
   let tabs = 0;
+  /** The panes this stub made, which herdr lists while their harness runs. */
+  const panes: string[] = [];
   const stub = {
     screen: 'quiet',
     tabCreate: async () => {
       tabs += 1;
+      panes.push(`w1:p${tabs}`);
       return { tabId: `tab-${tabs}`, paneId: `w1:p${tabs}` };
     },
     sendInput: launch.sendInput,
@@ -39,7 +42,9 @@ function stubClient() {
     agentList: async () => [],
     tabClose: async () => undefined,
     subscribe: launch.subscribe,
-    request: async (method: string) => (method === 'pane.list' ? { panes: [] } : {}),
+    // Every pane the spawn made runs, so the watcher's pane check before an
+    // alert finds it, as it would with a real herdr.
+    request: async (method: string) => (method === 'pane.list' ? { panes: panes.map((pane_id) => ({ pane_id })) } : {}),
     snapshot: async () => ({}),
     paneRead: async () => parseScreen(stub.screen, 'ansi'),
   };

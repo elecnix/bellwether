@@ -3,14 +3,15 @@
 import { heldByAdoption, requireAuthority } from '../core/authority.ts';
 import { childPaneEnd, herdrView, type HerdrView } from '../core/pane-fate.ts';
 import os from 'node:os';
-import type { HerdrClient } from '../core/herdr-client.ts';
+import { HerdrApiError, type HerdrClient } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
 import { GRANT_DEPTH_TOOL, REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, describeDepth, grantDepth, raiseTree, requestDepth } from '../core/depth.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
-import { PROMPT_NOTICE, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
+import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
+import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { childById, describeDecisions, mutateParent, parentId, readParent, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
@@ -110,6 +111,8 @@ export interface ToolContext {
   sessionReach?: (paneId: string) => SessionReach;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
+  /** The cards a session still waits on, asked before a retirement ends it. Tests pass their own; the daemon asks the inbox. */
+  openCards?: (agent: string) => Promise<CardAnswer>;
   /** Tell a parent session's watcher that a child record this call adopted arrived in its registry. The daemon supplies it. */
   adopted?: (parentId: string, childId: string) => void;
   /** Tell the session whose registry a child record left to forget it. The daemon supplies it. */
@@ -302,6 +305,7 @@ export const parentTools: ToolDefinition[] = [
         child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
         force: { type: 'boolean', description: 'Close the tab even while the child is working or blocked.' },
         children: { type: 'string', description: 'Required when the child spawned children of its own: what happens to them. "adopted" takes them as your own children, "adopted:<peer address>" hands them to a peer, and "freed" frees them. Closing a child that holds children with neither is refused, with nothing written.' },
+        orphan_cards: { type: 'boolean', description: 'Close the child even while the person still owes it an answer, or it has not read the answer they gave. Without it, the stop is refused and names each card the child posted, so the person can answer first.' },
       },
       required: ['child'],
     },
@@ -558,6 +562,7 @@ export const retireTools: ToolDefinition[] = [
         reason: { type: 'string', description: 'Why the work is finished, kept on your record and in the retire log.' },
         worktree: { type: 'string', description: 'The absolute path of a worktree you made yourself, when the one you stand in is not yours to retire: a child spawned in the repository\'s shared checkout keeps that directory, and names the worktree it made instead. Omit it to retire the worktree its spawn declared, or the one you stand in when its spawn declared that.' },
         children: { type: 'string', description: 'Required when this session spawned children of its own: what happens to them. "freed" frees each one, and "adopted:<target>" hands them to a parent record that outlives this retirement, where the target is "adopted" for your own parent (their grandparent), the grandparent\'s registry id, or a peer address you hold. A retirement that names neither is refused, with nothing written.' },
+        orphan_cards: { type: 'boolean', description: 'Retire even while the person still owes this session an answer, or this session has not read the answer they gave: the cards it posted would have no session to reach, and the reply names each one. Without it, the request is refused and names them, so the person can answer first or the cards can be closed.' },
       },
     },
   },
@@ -886,8 +891,14 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === RETIRE_TOOL) {
+    // A retirement ends the session that posted the cards, so the person's
+    // answer would reach nobody: the gate names each card the session still
+    // waits on, and `orphan_cards` is the caller's word to leave them anyway.
+    const asked = childOfCaller(caller);
+    const cards = await cardAsk(ctx, asked ? cardAgent(asked.child.kind, asked.child.session?.value) : undefined, args['orphan_cards'] === true, asked?.child.name ?? 'This session');
+    if (cards.refusal) throw new Error(cards.refusal);
     // Routed by the caller's identity and this daemon's records, like parent_report.
-    return requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
+    const text = await requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
       ...(optionalString(args['children']) === undefined ? {} : { children: optionalString(args['children']) as string }),
       free: freeHooks(ctx),
       ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
@@ -895,6 +906,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       ...(ctx.childrenLeft || ctx.adopted ? { forgotten: (ownerId: string, childId: string) => (ownerId === ctx.parentId ? ctx.watcher.forget(childId) : ctx.childrenLeft?.(ownerId, childId)) } : {}),
       ...(ctx.log ? { log: ctx.log } : {}),
     });
+    return cards.note ? `${text}\n${cards.note}` : text;
   }
 
   if (name === RESTART_TOOL) {
@@ -1298,6 +1310,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === 'agent_stop') {
+    // The stop ends the session, so a card it posted would have nobody to take
+    // the person's answer.
+    const cards = await cardAsk(ctx, cardAgent(child.kind, child.session?.value), args['orphan_cards'] === true, child.name);
+    if (cards.refusal) throw new Error(cards.refusal);
     if (!args['force'] && (child.lastStatus === 'working' || child.lastStatus === 'blocked')) {
       // Pane feature: agent_stop shows the parent what the busy child is doing.
       const tail = shownScreen(await herdr.paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines: 20 }).catch(() => BLANK_SCREEN));
@@ -1317,8 +1333,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // and the daemon removes the worktree after it, never the child. Issue #143.
     const retireOps = ctx.retireOps ?? realRetireOps();
     const leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
-    if (child.tabId) await herdr.tabClose(child.tabId);
-    else await herdr.paneClose(child.paneId);
+    // A tab or pane herdr no longer has is already closed, as a pane herdr
+    // dropped with no event reaching the watcher leaves it: the stop finishes
+    // the record instead of failing on a close of nothing.
+    let alreadyGone = false;
+    const closeTarget = child.tabId ? herdr.tabClose(child.tabId) : herdr.paneClose(child.paneId);
+    await closeTarget.catch((error: unknown) => {
+      if (!closedAlready(error)) throw error;
+      alreadyGone = true;
+    });
     updateChild(ctx.parentId, child.id, (entry) => {
       runEnds(entry, { at: new Date().toISOString() });
     });
@@ -1353,7 +1376,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         return `Closed ${child.name}.${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.`;
       }
     }
-    return `Closed ${child.name}.${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}`;
+    return `Closed ${child.name}.${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}`;
   }
 
   throw new UnknownTool(name);
@@ -1474,6 +1497,18 @@ function giveHooks(ctx: ToolContext): GiveHooks {
 }
 
 /** What a freeing and a peer message need from the daemon: the inbox, the relay link and the watcher. */
+/**
+ * The cards a session still waits on, asked before a call ends it: the
+ * refusal that names them, or the note the reply carries when the caller said
+ * to orphan them. A record with no harness session names no
+ * agent, so no card can be its own.
+ */
+async function cardAsk(ctx: ToolContext, agent: string | undefined, orphan: boolean, actor: string): Promise<CardGate> {
+  if (!agent) return {};
+  const answer = ctx.openCards ? await ctx.openCards(agent) : await openCardsOf(agent);
+  return cardGate(actor, agent, answer, orphan);
+}
+
 function freeHooks(ctx: ToolContext): FreeHooks {
   const remote = ctx.remote;
   return {
@@ -1615,4 +1650,14 @@ export function farInboundGap(host: string, state: RelayHostState | undefined): 
   const since = featureNamed('relay-message')?.version;
   if (since && (compareVersions(state.farVersion, since) ?? 0) < 0) return predates(state, 'relay-message');
   return undefined;
+}
+
+/**
+ * Whether herdr answered that the tab or pane a call asked to close is not
+ * there any more, which is what a pane herdr dropped with no event reaching
+ * the watcher leaves behind. The close already happened, so the caller
+ * finishes its record rather than failing on it.
+ */
+function closedAlready(error: unknown): boolean {
+  return error instanceof HerdrApiError && (error.code === 'tab_not_found' || error.code === 'pane_not_found' || error.code === 'agent_not_found');
 }

@@ -371,9 +371,9 @@ The step is a single write, as the code's is: `src/core/dead-holder.ts` reads th
 | --- | --- | --- | --- |
 | `TakeoverFromDead` | Breaks in 12 states | **Holds**, 29,898 states | **Code right.** Every step that takes a child checks the holder first, and the check runs again, on the connection half, with no await before the write. The connection is the half that can change while the call runs; herdr can list the holder's session again only once its harness starts again, which is a separate act on the record the parent keeps. |
 
-`alive` and `takeGuard` enlarge every Claims configuration, and the settled ones that read the ghosts now need the 10G ceiling the earlier rows mention. These rows ran again on top of f20d37e with this change applied, and `TakesDead = FALSE` at the same base gives the first column for the first row:
+`alive` and `takeGuard` enlarge every Claims configuration, and the settled ones that read the ghosts now need the 10G ceiling the earlier rows mention. These rows ran again on top of f20d37e with this change applied. The first column is the same tree with `TakesDead = FALSE`, so the control keeps the new variables and turns the step off:
 
-| Configuration | At f20d37e, without the step | This change |
+| Configuration | This tree, with `TakesDead` off | This change |
 | --- | --- | --- |
 | `ClaimsSettled-OneSessionPerId.cfg` | Holds, 581,478 states within 4G | Holds, 15,794,742 states at the 10G ceiling |
 | `ClaimsSettled-IdStableInPane.cfg` | Holds, 581,478 states within 4G | Holds, 15,794,742 states at the 10G ceiling |

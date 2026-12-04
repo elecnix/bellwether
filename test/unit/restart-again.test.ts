@@ -5,6 +5,7 @@
 // answers over a relay that dropped.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import type { HerdrClient, HerdrPane } from '../../src/core/herdr-client.ts';
 import { RELAY_SCHEMA, removeRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { restartAgainForRelay, restartFromPanes, type RelayRestartAgainAsk } from '../../src/core/restart.ts';
@@ -118,4 +119,16 @@ test('a machine with no herdr at that socket answers nothing, because it cannot 
   if (answer.restarted) return;
   assert.equal(answer.unknown, true);
   assert.match(answer.reason, /no herdr answers on that machine at \/tmp\/bw-no-herdr-here\/herdr\.sock/);
+});
+
+test("a restart keeps a session's children: its path never writes a children disposition", async () => {
+  // A restart resumes the same session id, and a session's children live in its
+  // own registry keyed by that id, on this machine or another. So a restart
+  // needs no disposition and must not dispose of anything: only a retirement
+  // ends a session for good, and only that asks what happens to the children
+  // (issue #645, folded here). The stale-marker fix above is what makes this
+  // path usable on a long session, so no stop and no adoption is needed.
+  const source = await readFile(new URL('../../src/core/restart.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /from '\.\/disposition\.ts'/u, 'restart imports no disposition writer');
+  assert.doesNotMatch(source, /childrenDisposition/u, 'restart writes no childrenDisposition');
 });

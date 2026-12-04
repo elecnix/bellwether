@@ -586,7 +586,7 @@ test('a tag listing reads the commit an annotated tag peels to, and another tag 
 test('the real ls-remote peels an annotated tag only when it lists every tag', async (t) => {
   const root = path.join(await mkdtemp(path.join(tmpdir(), 'release-tags-')), 'root');
   await mkdir(root);
-  const gitIn = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' }).trim();
+  const gitIn = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgSign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' }).trim();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   gitIn(root, 'init', '-q', '--bare', 'origin.git');
   await mkdir(path.join(root, 'work'));

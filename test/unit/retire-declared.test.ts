@@ -89,12 +89,15 @@ test('a child in the shared reference checkout retires the worktree it made itse
   assert.equal(w.child().cwd, MAIN, 'the record still says where the child ran');
 });
 
-test('request_retirement refuses the directory the child stands in when its spawn did not give it (issue #341)', async (t) => {
+test('request_retirement records the directory the child stands in when its spawn did not give it, and keeps it (issues #341, #328)', async (t) => {
   const w = await world(t, { ownsWorktree: undefined });
-  await assert.rejects(requestRetirement(caller, w.git), /\/work\/x\/feat-x is not a worktree the record says is yours to retire: your spawn did not declare it.*If you made a worktree of your own, pass its path as worktree\. Nothing was written\./);
-  await assert.rejects(requestRetirement(caller, w.git, undefined, WORKTREE), /is not a worktree the record says is yours to retire/);
-  assert.equal(w.child().retireRequestedAt, undefined);
-  assert.equal(w.child().retireIntent, undefined);
+  const text = await requestRetirement(caller, w.git);
+  assert.match(text, /Retirement requested for feat-x: \/work\/x\/feat-x stays in place, because \/work\/x\/feat-x is not a worktree the record says is the child's to retire/);
+  assert.ok(w.child().retireRequestedAt, 'the request is on the record');
+  assert.match(w.child().retireIntent?.kept ?? '', /may belong to another session/);
+  assert.deepEqual(w.git.calls, [], 'nothing was removed');
+  // A named worktree is still the child's own, and its request records a removal.
+  await assert.rejects(requestRetirement(caller, w.git, undefined, 'feat-x'), /takes an absolute path/);
 });
 
 test('request_retirement takes a worktree only as an absolute path', async (t) => {

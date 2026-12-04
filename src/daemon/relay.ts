@@ -346,7 +346,9 @@ export class RelayOutbox {
       relayRequestSaved(kept, 'retireRequest', { at, receipt: entry.receipt });
     });
     this.settleRecord(entry.childId, false);
-    const lead = `Not this machine's child: the daemon here holds no registry for ${record.name} (child ${record.childId}). Its record belongs to parent ${record.parentId}, whose daemon runs on another machine, so the request goes there, the way a report does.`;
+    // The record is not lost: it belongs to the parent's daemon on another
+    // machine, which the request reaches over this link.
+    const lead = `${record.name} (child ${record.childId}) is not this daemon's child: its record belongs to parent ${record.parentId}, whose daemon runs on another machine, and the request crosses to that daemon the way a report does.`;
     const saved = `saved as ${entry.receipt} in ${relayOutboxPath(entry.receipt)}`;
     const close = 'You may close your tab now: the daemon that holds your record retires you once it takes the request, and `bellwether doctor` on this machine shows the request until then. Do not ask again.';
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));

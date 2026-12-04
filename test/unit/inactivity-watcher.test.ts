@@ -34,7 +34,9 @@ function stubClient() {
     agentList: async () => [],
     tabClose: async () => undefined,
     subscribe: launch.subscribe,
-    request: async (method: string) => (method === 'pane.list' ? { panes: [] } : {}),
+    // The pane the spawn made runs, so the watcher's pane check before an
+    // alert finds it, as it would with a real herdr.
+    request: async (method: string) => (method === 'pane.list' ? { panes: [{ pane_id: 'w1:p1' }] } : {}),
     snapshot: async () => ({}),
     paneRead: async () => parseScreen(stub.screen, 'ansi'),
   };

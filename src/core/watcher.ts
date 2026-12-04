@@ -571,6 +571,23 @@ export class Watcher {
   }
 
   /**
+   * Whether the herdr of a child's machine still lists the child's pane, asked
+   * once before an alert about a quiet child goes out. A machine
+   * that cannot be asked answers yes: its silence is the link's, and the
+   * watcher never ends a child on a guess.
+   */
+  private async paneStillListed(child: ChildRecord, host: string): Promise<boolean> {
+    if (!child.paneId) return true;
+    try {
+      const client = await this.clientFor(host);
+      return (await herdrPanes(client, this.controller?.signal)).has(child.paneId);
+    } catch (error) {
+      this.log(`could not ask ${host} whether pane ${child.paneId} of ${child.name} is still there: ${String(error)}`);
+      return true;
+    }
+  }
+
+  /**
    * Every pane id one herdr currently knows about. A failure throws, because
    * an empty answer would read as every child having exited.
    */
@@ -1263,6 +1280,18 @@ export class Watcher {
       // enough for the rule to fire, so a working child costs no read.
       const inside = !away && callReadDue(state, observation, now, limits) ? await this.openCall(child) : undefined;
       const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined, unreachable: away }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
+      // A pane herdr closed with no event reaching this watcher, as a
+      // subscription that went quiet on a far link does, would otherwise raise
+      // one stuck and one inactivity alert about a pane that no longer exists.
+      // Before such an alert goes out, ask herdr once, and a pane it no longer
+      // lists ends the child's record as an exit.
+      if ((event === 'stuck' || event === 'inactive') && !(await this.paneStillListed(child, hostOf(child)))) {
+        this.states.delete(child.id);
+        this.markExited(child, undefined, undefined, 'missing');
+        this.dropLink(hostOf(child));
+        void this.reconcileAndSubscribe();
+        continue;
+      }
       this.states.set(child.id, next);
       // How many notices the quiet spell has sent goes on the record before
       // the offer, whether this pass raised one or a stuck event stood for it,

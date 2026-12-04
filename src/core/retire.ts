@@ -171,10 +171,18 @@ function undeclaredLine(dir: string, host: string): string {
   return `Retirement leaves ${where} in place: nothing on the child's record says that worktree is its to retire, so it may belong to another session, or be the repository's shared checkout, which is never removed. A parent that makes the worktree for its child passes owns_worktree to agent_spawn, and a child that made one of its own passes worktree to request_retirement.`;
 }
 
-/** The same refusal for the child that asks: nothing is written. */
-function undeclaredRefusal(dir: string, host: string, end = 'Nothing was written.'): string {
-  const where = host === LOCAL_HOST ? dir : `${dir} on ${host}`;
-  return `${where} is not a worktree the record says is yours to retire: your spawn did not declare it, so it may belong to whoever made it. If you made a worktree of your own, pass its path as worktree. ${end}`;
+/** Why a main worktree stays, as a request that records itself says (issue #328). */
+function mainKeptWhy(worktree: string, why: string): string {
+  return `${worktree} is the repository's main worktree (${why}), and Bellwether never removes a main worktree, whoever asks.`;
+}
+
+/**
+ * Why a directory no spawn declared stays, as a request that records itself
+ * says (issues #341, #328). The request still counts: the child is done, and
+ * the parent reads why the directory stays.
+ */
+function undeclaredKeptWhy(dir: string): string {
+  return `${dir} is not a worktree the record says is the child's to retire, so it may belong to another session, or be the repository's shared checkout, which is never removed.`;
 }
 
 /**
@@ -329,7 +337,10 @@ export async function requestRetirementFromAfar(parentId: string, childId: strin
   if (!here.length) {
     // Every worktree it has sits on another machine, whose daemon takes the proofs there (issue #242).
     if (!far.length) {
-      if (child.cwd) throw new RetireRefused(undeclaredRefusal(child.cwd, host, 'Nothing was written. Close your tab.'));
+      // A directory the record does not declare is not retirement's to remove,
+      // and the request still counts: the parent reads that the child is done,
+      // and why the directory stays (issues #341, #328).
+      if (child.cwd) return recordKeptFromAfar(parentId, child, reason, undeclaredKeptWhy(child.cwd));
       throw new RetireRefused(`${child.name} runs on machine ${host}, and its record names no working directory, so there is no worktree to retire. Nothing was written. Close your tab.`);
     }
     return recordFarRequest(parentId, child, reason, far);
@@ -337,6 +348,21 @@ export async function requestRetirementFromAfar(parentId: string, childId: strin
   const [first, ...others] = leftHere(child);
   if (!first) throw new RetireRefused(`${child.name}'s record names no directory on the parent's machine that it may retire, so the daemon of parent ${parentId} removes nothing there. Nothing was written.`);
   return recordRequest(parentId, child, first, ops, reason, { ours: true, movedAway: host, lead: `The daemon of parent ${parentId} took your request, and retires the worktree you left on its machine when you moved away from it.`, tail, left: others, far });
+}
+
+/**
+ * Write the request of a child on another machine whose directory retirement
+ * keeps, and answer it (issues #341, #328). This daemon holds the
+ * record, so the request is recorded there, and the answer says whose child
+ * the request reached and why nothing is removed.
+ */
+function recordKeptFromAfar(parentId: string, child: ChildRecord, reason: string | undefined, why: string): string {
+  writeIntent(parentId, child.id, { ...(reason ? { reason } : {}), kept: why });
+  return [
+    `The daemon of parent ${parentId} took your request: ${why}`,
+    `Retirement requested for ${child.name}. Nothing has been removed, and nothing will be: when your pane is gone, that daemon records the request as finished.`,
+    'Close your tab to finish.',
+  ].join('\n');
 }
 
 /**
@@ -393,30 +419,39 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   }
   const facts = await ops.inspect(dir);
   if ('error' in facts) throw new RetireRefused(`${dir} is not a git worktree Bellwether can retire: ${facts.error}. Nothing was written.${afar?.tail ?? ''}`);
-  if (facts.main) throw new RetireRefused(`${mainRefusal(facts.worktree, facts.main)}${afar?.tail ?? ''}`);
-  // A directory the child was spawned in, and no spawn declared, is not the
-  // child's to retire: whoever made it may still be working there (issues #341, #328).
-  if (!extra.ours) throw new RetireRefused(`${undeclaredRefusal(facts.worktree, LOCAL_HOST)}${afar?.tail ?? ''}`);
-  if (!facts.branch) throw new RetireRefused(`${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
-
-  const { passed, failing } = await workChecks(ops, { ...facts, branch: facts.branch });
-  const others = liveChildrenIn(facts.worktree, child.id);
-  (others.length ? failing : passed).push(others.length ? `${describeStanding(others)} in it, and the daemon never removes a directory a live child stands in` : 'no other live child stands in it');
+  // A directory retirement never removes still answers the request: the child
+  // is done, the record says so, and the parent reads why the directory stays
+  // (issues #328, #341). A main worktree is the shared reference
+  // checkout, and a directory no spawn declared may belong to another
+  // session.
+  const kept = facts.main ? mainKeptWhy(facts.worktree, facts.main) : !extra.ours ? undeclaredKeptWhy(facts.worktree) : undefined;
+  let passed: string[] = [];
+  let failing: string[] = [];
+  if (!kept) {
+    if (!facts.branch) throw new RetireRefused(`${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
+    const checks = await workChecks(ops, { ...facts, branch: facts.branch });
+    passed = checks.passed;
+    failing = checks.failing;
+    const others = liveChildrenIn(facts.worktree, child.id);
+    (others.length ? failing : passed).push(others.length ? `${describeStanding(others)} in it, and the daemon never removes a directory a live child stands in` : 'no other live child stands in it');
+  }
 
   const earlier = await leftWorktrees(child, facts.worktree, extra.left ?? [], ops);
   // Every check passed, so the children move now, before the intent says the
   // retirement was requested: a refused retirement leaves them where they are.
   const disposed = extra.before ? await extra.before() : '';
-  const intent: RetireIntent = { worktree: facts.worktree, repo: facts.repo, branch: facts.branch, head: facts.head, ...(facts.defaultBranch ? { defaultBranch: facts.defaultBranch } : {}), ...(reason ? { reason } : {}), ...(afar ? { movedAway: afar.movedAway } : {}), ...(earlier.left.length ? { left: earlier.left } : {}), ...(extra.far?.length ? { far: extra.far } : {}) };
+  const intent: RetireIntent = { worktree: facts.worktree, repo: facts.repo, ...(facts.branch ? { branch: facts.branch } : {}), ...(facts.head ? { head: facts.head } : {}), ...(facts.defaultBranch ? { defaultBranch: facts.defaultBranch } : {}), ...(reason ? { reason } : {}), ...(kept ? { kept } : {}), ...(afar ? { movedAway: afar.movedAway } : {}), ...(earlier.left.length ? { left: earlier.left } : {}), ...(extra.far?.length ? { far: extra.far } : {}) };
   writeIntent(parentId, child.id, intent, earlier.gone);
 
   const lines = afar ? [afar.lead] : [];
-  lines.push(`Retirement requested for ${child.name}: ${facts.worktree} on branch ${facts.branch}. Nothing has been removed.`);
-  lines.push(`Passed now: ${passed.length ? passed.join('; ') : 'none'}.`);
-  if (failing.length) lines.push(`Failing now: ${failing.join('; ')}. Fix these before you exit, or the daemon will refuse and leave everything in place.`);
+  lines.push(kept ? `Retirement requested for ${child.name}: ${facts.worktree} stays in place, because ${kept} Nothing has been removed.` : `Retirement requested for ${child.name}: ${facts.worktree} on branch ${facts.branch}. Nothing has been removed.`);
+  if (!kept) {
+    lines.push(`Passed now: ${passed.length ? passed.join('; ') : 'none'}.`);
+    if (failing.length) lines.push(`Failing now: ${failing.join('; ')}. Fix these before you exit, or the daemon will refuse and leave everything in place.`);
+  }
   lines.push(...earlier.lines);
   if (disposed) lines.push(disposed);
-  lines.push('After your pane is gone, the daemon checks again that the pane and tab are gone, that the worktree is not a main worktree, is clean and has no stash, that the work is safe, and that no process works inside it. Only then does it remove the worktree and delete the branch.');
+  lines.push(kept ? 'When your pane is gone, the daemon records that the request is finished and removes nothing here.' : 'After your pane is gone, the daemon checks again that the pane and tab are gone, that the worktree is not a main worktree, is clean and has no stash, that the work is safe, and that no process works inside it. Only then does it remove the worktree and delete the branch.');
   if (extra.tail) lines.push(extra.tail.trim());
   if (afar) {
     lines.push('Close your tab to finish.');
@@ -538,6 +573,8 @@ export function retiredItsWorktree(child: ChildRecord): boolean {
  */
 export function removedWorktree(child: ChildRecord): string | undefined {
   if (!child.cwd || hostOf(child) !== LOCAL_HOST) return undefined;
+  // A request that keeps its worktree removes nothing there, whatever the intent names.
+  if (child.retireIntent?.kept) return undefined;
   const named = child.retireIntent?.worktree;
   if (named && path.resolve(named) === path.resolve(child.cwd)) return named;
   return retiredItsWorktree(child) ? child.cwd : undefined;
@@ -576,8 +613,11 @@ export function retireLine(child: ChildRecord): string | undefined {
   );
   if (!intent.worktree) {
     if (!child.retireOutcome && !child.retireRequestedAt) return undefined;
-    if (!child.retireOutcome && far.every((item) => !item.outcome && !item.requestId)) return `Retirement pending: once herdr no longer lists the pane, Bellwether asks ${farAsk(far)}, if it can prove the work merged. agent_list and retire.log show the outcome.`;
-    return `${child.retireOutcome === 'removed' ? 'Retired:' : child.retireOutcome === 'partial' ? 'Retired in part:' : 'Retirement left each worktree in place:'}${farDone.join('')}`;
+    if (!child.retireOutcome && far.every((item) => !item.outcome && !item.requestId)) {
+      if (intent.kept) return `${intent.kept} Nothing more is removed once herdr no longer lists the pane.`;
+      return `Retirement pending: once herdr no longer lists the pane, Bellwether asks ${farAsk(far)}, if it can prove the work merged. agent_list and retire.log show the outcome.`;
+    }
+    return `${intent.kept ? `${plain(intent.kept)} ` : ''}${child.retireOutcome === 'removed' ? 'Retired:' : child.retireOutcome === 'partial' ? 'Retired in part:' : 'Retirement left each worktree in place:'}${farDone.join('')}`;
   }
   if (child.retireOutcome) {
     // Each worktree the child left here by an earlier move has its own outcome (issue #241).
@@ -592,6 +632,7 @@ export function retireLine(child: ChildRecord): string | undefined {
   }
   const also = left.length ? `, and the worktree${left.length === 1 ? '' : 's'} it left on this machine by an earlier move, ${left.map((item) => item.worktree).join(', ')},` : '';
   const there = far.length ? ` It then asks ${farAsk(far)}, after the same checks.` : '';
+  if (child.retireRequestedAt && intent.kept) return `Retirement pending: ${intent.kept} Nothing is removed here once herdr no longer lists the pane.${there} agent_list and retire.log show the outcome.`;
   if (child.retireRequestedAt) return `Retirement pending: Bellwether removes worktree ${intent.worktree} and branch ${intent.branch}${also} once herdr no longer lists the pane, if it can still prove the work merged.${there} agent_list and retire.log show the outcome.`;
   return undefined;
 }
@@ -795,7 +836,7 @@ async function reapLocked(parentId: string, childId: string, deps: ReapDeps, log
 
   const intent = child.retireIntent;
   if (refusal(child, 'retire')) return refuse(`out of bounds: ${outOfBounds(child)}`);
-  if (!intent || (!intent.worktree && !intent.far?.length)) return refuse(`no intent: the record of ${child.name} asks for retirement but names no worktree, so nothing was touched. Ask again from a live child.`);
+  if (!intent || (!intent.worktree && !intent.far?.length && !intent.kept)) return refuse(`no intent: the record of ${child.name} asks for retirement but names no worktree, so nothing was touched. Ask again from a live child.`);
   // A worktree on this machine for a child on another one is in bounds only when the child left it here by a move.
   if (intent.worktree && !leftBehindHere(child)) {
     const bounds = outOfBounds(child);
@@ -850,7 +891,9 @@ function conclude(parentId: string, childId: string, log: (message: string) => v
   if (!child || !intent) return { outcome: 'skipped' };
   if (intent.worktree && child.retireOutcome === 'refused') return { outcome: 'refused', reason: child.retireReason ?? '' };
   const far = intent.far ?? [];
+  const keptHere = Boolean(intent.kept) && !intent.worktree;
   const stays = [
+    ...(keptHere ? [intent.kept as string] : []),
     ...(intent.left ?? []).filter((item) => item.outcome === 'refused').map((item) => `${item.worktree}: ${item.refusal ?? 'refused'}`),
     ...far.filter((item) => item.outcome === 'refused').map((item) => item.refusal ?? `${item.worktree} on ${item.host}`),
     ...far.filter((item) => !item.outcome).map((item) => `${item.worktree} on ${item.host}, whose daemon has not answered yet`),
@@ -859,7 +902,8 @@ function conclude(parentId: string, childId: string, log: (message: string) => v
   // With no worktree here and an answer still out, the outcome waits for it, rather than read as a refusal meanwhile.
   if (!intent.worktree && far.some((item) => !item.outcome)) return { outcome: 'pending', reason: `the answer for ${far.filter((item) => !item.outcome).map((item) => `${item.worktree} on ${item.host}`).join(' and ')} has not come back` };
   const outcome = !stays.length ? 'removed' : removedAny ? 'partial' : 'refused';
-  const reason = stays.length ? `${intent.worktree ? `removed ${intent.worktree}, and ` : ''}left in place ${stays.join('; ')}` : undefined;
+  // A kept worktree already reads as a sentence, so it stands alone as the reason.
+  const reason = keptHere && stays.length === 1 ? (intent.kept as string) : stays.length ? `${intent.worktree ? `removed ${intent.worktree}, and ` : ''}left in place ${stays.join('; ')}` : undefined;
   if (child.retireOutcome === outcome && child.retireReason === reason) return reason ? { outcome: outcome as 'partial' | 'refused', reason } : { outcome: 'removed' };
   const staying = far.filter((item) => item.outcome !== 'removed' && item.outcome !== 'gone').map((item) => ({ host: item.host, worktree: item.worktree }));
   finish(parentId, child, outcome, reason, proof ?? child.retireProof, staying.length ? { stays: staying } : {});
@@ -882,7 +926,9 @@ async function reapHere(parentId: string, child: ChildRecord, intent: RetireInte
   // The outcome on the record comes last, so a daemon that stops part of the
   // way through finds the retirement still pending and finishes it.
   // The child's own worktree keeps its head on the record, which a resume on request rebuilds it from.
-  const first = await retireWorktree({ ...intent, ...(child.retireStage ? { stage: child.retireStage } : {}) }, recordOf(parentId, child.id, (entry, stage) => {
+  // A worktree the request keeps stays, and the record says why: a main
+  // worktree, or a directory no spawn declared (issues #328, #341).
+  const first = intent.kept ? { outcome: 'refused' as const, reason: intent.kept } : await retireWorktree({ ...intent, ...(child.retireStage ? { stage: child.retireStage } : {}) }, recordOf(parentId, child.id, (entry, stage) => {
     writableRetirement(entry).retireStage = stage;
   }, true), deps);
   if (first.outcome === 'skipped') {

@@ -28,7 +28,7 @@ import { promptsDir } from './paths.ts';
 import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
 import { listParents, mutateParent, readParent } from './registry.ts';
-import { readRelayRecord } from './relay-records.ts';
+import { readRelayRecord, unheldAnswer } from './relay-records.ts';
 import { releaseClaims } from './pane-claims.ts';
 import { secretLedger } from './secrets.ts';
 import { cardOfChild, learnFreed } from './knowledge-lineage.ts';
@@ -432,16 +432,27 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   // The child's own record, on its own machine.
   if (host === LOCAL_HOST) {
     addPeer({ address: child.id, name: child.name }, { address: by, name: byName, token, since: at, relation: 'former-parent', host: LOCAL_HOST, registryId: record.id, ...marker }, { at, by, byName, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.session ? { session: child.session.value } : {}), ...(child.briefs?.length ? { briefs: child.briefs } : {}) });
-  } else {
-    if (!hooks.relayFree) throw new FreeRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the freeing there.`);
+  } else if (child.exitedAt) {
+    // The child exited on its own machine, which dropped its relay record then,
+    // so there is nothing left there to arm and nobody a peer message could
+    // reach. The freeing finishes here, where the record is.
+  } else if (hooks.relayFree) {
     try {
       farDropped = await hooks.relayFree(host, { parentId: record.id, childId: child.id, token, by, byName, at, ...(whyItLeft ? { reason: whyItLeft } : {}), ...marker, ...(child.session ? { session: child.session.value } : {}), byAddresses: party.addresses, ...(party.session ? { bySession: party.session } : {}) });
     } catch (error) {
-      // The child's machine records the freeing before this one does, because a reply that
-      // reports success is what a later adoption depends on (issue #564). A request the relay
-      // lost may have landed there, so the refusal claims nothing about that machine.
-      throw new FreeRefused(`Freeing ${child.name} stopped before this session changed anything: ${(error as Error).message.replace(/\.$/, '')}. This session still holds ${child.name}, and a free once the machine answers finishes the job.`);
+      // A machine that answers that it holds no running child for it says the
+      // same thing the record does: the session is gone there, and the freeing
+      // needs nothing from it. Any other answer may have left the far side
+      // changed, so the refusal claims nothing about that machine (issue #564).
+      if (!unheldAnswer((error as Error).message)) {
+        throw new FreeRefused(`Freeing ${child.name} stopped before this session changed anything: ${(error as Error).message.replace(/\.$/, '')}. This session still holds ${child.name}, and a free once the machine answers finishes the job.`);
+      }
+      hooks.log?.(`free: machine ${host} holds no running child ${child.name} (${child.id}), so the freeing finishes here`);
     }
+  } else {
+    // A live child on another machine without a relay would keep running with
+    // nothing here able to write its book, so the freeing is refused.
+    throw new FreeRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the freeing there.`);
   }
   // The parent's entry for its former child.
   addPeer({ address: by, name: byName }, { address: child.id, name: child.name, token, since: at, relation: 'freed-child', host, kind: child.kind, ...marker });

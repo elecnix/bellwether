@@ -294,3 +294,17 @@ export function teleportWaitLines(records: RelayRecord[] = listRelayRecords()): 
   }
   return lines;
 }
+
+/**
+ * The words a daemon answers with when the machine it speaks for holds no
+ * record of a child: it exited, it was freed, or its record never reached
+ * there. A freeing that hears this finishes on the machine that holds the
+ * record, because there is nothing left on the child's machine to write
+ * (issue #564).
+ */
+export const UNHELD_ANSWER = 'holds no running child';
+
+/** Whether an answer says the machine holds no running record of the child. */
+export function unheldAnswer(answer: string): boolean {
+  return answer.includes(UNHELD_ANSWER);
+}

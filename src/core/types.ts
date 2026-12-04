@@ -1153,6 +1153,13 @@ export interface RetireIntent {
   left?: LeftWorktree[];
   /** The worktrees the child has on other machines, which the daemon on each retires on this daemon's request (issue #242). */
   far?: FarWorktree[];
+  /**
+   * Why the request keeps a directory instead of removing it: a main
+   * worktree, or one no spawn declared the child's. The request still counts,
+   * so the parent reads that the child is done while the directory stays
+   * (issues #328, #341).
+   */
+  kept?: string;
 }
 
 /** The registry layout this code writes. Version 2 added the child host. */

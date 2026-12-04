@@ -16,7 +16,8 @@ EXTENDS Naturals
 
 CONSTANTS InferFromCwd,      \* the code before this change: the intent is the recorded cwd, whatever the spawn said
           ParentMisdeclares, \* the spawn says owns_worktree for a directory the parent made for itself
-          ChildNamesOther    \* the child names, as its own, a worktree the parent made for itself
+          ChildNamesOther,   \* the child names, as its own, a worktree the parent made for itself
+          RefuseUndeclared   \* the code before this change: a request that names nothing is refused, and the record keeps no trace
 
 \* The places in play. `spawn` is where the child starts; `far` is where a move takes it;
 \* `own` is a worktree the child may make; `other` is another worktree of the parent's.
@@ -32,9 +33,11 @@ VARIABLES
   intent,    \* the set of places the retirement intent names
   stage,     \* "running", "requested", "stopped", "reaped"
   removed,   \* the places retirement removed
-  namedOwn   \* ghost: the child named `own` in its request
+  namedOwn,  \* ghost: the child named `own` in its request
+  asked,     \* ghost: the child asked to be retired, whatever the record kept
+  kept       \* the request keeps the place it names: a main worktree, or one no spawn declared
 
-vars == <<forChild, declared, isMain, made, moved, departedOwned, intent, stage, removed, namedOwn>>
+vars == <<forChild, declared, isMain, made, moved, departedOwned, intent, stage, removed, namedOwn, asked, kept>>
 
 Init ==
   /\ forChild \in BOOLEAN
@@ -44,6 +47,7 @@ Init ==
   /\ declared \in (IF ParentMisdeclares THEN BOOLEAN ELSE {forChild})
   /\ made = FALSE /\ moved = FALSE /\ departedOwned = FALSE
   /\ intent = {} /\ stage = "running" /\ removed = {} /\ namedOwn = FALSE
+  /\ asked = FALSE /\ kept = FALSE
 
 \* The child's own place now: `far` after a move, `spawn` before it.
 Here == IF moved THEN "far" ELSE "spawn"
@@ -57,18 +61,33 @@ Given == IF InferFromCwd
 
 \* The child makes a worktree of its own (git worktree add).
 Make == stage = "running" /\ ~made /\ made' = TRUE
-        /\ UNCHANGED <<forChild, declared, isMain, moved, departedOwned, intent, stage, removed, namedOwn>>
+        /\ UNCHANGED <<forChild, declared, isMain, moved, departedOwned, intent, stage, removed, namedOwn, asked, kept>>
 
 \* agent_move or agent_teleport: the record names `far`, keeps ownsWorktree, and the
 \* departure keeps the word it held (recordDeparture).
 Move == stage = "running" /\ ~moved /\ moved' = TRUE /\ departedOwned' = declared
-        /\ UNCHANGED <<forChild, declared, isMain, made, intent, stage, removed, namedOwn>>
+        /\ UNCHANGED <<forChild, declared, isMain, made, intent, stage, removed, namedOwn, asked, kept>>
 
 \* request_retirement with no worktree: the places the record gives, or a refusal that
 \* writes nothing when it gives none.
 RequestGiven == stage = "running" /\ Given /= {}
-                /\ intent' = Given /\ stage' = "requested"
-                /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn>>
+                /\ intent' = Given /\ stage' = "requested" /\ asked' = TRUE
+                /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn, kept>>
+
+\* The code before this change: a request that names no place is refused, and
+\* the child's ask leaves no trace on the record.
+RequestRefused == RefuseUndeclared /\ stage = "running" /\ Given = {}
+                 /\ asked' = TRUE
+                 /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, stage, removed, namedOwn, kept>>
+
+\* A request that names no place, or one retirement never removes, is recorded
+\* with `kept`: the parent reads that the child is done, and why the place stays.
+RequestKept == stage = "running" /\ (Given = {} \/ (Here \in {"spawn"} /\ isMain))
+               /\ intent' = {}
+               /\ kept' = TRUE
+               /\ stage' = "requested"
+               /\ asked' = TRUE
+               /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn>>
 
 \* request_retirement with worktree: a directory the child started in is refused unless the
 \* spawn gave it, because it existed before the child did. Before the change, the name did
@@ -82,28 +101,29 @@ RequestNamed(d) ==
   /\ d = "spawn" => ~moved
   /\ Named(d) /= {}
   /\ intent' = Named(d) /\ stage' = "requested"
-  /\ namedOwn' = (d = "own")
-  /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed>>
+  /\ namedOwn' = (d = "own") /\ asked' = TRUE
+  /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, kept>>
 
 \* agent_stop: a child that asked keeps its own request; any other gets the places the
 \* record gives, which may be none.
 Stop == stage \in {"running", "requested"}
         /\ intent' = (IF stage = "requested" THEN intent ELSE Given)
         /\ stage' = "stopped"
-        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn>>
+        /\ asked' = TRUE
+        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, removed, namedOwn, kept>>
 
 \* The child exits without a stop, after its request.
 Exit == stage = "requested" /\ stage' = "stopped"
-        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, removed, namedOwn>>
+        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, removed, namedOwn, asked, kept>>
 
 \* The reap, with the work clean, pushed and nobody inside, which is how #341 lost its
 \* directory. It never removes a main worktree (condition 2).
 Reap == stage = "stopped"
         /\ removed' = {d \in intent : ~(d = "spawn" /\ isMain)}
         /\ stage' = "reaped"
-        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, namedOwn>>
+        /\ UNCHANGED <<forChild, declared, isMain, made, moved, departedOwned, intent, namedOwn, asked, kept>>
 
-Next == Make \/ Move \/ RequestGiven \/ Stop \/ Exit \/ Reap \/ \E d \in Dirs : RequestNamed(d)
+Next == Make \/ Move \/ RequestGiven \/ RequestRefused \/ RequestKept \/ Stop \/ Exit \/ Reap \/ \E d \in Dirs : RequestNamed(d)
 
 Spec == Init /\ [][Next]_vars
 
@@ -119,6 +139,14 @@ OwnWorktreeRetired == (stage = "reaped" /\ namedOwn) => "own" \in removed
 
 \* #328: the shared reference checkout is never removed.
 MainKept == isMain => "spawn" \notin removed
+
+\* A child that asked to be retired has its ask on the record. Before the
+\* change, a request that named no place left the record reading as a live
+\* child that never asked, and the parent never learned the child was done.
+RecordedAsk == asked => stage /= "running"
+
+\* A request that keeps its place removes nothing there.
+KeptRemovesNothing == kept => removed = {}
 
 TypeOK == /\ intent \subseteq Dirs /\ removed \subseteq Dirs
           /\ stage \in {"running", "requested", "stopped", "reaped"}

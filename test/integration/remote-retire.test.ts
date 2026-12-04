@@ -332,7 +332,7 @@ test("the destination daemon answers that the child is not its own, names the pa
   const client = await childSession(w, 'c-alone');
   const answer = await client.tool('request_retirement', { reason: 'done' });
   assert.doesNotMatch(answer, /no registry on this machine holds/, answer);
-  assert.match(answer, /not this machine's child/i, answer);
+  assert.match(answer, /is not this daemon's child: its record belongs to parent .*, whose daemon runs on another machine/, answer);
   assert.match(answer, new RegExp(PARENT_ID), 'the answer names the parent that owns the record');
   assert.match(answer, /close your tab/i, 'the child is not left with a pane it cannot close');
   const waiting = inHome(w.childHome, () => listForwards());
@@ -359,4 +359,36 @@ test("the destination daemon answers that the child is not its own, names the pa
   assert.equal(inHome(w.childHome, () => readRelayRecord('c-alone'))?.retireRequest, undefined);
   const after = await doctorOn(w, w.childHome);
   assert.doesNotMatch(after, /retirement: child-c-alone/, after);
+});
+
+// A child that runs in a directory its spawn never declared used to be told
+// "Nothing was written" and given the local wording, so its request reached
+// the parent's daemon and the parent's record kept no trace of it. The request
+// now counts where the record is, and the answer says the directory stays and
+// why (issues #341, #328).
+test("a far child's request for a directory the record does not declare is recorded by the parent's daemon, and keeps it", async (t) => {
+  const w = world(t);
+  const git = fakeGit();
+  parentHolds('c-kept', { ownsWorktree: undefined });
+  childHolds(w, 'c-kept');
+  const links = await parentDaemon(w, git);
+  await until(() => links.state('child-box')?.status === 'connected', 'the parent to connect to child-box');
+
+  const client = await childSession(w, 'c-kept');
+  const answer = await client.tool('request_retirement', { reason: 'merged' });
+  assert.doesNotMatch(answer, /holds no registry/, answer);
+  assert.doesNotMatch(answer, /Nothing was written/, answer);
+  assert.match(answer, new RegExp(`The daemon of parent ${PARENT_ID} took your request`), answer);
+  assert.match(answer, /is not a worktree the record says is the child's to retire/, answer);
+  assert.ok(answer.includes(FAR_CWD), `the answer names the directory that stays: ${answer}`);
+  const child = childOf('c-kept');
+  assert.ok(child?.retireRequestedAt, 'the parent record holds the request');
+  assert.match(child?.retireIntent?.kept ?? '', /is not a worktree the record says is the child's to retire/);
+  assert.equal(child?.retireIntent?.reason, 'merged');
+
+  updateChild(PARENT_ID, 'c-kept', (entry) => runEnds(entry, { at: new Date().toISOString() }));
+  const result = await reapChild(PARENT_ID, 'c-kept', { ops: git, paneOrTabLive: async () => false, busyRetries: 0 });
+  assert.deepEqual(result.outcome, 'refused');
+  assert.match(childOf('c-kept')?.retireReason ?? '', /is not a worktree the record says is the child's to retire/);
+  assert.deepEqual(git.calls, [], 'nothing is removed anywhere');
 });

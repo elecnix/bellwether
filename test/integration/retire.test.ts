@@ -9,10 +9,10 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { adoptedParentOf } from '../../src/core/adopted-session.ts';
 import { childLockPath } from '../../src/core/child-lock.ts';
-import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, parentId, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
 import { childOfCaller } from '../../src/core/report.ts';
-import { RETIRE_TOOL, keepRetirement, retireLogPath } from '../../src/core/retire.ts';
+import { RETIRE_TOOL, keepRetirement, retireLine, retireLogPath } from '../../src/core/retire.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, DialogDecision, ParentRecord } from '../../src/core/types.ts';
 import { runBellwetherTool, toolsFor, type ToolContext } from '../../src/integrations/tools.ts';
@@ -411,47 +411,67 @@ test('the main worktree of a repository is never removed, whoever asks', async (
   const watcher = w.watcher();
   watcher.start();
   await w.herdr.waitFor('events.subscribe');
-  await assert.rejects(runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller), /\/work\/x\/main is the repository's main worktree \(it has the default branch main checked out\), and Bellwether never removes a main worktree, whoever asks\. Nothing was written\./);
-  assert.equal(w.child().retireRequestedAt, undefined);
+  // The request counts, so the parent reads that the child is done, and the
+  // record says why the directory stays (issues #328, #341).
+  const asked = await runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller);
+  assert.match(asked, /Retirement requested for feat-x: \/work\/x\/main stays in place, because \/work\/x\/main is the repository's main worktree \(it has the default branch main checked out\), and Bellwether never removes a main worktree, whoever asks\. Nothing has been removed\./);
+  assert.ok(w.child().retireRequestedAt);
+  assert.match(w.child().retireIntent?.kept ?? '', /never removes a main worktree/);
+  w.exit();
+  await until('the outcome', () => w.child().retireOutcome);
+  await watcher.retirements();
+  assert.equal(w.child().retireOutcome, 'refused');
+  assert.match(w.child().retireReason ?? '', /never removes a main worktree/);
+  assert.match(retireLine(w.child()) ?? '', /^Retirement left worktree \/work\/x\/main and branch main in place, because \/work\/x\/main is the repository's main worktree/);
+  assert.deepEqual(w.git.calls, []);
+  assert.equal(w.git.worktrees.has(MAIN), true);
   watcher.stop();
 
   // A record written by hand to point the cleanup at the main worktree.
-  updateChild(w.parentId, 'c-retire', (entry) => {
+  const hand = await world(t, { cwd: MAIN });
+  updateChild(hand.parentId, 'c-retire', (entry) => {
     keepRetirement(entry, { retireRequestedAt: new Date().toISOString(), retireIntent: { worktree: MAIN, repo: REPO, branch: 'main', head: 'abc123def456' } });
     runEnds(entry, { at: new Date().toISOString() });
   });
-  w.panes.clear();
-  const restarted = w.watcher();
+  hand.panes.clear();
+  const restarted = hand.watcher();
   restarted.start();
-  await until('the outcome', () => w.child().retireOutcome);
+  await until('the outcome', () => hand.child().retireOutcome);
   await restarted.retirements();
-  assert.equal(w.child().retireOutcome, 'refused');
-  assert.match(w.child().retireReason ?? '', /^condition 2 \(main worktree\)/);
-  assert.deepEqual(w.git.calls, []);
-  assert.equal(w.git.worktrees.has(MAIN), true);
+  assert.equal(hand.child().retireOutcome, 'refused');
+  assert.match(hand.child().retireReason ?? '', /^condition 2 \(main worktree\)/);
+  assert.deepEqual(hand.git.calls, []);
+  assert.equal(hand.git.worktrees.has(MAIN), true);
 });
 
 // A parent's worktree is not its child's to retire, whoever stands in it
 // (issues #341 and #328). Only the spawn's claim, `owns_worktree`, puts a
 // directory in retirement's hands.
 
-test('a stopped child in a directory its spawn did not give it keeps it, and the reply says why (issue #341)', async (t) => {
+test('a child in a directory its spawn did not give it keeps it, and the request records that it is done (issue #341)', async (t) => {
   const w = await world(t, { ownsWorktree: undefined });
   w.git.merged.add(`${REPO}:feat/x`);
   const watcher = w.watcher();
   watcher.start();
   await w.herdr.waitFor('events.subscribe');
-  await assert.rejects(runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller), /\/work\/x\/feat-x is not a worktree the record says is yours to retire: your spawn did not declare it/);
-  const text = await stop(w, watcher, () => {
-    w.panes.delete(PANE);
-  });
-  assert.match(text, /^Closed feat-x\. Retirement leaves \/work\/x\/feat-x in place: nothing on the child's record says that worktree is its to retire/);
-  assert.doesNotMatch(text, /Remove it by hand/);
-  assert.equal(w.child().retireRequestedAt, undefined, 'nothing was written');
-  assert.equal(w.child().retireIntent, undefined);
+  // The request used to be refused with nothing written, and the parent never
+  // learned the child was done. It now records itself and keeps the directory
+  // (issues #341, #328).
+  const asked = await runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller);
+  assert.match(asked, /Retirement requested for feat-x: \/work\/x\/feat-x stays in place, because \/work\/x\/feat-x is not a worktree the record says is the child's to retire/);
+  assert.ok(w.child().retireRequestedAt);
+  assert.match(w.child().retireIntent?.kept ?? '', /may belong to another session/);
+  assert.equal(w.child().retireIntent?.branch, 'feat/x');
   assert.ok(w.git.worktrees.has(WORKTREE), 'the directory the parent may be working in stays');
   assert.deepEqual(w.git.calls, []);
-  assert.deepEqual(w.log(), []);
+
+  w.exit();
+  await until('the outcome', () => w.child().retireOutcome);
+  await watcher.retirements();
+  assert.equal(w.child().retireOutcome, 'refused');
+  assert.match(retireLine(w.child()) ?? '', /^Retirement left worktree \/work\/x\/feat-x and branch feat\/x in place, because \/work\/x\/feat-x is not a worktree the record says is the child's to retire/);
+  assert.deepEqual(w.git.calls, []);
+  assert.ok(w.git.worktrees.has(WORKTREE));
 });
 
 test('a stopped child in the shared reference checkout is told it stays, never to remove it (issue #328)', async (t) => {
@@ -1027,4 +1047,160 @@ test('a child with no worktree on another machine still ends removed (issue #273
   assert.equal(w.child().retireIntent?.far, undefined);
   assert.deepEqual(w.log().map((line) => line['outcome']), ['removed']);
   assert.match(text, /^Closed feat-x\. Retired: removed worktree/);
+});
+
+// A pane herdr closed with no event reaching the watcher leaves a record that
+// still names a tab herdr no longer has. agent_stop then asked herdr to close
+// that tab, herdr answered tab_not_found, and the stop failed with the record
+// still live, so nobody could ever close the child.
+test('agent_stop closes a child whose tab herdr no longer has, and retires it once the pane is gone', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const closing = new HerdrClient({ socketPath: w.herdr.socketPath });
+  closing.tabClose = async () => {
+    throw new HerdrApiError('tab_not_found', `tab ${TAB} not found`);
+  };
+  // herdr dropped the pane and the tab, and no event reached the watcher.
+  w.panes.delete(PANE);
+  const text = await runBellwetherTool({ ...w.ctx(watcher), client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x' });
+  assert.match(text, /^Closed feat-x\./, text);
+  assert.match(text, /Its tab was already gone from herdr/, text);
+  assert.ok(w.child().exitedAt, 'the stop marks the child exited');
+  await until('the outcome', () => w.child().retireOutcome);
+  await watcher.retirements();
+  assert.equal(w.child().retireOutcome, 'removed', w.child().retireReason);
+  assert.deepEqual(w.git.calls, [`worktree remove ${WORKTREE}`, 'branch -D feat/x']);
+});
+
+test('agent_stop still fails on a herdr error that is not a missing tab', async (t) => {
+  const w = await world(t);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const closing = new HerdrClient({ socketPath: w.herdr.socketPath });
+  closing.tabClose = async () => {
+    throw new HerdrApiError('internal_error', 'the tab server fell over');
+  };
+  await assert.rejects(runBellwetherTool({ ...w.ctx(watcher), client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x' }), /the tab server fell over/);
+  assert.equal(w.child().exitedAt, undefined, 'nothing was marked');
+});
+
+// A parent whose children ran on another machine could never be retired once
+// those children were gone: its record kept them, and freeing one asked that
+// machine to record the freeing, where it answered that it held no running
+// child for it any more.
+test('agent_stop with children: "freed" frees a child on another machine that has exited, though that machine holds no running record', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const own = w.holds([GRANDCHILDREN[0] as string]);
+  const gone = new Date(Date.now() - 60_000).toISOString();
+  own.children[0] = { ...(own.children[0] as ChildRecord), host: 'far-box', exitedAt: gone, paneEnd: { pane: 'w1:gc-a', how: 'exited', at: gone } };
+  saveParent(own);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const refused = async (): Promise<never> => {
+    throw new Error('machine far-box holds no running child gc-a for parent whatever');
+  };
+  const remote = { free: refused } as unknown as NonNullable<ToolContext['remote']>;
+  const ctx: ToolContext = { ...w.ctx(watcher), remote };
+  const text = await runBellwetherTool(ctx, 'agent_stop', { child: 'feat-x', children: 'freed' });
+  assert.match(text, /Its 1 child was freed: gc-a \(child gc-a\)/, text);
+  assert.deepEqual(w.own().children, []);
+  assert.deepEqual((w.own().freed ?? []).map((entry) => entry.id), [GRANDCHILDREN[0]]);
+});
+
+test('agent_stop with children: "adopted" takes a child on another machine that has exited as the caller\'s own', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const own = w.holds([GRANDCHILDREN[0] as string]);
+  const gone = new Date(Date.now() - 60_000).toISOString();
+  own.children[0] = { ...(own.children[0] as ChildRecord), host: 'far-box', exitedAt: gone, paneEnd: { pane: 'w1:gc-a', how: 'exited', at: gone } };
+  saveParent(own);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const text = await stop(w, watcher, () => {
+    w.panes.delete(PANE);
+  }, { children: 'adopted' });
+  assert.match(text, /Its 1 child went to the claude-code session/, text);
+  const mine = readParent(w.parentId) as ParentRecord;
+  assert.deepEqual(mine.children.map((entry) => entry.id).sort(), ['c-retire', GRANDCHILDREN[0]].sort());
+});
+
+test('a child on another machine that still runs is not adopted here, and the refusal names it', async (t) => {
+  const w = await world(t);
+  const own = w.holds([GRANDCHILDREN[0] as string]);
+  own.children[0] = { ...(own.children[0] as ChildRecord), host: 'far-box' };
+  saveParent(own);
+  await assert.rejects(requested(w, { children: 'adopted' }), /holds gc-a \(child gc-a\) on another machine, and an adoption moves records only between parents on one machine/);
+});
+
+// The person's answer to a card reaches the session that posted it, and a
+// retirement ends that session. The gate asks the inbox for the cards the
+// session still waits on, refuses while one is open, and takes the caller's
+// word, `orphan_cards`, to leave them.
+const OPEN_CARD = { cards: [{ id: '43f2ad814508348c', state: 'open', title: 'Ship the release?' }] };
+
+test('request_retirement is refused while the session has an open card, and names it', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const asked: string[] = [];
+  const ctx: ToolContext = {
+    ...w.ctx(watcher),
+    openCards: async (agent) => {
+      asked.push(agent);
+      return OPEN_CARD;
+    },
+  };
+  await assert.rejects(runBellwetherTool(ctx, RETIRE_TOOL, {}, caller), /feat-x still has 1 open card it posted: 43f2ad814508348c \(open "Ship the release\?"\)\. Closing it now leaves the person's answer with no session to reach/);
+  assert.equal(w.child().retireRequestedAt, undefined, 'nothing was written');
+  assert.deepEqual(asked, ['claude:session-of-c-retire'], 'the gate asks for the cards of the session the record names');
+
+  // The caller's word leaves the card, and the reply says so.
+  const text = await runBellwetherTool(ctx, RETIRE_TOOL, { orphan_cards: true }, caller);
+  assert.match(text, /Retirement requested for feat-x: \/work\/x\/feat-x on branch feat\/x\./);
+  assert.match(text, /feat-x leaves 1 open card behind, which the person should close: 43f2ad814508348c/);
+  assert.ok(w.child().retireRequestedAt);
+});
+
+test('agent_stop is refused while the child has an open card, and closes it with orphan_cards', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const ctx: ToolContext = { ...w.ctx(watcher), openCards: async () => OPEN_CARD };
+  await assert.rejects(runBellwetherTool(ctx, 'agent_stop', { child: 'feat-x' }), /feat-x still has 1 open card it posted: 43f2ad814508348c/);
+  assert.equal(w.child().exitedAt, undefined, 'the child was not closed');
+  assert.equal(w.panes.has(PANE), true, 'its pane still runs');
+
+  const closing = new HerdrClient({ socketPath: w.herdr.socketPath });
+  const close = closing.tabClose.bind(closing);
+  closing.tabClose = async (tabId) => {
+    await close(tabId);
+    w.panes.delete(PANE);
+  };
+  const text = await runBellwetherTool({ ...ctx, client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x', orphan_cards: true });
+  assert.match(text, /^Closed feat-x\./);
+  assert.match(text, /feat-x leaves 1 open card behind, which the person should close: 43f2ad814508348c/);
+  assert.ok(w.child().exitedAt);
+});
+
+test('an inbox that cannot be asked does not block a retirement, and the reply says the cards were not checked', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const ctx: ToolContext = { ...w.ctx(watcher), openCards: async () => ({ unknown: 'the inbox at http://inbox answered 500' }) };
+  const text = await runBellwetherTool(ctx, RETIRE_TOOL, {}, caller);
+  assert.match(text, /Retirement requested for feat-x/);
+  assert.match(text, /feat-x's cards were not checked: the inbox at http:\/\/inbox answered 500\./);
 });

@@ -2,11 +2,11 @@
 // start one only with proof that it ended (docs/design/scheduled-spawns.md,
 // "Each tick" and "Liveness, made exact", issue #629).
 //
-// The decision is a pure function of what the daemon holds: the job's record,
-// the registry, the sessions connected to the daemon, and one look at herdr
-// when neither the registry nor a connection can say. Everything this module
-// changes it changes through the transitions in src/core/schedules.ts, which
-// is the only writer of a job record.
+// The decision reads what the daemon holds: the job's record, the registry, the
+// sessions connected to the daemon, and one look at herdr when neither the
+// registry nor a connection gives an answer. Everything this module changes it
+// changes through the transitions in src/core/schedules.ts, which is the only
+// writer of a job record.
 import type { HerdrClient } from './herdr-client.ts';
 import { ancestry, type Liveness } from './ancestry.ts';
 import { holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, recordSpawn, adoptPending, clearPending, pausesAfter, HOLD_NOTICE_TICKS, HOLD_NOTICE_MS, PENDING_SETTLE_MS } from './schedules.ts';
@@ -19,7 +19,7 @@ import type { Store } from './store/interface.ts';
 
 /** The words a tick message shows while its model has not read it. */
 const UNREAD: ReadonlySet<string> = new Set(['sending', 'held', 'pushed', 'in doubt']);
-/** How long a message the daemon never answered for counts as never sent, so a tick does not coalesce behind it for good. */
+/** How long a message the daemon never answered for counts as never sent, so a tick does not coalesce behind it forever. */
 export const MESSAGE_ANSWER_MS = 5 * 60_000;
 
 /** What one tick decided, for the clock that records it. */

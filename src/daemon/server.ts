@@ -746,12 +746,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * connected here, the herdr of the machine a child runs on, the spawn and
    * message paths, and the owner's spool (issue #629).
    */
+  let scheduleClients: ReturnType<typeof machineClients> | undefined;
   function scheduleTickDeps(): TickDeps {
+    // One client per host for every tick, so a job on another machine dials through the same map each time.
+    scheduleClients ??= machineClients(herdrOfThisMachine());
     return scheduleDeps({
       store: homeStore(),
       log,
       now,
-      clientFor: machineClients(herdrOfThisMachine()),
+      clientFor: scheduleClients,
       inbox,
       remote,
       liveness: () => ({

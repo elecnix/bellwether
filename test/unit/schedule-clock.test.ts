@@ -206,3 +206,105 @@ test('a start arms the timer, a job added later wakes it, and a stop ends it', a
   await started;
   assert.equal(runner.stopped, true);
 });
+
+test('a job that fails its pass backs off, doubling from the minimum to the cap, and a healthy job keeps its own time', async () => {
+  const store = freshStore();
+  addJob(store, draft({ name: 'bad' }), AT);
+  addJob(store, draft({ name: 'good' }), AT);
+  const clock = scripted(AT + 3_600_000);
+  const attempts: { at: number; job: string }[] = [];
+  const lines: string[] = [];
+  const runner = new ScheduleClock({
+    store,
+    now: clock.now,
+    sleep: async () => {},
+    log: (line) => lines.push(line),
+    act: async (job) => {
+      attempts.push({ at: clock.now(), job: job.name });
+      if (job.name === 'bad') throw new Error('the act refused');
+      return 'noop';
+    },
+  });
+  const tries = (job: string): number => attempts.filter((entry) => entry.job === job).length;
+  await runner.pass();
+  assert.equal(tries('bad'), 1);
+  assert.equal(tries('good'), 1, 'the healthy job ticked in the same pass');
+  assert.equal(runner.sleepMs(), 1_000, 'the failed job is retried a second later, whatever its own due time');
+  clock.set(Date.parse('2026-12-04T16:00:00.500Z'));
+  await runner.pass();
+  assert.equal(tries('bad'), 1, 'a pass inside the backoff leaves the job alone');
+  clock.set(Date.parse('2026-12-04T16:00:01.000Z'));
+  await runner.pass();
+  assert.equal(tries('bad'), 2);
+  assert.equal(runner.sleepMs(), 2_000, 'the wait doubles');
+  clock.set(Date.parse('2026-12-04T16:00:03.000Z'));
+  await runner.pass();
+  assert.equal(tries('bad'), 3);
+  clock.set(Date.parse('2026-12-04T16:00:07.000Z'));
+  await runner.pass();
+  assert.equal(tries('bad'), 4);
+  assert.equal(runner.sleepMs(), 8_000);
+  assert.equal(lines.filter((line) => line.includes('bad')).length, 4, 'each failure is logged once, at its own step');
+  // The healthy job's second due time arrives while the other one is still backing off.
+  clock.set(Date.parse('2026-12-04T18:00:00.000Z'));
+  await runner.pass();
+  assert.equal(tries('good'), 2, 'the healthy job ticks on time throughout');
+});
+
+test('a backoff stops at a minute, and a pass that succeeds clears it', async () => {
+  const store = freshStore();
+  const job = addJob(store, draft(), AT);
+  const clock = scripted(AT + 3_600_000);
+  let failures = 0;
+  const runner = new ScheduleClock({
+    store,
+    now: clock.now,
+    sleep: async () => {},
+    act: async () => {
+      if (failures < 8) {
+        failures += 1;
+        throw new Error('the act refused');
+      }
+      return 'noop';
+    },
+  });
+  for (let step = 0; step < 8; step += 1) {
+    await runner.pass();
+    const wait = Math.min(1_000 * 2 ** step, 60_000);
+    assert.equal(runner.sleepMs(), Math.max(wait, 1_000), `failure ${step + 1} waits ${wait} ms`);
+    clock.set(clock.now() + wait);
+  }
+  await runner.pass();
+  assert.equal(store.job(job.id)?.history.length, 1, 'the pass that succeeded recorded its tick');
+  assert.equal(runner.sleepMs(), 3_600_000 > 60_000 ? 60_000 : 3_600_000, 'and the clock waits on the due time again');
+});
+
+test('a stop waits for the tick in flight, so a spawn inside it is never cut in half', async () => {
+  const store = freshStore();
+  const job = addJob(store, draft(), AT);
+  const clock = scripted(AT + 3_600_000);
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const runner = new ScheduleClock({
+    store,
+    now: clock.now,
+    sleep: async (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+    act: async () => {
+      await gate;
+      return 'noop';
+    },
+  });
+  const run = runner.start();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(store.job(job.id)?.history.length, 0, 'the tick is inside its act');
+  let stopped = false;
+  const stopping = runner.stop().then(() => {
+    stopped = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(stopped, false, 'a stop that returned here would cut the act in half');
+  release();
+  await stopping;
+  assert.equal(store.job(job.id)?.history.length, 1, 'the tick recorded before the stop resolved');
+  await run;
+});

@@ -38,7 +38,7 @@ export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = new
   const at = new Date(now);
   const until = Date.parse(draft.until);
   if (!Number.isFinite(until)) throw new ScheduleRefused(`a job needs an end, as an ISO time such as 2026-12-31T23:59:00Z, and ${JSON.stringify(draft.until)} is not one.`);
-  if (until <= now) throw new ScheduleRefused(`the end ${at.toISOString()} names is already past (the job starts ${new Date(now).toISOString()}), so the job needs a later end.`);
+  if (until <= now) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is already past (the job starts ${at.toISOString()}), so the job needs a later end.`);
   if (until - now > JOB_MAX_END_MS) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is more than 30 days after the job starts, so the job needs an end within 30 days.`);
   const schedule = parseForJob(draft.schedule);
   assertPeriod(schedule, draft.schedule, now);

@@ -18,7 +18,7 @@ import type { Store } from '../core/store/interface.ts';
 
 /** A wait never runs past this, so a machine that was asleep catches up within a minute of its clock moving. */
 export const TIMER_MAX_SLEEP_MS = 60_000;
-/** A pass that found a tick it could not take waits at least this long before it tries again. */
+/** A pass that found a tick it could not take waits at least this long before it tries again, and a job that fails its pass waits this long first. */
 export const TIMER_MIN_SLEEP_MS = 1_000;
 
 /** What a tick stands for, which the action it takes and its message both read. */
@@ -49,8 +49,16 @@ export class ScheduleClock {
   private readonly cuts = new Set<() => void>();
   /** The due times a tick could not take in this process, so one loss counts once. */
   private readonly counted = new Set<string>();
+  /**
+   * How long a job that failed its pass waits before the next try, by job id.
+   * It lives in memory: a daemon that starts again gives every job a fresh
+   * try, which is what a person who fixed the cause wants.
+   */
+  private readonly backoff = new Map<string, { failures: number; until: number }>();
   private running = false;
   private finished = false;
+  /** The run `start()` began, which `stop()` waits for so no tick is cut in half. */
+  private run: Promise<void> | undefined;
 
   constructor(options: ScheduleClockOptions) {
     this.store = options.store;
@@ -65,11 +73,17 @@ export class ScheduleClock {
     return activeJobs(this.store).length > 0;
   }
 
-  /** The earliest due time across the jobs that tick, or undefined when none does. */
+  /**
+   * The earliest moment the clock has something to do: a healthy job's due
+   * time, or the end of a failed job's backoff. A job that failed is not
+   * retried before its wait ends, so one bad job never drives the timer.
+   */
   earliestDueAt(): number | undefined {
     let earliest: number | undefined;
+    const now = this.now();
     for (const job of activeJobs(this.store)) {
-      const due = Date.parse(job.nextDueAt);
+      const backoff = this.backoff.get(job.id);
+      const due = backoff && backoff.until > now ? backoff.until : Date.parse(job.nextDueAt);
       if (earliest === undefined || due < earliest) earliest = due;
     }
     return earliest;
@@ -89,22 +103,36 @@ export class ScheduleClock {
    */
   async pass(): Promise<void> {
     for (const job of activeJobs(this.store)) {
-      const current = this.store.job(job.id);
-      if (!current || current.state !== 'active') continue;
       const now = this.now();
+      const waiting = this.backoff.get(job.id);
+      // A job that failed its pass waits out its own backoff, so one bad job costs one try per step rather than one a second.
+      if (waiting && now < waiting.until) continue;
+      const current = this.store.job(job.id);
+      if (!current || current.state !== 'active') {
+        this.backoff.delete(job.id);
+        continue;
+      }
       try {
         const dueAt = Date.parse(current.nextDueAt);
-        if (dueAt <= now) {
-          await this.tick(current, now);
-          continue;
+        if (dueAt <= now) await this.tick(current, now);
+        else {
+          const first = nextDue(parseForJob(current.schedule), now, Date.parse(current.createdAt));
+          if (first !== undefined && first < dueAt) await this.rearm(current, now);
         }
-        const first = nextDue(parseForJob(current.schedule), now, Date.parse(current.createdAt));
-        if (first !== undefined && first < dueAt) await this.rearm(current, now);
+        this.backoff.delete(job.id);
       } catch (error) {
         // A job that cannot be read or written is its own defect, and it never stops the clock over the others.
-        this.log(`schedule: job ${current.name} failed its pass: ${(error as Error).message}`);
+        this.fail(current, now, error as Error);
       }
     }
+  }
+
+  /** A job whose pass threw waits again after a doubling step, and its log line is one per step. */
+  private fail(job: JobRecord, now: number, error: Error): void {
+    const failures = (this.backoff.get(job.id)?.failures ?? 0) + 1;
+    const wait = Math.min(TIMER_MIN_SLEEP_MS * 2 ** (failures - 1), TIMER_MAX_SLEEP_MS);
+    this.backoff.set(job.id, { failures, until: now + wait });
+    this.log(`schedule: job ${job.name} (${job.id}) failed its pass, ${failures} in a row, so it is tried again in ${Math.round(wait / 1000)} s: ${error.message}`);
   }
 
   /** Run the clock: a pass at once, then a wait, until `stop` or `stop()`. */
@@ -124,7 +152,8 @@ export class ScheduleClock {
   /** Start the clock in the background, and answer the run so a caller can wait for it after `stop()`. */
   start(): Promise<void> {
     this.finished = false;
-    return this.runTimer();
+    this.run = this.runTimer();
+    return this.run;
   }
 
   /** Whether the clock has been told to stop. */
@@ -132,10 +161,16 @@ export class ScheduleClock {
     return this.finished;
   }
 
-  /** Stop the clock, cutting its wait short so the run ends now. */
+  /**
+   * Stop the clock, cutting its wait short, and wait for the tick in flight to
+   * finish. A daemon that closed without this could release its home while a
+   * tick still held the job's lock mid-act, and the spawn inside that act
+   * would be cut in half.
+   */
   async stop(): Promise<void> {
     this.finished = true;
     this.wake();
+    if (this.run) await this.run.catch(() => {});
   }
 
   /** Cut the wait short, so a job added by a call takes its tick now rather than at the next minute. */

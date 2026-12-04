@@ -137,6 +137,14 @@ test('a coalesced tick counts its lost tick and moves no due time, and a re-arm 
   assert.equal(back.coalesced, 2, 'a re-arm drops nothing the record held');
 });
 
+test('a past end is refused with the end it names, not with the moment the job starts', () => {
+  const store = openStore(home());
+  assert.throws(
+    () => addJob(store, draft({ name: 'past', until: '2026-12-01T00:00:00.000Z' }), AT),
+    (error: unknown) => error instanceof ScheduleRefused && error.message.includes('the end 2026-12-01T00:00:00.000Z is already past') && error.message.includes('the job starts 2026-12-04T15:00:00.000Z'),
+  );
+});
+
 test('a record whose due time cannot be read is refused, rather than standing for a thousand due times', () => {
   const store = openStore(home());
   const job = addJob(store, draft(), AT);

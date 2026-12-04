@@ -227,3 +227,29 @@ test('a harness whose launch takes no channel is refused by name, and nothing cl
   assert.equal(harnessStarts(rig.fake).length, 0);
   assert.equal(rig.world.panes.get('w1:p3')?.agent, 'codex', 'the child still runs');
 });
+
+test('a restart names the inbox channel this machine has enabled, on the line the child receives', async (t) => {
+  isolate(t, 'bellwether-restart-channels-');
+  const rig = await herdr(t);
+  const id = parent('restart-channels-inbox');
+  upsertChild(id, worker({ channels: [OWN] }));
+  live(rig.world);
+  // Claude Code's own record: the person turned the inbox plugin on, and the
+  // machine's list names nothing (issue #635).
+  const settings = path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'settings.json');
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, `${JSON.stringify({ enabledPlugins: { 'your-attention@elecnix-plugins': true } })}\n`);
+  t.after(() => fs.rmSync(settings, { force: true }));
+
+  const reply = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.deepEqual(channelFlags(rig.fake), ['plugin:your-attention@elecnix-plugins', OWN], 'the inbox channel comes first and Bellwether\'s own server stays last');
+  assert.match(reply, /The launch line names --dangerously-load-development-channels=plugin:your-attention@elecnix-plugins --dangerously-load-development-channels=server:bellwether\./, 'the reply names the line it built');
+  assert.equal(children(id)[0]?.channelPlan, undefined, 'the record keeps no plan for an entry the machine enables');
+
+  // A removal the person asks for takes it off, and later restarts keep it off.
+  const removed = await context(id, rig).tool('agent_restart', { target: 'worker', remove_channels: ['plugin:your-attention@elecnix-plugins'] });
+  assert.deepEqual(channelFlags(rig.fake), [OWN], 'the entry the person removed goes');
+  assert.match(removed, /The launch removed plugin:your-attention@elecnix-plugins\./);
+  await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.deepEqual(channelFlags(rig.fake), [OWN], 'the record keeps the removal');
+});

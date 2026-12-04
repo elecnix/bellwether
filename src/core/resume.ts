@@ -4,7 +4,7 @@
 // child's outbox entries and receipts are keyed by that id, so they continue.
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
-import { launchChannels, type ChannelOutcome } from './channels.ts';
+import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -323,11 +323,16 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     // #572). A child on another machine has that machine decide, from its own
     // list and its own installs (issue #574), and its answer is the line.
     const listed = far ? undefined : launchList(kind);
+    // A machine from before 0.1.27 cannot read its own list, so this launch
+    // names the inbox channel beside Bellwether's own here, and the reply says
+    // that machine could not confirm it (issue #635).
+    const named = far && !files.launchChannels ? fallbackChannels(kind, { ...(child.cwd ? { cwd: child.cwd } : {}) }) : [];
+    const undecided = [files.channelNote, named.length ? `The launch names ${named.join(', ')} beside Bellwether's own, which machine ${hostOf(child)} could not confirm it can load.` : undefined].filter(Boolean).join(' ');
     launched = listed
       ? launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: listed.list, config: listed.config, ...(child.cwd ? { cwd: child.cwd } : {}) })
       : files.launchChannels
         ? { channels: files.launchChannels, plan: files.channelPlan ?? {}, added: [], removed: [], ...(files.channelNote ? { note: files.channelNote } : {}) }
-        : undefined;
+        : { channels: named, plan: {}, added: [], removed: [], ...(undecided ? { note: undecided } : {}) };
     const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
     // A child whose harness ended in a pane that still shows its shell comes
     // back in that pane, so the tab keeps its id, its place and its label. The

@@ -56,9 +56,14 @@ export interface PluginInstall {
   scope?: string;
 }
 
+/** The directory Claude Code keeps its settings and plugin records in: CLAUDE_CONFIG_DIR, or ~/.claude. */
+export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env['CLAUDE_CONFIG_DIR'] ?? path.join(os.homedir(), '.claude');
+}
+
 /** Where Claude Code records what it installed: under CLAUDE_CONFIG_DIR, or ~/.claude. */
 export function claudePluginsFile(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(env['CLAUDE_CONFIG_DIR'] ?? path.join(os.homedir(), '.claude'), 'plugins', 'installed_plugins.json');
+  return path.join(claudeConfigDir(env), 'plugins', 'installed_plugins.json');
 }
 
 /**

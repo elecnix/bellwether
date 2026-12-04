@@ -259,3 +259,24 @@ test('doctor names the entry a drain recorded, and fails when that entry is gone
   assert.match(gone.lines.join('\n'), /upgrade: in progress, because the entry the last drain recorded is gone/);
   assert.equal(gone.entryGone, true);
 });
+
+test('doctor names a live session that carries no inbox channel, and says how to fix it', () => {
+  // The incident this guards (issue #635): the session was connected, so
+  // presence kept it online, and its command line named no inbox channel, so
+  // every answer pushed to it was discarded.
+  const input = threeInstalls(reply([session(0, { harness: 'claude-code', build: COMMIT_B })]));
+  input.inboxGap = [{ parentId: 'pi-0', channel: 'plugin:your-attention@elecnix-plugins' }];
+  const report = describeUpgrade(input);
+  const summary = report.lines.find((line) => /no inbox channel/.test(line)) ?? '';
+  assert.match(summary, /^warn {2}sessions: 1 session connected carries no inbox channel/, report.lines.join('\n'));
+  assert.match(summary, /online and mute/);
+  assert.match(summary, /Restart it with --channels=plugin:your-attention@elecnix-plugins/);
+  assert.match(summary, /bellwether doctor --debug lists each session/);
+
+  const detail = describeUpgrade(input, { sessionDetail: true });
+  assert.match(detail.lines.join('\n'), /^warn {2}session pi-0: its command line carries no plugin:your-attention@elecnix-plugins, so the session is online and mute/m);
+  assert.doesNotMatch(detail.lines.join('\n'), /--debug lists each session/, 'the detailed report names the session itself');
+
+  // A machine with no such session says nothing about it.
+  assert.doesNotMatch(describeUpgrade(threeInstalls(reply([session(0, { build: COMMIT_B })]))).lines.join('\n'), /inbox channel/);
+});

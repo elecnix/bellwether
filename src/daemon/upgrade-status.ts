@@ -9,6 +9,8 @@ import path from 'node:path';
 import { buildId, claudePluginsFile, readPluginInstalls, BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild, type PluginInstall } from '../core/version.ts';
 import { drainLeftover, drainNotice, readDrain, type DrainRecord } from '../core/daemon-record.ts';
 import { isBellwetherPlugin } from '../core/tool-source.ts';
+import { harnesses } from '../core/harnesses/index.ts';
+import { listParents } from '../core/registry.ts';
 import { daemonSessions, startingMarker } from './client.ts';
 import { compareVersions, decideHandOver, type HandOverDecision } from './handover.ts';
 import { FEATURES, missingFrom, unknownTo, type DaemonOffer, type Feature } from './features.ts';
@@ -52,6 +54,14 @@ export interface UpgradeInput {
    * client (issue #505).
    */
   daemonJob?: ServiceJob;
+  /**
+   * The connected sessions whose command line carries no inbox channel, when
+   * this machine has that plugin enabled: each one is online and mute, because
+   * its connection keeps it present while every answer pushed to it is
+   * discarded (issue #635). Read here, from the record each session's hello
+   * wrote, and printed in the shape of the older-adapter line.
+   */
+  inboxGap?: { parentId: string; childId?: string; channel: string }[];
   /**
    * The Bellwether plugins Claude Code has installed on this machine, with the
    * version each records. Claude Code starts every session of a plugin from
@@ -193,7 +203,35 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
   // and the command that updates it (issue #449).
   const claudePlugins = readPluginInstalls(claudePluginsFile()).filter((plugin) => isBellwetherPlugin(plugin.id));
   if (claudePlugins.length) input.claudePlugins = claudePlugins;
+  // A session that carries no inbox channel is online and mute (issue #635).
+  const gap = inboxGap(input.sessions);
+  if (gap.length) input.inboxGap = gap;
   return input;
+}
+
+/**
+ * The connected sessions whose hello reported their channels and named no
+ * inbox channel, when this machine's harness has that plugin enabled (issue
+ * #635). A session whose adapter reported no entries says nothing, and is left
+ * alone: only an entry missing from a list the session did send is evidence of
+ * a mute session. One line per session, whichever of its connections asked.
+ */
+function inboxGap(sessions: UpgradeInput['sessions']): NonNullable<UpgradeInput['inboxGap']> {
+  if (!sessions || 'error' in sessions) return [];
+  const records = new Map(listParents().map((record) => [record.id, record]));
+  const gap: NonNullable<UpgradeInput['inboxGap']> = [];
+  const seen = new Set<string>();
+  for (const session of sessions.sessions) {
+    if (seen.has(session.parentId)) continue;
+    const record = records.get(session.parentId);
+    if (!record || !Array.isArray(record.channels)) continue;
+    const entry = harnesses().find((one) => one.harness === record.harness);
+    if (!entry?.inboxChannel || !entry.inboxEnabled?.({ cwd: record.cwd, env: process.env })) continue;
+    if (record.channels.includes(entry.inboxChannel)) continue;
+    seen.add(session.parentId);
+    gap.push({ parentId: session.parentId, ...(session.childId ? { childId: session.childId } : {}), channel: entry.inboxChannel });
+  }
+  return gap;
 }
 
 /** Whether a lock names a daemon process that runs. */
@@ -611,6 +649,17 @@ export function describeUpgrade(input: UpgradeInput, options: DescribeOptions = 
     if (otherBuild.length) pending.push(`${plural(otherBuild.length, 'session')} ${otherBuild.length === 1 ? 'runs' : 'run'} another build than the daemon's (${otherBuild.join(', ')})`);
     if (newerSessions.length) pending.push(`${plural(newerSessions.length, 'session')} ${newerSessions.length === 1 ? 'runs' : 'run'} a newer adapter than the daemon (${newerSessions.join(', ')})`);
     if (unknownBuild.length) unknown.push(`${plural(unknownBuild.length, 'session')} on the daemon's version cannot be compared by commit (${unknownBuild.join(', ')})`);
+    // A session whose command line carries no inbox channel is connected and
+    // mute: presence keeps it online while every answer pushed to it is
+    // discarded (issue #635).
+    const gap = input.inboxGap ?? [];
+    if (gap.length) {
+      if (options.sessionDetail) {
+        for (const one of gap) lines.push(warn(`session ${one.parentId}${one.childId ? ` (child ${one.childId})` : ''}: its command line carries no ${one.channel}, so the session is online and mute, and an answer pushed to it never arrives. Restart it with --channels=${one.channel}.`));
+      }
+      const them = gap.length === 1 ? 'it' : 'them';
+      lines.push(warn(`sessions: ${plural(gap.length, 'session')} connected ${gap.length === 1 ? 'carries' : 'carry'} no inbox channel, so ${gap.length === 1 ? 'it is' : 'they are'} online and mute: the connection keeps ${them} present while every answer pushed to ${them} is discarded. Restart ${gap.length === 1 ? 'it' : 'each'} with --channels=${gap[0]?.channel}${options.sessionDetail ? '' : '; bellwether doctor --debug lists each session'}.`));
+    }
   } else if (running) {
     unknown.push('the daemon did not answer a request for its sessions');
   }

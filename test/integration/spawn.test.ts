@@ -298,3 +298,40 @@ test('owns_worktree records the claim, and the reply says what retirement will r
     await space.close();
   }
 });
+
+test('a Claude Code spawn loads the inbox channel this machine has enabled, whether or not any list names it', async (t) => {
+  const idle = idleOnStart();
+  const space = await room(idle.options);
+  idle.bind(space.herdr);
+  try {
+    // Claude Code's own record: the person turned the inbox plugin on for the
+    // user scope, and no channel list names it anywhere (issue #635).
+    const configDir = process.env['CLAUDE_CONFIG_DIR'];
+    assert.ok(configDir, 'the test run gives Claude Code a config directory of its own');
+    fs.mkdirSync(configDir, { recursive: true });
+    const settings = path.join(configDir, 'settings.json');
+    fs.writeFileSync(settings, `${JSON.stringify({ enabledPlugins: { 'your-attention@elecnix-plugins': true } }, null, 2)}\n`);
+    t.after(() => fs.rmSync(settings, { force: true }));
+
+    const { child } = await spawnChild(space.client, space.parent, { kind: 'claude', name: 'listener', prompt: brief });
+    const args = startArgs(space.herdr);
+    assert.deepEqual(
+      args.filter((arg) => arg.startsWith('--dangerously-load-development-channels=')),
+      ['--dangerously-load-development-channels=plugin:your-attention@elecnix-plugins', '--dangerously-load-development-channels=server:bellwether'],
+      `the inbox channel rides beside Bellwether's own server: ${JSON.stringify(args)}`,
+    );
+    assert.equal(readParent(space.parent.id)?.children.find((entry) => entry.id === child.id)?.channelPlan, undefined, 'the launch decided nothing to keep: the plugin is read again at each launch');
+
+    // A person who turns it off gets a line that names Bellwether's server
+    // alone, as before.
+    fs.writeFileSync(settings, `${JSON.stringify({ enabledPlugins: { 'your-attention@elecnix-plugins': false } }, null, 2)}\n`);
+    await spawnChild(space.client, readParent(space.parent.id) ?? space.parent, { kind: 'claude', name: 'deaf', prompt: brief });
+    assert.deepEqual(
+      (harnessStarts(space.herdr).at(-1)?.args ?? []).filter((arg) => arg.startsWith('--dangerously-load-development-channels=')),
+      ['--dangerously-load-development-channels=server:bellwether'],
+      'no inbox channel when the plugin is off',
+    );
+  } finally {
+    await space.close();
+  }
+});

@@ -43,6 +43,14 @@ export const PIN_REPO = 'elecnix/claude-plugins';
 export const MARKETPLACE = '.claude-plugin/marketplace.json';
 const NPM12 = ['-y', 'npm@12'];
 
+/** The last CI verdict among the JSON events `gh monitor` printed, if any. */
+export function verdictOf(out: string): string | undefined {
+  const kinds = out.split('\n').flatMap((line) => {
+    try { return [(JSON.parse(line) as { type?: string }).type ?? '']; } catch { return []; }
+  });
+  return kinds.reverse().find((kind) => ['ci-all-green', 'new-failing-checks', 'merged', 'closed'].includes(kind));
+}
+
 /** Where the account owner approves a staged version, since npm offers a passkey and no code. */
 export const STAGED_PACKAGES_URL = 'https://www.npmjs.com/settings/elecnix/staged-packages';
 
@@ -877,14 +885,18 @@ class Release {
     return prs.find((pr) => pr.state === 'OPEN') ?? prs.find((pr) => pr.state === 'MERGED') ?? prs[0];
   }
 
-  /** Wait for CI with gh monitor, which exits on the first verdict, then squash-merge. */
+  /**
+   * Squash-merge a pull request once its CI is green. The state it is in now is
+   * read first with `gh monitor --once`, because a watch with `--until` counts
+   * only what changes after its first poll: a pull request that was already
+   * green when the watch began never fires `ci-all-green`, and the release sat
+   * an hour on #647 that way before failing. Only a pull request still waiting
+   * on CI is watched.
+   */
   private async mergeWhenGreen(repo: string, pr: PullRequest): Promise<void> {
     if (pr.state === 'MERGED') return;
-    const out = await this.must('gh', ['monitor', String(pr.number), '-R', repo, '--until', 'ci-all-green,new-failing-checks,merged,closed', '--interval', '30', '--timeout', '3600']);
-    const kinds = out.split('\n').flatMap((line) => {
-      try { return [(JSON.parse(line) as { type?: string }).type ?? '']; } catch { return []; }
-    });
-    const verdict = kinds.reverse().find((kind) => ['ci-all-green', 'new-failing-checks', 'merged', 'closed'].includes(kind));
+    const now = verdictOf(await this.must('gh', ['monitor', String(pr.number), '-R', repo, '--once']));
+    const verdict = now ?? verdictOf(await this.must('gh', ['monitor', String(pr.number), '-R', repo, '--until', 'ci-all-green,new-failing-checks,merged,closed', '--interval', '30', '--timeout', '3600']));
     if (verdict === 'merged') return;
     if (verdict === 'ci-all-green') {
       // Run outside any checkout, so --delete-branch removes the remote branch only.

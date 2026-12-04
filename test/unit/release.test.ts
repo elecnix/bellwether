@@ -39,6 +39,8 @@ interface World {
   mainVersion: string;
   prs: Array<{ number: number; state: string; url: string }>;
   monitor: string;
+  /** What `gh monitor --once` answers, the state read before any watch; the watch's answer by default. */
+  once?: string;
   dirty: string;
   ciConclusion: string;
   /** Each read of `gh run list`, in order; the last one repeats. */
@@ -89,6 +91,9 @@ async function harness(overrides: Partial<World> = {}) {
     mainVersion: '0.1.3',
     prs: [],
     monitor: '{"type":"ci-all-green"}',
+    // A freshly opened pull request's CI is still running when the script starts,
+    // so the default world reads no verdict until the watch sees one.
+    once: '{"type":"first-poll"}',
     dirty: '',
     ciConclusion: 'success',
     ciRuns: [{ status: 'completed', conclusion: overrides.ciConclusion ?? 'success' }],
@@ -227,6 +232,7 @@ async function harness(overrides: Partial<World> = {}) {
       world.prs.push({ number: 11, state: 'OPEN', url: 'https://github.com/elecnix/claude-plugins/pull/11' });
       return ok();
     }
+    if (line.startsWith('gh monitor') && args.includes('--once')) return ok(`{"type":"first-poll"}\n${world.once ?? world.monitor}\n`);
     if (line.startsWith('gh monitor')) return ok(`{"type":"first-poll"}\n${world.monitor}\n`);
     if (line.startsWith('gh pr merge')) {
       for (const pr of world.prs) if (pr.state === 'OPEN') pr.state = 'MERGED';
@@ -336,7 +342,7 @@ test('a fresh release runs the gates, bumps, opens and merges the pull request, 
     approveUrl: STAGED_PACKAGES_URL,
     protocolChange: { from: 2, to: 3 },
   });
-  const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npx -y npm@12 stage publish'];
+  const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40 -R elecnix/bellwether --once', 'gh monitor 40 -R elecnix/bellwether --until', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npx -y npm@12 stage publish'];
   let at = -1;
   for (const step of order) {
     const next = h.calls.findIndex((call, index) => index > at && call.startsWith(step));
@@ -432,6 +438,26 @@ test('a second run resumes the open release pull request instead of opening anot
   assert.ok(!h.calls.some((call) => call.startsWith('gh pr create')));
   assert.ok(!h.calls.some((call) => call.startsWith('npm test')), 'the gates ran when the pull request was opened');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
+});
+
+test('a pull request that is already green merges without a watch', async () => {
+  // The state is read once, because a watch counts only what changes after its
+  // first poll: an already-green pull request never fires ci-all-green, and the
+  // release sat an hour on #647 that way.
+  const h = await harness({ once: '{"type":"ci-all-green"}', monitor: '{"type":"timeout"}' });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  assert.ok(!h.calls.some((call) => call.includes('--until')), 'an already-green pull request is not watched');
+  assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
+});
+
+test('a pull request still waiting on CI is watched from the state it was read in', async () => {
+  const h = await harness({ once: '{"type":"first-poll"}', monitor: '{"type":"ci-all-green"}' });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  const once = h.calls.findIndex((call) => call.includes('gh monitor 40') && call.includes('--once'));
+  const watch = h.calls.findIndex((call) => call.includes('gh monitor 40') && call.includes('--until'));
+  assert.ok(once >= 0 && watch > once, 'the state is read before the watch starts');
 });
 
 test('a failing check stops the release without a merge', async () => {

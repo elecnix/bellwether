@@ -362,7 +362,7 @@ export interface RestartStall {
 
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed';
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -1483,6 +1483,19 @@ export interface SpoolReport {
    * and the parent hears who asked and for which card.
    */
   resumed?: ResumedNotice;
+  /**
+   * Set on a line that carries no report but a scheduled job's notice to its
+   * owner (issue #629): the job that held, or paused, and how it is called.
+   */
+  schedule?: ScheduleNotice;
+}
+
+/** What a scheduled job's notice to its owner carries: which job, and what it did (issue #629). */
+export interface ScheduleNotice {
+  /** The job's id, which is no child's id, so the notice names it under `job:<id>`. */
+  job: string;
+  name: string;
+  kind: 'held' | 'paused';
 }
 
 /** What a resume on request tells the session that holds the child now (issue #596). */

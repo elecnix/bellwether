@@ -1899,6 +1899,7 @@ export class Watcher {
     if (report.peer) return this.acceptPeer(report, report.peer);
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
+    if (report.schedule) return this.acceptSchedule(report, report.schedule);
     const record = readParent(this.parentId);
     // The child id decides. A name can belong to a stopped child and to the
     // live one spawned after it under the same name, so a name alone finds
@@ -1951,6 +1952,19 @@ export class Watcher {
     const child = readParent(this.parentId)?.children.find((entry) => entry.id === resumed.childId);
     if (!child) return;
     this.offer(child, 'resumed', report.text);
+    this.publish();
+  }
+
+  /**
+   * A scheduled job's notice to the session that owns it (issue #629): the job
+   * held because it cannot tell whether its agent runs, or it paused after three
+   * spawns that ended without a word. No child record changes, since the job is
+   * no child, and the entry keeps its text so a later state never supersedes it.
+   */
+  private acceptSchedule(report: SpoolReport, schedule: NonNullable<SpoolReport['schedule']>): void {
+    this.outbox.offer({ childId: `job:${schedule.job}`, name: `job ${schedule.name}`, kind: 'schedule', paneId: '', event: 'schedule', text: report.text, at: report.at });
+    this.outbox.prune();
+    this.outbox.save(this.parentId);
     this.publish();
   }
 

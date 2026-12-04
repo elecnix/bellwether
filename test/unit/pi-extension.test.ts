@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { PI_EXTENSION_ENV, assertNoGuardlessPiCopy, guardlessPiCopies, piExtensionEntry, resolvePiExtension, standDown } from '../../src/core/pi-extension.ts';
+import { tellStartFailure } from '../../src/integrations/pi/extension.ts';
+import { captureStderr } from '../fixtures/stderr.ts';
 import { parseRegistration } from '../../src/core/remote.ts';
 
 function scratch(t: test.TestContext): string {
@@ -132,4 +134,19 @@ test('a guarded copy, a git copy with the guard, and settings with no Bellwether
 test('a guardless git copy is found too', (t) => {
   const { agentDir, copy } = piAgent(t, 'git:github.com/elecnix/bellwether', 'git/github.com/elecnix/bellwether', false);
   assert.deepEqual(guardlessPiCopies(agentDir), [copy]);
+});
+
+test('a session whose daemon did not start hears it in the session, and a pi that refuses it leaves the line in the file', (t) => {
+  const stderr = captureStderr(t);
+  const told: { content: string; display: boolean }[] = [];
+  const logged: string[] = [];
+  tellStartFailure({ sendMessage: (message: { content: string; display: boolean }) => void told.push({ content: message.content, display: message.display }) }, (line) => logged.push(line), new Error('no socket'));
+  assert.equal(stderr.text(), '', 'the terminal the session draws on stays clear');
+  assert.equal(logged.length, 0, 'a person hears it in the session, so the file does not keep it too');
+  assert.match(told[0]?.content ?? '', /^\[bellwether\] the daemon did not start: no socket\. The Bellwether tools are still here, and each call says the daemon is not running\.$/);
+  assert.equal(told[0]?.display, true);
+  // pi cannot take the message either, as it may while the session shuts down:
+  // the file keeps the failure so it does not pass silently.
+  tellStartFailure({ sendMessage: () => { throw new Error('pi is shutting down'); } }, (line) => logged.push(line), new Error('no socket'));
+  assert.deepEqual(logged, ['the daemon did not start, and pi did not take the message: no socket']);
 });

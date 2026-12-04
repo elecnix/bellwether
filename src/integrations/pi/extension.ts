@@ -19,6 +19,7 @@ import { hostName } from '../../core/spawn.ts';
 import { PROMPT_NOTICE, maxDepthFromEnv } from '../../core/report.ts';
 import { SESSION_NAME_CALL } from '../../core/placement.ts';
 import type { OutboxEntry } from '../../core/types.ts';
+import { adapterLog } from '../adapter-log.ts';
 import { fallbackTools } from '../tools.ts';
 import { SecretAdapter, isSecretTool, newAdapterInstance } from '../secret-tools.ts';
 import { composeBurst } from '../alert.ts';
@@ -155,11 +156,36 @@ function deliveredInHistory(ctx: PiContext): string[] {
   });
 }
 
+/**
+ * What a session is told when its daemon did not start. A person has to read
+ * this, so it goes through the session, the one path that never draws on the
+ * terminal (issue #634). When pi cannot take the message either, the adapter
+ * log keeps it, because otherwise the failure would be silent.
+ */
+export function tellStartFailure(pi: Pick<PiApi, 'sendMessage'>, log: (message: string) => void, error: Error): void {
+  try {
+    pi.sendMessage({
+      customType: CUSTOM_TYPE,
+      content: `[bellwether] the daemon did not start: ${error.message}. The Bellwether tools are still here, and each call says the daemon is not running.`,
+      display: true,
+      details: { digest: 'start-failure' },
+    });
+  } catch {
+    log(`the daemon did not start, and pi did not take the message: ${error.message}`);
+  }
+}
+
 export default function bellwether(pi: PiApi): void {
   // A spawn starts a pi child with -e naming one copy of this extension. A
   // host that also installed Bellwether as a pi package loads a second copy,
   // which registers nothing, so each tool and handler exists once.
   if (standDown(fileURLToPath(import.meta.url))) return;
+  // Standard error in this process is the session's terminal, so nothing here
+  // prints: what the daemon client and the secret adapter report goes to the
+  // home's adapter.log, and a message a person must read goes through the
+  // session (issue #634). The session's own name joins each line once pi has
+  // fired session_start.
+  let log = adapterLog({ adapter: 'pi' });
   let daemon: DaemonClient | undefined;
   let secrets: SecretAdapter | undefined;
   let session: PiContext | undefined;
@@ -223,7 +249,11 @@ export default function bellwether(pi: PiApi): void {
         daemon.watchAck(event.watchId, event.id, 'queued');
       }
     } catch (error) {
-      console.error('[bellwether] a watch message failed:', (error as Error).message);
+      // pi refused the message, so the events stay unacknowledged and come
+      // back at the next flush. The line goes to the file: the terminal is
+      // where the interface is drawn, and the message pi would not take is the
+      // one the person would have seen.
+      log(`a watch message failed: ${(error as Error).message}`);
     }
   };
 
@@ -300,6 +330,7 @@ export default function bellwether(pi: PiApi): void {
 
   pi.on('session_start', async (_event, ctx) => {
     session = ctx;
+    log = adapterLog({ adapter: 'pi', session: ctx.sessionManager.getSessionId() });
     // One id for this extension's process, so the daemon can end what an
     // earlier process of the session held (issue #320).
     const instance = newAdapterInstance();
@@ -326,7 +357,7 @@ export default function bellwether(pi: PiApi): void {
         // along with the new tool list that brings parent_report (issue #168).
         accepts: ['message', 'tools', 'watch'],
         instance,
-      }, { log: (message) => console.error('[bellwether]', message) });
+      }, { log });
       daemon.onMessage(takeMessage);
       daemon.onWatchEvents(takeWatchEvents);
       // The secret tools run here, where the value and the key live.
@@ -334,7 +365,7 @@ export default function bellwether(pi: PiApi): void {
         client: daemon,
         ...(process.env['BELLWETHER_CHILD'] ? { childId: process.env['BELLWETHER_CHILD'] } : {}),
         tell: (text) => pi.sendMessage({ customType: CUSTOM_TYPE, content: text, display: true, details: { digest: 'secret' } }, { triggerTurn: true, deliverAs: 'steer' }),
-        log: (message) => console.error('[bellwether]', message),
+        log,
       });
       secrets.start();
       register(daemon.tools());
@@ -349,7 +380,7 @@ export default function bellwether(pi: PiApi): void {
       const missed = await daemon.pending();
       if (missed.length) onEntries(missed);
     } catch (error) {
-      console.error('[bellwether] the daemon did not start:', (error as Error).message);
+      tellStartFailure(pi, log, error as Error);
       daemon = undefined;
       // The tools still appear, and each call says the daemon is not running.
       register(fallbackTools({ reportsTo: process.env['BELLWETHER_PARENT'] || undefined, childId: process.env['BELLWETHER_CHILD'] || undefined }, undefined));

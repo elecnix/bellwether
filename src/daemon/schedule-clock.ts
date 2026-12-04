@@ -19,7 +19,7 @@ import type { Store } from '../core/store/interface.ts';
 /** A wait never runs past this, so a machine that was asleep catches up within a minute of its clock moving. */
 export const TIMER_MAX_SLEEP_MS = 60_000;
 /** A pass that found a tick it could not take waits at least this long before it tries again. */
-export const TIMER_MIN_SLEEP_MS = 250;
+export const TIMER_MIN_SLEEP_MS = 1_000;
 
 /** What a tick stands for, which the action it takes and its message both read. */
 export interface TickWindow {

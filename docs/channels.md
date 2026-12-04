@@ -41,6 +41,16 @@ bellwether channels remove claude server:example-inbox
 
 An entry keeps the text it uses everywhere else: `server:<name>`, `plugin:<name>@<marketplace>` or `extension:<source>`. That is what `agent_restart` takes as `add_channels`, what the child record keeps in `channelPlan`, what a restart reply prints in its launch line, and what this file contains, so one string works in all of those places. A person copies an entry from `doctor` into a restart without translating it, and a record written before this release keeps a value this release still reads.
 
+## The inbox channel
+
+A session that never loads an inbox channel is online and mute: its connection keeps it present in the inbox, and the session discards every answer pushed to it. So Bellwether puts the inbox plugin's channel on every Claude Code launch line itself, beside its own server, whenever this machine's Claude Code has `your-attention@elecnix-plugins` enabled in `enabledPlugins`. The person turns the plugin on once, in Claude Code's settings, and every session Bellwether starts or restarts from then on loads `plugin:your-attention@elecnix-plugins`. No caller passes it, and no list has to name it.
+
+A channel list that names it, or a session whose own line reported it, reaches the same line once. `remove_channels` takes it off one target like any other entry, and the record keeps that removal. `add_channels` puts it back. Turning the plugin off in Claude Code's settings takes it off every session Bellwether starts next.
+
+A machine that runs a Bellwether from before 0.1.27 cannot read its own list. Bellwether then names the inbox channel itself, from this machine's settings, and the spawn or resume reply says that machine could not confirm the entry it never named.
+
+`bellwether doctor` names every connected Claude Code session whose command line never loads an inbox channel while this machine has the plugin on, because that session is online and mute until it restarts.
+
 ## The entry forms
 
 The form follows the harness, because the harnesses load a channel in different ways.
@@ -112,4 +122,4 @@ Channels resolve on the machine that runs the child, as routes do. A child this 
 
 `add_channels` on `agent_spawn` and `agent_restart` sends a name and nothing else. The machine that will run the child resolves each name against its own settings. A name it cannot load stops the spawn before the tab opens, or leaves a restart as it was, with a sentence giving the entry, the machine, and what to install there. For Claude Code, a `server:` must be one that machine defines in a server scope or that one of its plugins provides, and a `plugin:` must appear in its Claude Code plugin record. On a pi child's machine, the `extension:` path must exist. Bellwether checks a form and not an install for two entries. pi resolves an `npm:`, `git:` or `builtin:` source itself at every start, so no check on that machine can say whether it loads. A machine with no Claude Code state file gives Bellwether nothing to read, so it refuses nothing.
 
-A child on this machine keeps the rule it had. It loads the list here, and a name the caller adds goes on its line, which Bellwether leaves unchecked. When the other machine runs a Bellwether older than 0.1.27, the child loads only the channels its own launch line gives, and the spawn reply says that Bellwether could not read that machine's list. [remote-machines.md](remote-machines.md) describes the connection that sends the question.
+A child on this machine keeps the rule it had. It loads the list here, and a name the caller adds goes on its line, which Bellwether leaves unchecked. When the other machine runs a Bellwether older than 0.1.27, that install cannot read its own list, and cannot read a named entry either. The launch line Bellwether builds still names the inbox channel when this machine has that plugin enabled, and the spawn reply says that machine could not confirm it. A launch with an entry of its own cannot go on there. Bellwether refuses it, and names the release that brings the flag. [remote-machines.md](remote-machines.md) describes the connection that sends the question.

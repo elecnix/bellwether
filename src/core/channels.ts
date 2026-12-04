@@ -16,6 +16,7 @@
 // entry the list no longer names then goes away, and an entry the session's own
 // line named stays, because the list never gave it.
 import { harnesses, requireHarness } from './harnesses/index.ts';
+import type { HarnessEntry } from './harnesses/types.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord } from './types.ts';
 
 /** A refusal a channel entry earns, in the sentence a caller reads. */
@@ -107,7 +108,35 @@ function ownRemoveRefusal(kind: string): string {
   return `${own.length ? own.map((one) => `\`${one}\``).join(' and ') : 'Bellwether’s own adapter'} carries this session's events and messages. Removing it would leave the session with no way to hear from Bellwether, so Bellwether keeps it on every launch.`;
 }
 
-/** What one launch loads, and what it decided about it. */
+/**
+ * The inbox channel a launch names beside Bellwether's own, when the machine
+ * that starts the session has that plugin enabled (issue #635). The config
+ * list that names it, and a session's own line that reported it, reach the
+ * same line too, and the launch keeps one copy of each entry.
+ */
+export function inboxChannels(entry: HarnessEntry, where: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string[] {
+  if (!entry.inboxChannel) return [];
+  const env = where.env ?? process.env;
+  return entry.inboxEnabled?.({ ...(where.cwd ? { cwd: where.cwd } : {}), env }) ? [entry.inboxChannel] : [];
+}
+
+/**
+ * Every entry a launch names when the machine that runs it could not decide its
+ * own list, which is a Bellwether there from before 0.1.27 (issue #574): the
+ * inbox channel this machine has enabled, beside Bellwether's own, so the child
+ * still comes back listening instead of online and mute (issue #635). Empty for
+ * a harness whose launch line takes no channel, which is what such a machine
+ * started before.
+ */
+export function fallbackChannels(kind: string, where: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string[] {
+  const entry = requireHarness(kind);
+  const own = entry.ownChannel ? [entry.ownChannel] : [];
+  return [...new Set([...inboxChannels(entry, where), ...own])];
+}
+
+/**
+ * What one launch loads, and what it decided about it.
+ */
 export interface ChannelOutcome {
   /** Every entry the launch line names, Bellwether's own last. Empty for a harness that takes none. */
   channels: string[];
@@ -173,6 +202,11 @@ export function launchChannels(launch: ChannelLaunch): ChannelOutcome {
     return { channels: [], plan: {}, added: [], removed: [], ...(launch.config?.skipped.length ? { note: launchConfigNote(launch.config) } : {}) };
   }
   const own = launch.parent ? [...(entry.parentChannels ?? [])] : entry.ownChannel ? [entry.ownChannel] : [];
+  // The inbox channel rides on every launch of a harness that has one, when
+  // this machine has the plugin enabled, so a caller never has to remember it
+  // and a session cannot come back online and mute (issue #635). A removal
+  // names it like any other entry.
+  const inbox = inboxChannels(entry, { ...(launch.cwd ? { cwd: launch.cwd } : {}) });
   const before = launch.plan ?? {};
   // An entry a person wrote reads on its own, so a pi source it names relative
   // is refused below rather than read against one child's directory. Only what
@@ -222,7 +256,7 @@ export function launchChannels(launch: ChannelLaunch): ChannelOutcome {
   const listed = user.filter((one) => !base.includes(one) && !added.includes(one));
   // What the session itself reported is on the line too, the list entries of
   // an earlier launch among them, even when the list no longer names them.
-  const onTheLine = (one: string): boolean => reported.includes(one) || listed.includes(one) || added.includes(one);
+  const onTheLine = (one: string): boolean => inbox.includes(one) || reported.includes(one) || listed.includes(one) || added.includes(one);
   const removed = [...new Set([...removedBefore, ...remove])].filter((one) => !add.includes(one));
   // What was never on the line, and no earlier restart took off, cannot come
   // off: a removal that names it would read as done and change nothing.
@@ -241,7 +275,9 @@ export function launchChannels(launch: ChannelLaunch): ChannelOutcome {
     }
   }
   const loading = [...base, ...listed, ...added].filter((one) => !removed.includes(one));
-  const channels = [...loading, ...own];
+  // Bellwether's own entry stays last, and the inbox comes first, so the line
+  // reads the way the docs write it and a duplicate reaches it once.
+  const channels = [...new Set([...inbox.filter((one) => !removed.includes(one)), ...loading, ...own])];
   const plan: ChannelPlan = {};
   const keptAdded = added.filter((one) => channels.includes(one));
   const keptRemoved = removed.filter((one) => !channels.includes(one));

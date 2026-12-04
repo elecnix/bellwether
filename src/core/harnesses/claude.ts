@@ -2,13 +2,14 @@
 // server through --mcp-config, its own settings file through --settings, and
 // loads the server as a development channel, whose confirmation the spawn
 // answers along with the folder-trust question.
+import fs from 'node:fs';
 import path from 'node:path';
 import { compareVersions } from '../far-commands.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { writeAdoptedMcpConfig, writeChildToolFiles } from '../mcp-config.ts';
 import { CLAUDE_STARTUP } from '../startup-dialogs.ts';
 import { backgroundWorkIn, lastTranscriptModel, lastTurnError, locateClaudeTranscript, openCallIn } from '../transcript.ts';
-import { BELLWETHER_VERSION, claudePluginsFile } from '../version.ts';
+import { BELLWETHER_VERSION, claudeConfigDir, claudePluginsFile } from '../version.ts';
 import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
 import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
@@ -21,6 +22,41 @@ export const CLAUDE_CHANNEL_ARG = `--dangerously-load-development-channels=${CLA
 
 /** The channel entry that gives a session Bellwether's tools, as the docs start a parent session. */
 export const CLAUDE_PLUGIN_CHANNEL = 'plugin:bellwether@elecnix-plugins';
+
+/** The Claude Code plugin whose channel carries the person's inbox into a session (issue #635). */
+export const CLAUDE_INBOX_PLUGIN = 'your-attention@elecnix-plugins';
+
+/** The channel entry that loads the inbox plugin. */
+export const CLAUDE_INBOX_CHANNEL = `plugin:${CLAUDE_INBOX_PLUGIN}`;
+
+/**
+ * Whether this machine's Claude Code has the inbox plugin enabled for a session
+ * in `where` (issue #635). Claude Code reads `enabledPlugins` from the user
+ * settings, then the project's, then the project's local file, where a later
+ * file overrides an earlier one. A machine with no settings file has it off,
+ * so a bare machine and a test gain nothing they did not ask for.
+ */
+export function inboxPluginEnabled(where: { cwd?: string; env: NodeJS.ProcessEnv }): boolean {
+  const files = [
+    path.join(claudeConfigDir(where.env), 'settings.json'),
+    ...(where.cwd ? [path.join(where.cwd, '.claude', 'settings.json'), path.join(where.cwd, '.claude', 'settings.local.json')] : []),
+  ];
+  let enabled = false;
+  for (const file of files) {
+    let settings: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      settings = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      continue;
+    }
+    const plugins = settings['enabledPlugins'];
+    if (typeof plugins !== 'object' || plugins === null || Array.isArray(plugins)) continue;
+    const value = (plugins as Record<string, unknown>)[CLAUDE_INBOX_PLUGIN];
+    if (typeof value === 'boolean') enabled = value;
+  }
+  return enabled;
+}
 
 /**
  * The flags that load each channel entry, in the equals form Claude Code pins
@@ -140,6 +176,12 @@ export const claude: HarnessEntry = {
   // Server and plugin entries, which a restart adds or removes for one child
   // and the user's list brings to every session (issue #561).
   channels: claudeChannels,
+  // A session Bellwether starts or restarts loads the person's inbox channel
+  // beside Bellwether's own whenever this machine has the plugin on, so no
+  // caller has to remember the flag and no launch comes back online and mute
+  // (issue #635).
+  inboxChannel: CLAUDE_INBOX_CHANNEL,
+  inboxEnabled: inboxPluginEnabled,
   // A parent session Bellwether restarts is not a child, so it has no server
   // of its own; the plugin is what gives it its tools.
   parentChannels: [CLAUDE_PLUGIN_CHANNEL],

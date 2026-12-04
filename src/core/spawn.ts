@@ -23,7 +23,7 @@ import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { launchList } from './channel-config.ts';
-import { launchChannels } from './channels.ts';
+import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
 import { recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
@@ -524,8 +524,12 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     // the record before the tab opens: `agent_list`, a later restart and the
     // reply read that machine's decision, never this one's list (issue #574).
     if (far) {
-      channels = files.launchChannels ?? [];
-      farChannelNote = files.channelNote;
+      // A machine from before 0.1.27 cannot read its own list, so this launch
+      // names the inbox channel beside Bellwether's own here, and the reply
+      // says that machine could not confirm it (issue #635).
+      const named = files.launchChannels ? undefined : fallbackChannels(options.kind, { ...(options.cwd ? { cwd: options.cwd } : {}) });
+      channels = files.launchChannels ?? named ?? [];
+      farChannelNote = [files.channelNote, named?.length ? `The launch names ${named.join(', ')} beside Bellwether's own, which machine ${host} could not confirm it can load.` : undefined].filter(Boolean).join(' ') || undefined;
       updateChild(parent.id, child.id, (entry) => {
         if (files.channelPlan && Object.keys(files.channelPlan).length) entry.channelPlan = files.channelPlan;
         else delete entry.channelPlan;

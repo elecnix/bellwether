@@ -392,6 +392,20 @@ export interface HarnessEntry {
    * takes no channel names none, and a restart carries none.
    */
   parentChannels?: readonly string[];
+  /**
+   * The channel entry that carries the person's inbox into a session of this
+   * harness (issue #635). Every launch Bellwether builds names it beside
+   * Bellwether's own channel, so a caller never has to remember the flag and a
+   * session cannot come back online and mute. A harness whose launch takes no
+   * channel names none, and so does a machine that does not have the plugin.
+   */
+  inboxChannel?: string;
+  /**
+   * Whether this machine's harness has the inbox plugin enabled for a session
+   * in `where`, read from the harness's own settings. A session the launcher
+   * starts loads the plugin the person already turned on, without being told.
+   */
+  inboxEnabled?(where: { cwd?: string; env: NodeJS.ProcessEnv }): boolean;
   session: SessionSource;
   reports: ReportPath;
   /**

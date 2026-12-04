@@ -19,7 +19,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import { remoteOps } from '../../src/core/remote.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { launchWords, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 
 const machines = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
@@ -79,9 +79,12 @@ async function homes(t: test.TestContext, options: HomesOptions = {}): Promise<H
     respond: (request: RecordedRequest) => {
       if (request.method !== 'pane.send_input') return undefined;
       const paneId = String(request.params['pane_id'] ?? '');
+      // The harness is the program word of the line Bellwether typed, so a
+      // Claude Code child is detected as one, and a pi child as pi.
+      const agent = launchWords(String(request.params['text'] ?? '')).words[0] ?? 'pi';
       const emit = (frame: unknown): void => started?.send(frame);
-      setTimeout(() => emit({ event: 'pane_agent_detected', data: { pane_id: paneId, agent: 'pi', workspace_id: 'w1' } }), 20);
-      setTimeout(() => emit({ event: 'pane_agent_status_changed', data: { pane_id: paneId, agent: 'pi', workspace_id: 'w1', agent_status: 'working' } }), 40);
+      setTimeout(() => emit({ event: 'pane_agent_detected', data: { pane_id: paneId, agent, workspace_id: 'w1' } }), 20);
+      setTimeout(() => emit({ event: 'pane_agent_status_changed', data: { pane_id: paneId, agent, workspace_id: 'w1', agent_status: 'working' } }), 40);
       return undefined;
     },
   });
@@ -236,4 +239,28 @@ test('a named channel for a machine from before 0.1.27 is refused by name, with 
   );
   assert.equal(w.herdr.requests.filter((request) => request.method === 'tab.create').length, 0, 'no tab was opened');
   assert.deepEqual(readParent(holder.id)?.children, [], 'the record went with the refusal');
+});
+
+test('a Claude Code child on a machine from before 0.1.27 still loads the inbox channel this machine has enabled', async (t) => {
+  // The incident this guards (issue #635): the child's machine could not read
+  // its own list, so the launch named Bellwether's own server alone, and the
+  // session came back online with its channel off. The parent's machine knows
+  // the person has the inbox plugin on, so it names that channel itself.
+  const w = await homes(t, { farConfig: channelsFor('claude', []) });
+  olderThere(w);
+  const settings = path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'settings.json');
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, `${JSON.stringify({ enabledPlugins: { 'your-attention@elecnix-plugins': true } })}\n`);
+  t.after(() => fs.rmSync(settings, { force: true }));
+
+  const holder = parent();
+  const ops = remoteOps(machines);
+  const { channelNote } = await spawnChild(w.client, holder, { kind: 'claude', name: 'far-listener', host: 'child-box' }, undefined, {
+    registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+    cleanupRemote: (entry) => ops.cleanup(entry),
+  });
+  const line = typedLine(w.herdr);
+  assert.match(line, /--dangerously-load-development-channels=plugin:your-attention@elecnix-plugins/, `the inbox channel is on the line: ${line}`);
+  assert.match(line, /--dangerously-load-development-channels=server:bellwether/, `with Bellwether's own server beside it: ${line}`);
+  assert.match(channelNote ?? '', /could not confirm it can load/, 'the reply says that machine could not confirm the entry it never named');
 });

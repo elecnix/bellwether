@@ -64,7 +64,7 @@ pi-schedule keeps its own role: a reminder to the session that set it. It does n
 
 ## The job record
 
-Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. SQLite serves the same operations through that interface. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) is the same fault for parent records.
+Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. The files backend is the only one today, and the job cases go in the shared conformance suite, so a later backend inherits them. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) is the same fault for parent records.
 
 ```json
 {
@@ -247,7 +247,7 @@ Jobs fire on the owner's daemon, that is, the machine where `cron_add` ran. The 
 
 ## Delivery plan
 
-1. **Job store and daemon clock**, [#628](https://github.com/elecnix/bellwether/issues/628). Both store backends gain job operations, with cron and interval parsing and `nextDueAt`. A daemon start runs one catch-up tick per overdue job. Each tick takes a per-job lock, and doctor warns about a daemon with no service manager. Tests drive an injected clock.
+1. **Job store and daemon clock**, [#628](https://github.com/elecnix/bellwether/issues/628). The store interface and its files backend gain job operations, with cron and interval parsing and `nextDueAt`. A daemon start runs one catch-up tick per overdue job. Each tick takes a per-job lock, and doctor warns about a daemon with no service manager. Tests drive an injected clock.
 
 2. **Tick decision**, [#629](https://github.com/elecnix/bellwether/issues/629). Liveness comes from `ancestry()` with the herdr check. On top of it sit the `pending` write-ahead, the spawn on the owner's behalf, delivery through the `agent_send` path, unread coalescing, the held-tick event, and the crash-loop pause.
 

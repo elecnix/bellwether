@@ -35,7 +35,7 @@ The reply to such a resume gives the path of the file with the first brief. Any 
 
 Claude Code starts its MCP servers before it resumes a session, and a pi extension loads at the session's start, so either can reach the daemon before the machine has one. The daemon starts on the first connection that needs it, and it can lose that race. An adapter used to try once, then answer every tool call with the connection error for the rest of the session, which read as "could not reach its daemon" while the socket accepted connections.
 
-Each adapter now keeps reaching its daemon. It retries over five minutes, with a delay that starts at a quarter of a second and doubles to ten seconds, and it logs a daemon that answers after a slow start. A call made during that time waits up to five seconds for a connection instead of failing at once, and then answers with the socket path, when the attempts began, how many there were, the last error, and the end of the retries, along with `bellwether doctor`. After five minutes the timer stops and each call makes one attempt of its own, so a daemon that starts later still serves the session, without a restart. A dropped connection starts the same retries again.
+Each adapter now keeps reaching its daemon. It retries over five minutes, with a delay that starts at a quarter of a second and doubles to ten seconds, and it records a daemon that answers after a slow start in `~/.bellwether/adapter.log`, never on the session's own terminal. A call made during that time waits up to five seconds for a connection instead of failing at once, and then answers with the socket path, when the attempts began, how many there were, the last error, and the end of the retries, along with `bellwether doctor`. After five minutes the timer stops and each call makes one attempt of its own, so a daemon that starts later still serves the session, without a restart. A dropped connection starts the same retries again.
 
 ## Restarting an agent
 
@@ -273,9 +273,13 @@ When none of the conditions above holds, a record goes with its outbox, spool an
 
 Briefs and MCP configurations go once their child exits or a prune removes its record. A brief the child never read stays, and so does the record of a child in the archive, so a resume can still hand it over. A spawn writes these files a moment before it saves the record, so a file whose child is missing from every record gets an hour's grace. Files of a child that runs here for a parent on another machine stay until `bellwether relay-cleanup` removes them.
 
-Logs rotate at 1 MiB: `daemon.log`, `retire.log`, `move.log` and `restart.log` each move to `<name>.1`, replacing the older copy. Each fresh log starts with one line that names that file, so each log keeps at most 2 MiB.
+Logs rotate at 1 MiB: `daemon.log`, `adapter.log`, `retire.log`, `move.log` and `restart.log` each move to `<name>.1`, replacing the older copy. Each fresh log starts with one line that names that file, so each log keeps at most 2 MiB.
 
 A daemon a client starts writes its stderr to `~/.bellwether/daemon.log`, mode 0600. That file is where the daemon says what it did: the entry point it started from and the build it is. It also gives the reason a hand-over replaced the daemon before it, and each relay failure goes there too. `bellwether daemon` run in the foreground keeps writing to the terminal, because a person watches that one.
+
+An adapter runs inside its session's process, where standard error is the harness's terminal, and the harness draws its interface there. So the pi extension keeps its lines in `~/.bellwether/adapter.log`, mode 0600, one JSON line per message, carrying its time, adapter, process, session and message.
+
+A message a person has to read goes to the session instead, which is how a session hears that its daemon did not start. The retry progress of a start stays a file line, and that is the diagnosis above about a session that starts before its daemon. To watch an adapter's lines at a terminal of your own, set `BELLWETHER_ADAPTER_DEBUG=1`, which sends each of them to standard error too. A session never sets it.
 
 `bellwether doctor` shows the growth before it becomes a problem:
 

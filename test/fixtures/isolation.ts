@@ -94,6 +94,10 @@ for (const key of ['CLINE_DATA_DIR', 'CLINE_DB_DATA_DIR', 'CLINE_MCP_SETTINGS_PA
 // The routes file describes the operator's own launchers. A case that needs
 // routes writes its own file here, so none reads ~/.config/bellwether.
 process.env['BELLWETHER_ROUTES'] = path.join(ISOLATION_ROOT, 'routes.json');
+// Claude Code's managed settings decide which channels a launch may load.
+// A case that needs a policy writes one here, so none reads the machine's real
+// folder (/Library/Application Support/ClaudeCode or /etc/claude-code).
+process.env['BELLWETHER_CLAUDE_POLICY_DIR'] = path.join(ISOLATION_ROOT, 'claude-policy');
 // The machine's channel config is the operator's too, so no case reads or
 // writes ~/.config/bellwether/config.json (issue #572).
 process.env['BELLWETHER_CONFIG'] = path.join(ISOLATION_ROOT, 'config.json');

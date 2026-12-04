@@ -38,6 +38,9 @@ export const PACKAGE = '@elecnix/bellwether';
 export const REPO = 'elecnix/bellwether';
 export const TAP = 'elecnix/homebrew-tap';
 export const FORMULA = 'Formula/bellwether.rb';
+/** The marketplace that installs the Claude Code plugin, which pins a tag. */
+export const PIN_REPO = 'elecnix/claude-plugins';
+export const MARKETPLACE = '.claude-plugin/marketplace.json';
 const NPM12 = ['-y', 'npm@12'];
 
 /** Where the account owner approves a staged version, since npm offers a passkey and no code. */
@@ -70,6 +73,8 @@ export interface ReleaseOptions {
   validateTimeoutMs?: number;
   /** Skip the Homebrew tap once the version is on npm. */
   skipTap?: boolean;
+  /** Skip the Claude Code marketplace pin once the version is on npm. */
+  skipPin?: boolean;
   /** Skip reading the deployed documentation site, as on a machine with no network. */
   skipSite?: boolean;
   /** How often to read the deployed site while it still names another version. */
@@ -81,7 +86,7 @@ export interface ReleaseOptions {
 export type Outcome =
   | { state: 'awaiting-approval'; stageId: string; approveUrl: string; protocolChange?: ProtocolChange }
   /** tagged: this run pushed the tag. A tag already on the release commit pushes nothing. */
-  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; tag: string; tagged: boolean; site: SiteCheck };
+  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; pin: 'current' | 'merged' | 'skipped'; pinPr?: string; tag: string; tagged: boolean; site: SiteCheck };
 
 /** current: the deployed site names the version. skipped: --skip-site. superseded: npm serves a newer version, which the site names. */
 export type SiteCheck = 'current' | 'skipped' | 'superseded';
@@ -898,11 +903,12 @@ class Release {
     const tag = await this.tagRelease();
     if (latest && compareVersions(this.version, latest) < 0) {
       this.deps.log(`${this.version} is older than ${latest}, the version npm serves as latest, so the tap formula stays where it is and the site keeps naming ${latest}`);
-      return { state: 'published', formula: 'skipped', ...tag, site: 'superseded' };
+      return { state: 'published', formula: 'skipped', pin: 'skipped', ...tag, site: 'superseded' };
     }
     const tap = await this.bumpTap();
+    const pin = await this.bumpPin();
     const site = await this.verifySite();
-    return { state: 'published', ...tag, ...tap, site };
+    return { state: 'published', ...tag, ...tap, ...pin, site };
   }
 
   /**
@@ -1043,6 +1049,61 @@ class Release {
     return { formula: 'merged', tapPr: pr.url };
   }
 
+  /**
+   * Move the marketplace's bellwether entry to this release's tag. The Claude
+   * Code plugin installs from that ref, so a release that leaves it behind
+   * reaches the Homebrew tap and the daemon but not a session started from the
+   * marketplace: that session runs an adapter older than the daemon until a
+   * person notices and bumps the pin by hand. The marketplace file is small and
+   * JSON, so the entry is rewritten in place, one ref string, and the rest of
+   * the document is kept as it is.
+   */
+  private async bumpPin(): Promise<{ pin: 'current' | 'merged' | 'skipped'; pinPr?: string }> {
+    if (this.options.skipPin) return { pin: 'skipped' };
+    const ref = `v${this.version}`;
+    const file = await this.readMarketplace('main');
+    const doc = JSON.parse(file.text) as { plugins?: Array<{ name?: string; source?: { ref?: string } }> };
+    const entry = doc.plugins?.find((plugin) => plugin.name === 'bellwether');
+    if (!entry || !entry.source) throw new ReleaseError(`${PIN_REPO} has no bellwether plugin entry in ${MARKETPLACE}`);
+    if (entry.source.ref === ref) return { pin: 'current' };
+
+    const pinBranch = `bellwether-${this.version}`;
+    let pr = await this.findPr(PIN_REPO, pinBranch);
+    if (pr?.state === 'CLOSED') throw new ReleaseError(`${pr.url} was closed without a merge. Reopen it, or delete ${pinBranch} in ${PIN_REPO}, then run again.`);
+    if (!pr) {
+      entry.source.ref = ref;
+      const text = `${JSON.stringify(doc, null, 2)}\n`;
+      const exists = await this.deps.run('gh', ['api', `repos/${PIN_REPO}/git/ref/heads/${pinBranch}`]);
+      if (exists.code !== 0) {
+        const base = (await this.must('gh', ['api', `repos/${PIN_REPO}/git/ref/heads/main`, '--jq', '.object.sha'])).trim();
+        await this.must('gh', ['api', '-X', 'POST', `repos/${PIN_REPO}/git/refs`, '-f', `ref=refs/heads/${pinBranch}`, '-f', `sha=${base}`]);
+      }
+      const onBranch = await this.readMarketplace(pinBranch);
+      if (onBranch.text !== text) {
+        await this.must('gh', ['api', '-X', 'PUT', `repos/${PIN_REPO}/contents/${MARKETPLACE}`,
+          '-f', `message=bellwether ${this.version}`, '-f', `branch=${pinBranch}`, '-f', `sha=${onBranch.sha}`,
+          '-f', `content=${Buffer.from(text).toString('base64')}`]);
+      }
+      const body = await this.tempFile('pin-body.md', `The marketplace's bellwether entry moves to the ${ref} tag, the release npm now serves, so a session installed from the marketplace runs the same build as the daemon.\n`);
+      try {
+        await this.must('gh', ['pr', 'create', '-R', PIN_REPO, '--base', 'main', '--head', pinBranch, '--title', `bellwether ${this.version}`, '--body-file', body.file]);
+      } finally {
+        await body.remove();
+      }
+      pr = await this.findPr(PIN_REPO, pinBranch);
+      if (!pr) throw new ReleaseError(`no pull request in ${PIN_REPO} lists ${pinBranch} as its head`);
+      this.deps.log(`opened ${pr.url}`);
+    }
+    await this.mergeWhenGreen(PIN_REPO, pr);
+    return { pin: 'merged', pinPr: pr.url };
+  }
+
+  private async readMarketplace(ref: string): Promise<{ text: string; sha: string }> {
+    const out = await this.must('gh', ['api', `repos/${PIN_REPO}/contents/${MARKETPLACE}?ref=${ref}`]);
+    const file = JSON.parse(out) as { content: string; sha: string };
+    return { text: Buffer.from(file.content, 'base64').toString('utf8'), sha: file.sha };
+  }
+
   private async readFormula(ref: string): Promise<{ text: string; sha: string }> {
     const out = await this.must('gh', ['api', `repos/${TAP}/contents/${FORMULA}?ref=${ref}`]);
     const file = JSON.parse(out) as { content: string; sha: string };
@@ -1089,7 +1150,7 @@ function runCommand(cmd: string, args: string[], options: RunOptions = {}): Prom
 export async function main(argv: string[]): Promise<number> {
   const version = argv.find((arg) => !arg.startsWith('-'));
   if (!version || argv.includes('--help')) {
-    console.log('Usage: npm run release -- <version> [--skip-tap] [--skip-site]');
+    console.log('Usage: npm run release -- <version> [--skip-tap] [--skip-pin] [--skip-site]');
     return version ? 0 : 2;
   }
   const deps: ReleaseDeps = {
@@ -1111,7 +1172,7 @@ export async function main(argv: string[]): Promise<number> {
     cwd: process.cwd(),
   };
   try {
-    const outcome = await release({ version, skipTap: argv.includes('--skip-tap'), skipSite: argv.includes('--skip-site') }, deps);
+    const outcome = await release({ version, skipTap: argv.includes('--skip-tap'), skipPin: argv.includes('--skip-pin'), skipSite: argv.includes('--skip-site') }, deps);
     if (outcome.state === 'awaiting-approval') {
       console.log(`\n${PACKAGE}@${version} is staged as ${outcome.stageId} and passed the registry's review.`);
       if (outcome.protocolChange) {

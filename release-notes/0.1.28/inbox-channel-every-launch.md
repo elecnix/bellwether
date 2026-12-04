@@ -1,0 +1,4 @@
+---
+prs: [641]
+---
+A Claude Code session Bellwether starts or restarts now loads this machine's inbox channel whenever that machine's Claude Code has the plugin on, beside Bellwether's own server. A session that never loaded one was online and mute: its connection kept it present in the inbox, and it discarded every answer pushed to it. The entry comes from the machine's channel list, and a session whose own launch line already carries it gets it once. `bellwether doctor` now lists every connected session whose command line never loads an inbox channel while this machine has the plugin on. A machine that runs a Bellwether older than 0.1.27 cannot read its own list, so the parent puts the entry on the line itself and the reply says that machine could not confirm it. See [channels](../../docs/channels.md#the-inbox-channel).

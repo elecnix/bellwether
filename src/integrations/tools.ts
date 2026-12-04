@@ -20,6 +20,7 @@ import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
 import { checkChannelChange, describeChannels } from '../core/channels.ts';
 import { adoptPane, adoptTarget, adoptedReach, type AdoptTarget } from '../core/adopt.ts';
+import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
 export { adoptTarget, type AdoptTarget } from '../core/adopt.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineNames, type ClientFor } from '../core/machine.ts';
@@ -133,6 +134,12 @@ export interface ToolContext {
   syncLinks?: () => void;
   /** The sessions this machine's daemon holds, so a give finds a child's registry by the pane its adapter said hello from. */
   hellos?: () => readonly string[];
+  /**
+   * Whether the parent a record names as a pane's holder still runs, so an
+   * adoption can take the pane of one that no longer does. The daemon
+   * supplies it; without it every holder counts as alive.
+   */
+  holderCheck?: HolderCheck;
 }
 
 function clientFor(ctx: ToolContext, host: string): Promise<HerdrClient> {
@@ -1122,7 +1129,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       throw new Error(`Cannot adopt ${target} on machine ${host}: ${(error as Error).message}`);
     }
     const claim = ctx.remote?.claim?.bind(ctx.remote);
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}) }).catch(async (error: unknown) => {
+    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -1142,7 +1149,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // Issue #191: a harness that resumed the session of a child adopted before is that child, under its id.
     const first = revived
       ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
-      : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}. Bellwether watches it from now on.${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
+      : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}.${takenFrom ? ` It was held by session ${takenFrom.parentId}, which no longer runs: ${takenFrom.why}. Its record moved to this session under the same child id, so the reports its adapter already sends reach this one, and Bellwether watches it from now on.` : ' Bellwether watches it from now on.'}${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
+    // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.
+    if (takenFrom) ctx.adopted?.(ctx.parentId, child.id);
     return [first, adoptedReach(reach, host, messages, child.kind, child), `herdr link: ${link}`].join('\n');
   }
 

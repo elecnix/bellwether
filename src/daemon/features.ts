@@ -563,6 +563,13 @@ const BASE: readonly Feature[] = [
     'request_retirement.orphan_cards': 'A child retires while it still waits on a card it posted, and the reply gives each card it orphans.',
     'agent_stop.orphan_cards': 'A parent closes a child that still waits on a card it posted, and the reply gives each card it orphans.',
   }, [640]),
+  // An adoption takes a pane from a parent session that no longer runs, and
+  // the far machine names what it took. A daemon that predates the field
+  // answers the adoption without it, and the reply then says nothing about a
+  // takeover, which is what it did before.
+  ...brought('argument', 6, '0.1.29', {
+    'relay-adopt.takenFrom': "A far machine's answer to an adoption says it took the pane from a parent session that no longer ran, and gives that session, the child it held, and why the daemon found it gone.",
+  }),
 ];
 
 /**

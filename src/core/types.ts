@@ -72,17 +72,19 @@ export interface DialogDecision {
  * - `restart`: a restart closed the pane and then failed to start the session again.
  * - `session-changed`: herdr reported another session in an adopted child's pane, which `session` names (issue #211).
  * - `adopt-refused`: the far machine refused an adoption whose first answer was lost, for `reason` (issue #211).
+ * - `claim-lost`: the pane's machine no longer holds the child's pane for this parent, for `reason`.
+ * - `taken-over`: a parent session that no longer ran held the pane, and a new adoption took its child; the reason names the adopter and the proof that the old session was gone.
  */
 export interface PaneEnd {
   pane: string;
   /** The workspace the pane was in, which herdr may have removed with it. */
   workspaceId?: string;
-  how: 'exited' | 'closed' | 'missing' | 'harness-ended' | 'restart' | 'session-changed' | 'adopt-refused' | 'claim-lost';
+  how: 'exited' | 'closed' | 'missing' | 'harness-ended' | 'restart' | 'session-changed' | 'adopt-refused' | 'claim-lost' | 'taken-over';
   at: string;
   code?: number;
   /** For `session-changed`: the session herdr reported in the pane instead. */
   session?: string;
-  /** For `adopt-refused`: why the far machine refused. */
+  /** For `adopt-refused`, `claim-lost` and `taken-over`: why, in the words the reader needs. */
   reason?: string;
 }
 

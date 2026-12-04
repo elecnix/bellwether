@@ -14,6 +14,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import type { RemoteOps } from '../../src/core/remote.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
+import { holderLife, type HolderCheck } from '../../src/core/dead-holder.ts';
 import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -220,6 +221,40 @@ test('an adopted pane produces events for its parent and is refused to a second 
   await assert.rejects(runBellwetherTool(context(second, local), 'agent_adopt', { target: 'w1:p11' }), /already a child of claude-code-adopt-first/);
   await assert.rejects(runBellwetherTool(context(live, local), 'agent_adopt', { target: 'shared' }), /already a child/);
   assert.match(await runBellwetherTool(context(first, local), 'agent_adopt', { target: 'w1:p11' }), /already a child of this session/);
+});
+
+test('an adoption takes a pane whose recorded holder no longer runs, and the reply names the session that held it', async (t) => {
+  scratch(t);
+  const local = await herdr();
+  t.after(() => local.fake.stop());
+  const dead = saveParent(emptyParent('claude-code', 'dead-one', '/work', { paneId: 'w1:p10', herdrSocket: local.fake.socketPath }));
+  local.world.add({ pane_id: 'w1:p10', agent: 'claude', name: 'orphan', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-orphan' } });
+  upsertChild(dead.id, {
+    id: 'kid-orphan',
+    name: 'orphan',
+    kind: 'claude',
+    harness: 'claude-code',
+    paneId: 'w1:p10',
+    host: LOCAL_HOST,
+    cwd: '/work',
+    session: { kind: 'id', value: 'sess-orphan' },
+    startedAt: new Date().toISOString(),
+    lastStatus: 'idle',
+    statusChangedAt: new Date().toISOString(),
+    lastBusyAt: new Date().toISOString(),
+    depth: 1,
+    origin: 'spawn',
+  });
+  const adopter = parent('adopt-orphan');
+  // The check the daemon builds: no service here, and the agents herdr lists.
+  const holderCheck: HolderCheck = {
+    connected: () => false,
+    life: async (record) => holderLife(record, { connected: false, agents: await local.client.agentList() }),
+  };
+  const text = await runBellwetherTool({ ...context(adopter, local), holderCheck }, 'agent_adopt', { target: 'w1:p10' });
+  assert.match(text, new RegExp(`Adopted orphan, a claude agent in pane w1:p10, as child kid-orphan\\. It was held by session ${dead.id}, which no longer runs: herdr lists no pane that runs session`), text);
+  assert.equal(readParent(adopter)?.children.find((entry) => entry.id === 'kid-orphan')?.paneId, 'w1:p10');
+  assert.equal(readParent(dead.id)?.children.some((entry) => entry.id === 'kid-orphan'), false, 'the dead registry no longer holds the child');
 });
 
 test('adopt refuses a pane with no recognized agent', async (t) => {

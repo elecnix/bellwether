@@ -421,7 +421,9 @@ export class RelayLinks {
     const answer = JSON.parse(text) as Partial<RelayAdoptAnswer>;
     if (typeof answer.childId !== 'string' || !answer.childId) throw new Error(`machine ${host} answered the adoption without a child id`);
     const nextStart = nextStartOf(answer.nextStart);
-    return { childId: answer.childId, held: answer.held === true, ...(answer.session === 'tools' || answer.session === 'older' || answer.session === 'none' ? { session: answer.session } : {}), ...(typeof answer.messages === 'boolean' ? { messages: answer.messages } : {}), ...(nextStart ? { nextStart } : {}) };
+    const taken = answer.takenFrom;
+    const takenFrom = taken && typeof taken.parentId === 'string' && typeof taken.childId === 'string' && typeof taken.why === 'string' ? { parentId: taken.parentId, childId: taken.childId, why: taken.why } : undefined;
+    return { childId: answer.childId, held: answer.held === true, ...(answer.session === 'tools' || answer.session === 'older' || answer.session === 'none' ? { session: answer.session } : {}), ...(typeof answer.messages === 'boolean' ? { messages: answer.messages } : {}), ...(nextStart ? { nextStart } : {}), ...(takenFrom ? { takenFrom } : {}) };
   }
 
   /**

@@ -397,7 +397,13 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           const pane = panes.get(String(params['pane_id']));
           if (!pane) return { error: { code: 'pane_not_found', message: 'no such pane' } };
           const shell = pane.foreground === 'shell';
-          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: shell ? 900_000 : 900_001, foreground_processes: [] } };
+          // A pane started through a route reports the launcher in the argv of
+          // its foreground group, as herdr does, so a restart can read the
+          // route its record no longer names.
+          const foreground = pane.launcher
+            ? [{ argv: [...(pane.assignments ?? []), ...pane.launcher, pane.agent ?? 'claude', ...(pane.args ?? [])] }]
+            : [];
+          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: shell ? 900_000 : 900_001, foreground_processes: foreground } };
         }
         case 'agent.send_keys': {
           const pane = panes.get(String(params['target']));

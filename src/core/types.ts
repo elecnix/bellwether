@@ -486,6 +486,13 @@ export interface ChildRecord {
   /** The route the child was launched through, or absent for a bare start. A restart or resume that changes route rewrites it. */
   route?: ChildRoute;
   /**
+   * The model this child's last bare start named, because a harness resumes a
+   * session on the model its own file saved unless its launch says otherwise.
+   * A restart whose record names no route replays it, and takes the route when
+   * the model is one of that route's tiers. Written only by `src/core/restart.ts`.
+   */
+  bareModel?: string;
+  /**
    * The channel entries a Claude Code child's own session reported at its
    * hello, in the loading form the restart rebuilds. They are the session's,
    * not Bellwether's, so an adopted child's restart carries them back. Written

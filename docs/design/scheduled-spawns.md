@@ -1,0 +1,256 @@
+# Scheduled spawns
+
+Any agent in the fleet can request a reminder through `elecnix/pi-schedule`. `schedule_add` writes a due time and a text to the calling session's own file, `~/.pi/agent/schedules/<session-id>.json`, and the pi process delivers the text when the time comes.
+
+A timer inside that one pi process delivers once and stops when the session ends.
+
+Bellwether has no timer of its own. `agent_spawn`, `agent_send`, `request_retirement` and the watch plugins run only when a caller invokes them, and no daemon task runs at a set time.
+
+The operator asked for a job that spawns an agent on a schedule. Each tick reuses the agent started by the last tick, if that agent still runs, and starts a new one only when it doesn't. The agent leaves when its brief says it should, in his words "Please retire when X happens."
+
+That request joins two things that live apart today: a clock, and the part of Bellwether that starts and finds agents. Below, the decisions settle which side runs the clock and what a job records. They also settle how a tick chooses between a message and a spawn, and how it delivers that message. Two more decisions cover what ends an agent that never retires and which tool an agent calls.
+
+## Terms
+
+- **Job.** A scheduled spawn. Its record contains the name, schedule, spawn spec, brief, end, and the agent its last spawn started.
+- **Owner.** The session that created the job, by its registry id `<harness>-<session>`. A spawned agent is a child of the owner.
+- **Tick.** One due time of a job.
+- **Current agent.** The child that the job's last spawn started, by the child id that spawn returned.
+- **Spawn spec.** What `agent_spawn` needs to start the agent: kind, machine, route or model, working directory, workspace.
+
+## Decisions
+
+1. **The daemon runs the clock.** The Bellwether daemon already keeps the records, the spawn path and the liveness evidence that a tick needs. It also runs as a systemd user unit or a launchd job on the machines that matter.
+
+2. **Each job is one JSON file.** Writes go through the store interface to one JSON file per job under `~/.bellwether/schedules/`, mode 0600. Each record keeps the child id returned by its spawn. A job never finds its agent by name, so two jobs never share an agent. The child id is the only handle a job has on its agent.
+
+3. **A tick spawns only with proof that the current agent ended.** Every tick needs that proof before it spawns, because a spawn beside a live agent costs more than a missed one. A recorded exit or a retirement is such proof. So is a herdr reply that finds the session in no pane, while no adapter of that session connects to the daemon. An answer of "cannot know" holds the tick, and the tick doesn't spawn.
+
+4. **A tick message gives its due time and the job's tick text, and a job keeps at most one unread tick.** A per-job lock and a `pending` mark written before each spawn stop two ticks from starting two agents.
+
+5. **The brief specifies the retirement condition, and Bellwether enforces the end.** A job needs an `until` at most 30 days away. When that date passes, Bellwether sends the agent a last message and stops the agent an hour later. When three spawns in a row end without a report, the daemon pauses the job.
+
+6. **Three built-in tools, `cron_add`, `cron_list` and `cron_remove`, plus `bellwether cron` for a person.** `cron_add` refuses a machine the daemon has no route to, a job with no end, a period under five minutes, and a caller that may not spawn.
+
+The sections below give each decision its reason and its cost.
+
+## Options for the clock
+
+Each placement in the table gets three tests: a daemon restart, a machine reboot and an owning-session end.
+
+| Shape | Daemon restart | Machine reboot | Owning session ends |
+|---|---|---|---|
+| A schedule inside the Bellwether daemon | Jobs reload from disk; one catch-up tick per job that came due while it was down | Runs again once the daemon's unit starts it | Jobs keep running; reports wait in the owner's outbox |
+| A systemd user timer per job | Unaffected, but each tick has to call a daemon to spawn | Runs again with the user manager, and `Persistent=true` catches up | Unaffected |
+| pi-schedule jobs re-armed by a resident keeper session | Unaffected, but the keeper's spawn call fails until the daemon is back | Stops until someone resumes the keeper | Stops with the keeper |
+
+**The choice is the daemon.** Each tick checks an agent's liveness and then acts on it. The daemon already keeps the records, the spawn path and the liveness evidence that a tick needs. Every step runs inside the daemon, against records that only the daemon writes. A clock outside the daemon would make a call for each step, and the answer could be out of date before the next call.
+
+A systemd timer also belongs only to Linux. The Mac would need a launchd job per scheduled spawn, and each one would mean a unit file to name, write, load and remove. A unit left behind by a removed job is one more thing a person cleans by hand.
+
+Building the keeper costs least, since pi-schedule already has a store and a timer. But it adds a session whose only purpose is to keep running, and pi-schedule has no repeating job: the keeper would re-arm each tick by hand. Its timer ends with that session. The operator wants to leave that failure behind.
+
+**What the choice costs.** Without a service manager, the daemon runs only while a session stays connected. The first connection from a session starts the daemon, and the daemon exits once every session disconnects. On such a machine, jobs tick only while a session stays connected.
+
+`bellwether doctor` names every job on a machine whose daemon has no service manager, using `serviceJobOf` in `src/daemon/service-unit.ts`, and `cron_add` says the same in its reply. A daemon that runs jobs stays up without any session.
+
+A daemon restart, from an upgrade or a crash, doesn't lose any job.
+
+On start, the daemon reads every job file. For each job whose due time passed while the daemon was down, the daemon runs one tick. That tick's text says how many due times it missed and since when. The daemon computes the next due time from now.
+
+A per-job lock in the tick section keeps the old and the new daemon from both running one tick during an upgrade hand-over (`docs/daemon-swap.md`).
+
+pi-schedule keeps its own role: a reminder to the session that set it. It does not grow a repeating job or a spawn.
+
+## The job record
+
+Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. The files backend is the only one today, and the job cases go in the shared conformance suite, so a later backend inherits them. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) is the same fault for parent records.
+
+```json
+{
+  "version": 1,
+  "id": "j-7c2d10aa",
+  "name": "nightly-triage",
+  "owner": "pi-01a21a27-7c4f-7700-b9d6-5ed4a695d25a",
+  "createdAt": "2026-12-04T15:00:00Z",
+  "schedule": { "cron": "0 7 * * 1-5", "zone": "America/Toronto" },
+  "until": "2026-12-31T23:59:00Z",
+  "spawn": {
+    "kind": "pi",
+    "machine": "hawthorne",
+    "via": "claude-tier",
+    "model": null,
+    "cwd": "/home/nicolas/Source/bellwether/main",
+    "workspace": "new",
+    "workspace_label": "triage"
+  },
+  "brief": "Triage the issues opened since your last tick ...",
+  "retireWhen": "the issue list holds no untriaged issue",
+  "tickText": "Triage what arrived since the last tick.",
+  "current": { "childId": "c-41", "session": "01a2...", "spawnedAt": "2026-12-04T12:00:03Z", "tick": 3 },
+  "pending": null,
+  "nextDueAt": "2026-12-05T12:00:00Z",
+  "unreadTick": null,
+  "coalesced": 0,
+  "spawnsWithoutReport": 0,
+  "state": "active",
+  "history": [
+    { "tick": 3, "dueAt": "2026-12-04T12:00:00Z", "action": "spawned", "childId": "c-41", "evidence": "exited" }
+  ]
+}
+```
+
+- `name` matches `[a-z0-9-]{1,32}` and is unique among the owner's jobs. Spawned children get the name `<name>-<tick>`, so they are unique among the owner's children too.
+- `schedule` is either a five-field cron expression with a time zone, or `{ "every": "15m" }`. Computing `nextDueAt` falls to the daemon, which writes it, so a reader never parses cron to learn when a job fires next.
+- `spawn` takes the same names `agent_spawn` takes, and nothing outside them. For a route, set `via` with an optional `model` tier, or set a bare `model` together with its `provider`. Where a route needs `key_file`, the job keeps only the path. Each spawn reads the file, as `agent_spawn` does.
+- `current` is the only link between a job and an agent: it holds the child id the last spawn returned.
+- A spawn in flight leaves its mark in `pending`, described in the tick section.
+- `history` keeps the last 50 ticks, each recording its action and the evidence for that decision.
+- `state` takes one of `active`, `paused` or `ended`. An ended job remains readable for seven days, then the prune removes it, as it does for archived children.
+
+**Each job links to one agent.** A job finds its agent by `current.childId` and by nothing else. Names are only labels. Two of an owner's jobs can't share a name. Jobs of different owners spawn children under different parent records, so neither reaches the other's agent.
+
+A person who resumes or adopts a job's child elsewhere breaks the link on purpose. When the child record moves, the job's next tick finds the id under no record. The tick reads that as "cannot know" and holds rather than spawning a second copy.
+
+## Each tick
+
+A tick runs in five steps, inside the job's lock.
+
+1. **Lock.** The daemon takes `withChildLock` from `src/core/child-lock.ts` under the key `schedule:<job id>`. A second tick for the same job, from a slow previous tick or from a second daemon during a hand-over, fails the lock at once, and the daemon records it as `coalesced`. The daemon takes over the lock only when its holder's process has exited or the lock is older than five minutes, as for a resume.
+
+2. **Pending spawn.** If `pending` has a value, an earlier spawn started and never recorded its result. The tick looks for a child of the owner whose spawn time falls after `pending.startedAt` and whose name is `<name>-<pending.tick>`. If it finds one, it adopts that id as `current` and clears `pending`. If it finds none after five minutes, it clears `pending` and continues.
+
+3. **Liveness.** The tick reads the current agent's liveness, described below.
+
+4. **Act.** Alive: deliver the tick. Ended: write `pending`, spawn, write `current`, clear `pending`. Cannot know: hold.
+
+5. **Record.** Append to `history`, compute `nextDueAt`, release the lock.
+
+Writing `pending` before the spawn stops two agents from starting in the same second. The lock serializes ticks within one daemon, and across a hand-over too. If the daemon crashes after the spawn but before it writes `current`, `pending` stays set. Step 2 of the next tick then finds the orphaned child and adopts it instead of spawning a copy.
+
+### Liveness, made exact
+
+The `bellwether agent ancestry` command already reports this. `ancestry()` in `src/core/ancestry.ts` gives each session `alive` as `true`, `false` or `null`, along with the evidence. A tick uses that value for the current agent's session, and it adds one more check for the ambiguous case.
+
+| Evidence | Meaning | Tick does |
+|---|---|---|
+| `connected` | The child's adapter holds a connection to the daemon | Deliver |
+| `watched` | The parent's herdr subscription watches the child's pane, and herdr has not reported it gone | Deliver |
+| `exited` | The record contains an exit | Spawn |
+| `retireRequestedAt` or `retiredAt` set on the record | The child asked to retire, or something stopped it | Spawn |
+| `unwatched`, `disconnected` or `stale` | The daemon cannot know | Ask herdr, below |
+| `current.childId` matches no record | Moved, adopted elsewhere, or pruned past its archive | Look in the archive; an archived child counts as exited, anything else holds |
+
+A child record alone doesn't prove the agent runs. Issue [#552](https://github.com/elecnix/bellwether/issues/552) shows a child whose `parent_report` vanished after a daemon upgrade while its session still ran, and a record with no exit is what such a child looks like. A pane alone doesn't prove it either: panes vanish with a herdr restart, and a pane can keep a shell running after its harness exits. Each one needs the other before the tick can decide.
+
+For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`. It decides as follows:
+
+- herdr answers and a pane holds the child's session: alive. Deliver.
+- herdr answers, no pane holds the session, and no adapter of that session connects to the daemon: ended. Spawn.
+- herdr does not answer, or the machine is not reachable: hold.
+
+A held tick waits. The daemon records it with its evidence, and the next tick asks again.
+
+When three ticks in a row hold, or one hour passes while holding, whichever is later, the daemon sends the owner one event with the job, the child and the evidence. `bellwether doctor` lists the job until a tick decides. Spawning on doubt would start a second agent beside a live one, which costs more than a missed tick.
+
+### Delivering a tick
+
+A tick that finds the agent alive calls the same path as `agent_send` and sends one message:
+
+```text
+Tick 4 of job nightly-triage, due 2026-12-05 07:00 America/Toronto, sent 07:00:02.
+Triage what arrived since the last tick.
+When the issue list holds no untriaged issue, call request_retirement.
+```
+
+The message includes the due time, the send time and the job's `tickText`. It also repeats the retire condition, so an agent that compacted its context still has it. A catch-up tick after downtime adds one line saying how many due times it covers.
+
+**At most one unread tick.** The job saves the id of its latest tick message in `unreadTick`. Before it sends, a tick reads that message's word from the delivery record, as `agent_list` shows it (`docs/tools.md`, "What happened to a message").
+
+When the word is `sending`, `held`, `pushed`, `in doubt` or `typed`, the earlier tick is still unread by the model. The new tick isn't sent. Instead, the job counts it in `coalesced`, and the next tick that sends says how many ticks it stands for. When the word is `read` or `undelivered`, the tick sends.
+
+Bellwether counts `typed` as unread, because it cannot tell when the model reads a typed line. A second typed tick would appear in the same input box.
+
+A tick that finds the agent working still sends. The adapter queues the message at the next tool-call boundary, as it queues every message to a child.
+
+### Spawning
+
+A tick that finds the agent ended spawns a child of the owner with the job's spec. Bellwether calls the spawn path for the owner. The owner's session can stay disconnected. Reports from the child wait in the owner's outbox, as they do for any parent that is not running.
+
+The spawned brief is the job's `brief` followed by a section Bellwether writes:
+
+```text
+You were started by the scheduled job nightly-triage, tick 3.
+Further ticks arrive as messages while you run.
+Retire when the issue list holds no untriaged issue: call request_retirement, then close your tab.
+If you make a worktree, name it as worktree on request_retirement.
+The job ends at 2026-12-31 23:59 UTC; after that you get one last message and are stopped an hour later.
+```
+
+The job never sets `owns_worktree`. A job's `cwd` is a directory that existed before the job, such as a repository's main checkout.
+
+A worktree the child makes belongs to the child, which names it at retirement. `request_retirement` already offers that path through its `worktree` argument, so the outcome doesn't depend on a spawner remembering a flag.
+
+On 2026-12-04, three agents of one burst could not retire, because their spawner never declared their worktrees with `owns_worktree`. A job removes that declaration from the spawner entirely.
+
+## Retirement and the end of a job
+
+"Please retire when X happens" is a sentence in a brief. X is whatever the owner wrote, so no check can verify it. Bellwether doesn't enforce X. It enforces the end of the job and caps the cost of an agent that never retires.
+
+- **Jobs end on a set date.** The job needs an `until`, at most 30 days ahead. `cron_add` refuses a job without one. When `until` passes, the job's state changes to `ended`. The current agent gets one last message saying so, and an hour later the daemon calls `agent_stop` on it if it still runs. The owner extends a job by calling `cron_add` again with the same name and a later `until`. That call needs a live session.
+- **The owner's retirement ends its jobs.** Retiring the owner removes its watches today, and it ends its jobs the same way, with the same last message and stop. An owner that only exits, without retiring, keeps its jobs.
+- **A crash loop pauses the job.** `spawnsWithoutReport` counts spawns in a row whose child ended without one `parent_report`. At three the job's state becomes `paused`, the owner gets one event with the job name and the three children, and ticks stop spawning until the owner calls `cron_add` again or a person runs `bellwether cron resume <name>`. This is the same three-strikes rule a parent applies to an executor.
+- **An agent that never retires** keeps receiving ticks, and that is the intended behaviour: the job has one agent at a time. It costs one pane and one idle session until `until`, and never more than one, because a tick never spawns beside a live agent. `cron_list` shows how long the current agent has run and when it last reported, so an owner sees an agent that stopped doing anything useful.
+
+## The tools
+
+`src/integrations/tools.ts` defines three built-in tools, and `src/daemon/features.ts` lists them, so an older daemon hides them. Plugins cannot take the `cron_` prefix, which joins `agent_` and `watch_` on the reserved list.
+
+The `cron_add` call creates a job, or replaces the caller's job with the same name.
+
+```text
+cron_add name=nightly-triage schedule="0 7 * * 1-5" until=2026-12-31
+  kind=pi machine=hawthorne via=claude-tier cwd=/home/nicolas/Source/bellwether/main
+  brief=@... retire_when="the issue list holds no untriaged issue" tick_text="Triage what arrived since the last tick."
+```
+
+It refuses, each with a sentence that says what to pass instead:
+
+- a `machine` the daemon has no route to: not this machine and not a herdr machine `src/core/machine-reach.ts` can reach;
+- a `cwd` that does not exist on that machine;
+- a `kind` with no harness entry, or a `via` the route table does not list;
+- no `until`, or an `until` more than 30 days ahead or already past;
+- a schedule whose period is under five minutes, or a cron expression that never matches a time before `until`;
+- a caller whose depth allows no further generation, checked by `src/core/depth.ts` as for `agent_spawn`;
+- a caller the authority table in `src/core/authority.ts` refuses a spawn to, such as an adopted child;
+- an owner that already holds ten active jobs.
+
+`cron_list` shows the caller's jobs: name, schedule, next due time, `until`, state, current agent with its liveness evidence, the last tick's action, `coalesced` and `spawnsWithoutReport`. A person runs `bellwether cron list` to see every job on the machine.
+
+`cron_remove name=<name>` ends a job at once, with the same last message to the current agent. With `stop_agent=true` it also stops the agent. A person runs `bellwether cron remove <id>`.
+
+Jobs fire on the owner's daemon, that is, the machine where `cron_add` ran. The spawned agent runs on `spawn.machine`, which may differ, as with any spawn.
+
+## Repository rules the work follows
+
+- `src/core/schedules.ts` writes every job record, and `test/unit/schedule-owner.test.ts` fails on a write anywhere else, on the shared scan in `test/fixtures/field-owner.ts`.
+- A job's states and the tick's steps are mutations, so `model/Schedule.tla` lands with the first pull request that writes a job. The model checks that a job has at most one live agent, and that a tick spawns only after it clears `pending`. It also checks that a job in state `ended` never starts a child, and that a tick on hold leaves `current` unchanged.
+- The clock adds a daemon timer beside the classifier's settle times and the stuck threshold. The timer wakes on a due time and doesn't poll herdr. A tick asks herdr once, in the ambiguous case. The daemon skips its idle exit while a job is active, as it does for a watch.
+- Each wire change goes in `FEATURES` in `src/daemon/features.ts`. A pull request that changes behaviour adds its release note.
+
+## Out of scope
+
+- pi-schedule stays as it is. A reminder to the session that set it remains there.
+- Bellwether leaves the retire condition to the agent, the only party that can tell whether X happened.
+- Without a running daemon, jobs wait. `bellwether doctor` names that case.
+- Moving a job to another machine needs a new `cron_add` there. A teleport or a move of the owner leaves its jobs on the daemon that runs them, and `cron_list` on the new machine says where they run.
+
+## Delivery plan
+
+1. **Job store and daemon clock**, [#628](https://github.com/elecnix/bellwether/issues/628). The store interface and its files backend gain job operations, with cron and interval parsing and `nextDueAt`. A daemon start runs one catch-up tick per overdue job. Each tick takes a per-job lock, and doctor warns about a daemon with no service manager. Tests drive an injected clock.
+
+2. **Tick decision**, [#629](https://github.com/elecnix/bellwether/issues/629). Liveness comes from `ancestry()` with the herdr check. On top of it sit the `pending` write-ahead, the spawn on the owner's behalf, delivery through the `agent_send` path, unread coalescing, the held-tick event, and the crash-loop pause.
+
+3. **Tools and CLI**, [#630](https://github.com/elecnix/bellwether/issues/630). `cron_add`, `cron_list`, `cron_remove` and `bellwether cron` arrive with their refusals, the reserved prefix, and `docs/scheduled-spawns.md` for a user.
+
+4. **Ending a job**, [#631](https://github.com/elecnix/bellwether/issues/631). It covers `until`, the last message, the stop an hour later, the owner-retirement cascade, the brief section, and the seven-day prune of ended jobs.

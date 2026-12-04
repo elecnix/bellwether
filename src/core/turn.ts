@@ -35,6 +35,9 @@
 //                        child crossed into
 //   inactiveNotifiedFor  the quiet period the inactivity        inactiveNoticed                never
 //                        notice went out for
+//   inactiveNotices      how many inactivity notices that       inactiveNoticed                never
+//                        quiet period has sent
+//   inactiveKind        the clock those notices count from     inactiveNoticed                never
 //   transcript           the conversation file on this          firstTurn, transcriptFound     transcriptLeft
 //                        machine
 //   transcriptMissing    why there is none yet                  firstTurn, transcriptFound     transcriptFound with a path,
@@ -64,7 +67,7 @@ import type { TurnError } from './transcript.ts';
 import type { ChildRecord } from './types.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
-export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed'] as const;
+export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed'] as const;
 export type TurnField = (typeof TURN_FIELDS)[number];
 
 type Writable = { -readonly [K in TurnField]: ChildRecord[K] };
@@ -160,9 +163,17 @@ export function toldAs(record: ChildRecord, source: Pick<ChildRecord, 'turnNotif
   entry.turnBaseline = source?.turnBaseline;
 }
 
-/** The inactivity notice went out for the quiet period that started at `since`. */
-export function inactiveNoticed(record: ChildRecord, since: string): void {
-  writable(record).inactiveNotifiedFor = since;
+/**
+ * An inactivity notice went out for the quiet period that started at `since`,
+ * which has now sent `notices` of them, on the `kind` of clock. Written before
+ * the notice is offered, so a daemon that starts again cannot send the same
+ * one twice.
+ */
+export function inactiveNoticed(record: ChildRecord, since: string, notices: number, kind: 'activity' | 'call'): void {
+  const entry = writable(record);
+  entry.inactiveNotifiedFor = since;
+  entry.inactiveNotices = notices;
+  entry.inactiveKind = kind;
 }
 
 /**

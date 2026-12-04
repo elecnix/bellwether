@@ -73,8 +73,10 @@ test('a working child inside a tool call is not stuck, and the inactivity notice
   const early = advance(initialState('working', 0), { status: 'working', inCall: true }, quiet.stuckMs - 1, quiet);
   assert.equal(early.event, undefined, 'the quiet is the command\'s');
   const due = advance(early.state, { status: 'working', inCall: true }, quiet.stuckMs, quiet);
-  assert.equal(due.event, 'inactive');
-  assert.equal(advance(due.state, { status: 'working', inCall: true }, quiet.stuckMs * 3, quiet).event, undefined, 'one notice per quiet period');
+  assert.equal(due.event, 'inactive', 'the notice comes at the stuck threshold');
+  const held = advance(due.state, { status: 'working', inCall: true }, quiet.stuckMs * 1.5, quiet);
+  assert.equal(held.event, undefined, 'the next notice keeps the gap, from the start of the call the child is in');
+  assert.equal(advance(held.state, { status: 'working', inCall: true }, quiet.stuckMs * 2, quiet).event, 'inactive', 'the next notice, one stuck gap after the first, is at the fourth');
 });
 
 test('a child whose call returned is stuck once it goes quiet again (#592)', () => {

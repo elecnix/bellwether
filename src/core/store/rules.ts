@@ -76,10 +76,12 @@ export function isSuperseded(entry: OutboxEntry, child: ChildRecord | undefined)
     const moved = Date.parse(child.lastBusyAt) > Date.parse(entry.at);
     return moved || (child.lastStatus !== 'working' && child.lastStatus !== 'unknown' && newer);
   }
-  // An inactive notice says the child was quiet. Activity after it was written
-  // makes it false, so the notice is dropped rather than delivered late.
+  // An inactive notice says the child was quiet. Activity after that quiet
+  // spell began makes it false, so the notice is dropped rather than delivered
+  // late. The spell's start, not the notice's time, is what counts: a spell
+  // sends several notices, and a later one is about the same quiet (issue #636).
   if (entry.event === 'inactive') {
-    const at = Date.parse(entry.at);
+    const at = Date.parse(entry.inactiveSince ?? entry.at);
     return Date.parse(child.lastBusyAt) > at || Date.parse(child.statusChangedAt) > at;
   }
   return false;

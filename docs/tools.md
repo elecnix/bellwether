@@ -331,7 +331,13 @@ The child's `lastReport` keeps the path as `via` and that finding as `toolOffere
 
 Bellwether marks an event read once its own message is in front of the model. A shell read of the outbox file under `~/.bellwether/outbox/` shows the same receipts, but it leaves them unread, and the notification still arrives. That file stores the read flag, so a restarted daemon replays only the unread events.
 
-The inactivity threshold defaults to 5 minutes. Pass `inactive_minutes` to `agent_spawn` to change it for one child, from 1 minute to 24 hours. No setting turns this notice off. Bellwether sends it once per quiet period, and output or a report starts a new one.
+The inactivity threshold defaults to 5 minutes. Pass `inactive_minutes` to `agent_spawn` to change it for one child, from 1 minute to 24 hours. No setting turns this notice off.
+
+A quiet spell repeats its notice rather than sending it once. The first comes at the threshold, and each gap after it is twice the one before, so a child quiet for an hour at the default hears at 5, 10, 20 and 40 minutes. Each gap stops growing at a day. Each notice counts its place, `Notice 3, and the next 20 min after it unless the child moves first`, and the event says how long the child has been quiet when the parent reads it. Output or a report ends the spell, and the next one starts at the threshold again.
+
+Once 15 minutes of quiet have passed, a notice does not wake the parent on its own. It waits for the parent's next other event, or for 15 minutes to pass, whichever comes first. The roster line and the event's own text say when it will arrive. Past that point a child may have finished, and a parent woken for every quiet child has nothing to act on. The short gaps at the start still arrive alone, because a parent set the threshold to hear about them.
+
+Bellwether sends nothing about an idle child that finished its turn, because it is where the parent left it. Only a child that works or waits on somebody gets an inactivity notice, and so does a child on a machine that answers nothing, since that silence belongs to the link.
 
 ### The other children
 
@@ -353,7 +359,7 @@ Both harnesses share one rule for when an alert gets the line, and the daemon en
 
 A restarted daemon follows the same rule because the parent record keeps the last line and its time as `rosterSent`. Claude Code's channel sends one notification per event, and the line goes on the last notification of a flush.
 
-The inactivity notice handles a quiet child, naming it once per quiet period. The line never arrives alone. It only hints that a call to `agent_list` or `agent_read` may be worth making.
+The inactivity notice handles a quiet child, naming it at doubling gaps so a long quiet reaches its parent without a message per threshold. A late notice arrives with its own event, and it only hints that a call to `agent_list` or `agent_read` may be worth making.
 
 ## Watching a child closely
 

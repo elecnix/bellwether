@@ -177,3 +177,8 @@ test('both adapters put the same line in the same place', () => {
   assert.ok(pi.endsWith(tail), pi);
   assert.ok(claude.endsWith(tail), claude);
 });
+
+test('an inactive event says how long the child has been quiet, not just how long ago the notice was made', () => {
+  const notice = { ...entry('quiet', 'inactive', 'no activity'), inactiveSince: ago(20), notice: 3 };
+  assert.match(composeEvent(notice, NOW), /inactive, a pi agent — receipt r-quiet \(quiet for 20m00s\)\nno activity/);
+});

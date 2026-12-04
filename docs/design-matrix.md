@@ -282,7 +282,7 @@ Steps 1 to 5 left one coupled set of 20 modules, held together by twelve fields 
 
 `src/core/placement.ts` answers where a run is. It owns `workspaceId`, `workspaceLabel`, `ownsWorkspace`, `startedAt` and `agentName`. A workspace this parent opened is its to close, and a workspace it did not open never is ([#225](https://github.com/elecnix/bellwether/issues/225)). Only a tab that created its workspace sets `ownsWorkspace`. A run that moves into any other workspace loses it, whether a tab placed it there (`tabLanded`) or herdr shows it there (`workspaceSeen`).
 
-`src/core/turn.ts` answers what a turn leaves behind. It owns `statusChangedAt`, `lastBusyAt`, `completionSeq`, `turnNotified`, `transcript`, `transcriptMissing` and `toolSource`. The same question also governs `completionPane`, `stateChangeSeq`, `turnBaseline` and `inactiveNotifiedFor`, and each has one writer.
+`src/core/turn.ts` answers what a turn leaves behind. It owns `statusChangedAt`, `lastBusyAt`, `completionSeq`, `turnNotified`, `transcript`, `transcriptMissing` and `toolSource`. The same question also governs `completionPane`, `stateChangeSeq`, `turnBaseline`, `inactiveNotifiedFor`, `inactiveNotices` and `inactiveKind`, and each has one writer.
 
 A pane a child crossed into starts fresh, and a turn there counts only once the child works in it ([#271](https://github.com/elecnix/bellwether/issues/271)). A turn number goes on the record only with the pane that gave it (`turnNumbered`), and what the parent heard goes on with its pane (`turnTold`).
 

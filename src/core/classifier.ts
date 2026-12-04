@@ -1,7 +1,7 @@
 // The classifier: turns herdr states into child events, with a settle time for
 // each. It is a pure function of (state, clock, observation) so tier 1 can run
 // it against a fake clock without a socket.
-import { DEFAULT_INACTIVE_MS, inactiveMsOf } from './inactivity.ts';
+import { DEFAULT_INACTIVE_MS, inactiveDueAfter, inactiveMsOf } from './inactivity.ts';
 import type { AgentStatus, ChildEventKind, ChildRecord } from './types.ts';
 
 /** Starting values. The lab tunes these; they are not measurements. */
@@ -58,6 +58,25 @@ export interface ClassifierState {
    * event. A period ends only when new activity moves lastActivityAt past it.
    */
   firedInactiveFor?: number;
+  /**
+   * How many inactivity notices the current quiet spell has sent. Each one
+   * doubles the wait for the next, so a child that stays quiet reaches its
+   * parent now and then rather than on every threshold.
+   */
+  inactiveNotices?: number;
+  /**
+   * The moment the next notice of the quiet spell counts from: the last
+   * activity, or the start of a call the child is inside. It is the point the
+   * notices of one spell are spaced from, and the record keeps it so a daemon
+   * that starts again goes on with the same spacing.
+   */
+  lastInactiveAt?: number;
+  /**
+   * Which moment that is. A child inside a tool call is quiet because of the
+   * command, and the command's own start is the clock its notices count from
+   * (issue #592).
+   */
+  inactiveKind?: 'activity' | 'call';
   /** The last observable activity: a status change, a new turn, output, or a report. */
   lastActivityAt: number;
   /**
@@ -100,6 +119,12 @@ export interface Observation {
    * then all it has, and today's rule stands.
    */
   inCall?: boolean;
+  /**
+   * True while the machine the child runs on cannot be reached. That silence
+   * is the link's, not the child's, so the parent hears it even about a child
+   * that rests at its prompt (issue #636).
+   */
+  unreachable?: boolean;
 }
 
 export interface InitialSeed {
@@ -107,6 +132,9 @@ export interface InitialSeed {
   activityAt?: number;
   /** The quiet period whose inactive event already went out, from the registry. */
   firedInactiveFor?: number;
+  /** How many inactivity notices that quiet period has sent, and which clock spaced them. */
+  inactiveNotices?: number;
+  inactiveKind?: 'activity' | 'call';
   /** The turn the classifier last saw end, from the registry. */
   completionSeq?: number;
   /** The newest turn the parent heard about, from the registry. */
@@ -131,6 +159,9 @@ export function initialState(status: AgentStatus, now: number, seed: InitialSeed
     lastBusyAt: activityAt,
     lastActivityAt: activityAt,
     firedInactiveFor: seed.firedInactiveFor,
+    inactiveNotices: seed.inactiveNotices,
+    lastInactiveAt: seed.inactiveNotices ? seed.firedInactiveFor : undefined,
+    inactiveKind: seed.inactiveNotices ? (seed.inactiveKind ?? 'activity') : undefined,
     ...(seed.completionSeq === undefined ? {} : { completionSeq: seed.completionSeq }),
     ...(seed.reportedFor === undefined ? {} : { reportedFor: seed.reportedFor }),
     ...(seed.reportPending ? { reportPending: true } : {}),
@@ -172,7 +203,11 @@ export function seqHere(child: Pick<ChildRecord, 'completionSeq' | 'completionPa
 export function seedFor(child: ChildRecord, now: number, options: { crossed?: boolean } = {}): ClassifierState {
   const activityAt = Math.max(Date.parse(child.lastBusyAt), Date.parse(child.statusChangedAt));
   const fired = child.inactiveNotifiedFor === undefined ? NaN : Date.parse(child.inactiveNotifiedFor);
-  const common = { activityAt: Number.isFinite(activityAt) ? activityAt : now, firedInactiveFor: Number.isFinite(fired) ? fired : undefined, paneId: child.paneId };
+  // A record written before the count existed names the quiet period its one
+  // notice went out for, so that spell has sent one, and the next comes a
+  // threshold later rather than repeating what the parent already heard.
+  const notices = child.inactiveNotices ?? (Number.isFinite(fired) ? 1 : 0);
+  const common = { activityAt: Number.isFinite(activityAt) ? activityAt : now, firedInactiveFor: Number.isFinite(fired) ? fired : undefined, inactiveNotices: notices, inactiveKind: child.inactiveKind, paneId: child.paneId };
   const notified = child.turnNotified && child.turnNotified.paneId === child.paneId ? child.turnNotified.seq : undefined;
   if (notified !== undefined) {
     return initialState(child.lastStatus, now, { ...common, completionSeq: seqHere(child) ?? notified, reportedFor: notified, reportPending: child.reportPending });
@@ -305,7 +340,13 @@ export function advance(state: ClassifierState, observation: Observation, now: n
     return { state: { ...next, completionSeq: 1, reportedFor: 1 }, event: 'idle' };
   }
   if ((next.status === 'working' || next.status === 'unknown') && !observation.inCall && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
-    return { state: { ...next, firedStuckSince: next.lastBusyAt }, event: 'stuck' };
+    // A stuck event is a notice about the same quiet, so when one comes due in
+    // this pass the stuck event stands for it: the outbox holds one entry per
+    // child, and a second offer would drop the one that says more.
+    const spell = next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor ? 0 : (next.inactiveNotices ?? 0);
+    const due = now - next.lastBusyAt >= inactiveDueAfter(limits.inactiveMs ?? DEFAULT_INACTIVE_MS, spell);
+    const spoken = due ? { firedInactiveFor: next.lastActivityAt, inactiveNotices: spell + 1, lastInactiveAt: next.lastBusyAt, inactiveKind: 'activity' as const } : {};
+    return { state: { ...next, firedStuckSince: next.lastBusyAt, ...spoken }, event: 'stuck' };
   }
   // Inactivity is checked last, so it never displaces a more specific event
   // from the same pass. Whatever it defers fires on a later pass, because
@@ -317,9 +358,24 @@ export function advance(state: ClassifierState, observation: Observation, now: n
   // threshold, whose default is the shorter, and the stuck one, so a parent
   // that set inactivity high still hears about a long command at the point it
   // would have heard a stall (issue #592).
-  const inCallPast = observation.inCall === true && now - next.lastBusyAt >= limits.stuckMs;
-  if ((now - next.lastActivityAt >= (limits.inactiveMs ?? DEFAULT_INACTIVE_MS) || inCallPast) && (next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor)) {
-    return { state: { ...next, firedInactiveFor: next.lastActivityAt }, event: 'inactive' };
+  //
+  // The notices of one spell come at doubling gaps, and the record keeps how
+  // many went out, so a daemon that starts again goes on from the same spell.
+  // Activity after a notice starts a new spell, whose first notice comes at
+  // the threshold again.
+  // Only work, or a wait on somebody else, says anything a parent must act
+  // on. A child that finished its turn and waits for input is where it should
+  // be, and a daemon's ticks do not turn that into news.
+  if (!(observation.unreachable === true || next.status === 'working' || next.status === 'unknown' || next.status === 'blocked')) return { state: next };
+  const spell = next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor ? 0 : (next.inactiveNotices ?? 0);
+  const callClock = observation.inCall === true && now - next.lastBusyAt >= limits.stuckMs;
+  const anchor = callClock ? next.lastBusyAt : next.lastActivityAt;
+  const kind = callClock ? 'call' : 'activity';
+  // Inside a call the spell counts from the earlier of the two thresholds, so
+  // its first notice comes where a stall would have been reported.
+  const threshold = callClock ? Math.min(limits.inactiveMs ?? DEFAULT_INACTIVE_MS, limits.stuckMs) : (limits.inactiveMs ?? DEFAULT_INACTIVE_MS);
+  if (now - anchor >= inactiveDueAfter(threshold, spell)) {
+    return { state: { ...next, firedInactiveFor: next.lastActivityAt, inactiveNotices: spell + 1, lastInactiveAt: anchor, inactiveKind: kind }, event: 'inactive' };
   }
   return { state: next };
 }

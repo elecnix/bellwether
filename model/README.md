@@ -37,6 +37,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
+| `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, and the wrong order that loses the child |
 | `ResumeLink.tla` | Where a resume on request lands (issue #596): the parent link it reads, a retirement between that read and the act, a request from a person or another plugin, an adopter whose record goes, and a consultation that runs a copy of the same session |
 | `Consulting.tla` | The marker a consultation leaves on a knowledge entry (issue #501): the entry, the consultation's turn, the exit that clears it, a daemon that stops with it set, and the pass a new daemon makes. Three constants turn one step wrong: a turn that moves `knownAsOf`, an exit that leaves the marker, and a daemon that keeps a marker whose child has gone |
@@ -559,3 +560,19 @@ Two registries, one relay record and one report make up its state. The steps are
 | `FreedHoldsNothing` | Holds on the spec as written | **Holds**, 38 states | **A freeing removes every entry that points at a registry.** The recipient may free a child another session gave it, and the giver's entry goes with that freeing. |
 
 `Give.cfg` runs all four invariants together. Each `Give-<Invariant>.cfg` runs one, and the calibrations are `GiveSourceFirst-Somewhere.cfg`, `GiveNoGiven-ReportsLand.cfg`, `GiveReleaseEarly-SettlesToOne.cfg` and `GiveKeepsCopy-SettlesToOne.cfg`. The spec checks the give's order on one machine and the relay record beside it. A give, a free and an adoption of one far child at once need three sessions on two machines, so `test/integration/give-remote.test.ts` covers that race.
+
+### The inactivity notice, before its release
+
+`Inactivity.tla` came with the change that repeats the inactivity notice at doubling gaps and holds a late one for another event (issue [#636](https://github.com/elecnix/bellwether/issues/650)). Two hazards live in it. A held notice that goes out alone has defeated the batching, and a notice counted on the record but never handed over is lost when the daemon restarts.
+
+Two children are needed, because a held notice rides only beside another child's fresh event. The steps are the notice's due time, the activity that ends its spell, the idle child that says nothing, the publish that hands entries over, the crash, and the restart that resumes from the record.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `HeldBounded` | Holds on the spec as written | **Holds**, 365,608 distinct states | **A held notice waits at most one batch delay.** Its deadline is stamped when the notice is made, and the publish that finds it past its deadline hands it over. |
+| `NoLoneNotice` | Breaks `Tick, Tick, Notice, Publish` with `HoldNoGuard` on | **Holds**, 365,608 states | **A held notice never wakes the parent alone.** Past the batching point a notice waits for another event or for its own wait, and the outbox hands out only what is not waiting. |
+| `NoLostNotice` | Breaks `Tick, Notice, Publish, Crash, Restart, Notice` with `WriteAfterPublish` on | **Holds**, 365,608 states | **The record's count never gets ahead of the parent.** The count goes on the record before the notice is offered, so a crash between the two leaves the notice to be offered again rather than forgotten. |
+
+Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and each `Inactivity<Assumption>-<Invariant>.cfg` turns one guard off. `Inactivity.cfg` runs all three together.
+
+The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.

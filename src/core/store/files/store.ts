@@ -28,6 +28,8 @@ import {
   hygienePath,
   knowledgeDir,
   knowledgePath,
+  schedulePath,
+  schedulesDir,
   observerPath,
   observersDir,
   outboxDir,
@@ -59,6 +61,7 @@ import { migrateParent } from '../../migrate-record.ts';
 import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
+import type { JobRecord } from '../../schedule-types.ts';
 import type { CommittedCursor, MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions, WatchEventDraft } from '../interface.ts';
 import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../../watch-types.ts';
 import type { ToolSpec } from '../../plugin-tools.ts';
@@ -251,6 +254,41 @@ export class FilesStore implements Store {
 
   removeKnowledge(key: string): boolean {
     return this.io.remove(knowledgePath(key, this.home));
+  }
+
+  // Schedules: one file per job, mode 0600, under a directory mode 0700, so a
+  // brief's repository names and a route's key path stay private whatever the
+  // umask (docs/design/scheduled-spawns.md).
+
+  job(id: string): JobRecord | undefined {
+    const record = this.readJson<JobRecord>(schedulePath(id, this.home));
+    return record && record.id === id ? record : undefined;
+  }
+
+  jobs(): JobRecord[] {
+    return this.io
+      .list(schedulesDir(this.home))
+      .filter((file) => file.endsWith('.json'))
+      .flatMap((file) => {
+        const record = this.readJson<JobRecord>(path.join(schedulesDir(this.home), file));
+        return record && record.id === file.slice(0, -'.json'.length) ? [record] : [];
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  putJob(record: JobRecord): JobRecord {
+    this.writePrivate(schedulePath(record.id, this.home), record);
+    return record;
+  }
+
+  updateJob(id: string, change: (record: JobRecord) => JobRecord): JobRecord | undefined {
+    const record = this.job(id);
+    if (!record) return undefined;
+    return this.putJob(change(record));
+  }
+
+  removeJob(id: string): boolean {
+    return this.io.remove(schedulePath(id, this.home));
   }
 
   // Watches: one directory per watch, mode 0700, with the record, mode 0600,

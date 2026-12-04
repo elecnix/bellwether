@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { CONFORMANCE, skipReason, type StoreCase } from '../../src/core/store/conformance.ts';
+import { CONFORMANCE, jobRecord, skipReason, type StoreCase } from '../../src/core/store/conformance.ts';
+import { schedulePath } from '../../src/core/paths.ts';
 import { FILES_SELECTION, KNOWN_BACKENDS, STORE_INTERFACE, type Store } from '../../src/core/store/interface.ts';
 import { openStore, readSelection, StoreRefused } from '../../src/core/store/index.ts';
 import { FilesStore } from '../../src/core/store/files/store.ts';
@@ -76,6 +77,28 @@ function failingCaseNames(harness: FilesHarness): string[] {
   }
   return failures;
 }
+
+test('a job file is 0600 in a directory 0700, whatever the umask (issue #487)', () => {
+  const before = process.umask();
+  try {
+    for (const mask of [0o022, 0o077, 0o777]) {
+      // The home is made before the mask changes, because `mkdtemp` would make it with the mask too.
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-modes-'));
+      process.umask(mask);
+      try {
+        const store = openStore(home);
+        store.putJob(jobRecord('j1'));
+        assert.equal(fs.statSync(path.join(home, 'schedules')).mode & 0o777, 0o700, `the directory keeps 0700 under umask ${mask.toString(8)}`);
+        assert.equal(fs.statSync(schedulePath('j1', home)).mode & 0o777, 0o600, `the file keeps 0600 under umask ${mask.toString(8)}`);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+        process.umask(before);
+      }
+    }
+  } finally {
+    process.umask(before);
+  }
+});
 
 test('a home that records no backend runs the files', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-store-selection-'));

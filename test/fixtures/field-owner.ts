@@ -159,7 +159,7 @@ export function ownerScanner(gate: OwnerGate): Scanner {
   const key = new RegExp(`(^|[,{\\s])(${fields})\\s*(:|,|$)`);
   const write = new RegExp(`(\\([^()\\n]*\\)|[\\w$]+(?:\\??\\.[\\w$]+|\\[[^\\]\\n]*\\])*)\\s*\\??\\.\\s*(${fields})\\s*(=(?![=>])|\\?\\?=|\\|\\|=|&&=|\\+=|-=)`, 'g');
   const remove = new RegExp(`delete\\s+(\\([^()\\n]*\\)|[\\w$]+(?:\\??\\.[\\w$]+|\\[[^\\]\\n]*\\])*)\\s*\\??\\.\\s*(${fields})\\b`, 'g');
-  const indexed = new RegExp(`\\[\\s*['"\`](${fields})['"\`]\\s*\\]\\s*(=(?![=>])|\\?\\?=)`, 'g');
+  const indexed = new RegExp(`([\\w$]+(?:\\??\\.[\\w$]+|\\[[^\\]\\n]*\\])*)\\s*\\[\\s*['"\`](${fields})['"\`]\\s*\\]\\s*(=(?![=>])|\\?\\?=)`, 'g');
   const typedBefore = new RegExp(`(:\\s*(${types})\\s*=|\\bas\\s+(${types})|satisfies\\s+(${types})|<(${types})>)\\s*\\(?\\s*$`);
   const typedAfter = new RegExp(`^\\)?\\s*(as|satisfies)\\s+(${types})\\b`);
   const comparedNames = (gate.compared ?? []).join('|');
@@ -185,7 +185,11 @@ export function ownerScanner(gate: OwnerGate): Scanner {
         found.push({ file, line: lineOf(code, match.index), rule: 'write', text: quoted(match.index, match[0].length) });
       }
     }
-    for (const match of raw.matchAll(indexed)) found.push({ file, line: lineOf(code, match.index), rule: 'write', text: quoted(match.index, match[0].length) });
+    for (const match of raw.matchAll(indexed)) {
+      const receiver = (match[1] ?? '').trim();
+      if (gate.notMine[`${file} ${receiver}`]) continue;
+      found.push({ file, line: lineOf(code, match.index), rule: 'write', text: quoted(match.index, match[0].length) });
+    }
 
     // Object.assign and Reflect write past readonly, so any that names a field is a write.
     for (const match of code.matchAll(/\b(Object\.assign|Reflect\.set|Reflect\.deleteProperty|Reflect\.defineProperty|Object\.defineProperty)\s*\(/g)) {
@@ -224,8 +228,10 @@ export function ownerScanner(gate: OwnerGate): Scanner {
       Object.keys(gate.notMine).filter((exemption) => {
         const [file, ...rest] = exemption.split(' ');
         const receiver = rest.join(' ');
-        const code = codeOnly(fs.readFileSync(path.join(ROOT, file ?? ''), 'utf8'));
-        const written = [...code.matchAll(write), ...code.matchAll(remove)].some((match) => (match[1] ?? '').trim() === receiver);
+        const raw = fs.readFileSync(path.join(ROOT, file ?? ''), 'utf8');
+        const code = codeOnly(raw);
+        // An indexed write names its field inside quotes, which `codeOnly` blanks, so that scan reads the source as written.
+        const written = [...code.matchAll(write), ...code.matchAll(remove), ...raw.matchAll(indexed)].some((match) => (match[1] ?? '').trim() === receiver);
         const compared = compares.some(([pattern, group]) => [...code.matchAll(pattern)].some((match) => (match[group] ?? '').trim() === receiver));
         return !written && !compared;
       }),

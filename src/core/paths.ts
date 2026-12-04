@@ -216,6 +216,20 @@ export function remoteLogDir(): string {
   return path.join(bellwetherHome(), 'logs', 'ssh');
 }
 
+/**
+ * Every scheduled job's file, one per job, under a directory only its owner
+ * may list: a brief can carry repository names and a route points at a key
+ * file (docs/design/scheduled-spawns.md).
+ */
+export function schedulesDir(home = bellwetherHome()): string {
+  return path.join(home, 'schedules');
+}
+
+/** One job's record, mode 0600. */
+export function schedulePath(id: string, home = bellwetherHome()): string {
+  return path.join(schedulesDir(home), `${slug(id)}.json`);
+}
+
 /** Every watch's directory: its record, its inbox, the bodies it spilled, its plugin's state and log (docs/design/watch-plugins.md). */
 export function watchesDir(home = bellwetherHome()): string {
   return path.join(home, 'watches');

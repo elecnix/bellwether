@@ -25,6 +25,7 @@ The table lists each call the daemon makes, with what it does. The backend serve
 | Outbox | `outbox(parentId)`, `offerOutbox(parentId, entry)`, `markOutboxRead(parentId, receipt)`, `pruneOutbox(parentId, now)` | one pending entry per child, a newer state replacing an older unread one, and a read receipt kept beside it |
 | Reports | `appendReport(report)`, `reportsSince(parentId, id)`, `markReportsRead(parentId, id)` | a child's report kept once, in arrival order, and read forward from a cursor |
 | Relay | `relayRecord(childId)`, `saveRelayRecord`, `removeRelayRecord`, `relayParentList`, `saveRelayParentList`, `forwards()`, `saveForward`, `removeForward` | this machine's records for children of parents elsewhere, and the reports waiting for those parents |
+| Schedules | `job(id)`, `jobs()`, `putJob(record)`, `updateJob(id, change)`, `removeJob(id)` | one scheduled job's record, kept in `schedules/<job id>.json` with mode 0600 in a directory mode 0700 ([docs/design/scheduled-spawns.md](design/scheduled-spawns.md)) |
 | Topology | `changesSince(seq)`, `snapshot()` | what changed since a sequence number, and the whole fleet as one read |
 | Metadata | `meta(kind, key)`, `putMeta(kind, key, value)`, `listMeta(kind)`, `removeMeta(kind, key)` | a small named record, such as a peer book, an observer, the machine id or the last prune |
 | Lifecycle | `open(home, selection)`, `close()`, `check()` | open the chosen backend, close it, and run its own integrity check |

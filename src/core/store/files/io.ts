@@ -56,6 +56,7 @@ export function systemIo(): FileIo {
   return {
     mkdirp(dir, mode) {
       fs.mkdirSync(dir, { recursive: true, ...(mode === undefined ? {} : { mode }) });
+      if (mode !== undefined) fs.chmodSync(dir, mode);
     },
     readText(file) {
       try {
@@ -100,9 +101,16 @@ export function systemIo(): FileIo {
       }
     },
     writeAtomic(file, text, options = {}) {
-      fs.mkdirSync(path.dirname(file), { recursive: true, ...(options.dirMode === undefined ? {} : { mode: options.dirMode }) });
+      const dir = path.dirname(file);
+      fs.mkdirSync(dir, { recursive: true, ...(options.dirMode === undefined ? {} : { mode: options.dirMode }) });
+      // A mode the caller names is the mode the file and its directory get,
+      // whatever the umask took. A umask can only clear bits, so a machine with
+      // `umask 077` would otherwise leave a 0700 directory at 0500 and a 0600
+      // file at 0400 (issue #487).
+      if (options.dirMode !== undefined) fs.chmodSync(dir, options.dirMode);
       const temp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temp, text, options.mode === undefined ? undefined : { mode: options.mode });
+      if (options.mode !== undefined) fs.chmodSync(temp, options.mode);
       fs.renameSync(temp, file);
     },
     append(file, text) {

@@ -7,10 +7,10 @@
 import crypto from 'node:crypto';
 import type { Store } from './store/interface.ts';
 import { comesDue, countDue, MIN_PERIOD_MS, nextDue, parseSchedule, ScheduleError, type ParsedSchedule } from './schedule-time.ts';
-import type { JobDraft, JobHistoryEntry, JobRecord } from './schedule-types.ts';
+import type { JobDraft, JobHistoryEntry, JobHold, JobPending, JobRecord } from './schedule-types.ts';
 
 /** The fields only this module writes, which the ownership gate scans for. */
-export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport'] as const;
+export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport', 'hold'] as const;
 
 /** How many ticks a job keeps. */
 export const JOB_HISTORY_LIMIT = 50;
@@ -18,6 +18,14 @@ export const JOB_HISTORY_LIMIT = 50;
 export const JOB_NAME = /^[a-z0-9-]{1,32}$/;
 /** The furthest ahead a job may end, which `cron_add` and the record both refuse past. */
 export const JOB_MAX_END_MS = 30 * 86_400_000;
+/** How many ticks in a row a job may hold before its owner hears of it. */
+export const HOLD_NOTICE_TICKS = 3;
+/** How long a job may hold before its owner hears of it, counted from the first hold of the streak. */
+export const HOLD_NOTICE_MS = 3_600_000;
+/** How long a pending spawn may have started no child before the next tick clears the mark and carries on. */
+export const PENDING_SETTLE_MS = 5 * 60_000;
+/** How many spawns in a row may end without a report before the job pauses. */
+export const SPAWN_PAUSE_LIMIT = 3;
 
 /** Thrown to the caller whose call the design refuses. */
 export class ScheduleRefused extends Error {
@@ -60,6 +68,7 @@ export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = new
     pending: null,
     nextDueAt: new Date(due as number).toISOString(),
     unreadTick: null,
+    hold: null,
     coalesced: 0,
     spawnsWithoutReport: 0,
     state: 'active',
@@ -129,12 +138,29 @@ export function dueWindow(job: JobRecord, now: number): { dueAt: number; covers:
   return { dueAt, covers: counted.count };
 }
 
+/** What one tick leaves on the record beyond its history entry. */
+export interface TickWrite {
+  action: JobHistoryEntry['action'];
+  now: number;
+  childId?: string;
+  evidence?: string;
+  /** Whether this hold reached the threshold and told the owner. */
+  notified?: boolean;
+  /** How many due times this tick stands for, which a coalesced tick counts whole; defaults to the window less its own. */
+  coalesced?: number;
+  /** The id of the tick message the job now keeps, or null when nothing waits unread. Left as it is when absent. */
+  unreadTick?: string | null;
+}
+
 /**
- * Record one tick: the history entry, the next due time, and the due times a
- * late tick stood for. A tick for a due time the record already moved past
- * writes nothing, and neither does a job that has ended.
+ * Record one tick: the history entry, the next due time, the due times a late
+ * tick stood for, and what it left on the record. A spawn that failed keeps its
+ * pending mark, so the next tick finds the child it may have started. Any other
+ * tick clears it, and the tick that pauses a crash loop writes the state with
+ * the entry. A tick for a due time the record already moved past writes
+ * nothing, and neither does a job that has ended or paused.
  */
-export function recordTick(store: Store, id: string, tick: { action: JobHistoryEntry['action']; now: number; childId?: string; evidence?: string }): JobRecord {
+export function recordTick(store: Store, id: string, tick: TickWrite): JobRecord {
   const written = store.updateJob(id, (job) => {
     const window = dueWindow(job, tick.now);
     if (job.state !== 'active' || window.covers === 0) return job;
@@ -148,16 +174,126 @@ export function recordTick(store: Store, id: string, tick: { action: JobHistoryE
       action: tick.action,
       ...(tick.childId ? { childId: tick.childId } : {}),
       ...(tick.evidence ? { evidence: tick.evidence } : {}),
+      ...(tick.notified ? { notified: true } : {}),
+      ...(tick.action === 'coalesced' ? { coalesced: tick.coalesced ?? window.covers } : {}),
     };
+    const history = [...job.history, entry].slice(-JOB_HISTORY_LIMIT);
     return {
       ...job,
-      history: [...job.history, entry].slice(-JOB_HISTORY_LIMIT),
-      coalesced: job.coalesced + (window.covers - 1),
+      history,
+      coalesced: job.coalesced + (tick.coalesced ?? (tick.action === 'coalesced' ? window.covers : window.covers - 1)),
+      hold: holdAfter(history, tick),
+      ...(tick.unreadTick === undefined ? {} : { unreadTick: tick.unreadTick }),
+      ...(tick.action === 'failed' ? {} : { pending: null }),
+      ...(tick.action === 'paused' ? { state: 'paused' as const, spawnsWithoutReport: SPAWN_PAUSE_LIMIT } : {}),
       ...(next === undefined ? { state: 'ended' as const } : { nextDueAt: new Date(next).toISOString() }),
     };
   });
   if (!written) throw new ScheduleRefused(`no job ${id} in this store, so its tick had nowhere to go.`);
   return written;
+}
+
+/** The hold the tick leaves on the record: one more tick of the streak, or none once a tick decides. */
+function holdAfter(history: readonly JobHistoryEntry[], tick: TickWrite): JobHold | null {
+  if (tick.action !== 'held') return null;
+  const streak = holdStreakOf(history);
+  if (!streak) return null;
+  return { ...streak, told: streak.told || tick.notified === true };
+}
+
+/** The run of holds the history ends in, as a person reads it. */
+export function holdStreakOf(history: readonly JobHistoryEntry[]): JobHold | undefined {
+  const streak: JobHistoryEntry[] = [];
+  for (const entry of [...history].reverse()) {
+    if (entry.action !== 'held') break;
+    streak.push(entry);
+  }
+  const oldest = streak.at(-1);
+  if (!oldest) return undefined;
+  return { ticks: streak.length, since: oldest.at ?? oldest.dueAt, told: streak.some((entry) => entry.notified === true) };
+}
+
+/** The hold the job stands in now, or undefined when its last tick decided. */
+export function holdStreak(job: JobRecord): JobHold | undefined {
+  return holdStreakOf(job.history);
+}
+
+/**
+ * The tick number a job's next tick takes, which names the child it starts.
+ * The record's history and the tick its current agent was started on agree,
+ * and the higher of them answers for a record a crash left between the two.
+ */
+export function nextTickNumber(job: JobRecord): number {
+  return Math.max(job.history.at(-1)?.tick ?? 0, job.current?.tick ?? 0) + 1;
+}
+
+/**
+ * The ticks a message says it stands for: its own due times, and every tick
+ * that coalesced behind it since the last tick the job sent or spawned.
+ */
+export function coalescedBehind(job: JobRecord): number {
+  let count = 0;
+  for (const entry of [...job.history].reverse()) {
+    if (entry.action === 'delivered' || entry.action === 'spawned' || entry.action === 'adopted') break;
+    if (entry.action === 'coalesced') count += entry.coalesced ?? 1;
+  }
+  return count;
+}
+
+/**
+ * Write the pending mark before a spawn, so a tick that stops between the
+ * child and the record is answered by the next one rather than by a second
+ * child. A job that is no longer active takes no mark.
+ */
+export function markPending(store: Store, id: string, pending: JobPending): JobRecord | undefined {
+  return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, pending } : job));
+}
+
+/**
+ * The next tick adopts a child a stopped tick started. Adoption names it and
+ * clears the mark in one write, so the child is never in neither place.
+ */
+export function adoptPending(store: Store, id: string, current: NonNullable<JobRecord['current']>): JobRecord | undefined {
+  return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, current, pending: null } : job));
+}
+
+/** Clear a pending mark whose tick started no child, after the window that gives a slow spawn time to write its record. */
+export function clearPending(store: Store, id: string): JobRecord | undefined {
+  return store.updateJob(id, (job) => (job.state === 'active' && job.pending ? { ...job, pending: null } : job));
+}
+
+/**
+ * Keep the id of the tick message a tick is about to send, before it sends it.
+ * A tick that stops between the two leaves an id naming no message, which is
+ * the state the next tick reads as "nothing waits", so it sends rather than
+ * coalescing behind a message that never went.
+ */
+export function markUnread(store: Store, id: string, messageId: string): JobRecord | undefined {
+  return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, unreadTick: messageId } : job));
+}
+
+/** The count of spawns in a row without a report that a spawn now would leave. */
+export function spawnCountAfter(job: JobRecord, ended: { reported: boolean }): number {
+  return ended.reported ? 0 : job.spawnsWithoutReport + 1;
+}
+
+/**
+ * Whether the next spawn would reach the crash-loop limit, which pauses the
+ * job instead of starting a fourth agent that ends without a word. A job with
+ * no current agent counts nothing: nothing ended.
+ */
+export function pausesAfter(job: JobRecord, ended: { reported: boolean } | undefined): boolean {
+  if (!ended) return false;
+  return spawnCountAfter(job, ended) >= SPAWN_PAUSE_LIMIT;
+}
+
+/**
+ * A spawn that ended without a report counts toward the pause, and the record
+ * that names the new child carries the count, so a tick that stops between the
+ * two is counted once.
+ */
+export function recordSpawn(store: Store, id: string, current: NonNullable<JobRecord['current']>, ended: { reported: boolean }): JobRecord | undefined {
+  return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, current, pending: null, unreadTick: null, spawnsWithoutReport: spawnCountAfter(job, ended) } : job));
 }
 
 /**

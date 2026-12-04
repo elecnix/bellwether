@@ -12,6 +12,7 @@ import path from 'node:path';
 import { resolveSocketPath } from '../../src/core/herdr-client.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
 import { defaultDaemonSocket } from '../../src/daemon/client.ts';
+import { stopDaemonsUnder } from './daemons.ts';
 import { LIVE_SOCKET } from './isolation.ts';
 
 /** The live herdr socket, from the password database, so a changed HOME cannot hide it. */
@@ -51,12 +52,17 @@ export function isolate(t: { after: (fn: () => void) => void }, prefix = 'bellwe
   // The machine's channel config, which a case that changes it writes here and
   // no other case reads (issue #572).
   process.env['BELLWETHER_CONFIG'] = path.join(root, '.config', 'bellwether', 'config.json');
-  t.after(() => {
+  t.after(async () => {
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    fs.rmSync(root, { recursive: true, force: true });
+    // A client the case started leaves a detached daemon writing its lock and
+    // its log under the root. A removal that races it fails with ENOTEMPTY,
+    // which once stopped a release run. Stop those daemons first, then retry
+    // the removal for any other writer that exits just after it starts.
+    await stopDaemonsUnder(root, home, { force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   assertIsolated(root);
   return { root, home };

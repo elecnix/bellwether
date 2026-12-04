@@ -1,0 +1,4 @@
+---
+prs: [652]
+---
+A restart keeps the launch a session already runs under. An adopted session's record carries a bare start line, so a restart started the harness bare. The session then resumed on the tier its own file saved, and that model needs the route's launcher: every turn failed until a person resumed it by hand. Before it starts anything, the restart reads the launcher from the pane's foreground process group. It keeps that route and its tier on the record. When the only model the record names is one of the route's tiers, it starts through that route. The same line keeps the child's own MCP configuration with its child id, the settings file that turns the plugin server off, the parent its environment reports, and every channel its session loaded. A restarted adopted child keeps its Bellwether tools as well as its messages.

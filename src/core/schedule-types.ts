@@ -4,6 +4,13 @@
 // clock, the tool list and `bellwether doctor` share them without importing
 // the owner module.
 
+/** What a tick stands for, which the action it takes and its message both read. */
+export interface TickWindow {
+  readonly dueAt: number;
+  /** How many due times this tick stands for, which is more than one after downtime or a slow tick. */
+  readonly covers: number;
+}
+
 /** When a job comes due: a five-field cron expression in a time zone, or an interval. */
 export type JobSchedule =
   | { readonly cron: string; readonly zone: string }
@@ -36,8 +43,13 @@ export interface JobPending {
   readonly startedAt: string;
 }
 
-/** What one tick did, with how many due times it stood for. */
-export type JobAction = 'spawned' | 'delivered' | 'held' | 'noop';
+/**
+ * What one tick did, with how many due times it stood for. `adopted` names the
+ * child a stopped tick started. `coalesced` sent nothing, because the last tick
+ * message still waits unread. `failed` could not start the child, and leaves the
+ * pending mark for the next tick. `paused` ended the run of spawns without a report.
+ */
+export type JobAction = 'spawned' | 'adopted' | 'delivered' | 'coalesced' | 'held' | 'noop' | 'failed' | 'paused';
 
 /** One tick the job ran, kept in `history` for the last fifty. */
 export interface JobHistoryEntry {
@@ -51,6 +63,18 @@ export interface JobHistoryEntry {
   /** What told the tick the agent had ended, or why it held. */
   readonly evidence?: string;
   readonly coalesced?: number;
+  /** Whether this hold reached the threshold and told the owner, so the streak never tells it twice. */
+  readonly notified?: boolean;
+}
+
+/**
+ * A run of ticks that held, as the history ending in the newest hold reads it:
+ * how many ticks it holds, when it began, and whether the owner already heard.
+ */
+export interface JobHold {
+  readonly ticks: number;
+  readonly since: string;
+  readonly told: boolean;
 }
 
 /** Where a job stands. An ended job stays readable for seven days. */
@@ -79,6 +103,8 @@ export interface JobRecord {
   readonly nextDueAt: string;
   /** The id of the job's latest tick message, while that message is unread by the model. */
   readonly unreadTick: string | null;
+  /** How long the job has held, and whether its owner heard of it, cleared by the first tick that decides. */
+  readonly hold: JobHold | null;
   /** How many due times a tick stood for beyond its own, or a second tick took. */
   readonly coalesced: number;
   /** Spawns in a row whose child ended without a report, which pauses the job at three. */

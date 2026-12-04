@@ -153,7 +153,7 @@ test('a record whose due time cannot be read is refused, rather than standing fo
 });
 
 test('a job writes its fields through the owner alone', () => {
-  assert.deepEqual([...JOB_FIELD_NAMES].sort(), ['coalesced', 'current', 'history', 'nextDueAt', 'pending', 'spawnsWithoutReport', 'state', 'unreadTick']);
+  assert.deepEqual([...JOB_FIELD_NAMES].sort(), ['coalesced', 'current', 'history', 'hold', 'nextDueAt', 'pending', 'spawnsWithoutReport', 'state', 'unreadTick']);
 });
 
 test('a new job id is short, random and names its file', () => {

@@ -376,11 +376,12 @@ The step is a single write, as the code's is: `src/core/dead-holder.ts` reads th
 | Configuration | At f20d37e, without the step | This change |
 | --- | --- | --- |
 | `ClaimsSettled-OneSessionPerId.cfg` | Holds, 581,478 states within 4G | Holds, 15,794,742 states at the 10G ceiling |
-| `ClaimsSettled-IdStableInPane.cfg` | Not measured this round | Holds, 15,794,742 states at the 10G ceiling |
+| `ClaimsSettled-IdStableInPane.cfg` | Holds, 581,478 states within 4G | Holds, 15,794,742 states at the 10G ceiling |
+| `ClaimsSettled-IdStableBySession.cfg` | Holds, 581,478 states within 4G | Holds, 15,375,046 states at the 10G ceiling |
 | `ClaimsTakeDead-TakeoverFromDead.cfg` | Not applicable | Holds, 29,898 states |
 | `ClaimsDeadGuardOff-TakeoverFromDead.cfg` | Not applicable | Breaks `TakeoverFromDead` in 12 states |
 
-`Claims.cfg` still stops at its first known breach, `FarClaimCurrent` after `FarAdopt` and `SessionChange`, so the new step changes no row of the table above it.
+`Claims.cfg` still stops at its first known breach, `FarClaimCurrent` after `FarAdopt` and `SessionChange`, so the new step changes no row of the table above it. The other configurations reproduce the verdicts the tables above state, and no breach passes through `TakeOver`. `RouteToWatcher`, `RouteUnambiguous`, `SessionOnePane` and `ClaimsFree-ClaimHasOwner` hold. `FarClaimCurrent`, `NoPaneTwoParents` and `PaneOneLiveChild` break in the settled configurations on the same `FarAdopt` and `SessionChange` steps as before. With `KeepsClaim` on, `ClaimHasOwner` breaks in 45 states.
 
 ### Invariants whose wording changed
 

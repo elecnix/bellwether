@@ -618,6 +618,7 @@ Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 ### A peer link, at PEERLINK_COMMIT
 
 `PeerLink.tla` came with `agent_peer`, which links two running sessions as peers with no parent or child step between (issue [#686](https://github.com/elecnix/bellwether/issues/686)). A link writes two peer books, the target's on the machine that runs it and then the caller's own, and each machine writes its book under a lock. Nothing orders two links of one pair that start at its two ends at once, one on each machine, and a message passes only when the target's book keeps the sender's token.
@@ -636,6 +637,9 @@ Two books, two links and the token each link would mint make up its state. Each 
 =======
 ### The schedule clock, at f20d37e
 >>>>>>> fec475c (feat: a scheduled tick messages its agent or starts one with proof it ended)
+=======
+### The schedule clock, at d5d1068
+>>>>>>> b187d4e (chore: move the schedule note to 0.1.29 and name pull request 649)
 
 `Schedule.tla` covers the clock over scheduled jobs that the daemon keeps (docs/design/scheduled-spawns.md, issues [#628](https://github.com/elecnix/bellwether/issues/628) and [#629](https://github.com/elecnix/bellwether/issues/629)). The due time, the lock, the pending mark, the spawn, the record, the id a tick message keeps, the hold that tells the owner and the pause a crash loop earns are a mutation, and two daemons meet during a hand-over and in the minute a restarted daemon catches up.
 

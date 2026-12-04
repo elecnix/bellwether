@@ -100,8 +100,9 @@ test('an explicit override from the spawn sets the threshold on the record', asy
   const child = await spawnedChild(2);
   assert.equal(child.inactiveMs, 2 * MINUTE);
 
+  // At two minutes the notices come at 2, then 4, then 8.
   const { inactive } = run(limitsFor(child, DEFAULT_LIMITS), 10 * MINUTE);
-  assert.deepEqual(inactive, [2 * MINUTE]);
+  assert.deepEqual(inactive, [2 * MINUTE, 4 * MINUTE, 8 * MINUTE]);
 });
 
 test('the spawn tool passes inactive_minutes through to the stored record', async () => {
@@ -116,8 +117,10 @@ test('a threshold above twenty-four hours is clamped to twenty-four hours', asyn
   const child = await spawnedChild(48 * 60);
   assert.equal(child.inactiveMs, MAX_INACTIVE_MS);
 
-  const { inactive } = run(limitsFor(child, DEFAULT_LIMITS), MAX_INACTIVE_MS + MINUTE);
-  assert.deepEqual(inactive, [MAX_INACTIVE_MS]);
+  // A day, then two days later: a gap stops growing at the day.
+  // A day, then a day later, then a day later again.
+  const { inactive } = run(limitsFor(child, DEFAULT_LIMITS), 3 * MAX_INACTIVE_MS);
+  assert.deepEqual(inactive, [MAX_INACTIVE_MS, 2 * MAX_INACTIVE_MS, 3 * MAX_INACTIVE_MS]);
 });
 
 test('the clamp holds through the spawn tool too', async () => {
@@ -145,29 +148,31 @@ test('a zero override still leaves a live notification, at the one-minute floor'
   const child = await spawnedChild(0);
   assert.equal(child.inactiveMs, MIN_INACTIVE_MS);
 
+  // At one minute, then two minutes after it.
   const { inactive } = run(limitsFor(child, DEFAULT_LIMITS), 3 * MINUTE);
-  assert.deepEqual(inactive, [MIN_INACTIVE_MS]);
+  assert.deepEqual(inactive, [MIN_INACTIVE_MS, 2 * MINUTE]);
 });
 
-test('a quiet period fires inactive once and never repeats inside it', () => {
+test('a quiet period repeats at doubling gaps, and a second run over the same spell sends nothing new', () => {
   const limits = { ...DEFAULT_LIMITS, inactiveMs: 2 * MINUTE };
   const { inactive, state } = run(limits, 30 * MINUTE);
-  assert.deepEqual(inactive, [2 * MINUTE]);
+  assert.deepEqual(inactive, [2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 16 * MINUTE]);
 
-  // Further ticks with no activity keep the period closed.
-  const later = run(limits, 40 * MINUTE, {}, state, 30 * MINUTE);
-  assert.deepEqual(later.inactive, [], 'a second run over the same quiet period sends nothing');
+  // Further ticks with no activity keep the spell's count, so nothing repeats.
+  assert.deepEqual(run(limits, 31 * MINUTE, {}, state, 30 * MINUTE).inactive, [], 'a second run over the same quiet period sends nothing');
+  assert.deepEqual(run(limits, 40 * MINUTE, {}, state, 30 * MINUTE).inactive, [32 * MINUTE], 'the next gap is twice the one before');
 });
 
 test('a blocked child counts as inactive, after its own blocked event', () => {
   const limits = { ...DEFAULT_LIMITS, inactiveMs: 5 * MINUTE };
   // The status change into blocked is itself activity, so the clock starts there.
-  const { events, inactive } = run(limits, 10 * MINUTE, { 0: { status: 'blocked' } });
-  assert.deepEqual(events.slice(0, 2), [
+  const { events, inactive } = run(limits, 20 * MINUTE, { 0: { status: 'blocked' } });
+  assert.deepEqual(events.slice(0, 3), [
     { at: 3_000, event: 'blocked' },
     { at: 5 * MINUTE, event: 'inactive' },
+    { at: 10 * MINUTE, event: 'inactive' },
   ]);
-  assert.deepEqual(inactive, [5 * MINUTE], 'a dialog nobody answers is reported again at five minutes');
+  assert.deepEqual(inactive, [5 * MINUTE, 10 * MINUTE, 20 * MINUTE], 'a dialog nobody answers reaches its parent again, at doubling gaps');
 });
 
 test('any observed activity restarts the clock', () => {
@@ -177,8 +182,8 @@ test('any observed activity restarts the clock', () => {
   const busy = run(limits, 15 * MINUTE, { [4 * MINUTE]: { status: 'working', busy: true } });
   assert.deepEqual(busy.inactive, [9 * MINUTE], 'the clock restarts at four minutes');
 
-  // A status change and a new turn.
-  const turn = run(limits, 15 * MINUTE, { [4 * MINUTE]: { status: 'idle', completionSeq: 1 } });
+  // A new turn while the child keeps working.
+  const turn = run(limits, 15 * MINUTE, { [4 * MINUTE]: { status: 'working', completionSeq: 1 } });
   assert.deepEqual(turn.inactive, [9 * MINUTE]);
 });
 
@@ -195,7 +200,7 @@ test('a report restarts the clock', () => {
   assert.deepEqual(after.inactive, [9 * MINUTE]);
 });
 
-test('a restart resumes the quiet period instead of starting a new one', async () => {
+test('a restart resumes the quiet spell instead of starting a new one', async () => {
   // A record whose last activity was at t=0, whose inactive event already went
   // out for that period, and which was then left alone.
   const child = await spawnedChild(5);
@@ -208,9 +213,9 @@ test('a restart resumes the quiet period instead of starting a new one', async (
   const limits = limitsFor(restored, DEFAULT_LIMITS);
 
   const quiet = run(limits, 20 * MINUTE, {}, seedFor(restored, 0));
-  assert.deepEqual(quiet.inactive, [], 'the period that already fired is not sent again after a restart');
+  assert.deepEqual(quiet.inactive, [20 * MINUTE], 'the notice that already went out is not sent again, and the next comes a threshold later');
 
-  // Activity after the restart opens a new period, which then fires once.
+  // Activity after the restart opens a new spell, which then fires again.
   const moved = run(limits, 20 * MINUTE, { [6 * MINUTE]: { status: 'working', busy: true } }, seedFor(restored, 0));
   assert.deepEqual(moved.inactive, [11 * MINUTE]);
 });
@@ -252,6 +257,17 @@ test('an unread inactive notice is dropped once the child shows activity after i
 
   const moved: ChildRecord = { ...quiet, lastBusyAt: new Date(6 * MINUTE).toISOString() };
   assert.equal(isSuperseded(entry, moved), true, 'output after the notice drops it');
+});
+
+test('a later notice of the same quiet spell stands, though the child has been quiet since before it was made', () => {
+  // The spell began at zero and the child has not moved since, so the third
+  // notice, made at twenty minutes, is about the same quiet.
+  const quiet: ChildRecord = { ...restoredChild(), lastBusyAt: new Date(0).toISOString(), statusChangedAt: new Date(0).toISOString() };
+  const third = { receipt: 'bw-3', childId: 'c', name: 'c', kind: 'pi', paneId: 'w1:p1', event: 'inactive' as const, text: 'quiet', at: new Date(20 * MINUTE).toISOString(), inactiveSince: new Date(0).toISOString(), notice: 3, read: false };
+  assert.equal(isSuperseded(third, quiet), false, 'the spell it names is still the one the child is in');
+
+  const moved: ChildRecord = { ...quiet, lastBusyAt: new Date(6 * MINUTE).toISOString() };
+  assert.equal(isSuperseded(third, moved), true, 'activity after the spell began makes the notice false');
 });
 
 function restoredChild(): ChildRecord {

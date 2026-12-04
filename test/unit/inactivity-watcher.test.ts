@@ -41,7 +41,7 @@ function stubClient() {
   return stub;
 }
 
-function watcherFor(parentId: string, stub: ReturnType<typeof stubClient>, clock: { now: number }): Watcher {
+function watcherFor(parentId: string, stub: ReturnType<typeof stubClient>, clock: { now: number }, published: OutboxEntry[] = []): Watcher {
   return new Watcher({
     client: stub as unknown as HerdrClient,
     parentId,
@@ -49,7 +49,7 @@ function watcherFor(parentId: string, stub: ReturnType<typeof stubClient>, clock
     // Any positive value makes every pass read the screen, so output is seen.
     screenPollMs: 1,
     tickMs: 1_000_000,
-    onEntries: () => {},
+    onEntries: (entries) => void published.push(...entries),
   });
 }
 
@@ -60,6 +60,11 @@ async function evaluate(watcher: Watcher): Promise<void> {
 
 function inactiveEntries(watcher: Watcher): OutboxEntry[] {
   return watcher.outboxEntries().filter((entry) => entry.event === 'inactive');
+}
+
+/** The entry receipts the watcher would hand the adapter now. */
+function releaseNow(watcher: Watcher): string[] {
+  return watcher.pendingEntries().map((entry) => entry.receipt);
 }
 
 test('the watcher sends one inactive notice at the default five minutes, and not again across a restart', async () => {
@@ -152,4 +157,105 @@ test('output on the child screen restarts the clock, and the next quiet period n
   const [notice] = inactiveEntries(watcher);
   assert.ok(notice, 'the second quiet period notifies at its own five minutes');
   assert.match(notice.text, /no activity for 5 min/);
+});
+
+test('the notices repeat at doubling gaps, and a repeat due after fifteen minutes waits fifteen minutes at most', async () => {
+  const parent = saveParent(emptyParent('pi', 'watch-backoff', '/work'));
+  const stub = stubClient();
+  await spawnChild(stub as unknown as HerdrClient, parent, { kind: 'pi', name: 'still-quiet', stuckMinutes: 1_000 });
+  const child = readParent(parent.id)?.children[0];
+  assert.ok(child);
+  const base = Date.parse(child.lastBusyAt);
+  const clock = { now: base };
+  const watcher = watcherFor(parent.id, stub, clock);
+
+  clock.now = base + 5 * MINUTE;
+  await evaluate(watcher);
+  const [first] = inactiveEntries(watcher);
+  assert.ok(first, 'the first notice at five minutes');
+  assert.match(first.text, /no activity for 5 min/);
+  assert.match(first.text, /Notice 1, and the next 5 min after it/);
+  assert.equal(first.notice, 1);
+  assert.equal(first.inactiveSince, new Date(base).toISOString());
+  assert.equal(first.batchedUntil, undefined, 'five minutes is below the batching point, so it goes at once');
+  assert.deepEqual(releaseNow(watcher), [first.receipt]);
+
+  clock.now = base + 10 * MINUTE;
+  await evaluate(watcher);
+  const second = inactiveEntries(watcher).at(-1);
+  assert.equal(second?.notice, 2);
+  assert.equal(second?.batchedUntil, undefined, 'ten minutes is still below the batching point');
+  assert.deepEqual(releaseNow(watcher), [second?.receipt]);
+
+  clock.now = base + 20 * MINUTE;
+  await evaluate(watcher);
+  const third = inactiveEntries(watcher).at(-1);
+  assert.equal(third?.notice, 3);
+  assert.equal(third?.batchedUntil, new Date(base + 35 * MINUTE).toISOString());
+  assert.deepEqual(releaseNow(watcher), [], 'a notice due after fifteen minutes of quiet waits to ride along');
+  assert.equal(readParent(parent.id)?.children[0]?.inactiveNotices, 3, 'the count is on the record before the notice waits');
+
+  clock.now = base + 35 * MINUTE;
+  await evaluate(watcher);
+  assert.deepEqual(releaseNow(watcher), [third?.receipt], 'the wait ends fifteen minutes after the notice was due');
+});
+
+test('a batched notice rides along with another child\'s event', async () => {
+  const parent = saveParent(emptyParent('pi', 'watch-ride', '/work'));
+  const stub = stubClient();
+  await spawnChild(stub as unknown as HerdrClient, parent, { kind: 'pi', name: 'quiet-one', stuckMinutes: 1_000 });
+  await spawnChild(stub as unknown as HerdrClient, parent, { kind: 'pi', name: 'other-one' });
+  const children = readParent(parent.id)?.children ?? [];
+  assert.equal(children.length, 2);
+  const quiet = children[0];
+  assert.ok(quiet);
+  const clock = { now: Date.parse(quiet.lastBusyAt) + 20 * MINUTE };
+  const watcher = watcherFor(parent.id, stub, clock);
+
+  await evaluate(watcher);
+  const held = inactiveEntries(watcher).filter((entry) => entry.childId === quiet.id).at(-1);
+  assert.ok(held?.batchedUntil, 'the third notice is held');
+
+  const other = children[1];
+  assert.ok(other);
+  (watcher as unknown as { acceptReport(report: unknown): void }).acceptReport({ childId: other.id, childName: other.name, status: 'progress', text: 'step two done', at: new Date(clock.now).toISOString(), seq: 1 });
+  const released = releaseNow(watcher);
+  assert.ok(released.includes(held.receipt), 'the held notice rides with the other child\'s report');
+  const report = watcher.outboxEntries().find((entry) => entry.childId === other.id && entry.event === 'report');
+  assert.ok(report && released.includes(report.receipt));
+});
+
+test('a batched notice reaches the parent only with another event, or after its wait', async () => {
+  const parent = saveParent(emptyParent('pi', 'watch-publish', '/work'));
+  const stub = stubClient();
+  await spawnChild(stub as unknown as HerdrClient, parent, { kind: 'pi', name: 'quiet-publish', stuckMinutes: 1_000 });
+  const child = readParent(parent.id)?.children[0];
+  assert.ok(child);
+  const base = Date.parse(child.lastBusyAt);
+  const clock = { now: base };
+  const published: OutboxEntry[] = [];
+  const watcher = watcherFor(parent.id, stub, clock, published);
+
+  // One entry per notice, however many passes hand the same unread one again.
+  const notices = (): (number | undefined)[] => [...new Set(published.filter((entry) => entry.event === 'inactive').map((entry) => entry.notice))];
+
+  // Five and ten minutes go out as they come.
+  clock.now = base + 5 * MINUTE;
+  await evaluate(watcher);
+  clock.now = base + 10 * MINUTE;
+  await evaluate(watcher);
+  assert.deepEqual(notices(), [1, 2]);
+
+  // The notice due at twenty minutes is held, and no pass hands it over.
+  clock.now = base + 20 * MINUTE;
+  await evaluate(watcher);
+  assert.deepEqual(notices(), [1, 2], 'the third notice has not gone out');
+  clock.now = base + 25 * MINUTE;
+  await evaluate(watcher);
+  assert.deepEqual(notices(), [1, 2], 'a held notice does not wake the parent alone');
+
+  // At its wait's end, the same entry goes out.
+  clock.now = base + 35 * MINUTE;
+  await evaluate(watcher);
+  assert.deepEqual(notices(), [1, 2, 3], 'the wait ends fifteen minutes after the notice was due');
 });

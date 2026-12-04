@@ -132,6 +132,8 @@ export const LIFETIMES = {
   restartInDoubt: 'run',
   inactiveMs: 'child',
   inactiveNotifiedFor: 'child',
+  inactiveNotices: 'child',
+  inactiveKind: 'child',
   restartRequestedAt: 'child',
   restartRoute: 'child',
   restartedAt: 'child',

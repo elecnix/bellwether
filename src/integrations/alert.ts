@@ -9,9 +9,30 @@ import type { OutboxEntry } from '../core/types.ts';
 
 const FOOTER = 'Read more with agent_read. Reply with agent_send.';
 
+function span(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m${String(seconds % 60).padStart(2, '0')}s`;
+  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}m`;
+}
+
+/**
+ * An inactive event says how long the child has been quiet when the parent
+ * reads it, measured from the spell's start so a notice that waited reads
+ * true, or nothing for another event type.
+ */
+export function quietNote(entry: OutboxEntry, now = Date.now()): string {
+  if (entry.event !== 'inactive' || entry.inactiveSince === undefined) return '';
+  const since = Date.parse(entry.inactiveSince);
+  if (Number.isNaN(since)) return '';
+  const how = entry.quietKind === 'call' ? 'inside a command for' : 'quiet for';
+  return ` (${how} ${span(now - since)})`;
+}
+
 /** One event's first line and its text. */
 function block(entry: OutboxEntry, now: number): string {
-  return `${childLabel({ name: entry.name, paneId: entry.paneId, id: entry.childId })} ${entry.event}, a ${entry.kind} agent — receipt ${entry.receipt}${lateNote(entry, now)}\n${entry.text}`;
+  return `${childLabel({ name: entry.name, paneId: entry.paneId, id: entry.childId })} ${entry.event}, a ${entry.kind} agent — receipt ${entry.receipt}${lateNote(entry, now)}${quietNote(entry, now)}\n${entry.text}`;
 }
 
 /** The roster line, after a blank line, or nothing when the line is empty. */

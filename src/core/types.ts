@@ -713,6 +713,14 @@ export interface ChildRecord {
   /** The quiet period whose inactive event already went out, as an ISO time. Survives a restart. */
   readonly inactiveNotifiedFor?: string;
   /**
+   * How many inactivity notices the quiet period above has sent. Each notice
+   * doubles the wait for the next, and a daemon that starts again goes on
+   * from this count rather than sending the first notice over (issue #636).
+   */
+  readonly inactiveNotices?: number;
+  /** The clock the notices of that quiet period count from: the last activity, or a command the child is inside. */
+  readonly inactiveKind?: 'activity' | 'call';
+  /**
    * Set when the child asked to be restarted, and cleared once the daemon has
    * restarted it. The deferral is on the record, not in a timer, so a daemon
    * that stops mid-wait finishes it on its next start.
@@ -1400,6 +1408,20 @@ export interface OutboxEntry {
    * superseded entry counts as read and is never delivered again.
    */
   supersededBy?: string;
+  /**
+   * For an inactive notice, when the quiet spell began, so the alert says how
+   * long the child has been quiet however late the notice arrives.
+   */
+  inactiveSince?: string;
+  /** For an inactive notice, its place in the quiet spell: the first is 1. */
+  notice?: number;
+  /** For an inactive notice, the clock its spell counts from: the last activity, or a command the child is inside. */
+  quietKind?: 'activity' | 'call';
+  /**
+   * Set on an inactive notice that waits for another event rather than
+   * waking the parent alone, with the time its wait ends.
+   */
+  batchedUntil?: string;
 }
 
 /** One report a child wrote to its parent's spool file. */

@@ -43,6 +43,7 @@ import { releaseWorkspace } from './workspace.ts';
 import { endingOf } from './link-ending.ts';
 import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
 import { agentNamed } from './placement.ts';
+import { DEFAULT_INACTIVE_MS, INACTIVE_BATCH_WAIT_MS, batchedNotice, inactiveDueAfter, releasable } from './inactivity.ts';
 import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
 import { cleanupDone, cleanupExpired, cleanupLeft, cleanupSuperseded } from './cleanup-pending.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
@@ -167,6 +168,9 @@ export interface MissingExit {
   name: string;
   paneId: string;
 }
+
+/** What an inactive notice carries beside its text: its place in the quiet spell and when a batched one goes out. */
+type InactiveNotice = Pick<OutboxEntry, 'inactiveSince' | 'notice' | 'quietKind' | 'batchedUntil'>;
 
 export class Watcher {
   private readonly clientFor: ClientFor;
@@ -421,7 +425,7 @@ export class Watcher {
    */
   pendingEntries(): OutboxEntry[] {
     this.settleStale();
-    return this.outbox.pending();
+    return releasable(this.outbox.pending(), this.now(), new Set());
   }
 
   markRead(receipt: string): void {
@@ -1258,16 +1262,31 @@ export class Watcher {
       // (issue #592). The transcript is read only once the child is quiet long
       // enough for the rule to fire, so a working child costs no read.
       const inside = !away && callReadDue(state, observation, now, limits) ? await this.openCall(child) : undefined;
-      const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
+      const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined, unreachable: away }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
       this.states.set(child.id, next);
-      if (!event) continue;
-      if (event === 'inactive') {
-        // Written before the offer, so a restart cannot send the same period again.
-        const notifiedFor = new Date(next.lastActivityAt).toISOString();
+      // How many notices the quiet spell has sent goes on the record before
+      // the offer, whether this pass raised one or a stuck event stood for it,
+      // so a daemon that starts again cannot send the same one twice.
+      if (next.inactiveNotices !== undefined && next.lastInactiveAt !== undefined && (next.inactiveNotices !== (child.inactiveNotices ?? 0) || next.firedInactiveFor !== Date.parse(child.inactiveNotifiedFor ?? ''))) {
+        const since = new Date(next.firedInactiveFor ?? next.lastActivityAt).toISOString();
+        const notices = next.inactiveNotices;
+        const kind = next.inactiveKind ?? 'activity';
         updateChild(this.parentId, child.id, (entry) => {
-          inactiveNoticed(entry, notifiedFor);
+          inactiveNoticed(entry, since, notices, kind);
         });
       }
+      if (!event) continue;
+      // An inactive notice due after the batching point waits for another
+      // event, or for its wait to end, rather than waking the parent alone.
+      const quiet = next.lastInactiveAt === undefined ? 0 : now - next.lastInactiveAt;
+      const notice = event === 'inactive'
+        ? {
+            inactiveSince: new Date(next.firedInactiveFor ?? next.lastActivityAt).toISOString(),
+            notice: next.inactiveNotices ?? 1,
+            quietKind: next.inactiveKind ?? 'activity',
+            ...(batchedNotice(quiet) ? { batchedUntil: new Date(now + INACTIVE_BATCH_WAIT_MS).toISOString() } : {}),
+          }
+        : undefined;
       // Bellwether reports a dialog and never answers it, apart from the
       // dialogs in the harness's set, which answerStartupDialog owns: Claude
       // Code's startup questions, and the two questions it declines for a
@@ -1348,7 +1367,7 @@ export class Watcher {
       const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
       // Written before the offer, so a watcher that starts again cannot send the same turn twice.
       this.remember(child);
-      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside));
+      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside), undefined, notice);
     }
     for (const child of record.children) this.remember(child);
     this.publish();
@@ -1593,7 +1612,7 @@ export class Watcher {
     if (event === 'stuck') return `${childLabel(child)} has been quiet for ${this.age(quietSince, now)}. Last screen lines:\n${trim(await this.screenTail(child))}`;
     if (event === 'inactive') {
       const call = inside ? this.insideCall(inside, now) : '';
-      return `${childLabel(child)} has shown no activity for ${this.age(quietSince, now)}, and its status is ${child.lastStatus}.${call}${this.awayWarning(child)}${this.relayWarning(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
+      return `${childLabel(child)} has shown no activity for ${this.age(quietSince, now)}, and its status is ${child.lastStatus}.${call}${this.awayWarning(child)}${this.relayWarning(child)}${this.nextNotice(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
     }
     // The turn's own last message, never the last report: a report is an event
     // of its own, and the record keeps it after the turn it belonged to.
@@ -1769,14 +1788,14 @@ export class Watcher {
     return { text: transcript ? lastAssistantMessage(transcript) : undefined };
   }
 
-  private offer(child: ChildRecord, event: ChildEventKind, given: string, via?: ReportVia): void {
+  private offer(child: ChildRecord, event: ChildEventKind, given: string, via?: ReportVia, notice?: InactiveNotice): void {
     // The parent hears each answer Bellwether gave for the child once, with
     // the first event after it, right under the event's first line.
     const { taken, earlier } = takeUntoldDecisions(this.parentId, child.id);
     const [headline = '', ...rest] = given.split('\n');
     const text = taken.length ? [headline, describeDecisions(childLabel(child), taken, earlier), ...rest].join('\n') : given;
     const state = event === 'blocked' || event === 'stuck' || event === 'idle' ? { status: child.lastStatus, stateChangeSeq: child.stateChangeSeq } : {};
-    this.outbox.offer({ childId: child.id, name: child.name, kind: child.kind, paneId: child.paneId, event, text, at: new Date().toISOString(), ...state, ...(via ? { via } : {}) });
+    this.outbox.offer({ childId: child.id, name: child.name, kind: child.kind, paneId: child.paneId, event, text, at: new Date().toISOString(), ...state, ...(via ? { via } : {}), ...(notice ?? {}) });
     this.outbox.prune();
     this.outbox.save(this.parentId);
   }
@@ -1787,17 +1806,25 @@ export class Watcher {
     this.outbox.settleSuperseded(children);
   }
 
+  /** The receipts this parent's adapter already received, so a repeat neither starts an alert nor releases a held notice. */
+  private readonly handed = new Set<string>();
+
   /**
    * Hand the adapter every unread entry, plus each entry settled without a
    * receipt since the last call, marked read, so a client holding one drops
-   * it instead of sending it again.
+   * it instead of sending it again. A notice that waits for another event
+   * goes only beside one the parent has not received, or once its wait ends.
    */
   private publish(): void {
     this.settleStale();
     const settled = this.outbox.takeSettled();
     const pending = this.outbox.pending();
-    if (!pending.length && !settled.length) return;
-    this.onEntries([...settled, ...pending]);
+    const releasing = releasable(pending, this.now(), this.handed);
+    const receipts = new Set(pending.map((entry) => entry.receipt));
+    for (const receipt of [...this.handed]) if (!receipts.has(receipt)) this.handed.delete(receipt);
+    for (const entry of releasing) this.handed.add(entry.receipt);
+    if (!releasing.length && !settled.length) return;
+    this.onEntries([...settled, ...releasing]);
   }
 
   /** Read parent_report lines the children appended to the spool. */
@@ -2167,6 +2194,26 @@ export class Watcher {
     } finally {
       this.settling.delete(child.id);
     }
+  }
+
+  /**
+   * How long after this notice the parent hears about the same quiet again,
+   * for an inactive event. Each notice of a quiet spell doubles the wait, so
+   * the line says when the next comes rather than leaving a parent to guess
+   * whether it comes at all.
+   */
+  private nextNotice(child: ChildRecord): string {
+    const state = this.states.get(child.id);
+    const notices = state?.inactiveNotices ?? 0;
+    const threshold = limitsFor(child, this.limits).inactiveMs ?? DEFAULT_INACTIVE_MS;
+    const wait = inactiveDueAfter(threshold, notices) - inactiveDueAfter(threshold, Math.max(0, notices - 1));
+    return ` Notice ${notices}, and the next ${this.wait(wait)} after it unless the child moves first.`;
+  }
+
+  /** A waiting time, in the shape the inactivity line uses. */
+  private wait(ms: number): string {
+    const now = this.now();
+    return this.age(now - ms, now);
   }
 
   private age(since: number, now = this.now()): string {

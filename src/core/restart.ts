@@ -72,9 +72,10 @@ import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, staleEnvNames, startHarness, startWithRetry, type LaunchRecord, type NextLaunch } from './spawn.ts';
+import { foregroundArgvOf } from './start-check.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
 import { CONSULT_DELIVER_ENV, consultEnvironment } from './knowledge.ts';
-import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeSettings, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
+import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, requireHarness, resolveTranscript } from './harnesses/index.ts';
@@ -548,7 +549,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
   // Decided before the old pane closes, so a refused route leaves the child running.
   // A child on another machine has its route decided there, by the same rule a
   // spawn follows: that machine's file describes the launcher that runs there.
-  const change = options.change ?? child.restartRoute ?? {};
+  let change = options.change ?? child.restartRoute ?? {};
   // Every channel entry the new launch names, decided before anything is
   // written and before the old pane closes: a channel the harness cannot load
   // leaves the child running as it was (issue #561). A channel resolves on the
@@ -556,6 +557,17 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
   // machine has that machine decide, from its own list and its own installs
   // (issue #574).
   const far = hostOf(child) !== LOCAL_HOST;
+  // A record that names no route, as an adoption's does, keeps the one its pane
+  // runs under: started bare, the harness resumes on the tier its session file
+  // saved, and a tier does not resolve without its launcher. The pane's own
+  // foreground process group names the launcher, so the restart reads it there.
+  if (!far && !child.route && !change.via?.trim()) {
+    const kept = await keptRoute(client, child);
+    if (kept) {
+      change = { ...change, via: kept.name, ...(kept.tier ? { model: kept.tier } : {}) };
+      hooks.log?.(`restart: ${child.name} keeps the route its pane runs under, ${kept.name}${kept.tier ? `:${kept.tier}` : ''}`);
+    }
+  }
   const decided: RestartOptions = far ? options : { ...options, change, channels: restartChannels(child, change.channels) };
   // A new read set goes on the record before the start files are written, which list it.
   if (change.reads !== undefined) {
@@ -569,7 +581,17 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     });
   }
   if (far) return restartRemoteChild(parent, child, session, change, hooks, decided);
-  const launch = nextLaunch(child, change, 'restarted');
+  let launch = nextLaunch(child, change, 'restarted');
+  // A bare launch would pass the model the record saved. When that model is a
+  // route's tier, only the launcher resolves it, so the restart takes the route
+  // rather than starting a harness whose every turn fails.
+  if (!launch.route && launch.harnessModel && !change.via?.trim()) {
+    const tierOf = routeServingModel(child.kind, launch.harnessModel);
+    if (tierOf) {
+      launch = nextLaunch(child, { ...change, via: tierOf, model: launch.harnessModel }, 'restarted');
+      hooks.log?.(`restart: ${child.name} starts through route ${tierOf}, because its model ${launch.harnessModel} is that route's tier`);
+    }
+  }
 
   const store: RestartStore = {
     parent,
@@ -580,6 +602,22 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     startFiles: (entry, model) => childStartFiles(parent, entry, undefined, undefined, hooks.piExtension, model, routeSettings(launch.config, launch.route, entry.kind)),
   };
   return restartInPlace(client, store, child, session, launch, hooks, decided);
+}
+
+/**
+ * The route the child's pane runs under, read from the argv of its foreground
+ * process group, or undefined when no launcher in this machine's routes file
+ * starts that line.
+ */
+async function keptRoute(client: HerdrClient, child: ChildRecord): Promise<ChildRoute | undefined> {
+  if (!child.paneId) return undefined;
+  const reply = await client.request('pane.process_info', { pane_id: child.paneId }).catch(() => undefined);
+  const routes = routesFor(undefined);
+  for (const argv of foregroundArgvOf(reply)) {
+    const route = routeOfArgv(argv, routes);
+    if (route) return route;
+  }
+  return undefined;
 }
 
 /**

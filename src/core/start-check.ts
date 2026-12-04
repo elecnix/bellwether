@@ -32,6 +32,21 @@ export interface ProcessInfo {
   foregroundGroup: number;
 }
 
+/**
+ * The argv of each process herdr reports in the pane's foreground group, which
+ * names the launcher a harness runs behind: a restart reads it to keep a route
+ * its record no longer names.
+ */
+export function foregroundArgvOf(reply: unknown): string[][] {
+  const info = typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>)['process_info'] : undefined;
+  const list = typeof info === 'object' && info !== null ? (info as Record<string, unknown>)['foreground_processes'] : undefined;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry) => {
+    const argv = typeof entry === 'object' && entry !== null ? (entry as Record<string, unknown>)['argv'] : undefined;
+    return Array.isArray(argv) && argv.length > 0 && argv.every((word) => typeof word === 'string') ? [argv as string[]] : [];
+  });
+}
+
 export function processInfoOf(reply: unknown): ProcessInfo | undefined {
   const info = typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>)['process_info'] : undefined;
   if (typeof info !== 'object' || info === null) return undefined;

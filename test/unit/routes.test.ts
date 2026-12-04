@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { describeRoutes, inPlaceLine, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routeSettings, routeSettingsArgs, routesPath, type RoutesFile } from '../../src/core/routes.ts';
+import { describeRoutes, inPlaceLine, launchLine, readRoutes, resolveRoute, resolveRouteOn, routeExplanation, routeLabel, routeLaunch, routeOfArgv, routeSettings, routeSettingsArgs, routesPath, type RoutesFile } from '../../src/core/routes.ts';
 
 const ROUTER = {
   launcher: ['example-router', '--yes'],
@@ -266,6 +266,20 @@ test('agent_list shows the route in one short column', () => {
   assert.equal(routeLabel(undefined), 'bare');
   assert.equal(routeLabel({ name: 'example-router', tier: 'example-fast' }), 'example-router:example-fast');
   assert.equal(routeLabel({ name: 'example-router', tier: 'example-fast', keyFile: '/k' }), 'example-router:example-fast (key file)');
+});
+
+
+test('a running command line names the route it starts with, and the tier its arguments name', () => {
+  const withTier = routes({ 'example-router': { ...ROUTER, tierArgs: ['--model', '{tier}'] } });
+  assert.deepEqual(routeOfArgv(['example-router', '--yes', '--model', 'example-fast', 'claude', '--resume', 'abc'], withTier), { name: 'example-router', tier: 'example-fast' });
+  assert.deepEqual(routeOfArgv(['example-router', '--yes', 'claude'], withTier), { name: 'example-router' }, 'a line with no tier names the route alone');
+  assert.equal(routeOfArgv(['claude', '--resume', 'abc'], withTier), undefined, 'a bare line names no route');
+  assert.equal(routeOfArgv(['example-router', '--no', 'claude'], withTier), undefined, 'one word of the launcher is not the launcher');
+  // The tier argument may be glued, as tierArgs writes it.
+  const glued = routes({ 'example-router': { ...ROUTER, tierArgs: ['--model={tier}'] } });
+  assert.deepEqual(routeOfArgv(['example-router', '--yes', '--model=example-deep', 'claude'], glued), { name: 'example-router', tier: 'example-deep' });
+  // A tier the file no longer lists is still the tier the pane runs; the route name is what the record needs.
+  assert.deepEqual(routeOfArgv(['example-router', '--yes', '--model', 'example-gone', 'claude'], withTier), { name: 'example-router', tier: 'example-gone' });
 });
 
 test('doctor explains each route from its own config, and names the children on it', () => {

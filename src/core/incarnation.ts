@@ -79,6 +79,7 @@ export const LIFETIMES = {
   name: 'child',
   agentName: 'child',
   model: 'child',
+  bareModel: 'child',
   route: 'child',
   kind: 'child',
   harness: 'child',

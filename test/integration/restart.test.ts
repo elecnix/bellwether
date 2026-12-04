@@ -32,6 +32,7 @@ import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
 import { resumeChild } from '../../src/core/resume.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
+import { mcpConfigPath } from '../../src/core/paths.ts';
 
 interface Rig {
   fake: FakeHerdr;
@@ -215,6 +216,63 @@ test('an adopted child restarts in the pane it already has, and its pane is neve
   assert.equal(pane?.cwd, '/work/repo', 'the harness runs in the child\'s directory');
 });
 
+
+/** Write this case's routes file: a launcher whose tier the command line carries. */
+function writeRoutes(root: string): void {
+  const file = path.join(root, 'routes.json');
+  process.env['BELLWETHER_ROUTES'] = file;
+  fs.writeFileSync(
+    file,
+    `${JSON.stringify({
+      routes: {
+        'example-router': {
+          launcher: ['example-router', '--yes'],
+          tierArgs: ['--model', '{tier}'],
+          tiers: ['example-front', 'example-fast'],
+          defaultTier: 'example-front',
+          harnesses: ['claude'],
+        },
+      },
+    }, null, 2)}\n`,
+  );
+}
+
+test('a restart keeps the route its pane runs under when the record names none', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  writeRoutes(root);
+  const rig = await herdr(t);
+  const id = parent('restart-keeps-route');
+  // An adopted record names no route: adoption derives a bare start line.
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, {
+    screen: CLAUDE_EMPTY,
+    launcher: ['example-router', '--yes', '--model', 'example-front'],
+    args: ['--resume', 'sess-1'],
+  });
+
+  await context(id, rig).tool('agent_restart', { target: 'worker' });
+
+  const typed = String(rig.world.panes.get('w1:p3')?.typed);
+  assert.match(typed, /example-router --yes --model example-front claude /, 'the new harness goes through the launcher the pane ran under');
+  assert.deepEqual(children(id)[0]?.route, { name: 'example-router', tier: 'example-front' }, 'and the record keeps it for the next restart');
+});
+
+test('a restart whose only model is a route tier takes the route instead of starting bare', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  writeRoutes(root);
+  const rig = await herdr(t);
+  const id = parent('restart-tier-model');
+  // The record kept the model a route start named, and no route to resolve it.
+  upsertChild(id, worker({ origin: 'adopt', bareModel: 'example-front' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  await context(id, rig).tool('agent_restart', { target: 'worker' });
+
+  const typed = String(rig.world.panes.get('w1:p3')?.typed);
+  assert.match(typed, /example-router --yes --model example-front claude /, 'the launcher resolves the tier a bare harness could not');
+  assert.deepEqual(children(id)[0]?.route, { name: 'example-router', tier: 'example-front' });
+});
+
 test('an adopted child restarts with the files it names and every channel its session loaded', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
@@ -252,6 +310,9 @@ test('an adopted child restarts with the files it names and every channel its se
   assert.ok(filesAtStart?.config.endsWith('.json') && filesAtStart.settings.endsWith('.json'), 'the line names a config and a settings file');
   assert.equal(fs.existsSync(filesAtStart?.config ?? ''), true, 'the MCP configuration the line names exists');
   assert.equal(fs.existsSync(filesAtStart?.settings ?? ''), true, 'the settings file the line names exists');
+  assert.equal(filesAtStart?.config, mcpConfigPath('child-worker'), 'the config is the child\'s own, not the shared adopted one');
+  const config = JSON.parse(fs.readFileSync(filesAtStart?.config ?? '', 'utf8')) as { mcpServers: Record<string, { args: string[] }> };
+  assert.deepEqual(config.mcpServers['bellwether']?.args.slice(-2), ['--child', 'child-worker'], 'so its server knows which child it serves, and offers parent_report');
   assert.equal(closingAtStart, 'w1:p3', 'the record still marks the pane as closing when the new harness starts, so the watcher cannot read the release as an exit');
   // The mark is released by the run that started, so nothing waits on it.
   assert.equal(readParent(id)?.children[0]?.closing, undefined, 'a started run clears the closing mark with the rest of the run');

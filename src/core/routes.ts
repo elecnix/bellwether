@@ -706,6 +706,45 @@ export function pairNeedsRoute(pair: BarePair): string | undefined {
   return `${pair.name} was not started: provider ${pair.provider} takes its key from $${variable} in pi's models.json, and a bare child starts with nothing that exports it, so every turn would fail to resolve the key. ${why}, and passing via ${supplier} ${pass} starts the child behind the launcher that supplies it. A caller that names both provider and model starts the child bare, and Bellwether reports a turn that fails on the key.`;
 }
 
+/**
+ * The route a running command line starts with, and the tier its arguments
+ * name. A restart reads it from the pane's foreground process group when the
+ * child's record names no route, as an adopted session's does: without it the
+ * harness starts bare and resumes on the tier its session file saved, which
+ * only the launcher resolves. The launcher and its tier arguments come from
+ * this machine's routes file, so a file that changed can still recognise the
+ * line the pane runs.
+ */
+export function routeOfArgv(argv: readonly string[], routes: RoutesFile): ChildRoute | undefined {
+  for (const [name, config] of Object.entries(routes.routes)) {
+    if (argv.length < config.launcher.length) continue;
+    if (!config.launcher.every((word, index) => argv[index] === word)) continue;
+    const rest = argv.slice(config.launcher.length);
+    let tier: string | undefined;
+    const pattern = config.tierArgs;
+    if (pattern && rest.length >= pattern.length) {
+      let matched = true;
+      for (let index = 0; index < pattern.length; index += 1) {
+        const want = pattern[index]!;
+        const have = rest[index];
+        if (have === undefined) { matched = false; break; }
+        if (!want.includes('{tier}')) {
+          if (want !== have) { matched = false; break; }
+          continue;
+        }
+        const [before, after] = want.split('{tier}');
+        const head = before ?? '';
+        const tail = after ?? '';
+        if (!have.startsWith(head) || !have.endsWith(tail) || have.length <= head.length + tail.length) { matched = false; break; }
+        tier = have.slice(head.length, have.length - tail.length);
+      }
+      if (!matched) tier = undefined;
+    }
+    return { name, ...(tier ? { tier } : {}) };
+  }
+  return undefined;
+}
+
 /** This machine's definition of a route, or undefined when the file does not define it. */
 export function routeHere(name: string): RouteConfig | undefined {
   try {

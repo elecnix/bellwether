@@ -562,7 +562,7 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.28', {
     'request_retirement.orphan_cards': 'A child retires while it still waits on a card it posted, and the reply gives each card it orphans.',
     'agent_stop.orphan_cards': 'A parent closes a child that still waits on a card it posted, and the reply gives each card it orphans.',
-  }),
+  }, [640]),
 ];
 
 /**

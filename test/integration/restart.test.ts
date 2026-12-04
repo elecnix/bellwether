@@ -1395,6 +1395,18 @@ function backgroundStarted(id: string): string {
   return JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: `Command running in background with ID: ${id}. Output is being written to: /tmp/claude-1000/example/tasks/${id}.output.` }] } });
 }
 
+/** A transcript line that starts a background agent, which runs inside the harness and leaves no process. */
+function backgroundAgentStarted(id: string): string {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: `Async agent launched successfully.\nagentId: ${id} (internal ID - do not mention to user.)` }] } });
+}
+
+/** The transcript of a session that started each agent in the background, and heard the ones named as done. */
+function transcriptWithAgents(running: string[], finished: string[] = []): string {
+  const file = path.join(bellwetherHome(), `transcript-agents-${running.join('-') || 'none'}.jsonl`);
+  fs.writeFileSync(file, [...finished.map(backgroundFinished), ...running.map(backgroundAgentStarted)].join('\n'));
+  return file;
+}
+
 /** A transcript line that reports a background task finished, which is the notification Claude Code queues. */
 function backgroundFinished(id: string): string {
   return JSON.stringify({ type: 'user', message: { role: 'user', content: `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_example</tool-use-id>\n<status>completed</status>\n<summary>Background command "example" completed (exit code 0)</summary>\n</task-notification>` } });
@@ -1412,8 +1424,10 @@ test('a restart whose session reports background work is refused before any key 
   const rig = await herdr(t);
   const id = parent('restart-background-reported');
   // One task finished and two still running, so the count comes from what the
-  // session reports rather than from anything the restart assumes.
-  upsertChild(id, worker({ origin: 'adopt', transcript: transcriptWith(['bash_x2', 'bash_x3'], ['bash_x1']) }));
+  // session reports rather than from anything the restart assumes. They are
+  // background agents, which run inside the harness: a shell task is checked
+  // against the process tree first, and a fake pane has no process to find.
+  upsertChild(id, worker({ origin: 'adopt', transcript: transcriptWithAgents(['agent_x2', 'agent_x3'], ['agent_x1']) }));
   liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitAsks: { tasks: 2 } });
   const { tool } = context(id, rig);
 
@@ -1428,6 +1442,22 @@ test('a restart whose session reports background work is refused before any key 
   assert.deepEqual(calls(rig.fake, 'tab.close'), [], 'nothing was closed');
   assert.equal(children(id)[0]?.paneId, 'w1:p3', 'the record still names the pane');
   assert.equal(children(id)[0]?.restartRequestedAt, undefined, 'nothing was taken as a restart');
+});
+
+test('a shell task whose process is gone no longer refuses the restart it left behind (issue #573)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stale-markers');
+  // Two shell tasks started and never reported finished, as a killed task
+  // leaves them: no process in the pane's tree carries either. The transcript
+  // alone used to refuse this restart forever.
+  upsertChild(id, worker({ origin: 'adopt', transcript: transcriptWith(['bash_x1', 'bash_x2']) }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+  assert.match(text, /Restarted worker/, text);
+  assert.ok(calls(rig.fake, 'agent.send_keys').length > 0, 'the quit keys went out');
+  assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-1', 'the session came back in its pane');
 });
 
 test('a background-work question that arrives anyway is answered Stay, and the restart refuses with the count (issue #573)', async (t) => {

@@ -62,10 +62,17 @@ if [[ ! -f $manifest ]]; then
 else
 	if command -v sha256sum >/dev/null 2>&1; then digest=(sha256sum); else digest=(shasum -a 256); fi
 	release_files=$(grep -c . "$manifest")
-	while IFS= read -r line; do
-		[[ $line == *': OK' ]] && continue
-		missing+=("$styles/${line%: *} does not match the release: ${line##*: }")
-	done < <(cd "$styles" 2>/dev/null && LC_ALL=C "${digest[@]}" -c "$manifest" 2>/dev/null)
+	# Each file is hashed here and compared with the manifest, rather than read
+	# back through the tool's -c verdict: GNU sha256sum and macOS's BSD one write
+	# a missing file to stderr in their own words, and only shasum prints a
+	# FAILED line, so a check that parsed that output passed on a machine with
+	# sha256sum while one rule was gone. 160 files, one hash each.
+	while read -r want path; do
+		[[ -n $want && -n $path ]] || continue
+		got=$(cd "$styles" 2>/dev/null && LC_ALL=C "${digest[@]}" "$path" 2>/dev/null | awk '{ print $1 }')
+		[[ $got == "$want" ]] && continue
+		missing+=("$styles/$path does not match the release: FAILED")
+	done <"$manifest"
 fi
 
 if ((${#missing[@]} > 0)); then

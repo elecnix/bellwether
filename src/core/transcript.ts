@@ -354,6 +354,14 @@ export interface OpenCall {
 export interface SessionWork {
   /** The background tasks the harness has not reported finished, by id (issue #573). */
   background: string[];
+  /**
+   * The background tasks a shell runs, whose liveness the process tree can
+   * check: a task whose process is gone left its start marker in the
+   * transcript, because a killed task writes no end (issue #573).
+   */
+  shellBackground: string[];
+  /** The background agents, which run inside the harness and leave no process of their own. */
+  agentBackground: string[];
   /** The call the session is inside, when the newest turn made one and it has no result yet. */
   openCall?: OpenCall;
 }
@@ -373,15 +381,19 @@ export function sessionWorkIn(file: string): SessionWork | undefined {
     return undefined;
   }
   const lines = content.split('\n');
-  const background = new Set<string>();
+  const shells = new Set<string>();
+  const agents = new Set<string>();
   for (const line of lines) {
     if (!line.trim()) continue;
-    for (const match of line.matchAll(BACKGROUND_TASK_START)) background.add(match[1] as string);
-    for (const match of line.matchAll(BACKGROUND_AGENT_START)) background.add(match[1] as string);
-    for (const match of line.matchAll(BACKGROUND_TASK_END)) background.delete(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_TASK_START)) shells.add(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_AGENT_START)) agents.add(match[1] as string);
+    for (const match of line.matchAll(BACKGROUND_TASK_END)) {
+      shells.delete(match[1] as string);
+      agents.delete(match[1] as string);
+    }
   }
   const openCall = openCallInLines(lines);
-  return { background: [...background], ...(openCall ? { openCall } : {}) };
+  return { background: [...new Set([...shells, ...agents])], shellBackground: [...shells], agentBackground: [...agents], ...(openCall ? { openCall } : {}) };
 }
 
 /** The most characters a call's detail keeps, so a long command stays on one line. */

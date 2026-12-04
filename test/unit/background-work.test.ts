@@ -10,7 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { keepKey, listedRows } from '../../src/core/startup-dialogs.ts';
-import { backgroundWorkIn } from '../../src/core/transcript.ts';
+import { backgroundWorkIn, sessionWorkIn } from '../../src/core/transcript.ts';
+import { liveBackground } from '../../src/core/pane-reuse.ts';
 import { backgroundWorkQuestion } from '../fixtures/claude-screens.ts';
 
 const ASKS = /Background work is running/u;
@@ -81,4 +82,29 @@ test('the count adds the rows the question had no room to draw', () => {
   const plain = [...lines.slice(0, options), '  4 items', ...lines.slice(options)].join('\n');
   const content = [...lines.slice(0, options), '         ', ...lines.slice(options)].join('\n');
   assert.deepEqual(listedRows({ plain, content }, ASKS), { rows: lines.slice(3, options).filter((line) => line.trim()).map((line) => line.trim()), hidden: 4 });
+});
+
+test('a shell task and a background agent are told apart, because only a shell task leaves a process to check', (t) => {
+  const work = sessionWorkIn(transcript(scratch(t), [started('bash_x1'), agentStarted('agent_x1'), finished('bash_x2')]));
+  assert.deepEqual(work?.shellBackground, ['bash_x1']);
+  assert.deepEqual(work?.agentBackground, ['agent_x1']);
+  assert.deepEqual(work?.background.sort(), ['agent_x1', 'bash_x1']);
+});
+
+test('a killed shell task leaves its start marker forever, and the process tree is what ends it', (t) => {
+  // The case a person met on 2026-12-04: a session whose transcript carried 55
+  // start markers with no end, because each task had been killed or stopped by
+  // killing its process, so every later restart refused over work that was gone.
+  const lines = Array.from({ length: 55 }, (_, index) => started(`bash_killed_${index}`));
+  lines.push(agentStarted('agent_live'));
+  const work = sessionWorkIn(transcript(scratch(t), lines));
+  assert.equal(work?.shellBackground.length, 55);
+  assert.equal(liveBackground(work!, []), 1, 'with no job in the process tree, only the agent counts');
+  assert.equal(liveBackground(work!, [{ pid: 7, command: 'npm test' }]), 56, 'a job the tree shows keeps the transcript count as it stands');
+  assert.equal(liveBackground(work!, { unknown: 'herdr did not report the pane' }), 56, 'an unreadable tree keeps the transcript count as it stands');
+});
+
+test('a shell task whose process still runs keeps its place in the count', (t) => {
+  const work = sessionWorkIn(transcript(scratch(t), [started('bash_x1'), started('bash_x2')]));
+  assert.equal(liveBackground(work!, [{ pid: 7, command: 'gh monitor 12 --until merged' }]), 2);
 });

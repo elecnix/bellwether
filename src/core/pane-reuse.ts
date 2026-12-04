@@ -20,7 +20,9 @@
 import { HerdrApiError, type HerdrClient, type HerdrEvent } from './herdr-client.ts';
 import { detectModal } from './modal.ts';
 import { harnessFor, type HarnessEntry } from './harnesses/index.ts';
-import { processInfoOf } from './start-check.ts';
+import { processInfoOf, type ProcessInfo } from './start-check.ts';
+import { backgroundJobs, processTable, type BackgroundJob, type ProcessEntry } from './move-leftovers.ts';
+import type { SessionWork } from './transcript.ts';
 import type { Screen } from './screen.ts';
 import { keepKey, listedRows } from './startup-dialogs.ts';
 
@@ -85,6 +87,17 @@ export interface QuitOptions {
   /** The harness session and directory, for a harness whose transcript the caller has not located. */
   session?: string;
   cwd?: string;
+  /**
+   * The child id a session carries in its environment, which lets the process
+   * tree say whether the background tasks its transcript names still run. A
+   * restart of a session with no child id leaves it unset and keeps the
+   * transcript's own answer.
+   */
+  childId?: string;
+  /** The pane's shell and foreground group, already read, so the process tree can be walked. */
+  processInfo?: ProcessInfo;
+  /** How to read the process table, for a test; `processTable` otherwise. */
+  processTableFor?: (childId: string) => Promise<ProcessEntry[] | undefined>;
 }
 
 function paneNotThere(error: unknown): boolean {
@@ -134,18 +147,38 @@ async function readScreen(client: HerdrClient, paneId: string, signal?: AbortSig
 }
 
 /**
- * The work a session reports it still runs in the background, as a count: read
- * from the transcript its harness keeps, which is where the session names each
- * task it starts and hears when one ends. Undefined when the harness reports
- * no such thing, when the caller passed none, and when the file cannot be
- * read, because a missing transcript is not a session with nothing running.
+ * The background work a session's transcript names that is still live, as a
+ * count.
+ *
+ * The transcript is where the session names each task it starts and hears
+ * when one ends, so it is the only evidence for a task whose harness runs it
+ * inside its own process, such as a background agent. A task a shell runs
+ * leaves a process, and that process is the stronger evidence. A task Claude
+ * Code killed writes no end marker, so its start stays in the transcript
+ * forever and the transcript alone would refuse every later restart (issue
+ * #573). When the caller knows the child id and the pane's process tree, and
+ * that tree shows no job at all, the shell tasks it names are gone and only
+ * the agents count. Anything the process tree cannot answer, such as a pane
+ * herdr does not describe, leaves the transcript's count as it stands.
  */
-function reportedBackground(entry: HarnessEntry, options: QuitOptions): number | undefined {
-  const read = entry.conversation?.backgroundWork;
-  if (!read) return undefined;
+export function liveBackground(work: SessionWork, jobs: BackgroundJob[] | { unknown: string } | undefined): number {
+  if (Array.isArray(jobs) && jobs.length === 0) return work.agentBackground.length;
+  return work.background.length;
+}
+
+function reportedBackground(entry: HarnessEntry, options: QuitOptions): Promise<number | undefined> | undefined {
   const located = options.transcript ?? (options.session === undefined ? undefined : entry.conversation?.locate(options.session, options.cwd).path);
   if (!located) return undefined;
-  return read(located)?.length;
+  const read = entry.conversation?.sessionWork;
+  if (!read) return Promise.resolve(entry.conversation?.backgroundWork?.(located)?.length);
+  const work = read(located);
+  if (!work) return Promise.resolve(undefined);
+  if (!work.shellBackground.length || !options.childId || !options.processInfo) return Promise.resolve(work.background.length);
+  const tableFor = options.processTableFor ?? processTable;
+  return tableFor(options.childId).then(
+    (table) => (table ? liveBackground(work, backgroundJobs(table, options.processInfo)) : work.background.length),
+    () => work.background.length,
+  );
 }
 
 /**
@@ -217,7 +250,10 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
   // the background. The quit keys of such a session bring up a question, and
   // two of its three options lose that work, so the restart refuses here,
   // with the count and the way out (issue #573).
-  const reported = reportedBackground(entry, options);
+  // The pane's shell and foreground group, so the process tree can say whether
+  // the background tasks the transcript names still run (issue #573).
+  const info = options.processInfo ?? processInfoOf(await client.request('pane.process_info', { pane_id: paneId }, { signal: options.signal }).catch(() => undefined));
+  const reported = await reportedBackground(entry, info ? { ...options, processInfo: info } : options);
   if (reported !== undefined && reported > 0) {
     return { ended: 'not-reusable', holds: 'background-work', reason: backgroundSentence(name, reported) };
   }

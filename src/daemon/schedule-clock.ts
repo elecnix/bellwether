@@ -93,12 +93,17 @@ export class ScheduleClock {
       if (!current || current.state !== 'active') continue;
       const now = this.now();
       const dueAt = Date.parse(current.nextDueAt);
-      if (dueAt <= now) {
-        await this.tick(current, now);
-        continue;
+      try {
+        if (dueAt <= now) {
+          await this.tick(current, now);
+          continue;
+        }
+        const first = nextDue(parseForJob(current.schedule), now, Date.parse(current.createdAt));
+        if (first !== undefined && first < dueAt) await this.rearm(current, now);
+      } catch (error) {
+        // A job that cannot be read or written is its own defect, and it never stops the clock over the others.
+        this.log(`schedule: job ${current.name} failed its pass: ${(error as Error).message}`);
       }
-      const first = nextDue(parseForJob(current.schedule), now, Date.parse(current.createdAt));
-      if (first !== undefined && first < dueAt) await this.rearm(current, now);
     }
   }
 
@@ -167,7 +172,7 @@ export class ScheduleClock {
       const due = `${job.id}:${job.nextDueAt}`;
       if (this.counted.has(due)) return;
       this.counted.add(due);
-      coalesceTick(this.store, job.id, now);
+      coalesceTick(this.store, job.id, Date.parse(job.nextDueAt));
       this.log(`schedule: job ${job.name} holds its lock at ${new Date(now).toISOString()}, so its tick at ${job.nextDueAt} is coalesced`);
     }
   }

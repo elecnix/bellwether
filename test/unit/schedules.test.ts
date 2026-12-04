@@ -126,9 +126,12 @@ test('a tick whose job has ended writes nothing, and a second one for the same d
 test('a coalesced tick counts its lost tick and moves no due time, and a re-arm follows a clock that went back', () => {
   const store = openStore(home());
   const job = addJob(store, draft({ schedule: { cron: '0 * * * *', zone: 'UTC' } }), AT);
-  assert.equal(coalesceTick(store, job.id, AT + 3_600_000).coalesced, 1);
-  assert.equal(coalesceTick(store, job.id, AT + 7_200_000).coalesced, 2);
+  const due = Date.parse(store.job(job.id)?.nextDueAt as string);
+  assert.equal(coalesceTick(store, job.id, due).coalesced, 1);
+  assert.equal(coalesceTick(store, job.id, due).coalesced, 2, 'a second daemon counts the same lost tick');
   assert.equal(store.job(job.id)?.nextDueAt, '2026-12-04T16:00:00.000Z', 'a coalesced tick moves no due time');
+  recordTick(store, job.id, { action: 'noop', now: AT + 3_600_000 });
+  assert.equal(coalesceTick(store, job.id, due).coalesced, 2, 'a count for a due time the record has taken changes nothing');
   const back = rearmJob(store, job.id, AT - 6 * 3_600_000);
   assert.equal(back.nextDueAt, '2026-12-04T10:00:00.000Z', 'a clock six hours back re-arms the job from that instant');
   assert.equal(back.coalesced, 2, 'a re-arm drops nothing the record held');

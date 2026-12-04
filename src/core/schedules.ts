@@ -160,10 +160,14 @@ export function recordTick(store: Store, id: string, tick: { action: JobHistoryE
 
 /**
  * Count a tick that a lock turned away, so the next tick that acts says how
- * many it stands for. The clock counts each due time once.
+ * many it stands for. The caller names the due time it lost, and the count
+ * goes on only while the record still stands there: a record whose due time
+ * moved has already taken its tick, and a write from the older copy would put
+ * that due time back (the one window two daemons share in a hand-over).
  */
-export function coalesceTick(store: Store, id: string, now = Date.now()): JobRecord {
-  const written = store.updateJob(id, (job) => ({ ...job, coalesced: job.coalesced + 1 }));
+export function coalesceTick(store: Store, id: string, dueAt: number): JobRecord {
+  const seen = new Date(dueAt).toISOString();
+  const written = store.updateJob(id, (job) => (job.nextDueAt === seen ? { ...job, coalesced: job.coalesced + 1 } : job));
   if (!written) throw new ScheduleRefused(`no job ${id} in this store, so its coalesced tick had nowhere to go.`);
   return written;
 }

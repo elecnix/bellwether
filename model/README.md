@@ -357,6 +357,32 @@ A freeing ends the parent's supervision of the child, and [#394](https://github.
 | --- | --- | --- | --- |
 | `ClaimHasOwner` | Breaks in 45 states on `FarAdopt`, `Next` | **Holds**, 164,459 states and 1,071,239 generated | **The claim goes with the row it names.** `relay-free` answers with the ids of the records it dropped on the freed session's machine, and `releaseClaims` matches both halves of each claim against them. A machine whose Bellwether predates the answer keeps its claims, which is `KeepsClaim`, and there is nothing else to ask it with. |
 
+### A pane whose holder no longer runs, on top of f20d37e
+
+A pane whose recorded holder had ended without retiring stayed unadoptable, and the topology showed its child with no live parent above it. The holder's session answers to nothing, so its record and its children wait for a resume that never comes.
+
+`Claims.tla` gains `alive`, which says whether a local parent session runs, and the steps `ParentEnds`, `ParentReturns` and `TakeOver`. A parent counts as alive while a connection to this machine's daemon is open for it, or while herdr lists a pane that runs its session. Anything unreadable counts as alive too, which is the conservative half: a record with no herdr socket, a herdr that does not answer, a restart the session asked for and a crossing under way each keep the child with its holder. `TakeOver` is the adoption that takes a pane from a holder that ended, and only where the holder's record names the session the pane runs now. The child moves to the adopting parent under its own id, as a retiring parent's children move (`adoptHeld` in `src/core/disposition.ts`), and a far adopting parent writes its claim in the same step. `TakesDead` turns the step on, and `DeadGuard` is the liveness check itself. With `DeadGuard` off, `TakeOver` also takes from a holder that still runs, which stands for the code before this change.
+
+The step is a single write, as the code's is: `src/core/dead-holder.ts` reads the holder's connection once more under the child's lock, with no await between that read and the move. The model does not split the far adoption's second write, the archive of the dead holder's record, from the claim that goes first; a crash between them leaves the child in both places, where `claimantOf` reports a contested pane.
+
+`TakeoverFromDead` states the rule the code keeps: a takeover never takes from a holder that was alive when it took the child. The ghost `takeGuard` records, per pane, whether the holder was alive at the last takeover, so a holder that says hello again afterwards cannot hide a breach.
+
+| Invariant | `DeadGuard` off | This change | Verdict |
+| --- | --- | --- | --- |
+| `TakeoverFromDead` | Breaks in 12 states | **Holds**, 29,898 states | **Code right.** Every step that takes a child checks the holder first, and the check runs again, on the connection half, with no await before the write. The connection is the half that can change while the call runs; herdr can list the holder's session again only once its harness starts again, which is a separate act on the record the parent keeps. |
+
+`alive` and `takeGuard` enlarge every Claims configuration, and the settled ones that read the ghosts now need the 10G ceiling the earlier rows mention. These rows ran again on top of f20d37e with this change applied. The first column is the same tree with `TakesDead = FALSE`, so the control keeps the new variables and turns the step off:
+
+| Configuration | This tree, with `TakesDead` off | This change |
+| --- | --- | --- |
+| `ClaimsSettled-OneSessionPerId.cfg` | Holds, 581,478 states within 4G | Holds, 15,794,742 states at the 10G ceiling |
+| `ClaimsSettled-IdStableInPane.cfg` | Holds, 581,478 states within 4G | Holds, 15,794,742 states at the 10G ceiling |
+| `ClaimsSettled-IdStableBySession.cfg` | Holds, 581,478 states within 4G | Holds, 15,375,046 states at the 10G ceiling |
+| `ClaimsTakeDead-TakeoverFromDead.cfg` | Not applicable | Holds, 29,898 states |
+| `ClaimsDeadGuardOff-TakeoverFromDead.cfg` | Not applicable | Breaks `TakeoverFromDead` in 12 states |
+
+`Claims.cfg` still stops at its first known breach, `FarClaimCurrent` after `FarAdopt` and `SessionChange`, so the new step changes no row of the table above it. The other configurations reproduce the verdicts the tables above state, and no breach passes through `TakeOver`. `RouteToWatcher`, `RouteUnambiguous`, `SessionOnePane` and `ClaimsFree-ClaimHasOwner` hold. `FarClaimCurrent`, `NoPaneTwoParents` and `PaneOneLiveChild` break in the settled configurations on the same `FarAdopt` and `SessionChange` steps as before. With `KeepsClaim` on, `ClaimHasOwner` breaks in 45 states.
+
 ### Invariants whose wording changed
 
 These invariants now count only adopted claims, since `relay` also records the started children's connections. A connection has no session, and `adoptedParentOf` routes only through adopted claims. A reviewer of the model should read these first, because the change narrows what they say:

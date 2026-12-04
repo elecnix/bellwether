@@ -20,6 +20,7 @@ import { claimUnconfirmed } from '../../src/core/authority.ts';
 import { runStarts } from '../../src/core/incarnation.ts';
 import { ClaimHeldElsewhere, type RemoteReader } from '../../src/core/remote.ts';
 import { RELAY_SCHEMA, readRelayRecord, removeRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { archivedRecord } from '../../src/core/exited.ts';
 import { askStartedHold, claimUnconfirmedLines, cleanupPendingLines, reclaimRemote, remoteOps } from '../../src/core/remote.ts';
 import { RESTART_DEFER_MS } from '../../src/core/restart.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
@@ -346,6 +347,44 @@ test('a pane on another machine is adopted, its record names that machine and it
 
   // Adopting it again is the same child, and the far machine agrees.
   assert.match(await adopt(w, { target: PANE, machine: 'child-box' }), /already a child of this session/);
+});
+
+test('an adoption takes a pane from a parent on its machine that no longer runs, under the child id that session already answers to', async (t) => {
+  const w = await world(t);
+  // A session that ran on child-box ended without retiring, and its record still holds the pane's child.
+  const deadId = inHome(w.childHome, () => {
+    const record = saveParent(emptyParent('claude-code', 'dead-one', '/far/work', { host: 'local', paneId: 'w1:p10', herdrSocket: w.far.socketPath }));
+    upsertChild(record.id, {
+      id: 'kid-old',
+      name: 'orphan',
+      kind: 'claude',
+      harness: 'claude-code',
+      paneId: PANE,
+      host: 'local',
+      cwd: '/far/work',
+      session: { kind: 'id', value: SESSION },
+      startedAt: new Date().toISOString(),
+      lastStatus: 'idle',
+      statusChangedAt: new Date().toISOString(),
+      lastBusyAt: new Date().toISOString(),
+      depth: 1,
+      origin: 'spawn',
+    });
+    return record.id;
+  });
+  const text = await adopt(w);
+  // That machine checked that the holder no longer ran, and let the adoption take the child.
+  assert.match(text, new RegExp(`Adopted first-mate, a claude agent on machine child-box in pane ${PANE}, as child kid-old\\. It was held by session ${deadId}, which no longer runs: herdr lists no pane that runs session ${deadId}`), text);
+  assert.equal(child(w)?.id, 'kid-old', 'the child keeps the id its adapter already sends');
+  assert.equal(child(w)?.origin, 'adopt');
+
+  const left = inHome(w.childHome, () => readParent(deadId)?.children.some((entry) => entry.id === 'kid-old') ?? false);
+  assert.equal(left, false, 'the registry of the session that no longer runs drops the child');
+  const archived = inHome(w.childHome, () => archivedRecord(deadId, 'kid-old'));
+  assert.equal(archived?.paneEnd?.how, 'taken-over');
+  assert.match(archived?.paneEnd?.reason ?? '', new RegExp(`${PARENT_ID} on another machine adopted the pane`));
+  const claim = inHome(w.childHome, () => readRelayRecord('kid-old'));
+  assert.equal(claim?.parentId, PARENT_ID, 'the claim stands under the id the session answers to');
 });
 
 test('an adopted session on another machine whose Bellwether adapter is already connected there gains parent_report, and its report reaches the adopter over the relay', async (t) => {

@@ -778,6 +778,13 @@ export interface RelayAdoptAnswer {
    * predates it leaves it out, and the parent then names only the resume.
    */
   nextStart?: { line?: string; gap?: string };
+  /**
+   * Set when the pane's recorded holder no longer ran, so that machine let
+   * the adoption take its child: the session that held it, the child under
+   * which it held it, and the evidence that it was gone. Added without a
+   * protocol bump: a daemon that predates it leaves it out.
+   */
+  takenFrom?: { parentId: string; childId: string; why: string };
 }
 
 /** The next-start answer a daemon gave, read from an answer whose daemon may predate it. */

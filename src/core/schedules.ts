@@ -121,6 +121,8 @@ export function jobById(store: Store, id: string): JobRecord | undefined {
  */
 export function dueWindow(job: JobRecord, now: number): { dueAt: number; covers: number } {
   const dueAt = Date.parse(job.nextDueAt);
+  // A record whose due time cannot be read is a defect the tick names, never a tick standing for a thousand due times.
+  if (!Number.isFinite(dueAt) || !Number.isFinite(now)) throw new ScheduleRefused(`job ${job.name} (${job.id}) holds nextDueAt ${JSON.stringify(job.nextDueAt)}, which no tick can stand for.`);
   const schedule = parseForJob(job.schedule);
   const anchor = Date.parse(job.createdAt);
   const counted = countDue(schedule, dueAt, now, anchor);

@@ -260,7 +260,7 @@ export function nextDue(schedule: ParsedSchedule, after: number, anchor: number)
  * uses it to say how many due times one tick stands for and since when.
  */
 export function countDue(schedule: ParsedSchedule, first: number, last: number, anchor: number, cap = 1_000): { count: number; last: number | undefined } {
-  if (last < first) return { count: 0, last: undefined };
+  if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return { count: 0, last: undefined };
   let count = 0;
   let latest: number | undefined;
   let at = first;

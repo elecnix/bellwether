@@ -38,7 +38,7 @@ export function scheduleLines(input: ScheduleReportInput): string[] {
     const parent = input.parents.find((record) => record.id === owner);
     const who = parent ? owner : `${owner} (no record on this machine)`;
     const agent = job.current ? `, agent ${job.current.childId} since ${job.current.spawnedAt}` : ', no agent yet';
-    const next = job.state === 'active' ? `next ${job.nextDueAt} (${due(input.now, job.nextDueAt)})` : `ended ${job.until}`;
+    const next = job.state === 'active' ? `next ${job.nextDueAt} (${due(input.now, job.nextDueAt)})` : `end ${job.until}`;
     lines.push(`${level}  schedule: ${job.name} (${job.id}) of ${who}, ${job.state}, ${next}${agent}, ${job.coalesced} coalesced`);
   }
   const active = input.jobs.filter((job) => job.state === 'active').length;

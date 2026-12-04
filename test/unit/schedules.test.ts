@@ -137,6 +137,13 @@ test('a coalesced tick counts its lost tick and moves no due time, and a re-arm 
   assert.equal(back.coalesced, 2, 'a re-arm drops nothing the record held');
 });
 
+test('a record whose due time cannot be read is refused, rather than standing for a thousand due times', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  const broken = store.updateJob(job.id, (record) => ({ ...record, nextDueAt: 'not a time' }));
+  assert.throws(() => dueWindow(broken as JobRecord, AT), (error: unknown) => error instanceof ScheduleRefused && /nextDueAt/.test(error.message));
+});
+
 test('a job writes its fields through the owner alone', () => {
   assert.deepEqual([...JOB_FIELD_NAMES].sort(), ['coalesced', 'current', 'history', 'nextDueAt', 'pending', 'spawnsWithoutReport', 'state', 'unreadTick']);
 });

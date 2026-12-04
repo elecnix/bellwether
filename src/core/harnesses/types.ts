@@ -6,7 +6,7 @@ import type { StartupDialogSet } from '../startup-dialogs.ts';
 import type { ToolSource } from '../tool-source.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { ChildRecord, ChildSession, ModelPair } from '../types.ts';
-import type { OpenCall, TurnError } from '../transcript.ts';
+import type { OpenCall, SessionWork, TurnError } from '../transcript.ts';
 
 /** A harness session, as herdr names it: an id, or the path of its file. */
 export interface HarnessSession {
@@ -266,6 +266,12 @@ export interface Conversation {
    * stop or detach the work (issue #573).
    */
   backgroundWork?(file: string): string[] | undefined;
+  /**
+   * The same read, split by whether a process backs each background task: a
+   * shell task leaves one, and a task whose process is gone left its start
+   * marker behind when it was killed (issue #573).
+   */
+  sessionWork?(file: string): SessionWork | undefined;
   /**
    * The tool call the session is inside, read from a transcript file: a call
    * the harness wrote with no result after it (issue #592). Undefined when the

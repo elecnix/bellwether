@@ -667,7 +667,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   let quit: QuitResult | undefined;
   if (oldPane) {
     try {
-      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
+      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, childId: child.id, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
     } catch (error) {
       release();
       throw new RestartRefused(`${child.name} was not restarted: ${(error as Error).message}`);

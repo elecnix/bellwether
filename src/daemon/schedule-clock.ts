@@ -92,8 +92,8 @@ export class ScheduleClock {
       const current = this.store.job(job.id);
       if (!current || current.state !== 'active') continue;
       const now = this.now();
-      const dueAt = Date.parse(current.nextDueAt);
       try {
+        const dueAt = Date.parse(current.nextDueAt);
         if (dueAt <= now) {
           await this.tick(current, now);
           continue;

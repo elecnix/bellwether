@@ -588,4 +588,18 @@ Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and 
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
 
+### The schedule clock, at a1b0cf1
 
+`Schedule.tla` came with the clock the daemon keeps over scheduled jobs (docs/design/scheduled-spawns.md, issue [#628](https://github.com/elecnix/bellwether/issues/628)). The due time, the lock, the pending mark, the spawn, the record and a daemon that stops between any two of them are a mutation, and two daemons meet during a hand-over and in the minute a restarted daemon catches up.
+
+The spec has one job, two daemons and three due times. Its steps are the clock moving ahead of the record, the job reaching its end, a tick's begin, its read of the agent, its spawn, its hold, its record, a daemon that stops where it stands, a daemon that starts, and the agent's end.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneLiveAgent` | Breaks in 219 states, on `Begin, ActSpawn, Crash, Begin, ActSpawn`, with `SpawnOnDoubt` on | **Holds**, 8,288 distinct states | **A tick spawns only when the read says the agent has ended.** A tick that cannot tell holds, and a spawn needs a `current` that is no longer live. |
+| `PendingBeforeSpawn` | Breaks in 10 states, on `Begin, ActSpawn`, with `SpawnEarly` on | **Holds**, 8,288 states | **The pending mark stands before the child starts.** A daemon that stops between the spawn and the record leaves the mark for the next tick, which is what finds the orphan instead of starting a copy. |
+| `EndedNoSpawn` | Breaks in 54 states, on `Begin, End, ActSpawn`, with `IgnoreState` on | **Holds**, 8,288 states | **A tick reads the job's state inside its lock**, and a job that has ended starts no child. |
+| `HoldKeepsCurrent` | Breaks in 206 states, on `Begin, ActSpawn, Crash, Begin, ActHold`, with `HoldMovesCurrent` on | **Holds**, 8,288 states | **A hold writes the evidence and the history and leaves `current` alone.** |
+| `OneTickPerDue` | Breaks in 590 states, on `Begin, ActAlive, Begin, Record, ActAlive, Record`, with `NoLock` on | **Holds**, 8,288 states | **The job's lock serializes ticks across two daemons**, and a tick records every due time it stands for, so a due time is served once. |
+
+`Schedule.cfg` runs all five invariants together. Each `Schedule-<Invariant>.cfg` runs one, and the calibrations are `ScheduleNoLock-OneTickPerDue.cfg`, `ScheduleIgnoreState-EndedNoSpawn.cfg`, `ScheduleSpawnOnDoubt-OneLiveAgent.cfg`, `ScheduleSpawnEarly-PendingBeforeSpawn.cfg` and `ScheduleHoldMovesCurrent-HoldKeepsCurrent.cfg`. The spec leaves out the message a tick sends, the coalescing of an unread tick, the crash-loop pause and the end that stops an agent, which arrive with issues [#629](https://github.com/elecnix/bellwether/issues/629) and [#631](https://github.com/elecnix/bellwether/issues/631).

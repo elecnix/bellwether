@@ -447,7 +447,7 @@ const BASE: readonly Feature[] = [
   }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
   // A job's notice to its owner is an outbox event that names the job, which a
   // daemon from before it never writes (issue #629).
-  ...brought('argument', 6, '0.1.28', {
+  ...brought('argument', 6, '0.1.29', {
     'outbox.event=schedule': 'A scheduled job that holds, or that pauses after three spawns without a report, tells the session that owns it once, in an event that gives the job rather than a child.',
   }, [PR_SCHEDULE_TICK]),
   // A give moves a child to another session in one step (issue #600). A daemon

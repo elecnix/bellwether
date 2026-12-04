@@ -58,7 +58,7 @@ const PR_INBOX_SPAWNER = 621;
 const PR_SESSION_NAME = 421;
 
 /** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
-const PR_SCHEDULE_TICK = 0;
+const PR_SCHEDULE_TICK = 649;
 
 /** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
 const PR_KNOWLEDGE_WRITE = 525;

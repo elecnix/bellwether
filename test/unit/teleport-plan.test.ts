@@ -75,12 +75,13 @@ test('contract 3: a destination with no inbound path for the notice is refused, 
   assert.equal(teleportRefusals(ready({ inbound: 'no adapter', targetHarness: { path: '/bin/claude', version: '2.1.1' } })).length, 2);
 });
 
-test('contract 4: an adopted child is refused by name, with the issue that lifts the refusal', () => {
+test('contract 4: an adopted child is refused by name until the caller accepts closing the pane Bellwether did not open', () => {
   const adopted = { id: 'c-adopted', name: 'worker', paneId: 'w1:p2', host: LOCAL_HOST, origin: 'adopt' as const };
   const reasons = teleportRefusals(ready(authorityFor(adopted, 'teleport', 'hawthorne')));
   assert.equal(reasons.length, 1, reasons.join('\n'));
   assert.match(reasons[0] ?? '', /worker is an adopted child/);
-  assert.match(reasons[0] ?? '', /issues\/219/);
+  assert.match(reasons[0] ?? '', /close_adopted: true/);
+  assert.deepEqual(teleportRefusals(ready(authorityFor(adopted, 'teleport', 'hawthorne', true))), [], 'the explicit request clears it');
 });
 
 test('the refusals agent_move makes still apply: the same machine, no session, a harness change and a route the destination lacks', () => {

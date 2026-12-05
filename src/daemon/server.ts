@@ -1490,7 +1490,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (typeof args['child'] === 'string' && args['child'].trim()) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
-    if (record.adopted) return `${record.name} is an adopted child: Bellwether did not start it, so it cannot teleport itself. Teleporting an adopted child waits on https://github.com/elecnix/bellwether/issues/219. Nothing was recorded.`;
+    if (record.adopted) return `${record.name} is an adopted child: Bellwether did not start it, so a teleport of it would close a pane it did not open, and the session cannot ask for that on its own behalf. Its parent can teleport it with close_adopted. Nothing was recorded.`;
     const field = (name: string): string | undefined => (typeof args[name] === 'string' && (args[name] as string).trim() ? (args[name] as string).trim() : undefined);
     const machine = field('machine');
     const cwd = field('cwd');

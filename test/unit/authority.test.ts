@@ -43,7 +43,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
     restart: 'yes',
     resume: 'yes',
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2: a move closes the pane it leaves, and Bellwether closes only panes it started\./,
-    teleport: /worker is an adopted child\. .*issues\/219/,
+    teleport: /worker is an adopted child, and Bellwether did not open pane w1:p2: a teleport closes that pane .*close_adopted: true/,
     retire: /was adopted, not spawned by Bellwether, so Bellwether never removes its worktree/,
     // A freeing closes no pane and removes no worktree, so an adopted child may be freed like one Bellwether started.
     free: 'yes',
@@ -57,7 +57,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
     restart: 'yes',
     resume: 'yes',
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2/,
-    teleport: /worker is an adopted child\. .*issues\/219/,
+    teleport: /worker is an adopted child, and Bellwether did not open pane w1:p2: a teleport closes that pane .*close_adopted: true/,
     retire: /was adopted, not spawned by Bellwether, so Bellwether never removes its worktree/,
     free: 'yes',
     give: 'yes',
@@ -109,9 +109,11 @@ test('a stale record answers as the row of how its parent holds it', () => {
   assert.equal(refusal(adoptedStale, 'message'), undefined);
 });
 
-test('the teleport refusal names the destination it would carry the disagreement to', () => {
-  assert.match(refusal(childOn('adopted'), 'teleport', { target: 'hawthorne' }) ?? '', /carry that disagreement to machine hawthorne\./);
-  assert.match(refusal(childOn('adopted'), 'teleport', { target: LOCAL_HOST }) ?? '', /carry that disagreement to this machine\./);
+test('the teleport refusal names the pane Bellwether did not open, and the flag that closes it anyway', () => {
+  assert.match(refusal(childOn('adopted'), 'teleport', { target: 'hawthorne' }) ?? '', /Bellwether did not open pane w1:p2: a teleport closes that pane/);
+  assert.match(refusal(childOn('adopted'), 'teleport', { target: LOCAL_HOST }) ?? '', /close_adopted: true/);
+  assert.equal(refusal(childOn('adopted'), 'teleport', { target: 'hawthorne', closeAdopted: true }), undefined, 'an explicit request may close it');
+  assert.equal(refusal(childOn('started'), 'teleport', { target: 'hawthorne' }), undefined, 'a child Bellwether started needs no flag');
 });
 
 test('the answer that discovers a conflict refuses as the contested row does', () => {

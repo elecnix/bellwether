@@ -65,9 +65,6 @@ export interface TeleportEntry {
   alive: { at: string; proof: 'took-notice' | 'detected' };
 }
 
-/** The issue whose fix lets an adopted child teleport. src/core/authority.ts holds the refusal, and this name stays for its readers. */
-export { ADOPTED_TELEPORT_ISSUE } from './authority.ts';
-
 export interface TeleportRefusalInput extends Omit<RefusalInput, 'exited'> {
   state: TeleportState;
   /** Why this parent may not carry the child, from src/core/authority.ts's decision table (issue #279). */

@@ -318,7 +318,7 @@ test('contract 3: a destination with no inbound path for the notice is refused b
   untouched(w);
 });
 
-test('contract 4: an adopted child is refused by name, with the issue that lifts the refusal', async (t) => {
+test('contract 4: an adopted child is refused until the caller accepts closing the pane Bellwether did not open', async (t) => {
   const w = await twoMachines(t);
   harness(w.here, { claude: '2.1.300' });
   harness(w.box, { claude: '2.1.332' });
@@ -326,8 +326,30 @@ test('contract 4: an adopted child is refused by name, with the issue that lifts
   const failure = await teleportChild(deps(w, fakeSession(w, true).inbox), w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'repo') }).catch((error: unknown) => error);
   assert.ok(failure instanceof TeleportRefusedError, String(failure));
   assert.match(failure.message, /worker is an adopted child/);
-  assert.match(failure.message, /issues\/219/);
+  assert.match(failure.message, /close_adopted: true/);
   untouched(w);
+});
+
+test('an adopted child teleports when the caller accepts closing the pane Bellwether did not open', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  const boxCwd = dir(w.box.user, 'repo');
+  claudeHere(w, hereCwd, { extra: { origin: 'adopt' } });
+  const session = fakeSession(w, true);
+
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd, closeAdopted: true });
+
+  assert.equal(result.state, 'live');
+  const moved = record(w);
+  assert.equal(moved?.origin, 'adopt', 'the record keeps how the child came');
+  assert.equal(moved?.host, 'box');
+  assert.equal(moved?.exitedAt, undefined);
+  assert.equal(w.here.world.panes.has('w1:p3'), false, 'the pane it was adopted in is closed, as the caller asked');
+  assert.equal(harnessStarts(w.box.herdr).length, 1, 'the session starts at the destination');
+  assert.equal(session.pushes.length, 1, 'and the notice reaches it there');
+  assert.equal(moved?.teleports?.at(-1)?.state, 'live');
 });
 
 test('agent_teleport through the tool list replies first with whether the child was told, then with what crossed and what stayed', async (t) => {

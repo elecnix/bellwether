@@ -614,7 +614,7 @@ Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and 
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
 
-### The schedule clock, at d5d1068
+### The schedule clock, at 46c4afd
 
 `Schedule.tla` covers the clock over scheduled jobs that the daemon keeps (docs/design/scheduled-spawns.md, issues [#628](https://github.com/elecnix/bellwether/issues/628) and [#629](https://github.com/elecnix/bellwether/issues/629)). The due time, the lock, the pending mark, the spawn, the record, the id a tick message keeps, the hold that tells the owner and the pause a crash loop earns are a mutation, and two daemons meet during a hand-over and in the minute a restarted daemon catches up.
 

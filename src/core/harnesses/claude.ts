@@ -12,6 +12,7 @@ import { backgroundWorkIn, lastTranscriptModel, lastTurnError, locateClaudeTrans
 import { BELLWETHER_VERSION, claudeConfigDir, claudePluginsFile } from '../version.ts';
 import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
+import { policyAllows, readChannelPolicy, type ChannelPolicy } from '../channel-policy.ts';
 import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
 
 /** The channel entry that loads the child's own server, so its events reach the session. */
@@ -63,8 +64,11 @@ export function inboxPluginEnabled(where: { cwd?: string; env: NodeJS.ProcessEnv
  * to one value: read as a list, the two-argument form swallowed the prompt
  * that followed it.
  */
-export function channelArgs(entries: readonly string[]): string[] {
-  return entries.map((entry) => `--dangerously-load-development-channels=${entry}`);
+export function channelArgs(entries: readonly string[], policy: ChannelPolicy = readChannelPolicy()): string[] {
+  // An entry this machine's policy admits loads on --channels, without a
+  // dialog. Everything else loads as a development channel, behind the dialog
+  // Bellwether answers for the sessions it starts (issue #561).
+  return entries.map((entry) => (policyAllows(entry, policy) ? `--channels=${entry}` : `--dangerously-load-development-channels=${entry}`));
 }
 
 /**

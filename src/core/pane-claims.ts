@@ -188,10 +188,13 @@ export type ClaimDecision = { kind: 'take' } | { kind: 'held'; childId: string }
  * hearing, and the old claim no longer stands for anything, even to the
  * parent that made it.
  */
-export function decideClaim(claim: Pick<PaneClaim, 'parentId' | 'paneId' | 'session'>, holder: Claimant | undefined): ClaimDecision {
+export function decideClaim(claim: Pick<PaneClaim, 'parentId' | 'paneId' | 'session'>, holder: Claimant | undefined, deadLocalHolder = false): ClaimDecision {
   if (!holder) return { kind: 'take' };
   if (holder.where === 'here') {
     if (holder.parentId === claim.parentId) return { kind: 'held', childId: holder.childId };
+    // The caller checked that this parent session no longer runs, and its claim
+    // is the one this adoption takes the pane from (see releaseToFarAdopter).
+    if (deadLocalHolder) return { kind: 'take' };
     return { kind: 'refuse', reason: `pane ${claim.paneId} is already a child of ${holder.parentId}, a parent on that machine, as ${holder.name}` };
   }
   const record = holder.record;
@@ -232,9 +235,9 @@ export function releaseClaims(dropped: readonly { ownerId: string; childId: stri
  * claim, or say who holds the pane. Returns the child id the claim stands
  * under, which is the parent's own one when it already held the pane.
  */
-export function claimPane(claim: PaneClaim, now = new Date()): { childId: string; held: boolean } {
+export function claimPane(claim: PaneClaim, now = new Date(), options: { deadLocalHolder?: boolean } = {}): { childId: string; held: boolean } {
   const holder = claimantOf(claim.paneId);
-  const decision = decideClaim(claim, holder);
+  const decision = decideClaim(claim, holder, options.deadLocalHolder === true);
   if (decision.kind === 'refuse') throw new Error(decision.reason);
   if (decision.kind === 'held') return { childId: decision.childId, held: true };
   // A stale claim goes, so the pane has one holder.

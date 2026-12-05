@@ -39,7 +39,8 @@ import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from '..
 import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
 import { readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
-import { childLeft, childSaidHello, claimPane, startedHold } from '../core/pane-claims.ts';
+import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } from '../core/pane-claims.ts';
+import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
 import { clearDrain } from '../core/daemon-record.ts';
@@ -294,6 +295,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const sockets = new Set<net.Socket>();
   const paneWatches = new Map<net.Socket, (() => void)[]>();
   const attached = new Map<net.Socket, Attached>();
+  /**
+   * Whether the session a record names as a pane's holder still runs: a
+   * connection here, or its session in a pane the herdr it said hello from
+   * lists. An adoption takes a pane only from a holder this answers dead for,
+   * and the answer errs toward alive: a herdr that cannot be read, a record
+   * with no socket, a restart it asked for and a crossing each count as life.
+   */
+  const holderCheck: HolderCheck = {
+    connected: (parentId) => services.has(parentId),
+    life: async (parent) => {
+      const connected = services.has(parent.id);
+      if (connected || !parent.herdrSocket) return holderLife(parent, { connected, agents: undefined });
+      const client = options.herdr ? options.herdr() : new HerdrClient({ socketPath: parent.herdrSocket });
+      const agents = await client.agentList().catch((error: unknown) => {
+        log(`could not read the agents herdr lists for session ${parent.id}, to tell whether it still runs: ${(error as Error).message}`);
+        return undefined;
+      });
+      return holderLife(parent, { connected: services.has(parent.id), agents });
+    },
+  };
   const relaySockets = new Set<net.Socket>();
   // Watches (docs/design/watch-plugins.md): the supervisor runs every plugin on
   // this machine, and the service hands each committed event to the owner's
@@ -1187,6 +1208,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      holderCheck,
       secretTransport,
       watches: watchService,
       // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
@@ -2191,7 +2213,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // A session another parent freed keeps the address its adapter already names, so a report it sends under
           // that id reaches the adopter from the instant of the adoption (issue #600).
           const freed = request.session && !localParentOf(request.childId) ? freedBookOfSession(request.session)?.address : undefined;
-          const answer = claimPane({ parentId: request.parentId, childId: freed ?? request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) });
+          const claimFor = (childId: string, deadHolder = false) => claimPane({ parentId: request.parentId, childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) }, new Date(), deadHolder ? { deadLocalHolder: true } : {});
+          // A parent here that ended without retiring keeps the child alive to a session nobody can reach. This
+          // machine is the one that knows whether it still runs, so it answers for the pane: a dead holder's child
+          // goes to the adopting parent under its own id, and a live holder keeps the refusal word for word.
+          let takenFrom: { parentId: string; childId: string; why: string } | undefined;
+          let answer: { childId: string; held: boolean } | undefined;
+          const holder = registryHolderOf(LOCAL_HOST, request.paneId);
+          if (holder && holder.parent.id !== request.parentId) {
+            const life = await holderCheck.life(holder.parent);
+            log(`relay-adopt: pane ${request.paneId}: the session that holds it, ${holder.parent.id}, ${life.alive ? 'still runs' : 'no longer runs'}: ${life.why}`);
+            if (!life.alive) {
+              const released = await releaseToFarAdopter(holder, request.parentId, request.session, life, holderCheck.connected, (childId) => claimFor(childId, true), log);
+              if (released) {
+                answer = released.answer;
+                takenFrom = released.taken;
+              }
+            }
+          }
+          answer ??= claimFor(freed ?? request.childId);
           log(`relay-adopt: pane ${request.paneId} ${answer.held ? 'was already' : 'is now'} a child of ${request.parentId} on another machine, as ${answer.childId}`);
           // The adopted session's adapter, when one is connected here, now answers to that parent.
           pushTools();
@@ -2199,7 +2239,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // A session with no adapter gains one at its next start, and the line that gives it one names this machine's files (issue #149).
           const reach = sessionReach(request.paneId);
           const next = reach === 'none' ? nextStart(request.kind, request.session ? { kind: request.session.includes('/') ? 'path' : 'id', value: request.session } : undefined, request.paneId) : undefined;
-          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}) }) });
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}), ...(takenFrom ? { takenFrom } : {}) }) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message, code: 'pane_watched' });
         }

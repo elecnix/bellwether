@@ -22,6 +22,7 @@ import { learnChild } from './knowledge-lineage.ts';
 import { clearRetirement } from './retire.ts';
 import { herdrLink } from './spawn.ts';
 import { harnessFor } from './harnesses/index.ts';
+import { takeFromDeadHolder, type HolderCheck, type TakenFrom } from './dead-holder.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 import { resolveInactiveMs } from './inactivity.ts';
 import type { SessionReach } from './adopted-session.ts';
@@ -88,7 +89,15 @@ export interface AdoptOptions {
    * For a pane on another machine: ask that machine's daemon to record the
    * adoption, which refuses a pane someone there already watches.
    */
-  claim?: (host: string, claim: PaneClaim) => Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart }>;
+  claim?: (host: string, claim: PaneClaim) => Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom }>;
+  /**
+   * Whether the parent a record names as the pane's holder still runs. A
+   * daemon passes it; without it, every holder counts as alive, and today's
+   * refusal stands.
+   */
+  holderCheck?: HolderCheck;
+  /** The daemon's log, for the adoption that takes a pane from a parent that no longer runs. */
+  log?: (message: string) => void;
 }
 
 export interface AdoptResult {
@@ -114,6 +123,12 @@ export interface AdoptResult {
   restored?: boolean;
   /** For a pane this parent already held on another machine: why that machine could not confirm the claim. */
   unconfirmed?: string;
+  /**
+   * Set when the pane's recorded holder no longer ran: the session that held
+   * it, the child under which it held it, and the evidence that it was gone.
+   * The child moved to this parent under that same id.
+   */
+  takenFrom?: TakenFrom;
 }
 
 /** The claim that records an adopted child's pane on its machine, under the child id the parent holds. */
@@ -185,6 +200,31 @@ async function confirmHeld(parentId: string, child: ChildRecord, host: string, c
   }
   const current = readParent(parentId)?.children.find((entry) => entry.id === child.id) ?? child;
   return { ...held, child: current, ...(answer.held ? {} : { restored: true }), ...(answer.session ? { session: answer.session } : {}), ...(answer.messages === undefined ? {} : { messages: answer.messages }) };
+}
+
+/**
+ * The result of an adoption that took its pane from a parent that no longer
+ * runs. The child keeps its record, its id and its files, which its session's
+ * adapter already names, so this parent only changes hands. The thresholds the
+ * caller asked for apply, and the turns the pane finished before the adoption
+ * are not news to this parent, as at any adoption.
+ */
+function adoptedTaken(taken: { child: ChildRecord; taken: TakenFrom }, parent: ParentRecord, pane: Pick<HerdrPane, 'paneId' | 'completionSeq'>, host: string, options: AdoptOptions): AdoptResult {
+  const now = new Date().toISOString();
+  const reach = host === LOCAL_HOST ? options.sessionReach?.(pane.paneId) : undefined;
+  const runSession = taken.child.session ? { kind: taken.child.session.kind === 'path' ? ('path' as const) : ('id' as const), value: taken.child.session.value } : undefined;
+  const next = reach === 'none' ? nextStart(taken.child.kind, runSession, pane.paneId) : undefined;
+  updateChild(parent.id, taken.child.id, (entry) => {
+    if (options.name) entry.name = options.name;
+    if (options.stuckMinutes !== undefined) entry.stuckMs = Math.max(1_000, Math.round(options.stuckMinutes * 60_000));
+    if (options.inactiveMinutes !== undefined) entry.inactiveMs = resolveInactiveMs(options.inactiveMinutes);
+    if (reach === 'none' && next) entry.noAdapter = noAdapterEntry(host, now, next);
+    else if (reach !== undefined) delete entry.noAdapter;
+    turnsAlreadyDone(entry, pane.completionSeq);
+  });
+  const child = readParent(parent.id)?.children.find((entry) => entry.id === taken.child.id) ?? taken.child;
+  learnChild(parent, child);
+  return { child, link: herdrLink('pane', child.paneId), already: false, ...(reach ? { session: reach } : {}), takenFrom: taken.taken };
 }
 
 /**
@@ -289,12 +329,27 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const forbidden = options.forbid?.(pane);
   if (forbidden) throw new Error(forbidden);
 
-  const owner = registryHolderOf(host, pane.paneId);
+  const held = (found: { parent: ParentRecord; child: ChildRecord }): Error => new Error(`Pane ${pane.paneId} on ${place(host)} is already a child of ${found.parent.id} as ${found.child.name}, so this session cannot adopt it.`);
+  let owner = registryHolderOf(host, pane.paneId);
   if (owner && owner.parent.id === parent.id) return confirmHeld(parent.id, owner.child, host, options.claim);
-  if (owner) throw new Error(`Pane ${pane.paneId} on ${place(host)} is already a child of ${owner.parent.id} as ${owner.child.name}, so this session cannot adopt it.`);
+  // The holder may have ended without retiring, and its record keeps the child
+  // alive to a session nobody can reach. A holder with any sign of life keeps
+  // today's refusal; a dead one loses the child to this adoption. A pane on
+  // another machine keeps the refusal: that machine holds the claim the old
+  // parent left, and it cannot tell that the holder ended here.
+  const life = owner && host === LOCAL_HOST && options.holderCheck ? await options.holderCheck.life(owner.parent) : undefined;
+  if (owner && (!life || life.alive)) throw held(owner);
   // A session that never loaded an adapter cannot gain one while it runs, so
   // the child would exist and never answer. Refuse before anything is written.
   if (!entry.adoption.can) throw new Error(`Pane ${pane.paneId} on ${place(host)} runs ${pane.agent}, and its session cannot hold a Bellwether adapter unless Bellwether starts it: ${entry.adoption.reason}. Adopting it would make a child that cannot answer, so this session adopted nothing.`);
+  if (owner && life && options.holderCheck) {
+    const taken = await takeFromDeadHolder(owner, parent, pane.agentSessionId, life, options.holderCheck.connected, options.log);
+    if (taken) return adoptedTaken(taken, parent, pane, host, options);
+    // The record changed between the check and the lock, so read it again and decide afresh.
+    owner = registryHolderOf(host, pane.paneId);
+    if (owner && owner.parent.id === parent.id) return confirmHeld(parent.id, owner.child, host, options.claim);
+    if (owner) throw held(owner);
+  }
 
   // The pane's harness may have resumed the session of a child this parent adopted before.
   const earlier = resumableAdoption(parent, host, pane.paneId, pane.agentSessionId);
@@ -306,6 +361,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   let reach: SessionReach | undefined;
   let messages: boolean | undefined;
   let farNext: NextStart | undefined;
+  let farTaken: TakenFrom | undefined;
   let inDoubt: string | undefined;
   if (host === LOCAL_HOST) {
     reach = options.sessionReach?.(pane.paneId);
@@ -318,7 +374,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     if (decision.kind === 'take' && holder?.where === 'away') removeRelayRecord(holder.record.childId);
   } else {
     if (!options.claim) throw new Error(`This session holds no relay connection to machine ${host}, so it cannot ask that machine who watches pane ${pane.paneId}.`);
-    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart } | undefined;
+    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom } | undefined;
     try {
       answer = await options.claim(host, { parentId: parent.id, childId: id, name, kind: pane.agent, paneId: pane.paneId, ...(pane.agentSessionId ? { session: pane.agentSessionId } : {}) });
     } catch (error) {
@@ -335,6 +391,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       reach = answer.session;
       messages = answer.messages;
       farNext = answer.nextStart;
+      farTaken = answer.takenFrom;
     }
   }
   const doubt = inDoubt ? { at: new Date().toISOString(), host, reason: inDoubt } : undefined;
@@ -398,5 +455,5 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   upsertChild(parent.id, child);
   // The adoption is the first stage of the entry, which then outlives the record (issue #501).
   learnChild(parent, child);
-  return { child, link: herdrLink('pane', child.paneId), already: false, ...extra, ...(replaced ? { replaced } : {}), ...doubtful };
+  return { child, link: herdrLink('pane', child.paneId), already: false, ...extra, ...(replaced ? { replaced } : {}), ...(farTaken ? { takenFrom: farTaken } : {}), ...doubtful };
 }

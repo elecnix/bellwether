@@ -43,6 +43,8 @@ interface World {
   once?: string;
   /** How many checks the pull request's head carries; a checked pull request by default. */
   checks?: number;
+  /** What GitHub says blocks the merge (mergeStateStatus); CLEAN by default. */
+  mergeState?: string;
   dirty: string;
   ciConclusion: string;
   /** Each read of `gh run list`, in order; the last one repeats. */
@@ -177,7 +179,7 @@ async function harness(overrides: Partial<World> = {}) {
       return ok(world.treeNotes.filter((note) => note.addedBy).reverse().map((note) => `\0Add a note (#${note.addedBy})\n\n${note.file}\n`).join(''));
     }
     if (line.startsWith('git log --first-parent')) return ok(world.merged.map((pr) => `sha-${pr.number}\t${pr.title} (#${pr.subjectNumber ?? pr.number})\n`).reverse().join(''));
-    if (line.startsWith('gh pr view') && args.includes('statusCheckRollup')) return ok(`${world.checks ?? 2}\n`);
+    if (line.startsWith('gh pr view') && args.some((arg) => arg.includes('statusCheckRollup'))) return ok(`${JSON.stringify({ count: world.checks ?? 2, state: world.mergeState ?? 'CLEAN' })}\n`);
     if (line.startsWith('gh pr view')) {
       const pr = world.merged.find((each) => String(each.number) === args[2]);
       if (!pr) return { code: 1, stdout: '', stderr: `GraphQL: Could not resolve to a PullRequest with the number of ${args[2]}.` };
@@ -461,6 +463,18 @@ test('a pull request whose repository runs no checks merges without a watch', as
   const outcome = await release({ version: '0.1.4' }, h.deps);
   assert.equal(outcome.state, 'awaiting-approval');
   assert.ok(!h.calls.some((call) => call.includes('--until')), 'nothing is watched when there is no check to watch');
+  assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
+});
+
+test('a pull request opened seconds ago shows an empty rollup and is watched, not merged', async () => {
+  // A repository with no checks shows an empty rollup too, and the first fix
+  // merged on it at once: #655 was refused by the base branch policy, because
+  // its own workflows had not registered yet. Nothing blocks the merge is what
+  // makes an empty rollup settled.
+  const h = await harness({ once: '{"type":"first-poll"}', monitor: '{"type":"ci-all-green"}', checks: 0, mergeState: 'BLOCKED' });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  assert.ok(h.calls.some((call) => call.includes('--until')), 'a blocked empty rollup falls through to the watch');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
 });
 

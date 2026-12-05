@@ -71,6 +71,11 @@ export interface CarryRequest {
   /** Why the child crosses, for the log. */
   reason?: string;
   /**
+   * Close the source pane of an adopted child, which Bellwether did not open,
+   * because the caller asked for the crossing knowing that (issue #219).
+   */
+  closeAdopted?: boolean;
+  /**
    * Cross even though the child would leave work behind on the source: a
    * background job that ends with its session there, or a worktree it worked
    * in that holds uncommitted changes or unpushed commits. The reply names each.
@@ -313,7 +318,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       // does not cut one (issue #398). The crossing itself reads the status again.
       status: request.deferTurn ? 'idle' : child.lastStatus,
       state,
-      ...authorityFor(child, policy.verb, target),
+      ...authorityFor(child, policy.verb, target, request.closeAdopted),
       source,
       target,
       moveInFlight,

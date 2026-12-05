@@ -75,15 +75,17 @@ export const ACTS: readonly Act[] = ['message', 'restart', 'resume', 'move', 'te
 /** What an act needs beyond the record: where a carry goes. */
 export interface ActContext {
   target?: string;
+  /**
+   * The caller asked to close the source pane of an adopted child, a pane
+   * Bellwether did not open. Only an explicit request sets it (issue #219).
+   */
+  closeAdopted?: boolean;
 }
 
 type Facts = Pick<ChildRecord, 'id' | 'name' | 'paneId' | 'host' | 'launchedAt' | AuthorityField>;
-type Refusal = (child: Facts, context: ActContext) => string;
+type Refusal = (child: Facts, context: ActContext) => string | undefined;
 /** A cell: the act may go ahead, the child's holding row decides, or a refusal with its reason. */
 type Rule = 'permit' | 'as-held' | Refusal;
-
-/** Where an issue that a refusal waits on is tracked. */
-export const ADOPTED_TELEPORT_ISSUE = 'https://github.com/elecnix/bellwether/issues/219';
 
 function machine(host: string | undefined): string {
   return !host || host === LOCAL_HOST ? 'this machine' : `machine ${host}`;
@@ -107,8 +109,8 @@ const VERB: Record<Act, string> = {
 
 const notStarted = {
   move: (child: Facts) => `${who(child)} was adopted, not started by Bellwether, so agent_move will not close pane ${child.paneId}: a move closes the pane it leaves, and Bellwether closes only panes it started.`,
-  teleport: (child: Facts, context: ActContext) =>
-    `${child.name} is an adopted child. Bellwether did not start it, and its parent's record and the daemon that holds its pane can disagree about it, so a teleport would carry that disagreement to ${machine(context.target)}. Teleporting an adopted child waits on ${ADOPTED_TELEPORT_ISSUE}.`,
+  teleport: (child: Facts) =>
+    `${child.name} is an adopted child, and Bellwether did not open pane ${child.paneId}: a teleport closes that pane on the machine it leaves. Pass close_adopted: true to close it anyway, or move the session to a pane Bellwether started first.`,
   retire: (child: Facts) => `${child.name} was adopted, not spawned by Bellwether, so Bellwether never removes its worktree. Remove it by hand with \`git worktree remove\` once its work is safe.`,
   watch: (child: Facts) => `${who(child)} was adopted, so its session started under someone else's settings, and a watch would put outside text in a conversation its parent did not start. The session can add a watch of its own with watch_add.`,
 } satisfies Partial<Record<Act, Refusal>>;
@@ -126,7 +128,20 @@ function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule
 // A give moves a record between registries on one machine and closes nothing, so an adopted
 // child moves as a started one does; the record keeps how the child came, and the recipient
 // holds it the same way, so no rule of the adopter's own is exceeded (issue #600, item 11).
-const adoptedRow: Record<Act, Rule> = { message: 'permit', restart: 'permit', resume: 'permit', move: notStarted.move, teleport: notStarted.teleport, retire: notStarted.retire, free: 'permit', give: 'permit', watch: notStarted.watch };
+const adoptedRow: Record<Act, Rule> = {
+  message: 'permit',
+  restart: 'permit',
+  resume: 'permit',
+  move: notStarted.move,
+  // A teleport closes the source pane it leaves, and an adopted pane is the
+  // person's. An explicit request may close it, and the refusal without one
+  // names the flag (issue #219).
+  teleport: (child, context) => (context.closeAdopted ? undefined : notStarted.teleport(child)),
+  retire: notStarted.retire,
+  free: 'permit',
+  give: 'permit',
+  watch: notStarted.watch,
+};
 
 /** The decision table. A cell that refuses gives its reason, so a refusal never reads as a bug. */
 export const DECISIONS = {
@@ -203,8 +218,8 @@ export function contestedRefusal(child: Facts, act: Act, lost: { host: string; r
 }
 
 /** The refusal as a field of a carry's facts, which `teleportRefusals` and the move policy read. */
-export function authorityFor(child: Facts, act: 'move' | 'teleport', target: string): { authority?: string } {
-  const why = refusal(child, act, { target });
+export function authorityFor(child: Facts, act: 'move' | 'teleport', target: string, closeAdopted?: boolean): { authority?: string } {
+  const why = refusal(child, act, { target, ...(closeAdopted ? { closeAdopted } : {}) });
   return why ? { authority: why } : {};
 }
 

@@ -15,6 +15,7 @@ import { addChannel, describeChannelConfig, listChannelConfig, migrateLegacyChan
 import { ChannelRefused } from './core/channels.ts';
 import { decideFarChannels, parseChannelAsk } from './core/far-channels.ts';
 import { workspaceColumn } from './core/workspace.ts';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -55,9 +56,10 @@ import { endingOf } from './core/link-ending.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
 import { describePiTools, guardlessPiCopies } from './core/pi-extension.ts';
 import { describeClaudeTools, describeToolSource, findAmbientServers } from './core/tool-source.ts';
+import { describeChannelPolicy, policyRefusal, readChannelPolicy, refusedOnCommandLine, type ChannelPolicy } from './core/channel-policy.ts';
 import { toolFileLines } from './core/tool-files.ts';
 import { DAEMON_ENTRY, lockPath, readLock } from './daemon/lock.ts';
-import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, describeBuild } from './core/version.ts';
+import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, claudeConfigDir, describeBuild } from './core/version.ts';
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
 import { DaemonRunning, reportAlreadyRunning } from './daemon/already-running.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
@@ -478,9 +480,50 @@ function unreachableLevel(flags: Flags): UnreachableLevel {
  * directory doctor runs in.
  */
 function checkToolSources(): number {
-  const lines = [describeClaudeTools(findAmbientServers(process.cwd())), describePiTools()];
+  const policy = readChannelPolicy();
+  const lines = [
+    describeClaudeTools(findAmbientServers(process.cwd())),
+    describePiTools(),
+    // Claude Code loads a plugin channel on --channels only when this machine's
+    // managed settings allow it. Saying so once is what makes a session that a
+    // launcher started with --channels=, and that came online mute, findable.
+    { level: policy.present && policy.channelsEnabled && policy.plugins.length ? ('ok' as const) : ('info' as const), text: `channels claude-code: ${describeChannelPolicy(policy)}` },
+    ...refusedChannelLines(policy),
+  ];
   for (const line of lines) console.log(`  ${line.level.padEnd(5)} ${line.text}`);
   return lines.filter((line) => line.level === 'fail').length;
+}
+
+/**
+ * The sessions this machine runs whose command line asks for a plugin on
+ * --channels that the policy refuses. Claude Code drops such an entry without a
+ * word, so the session is online and mute on that channel (issue #561).
+ */
+function refusedChannelLines(policy: ChannelPolicy): { level: 'warn' | 'info'; text: string }[] {
+  let table = '';
+  try {
+    table = execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8', timeout: 10_000 });
+  } catch {
+    return [];
+  }
+  const lines: { level: 'warn'; text: string }[] = [];
+  for (const line of table.split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!match) continue;
+    const [, pid, args] = match;
+    const refused = refusedOnCommandLine(args ?? '', policy);
+    if (!refused.length) continue;
+    let session: string | undefined;
+    try {
+      const file = path.join(claudeConfigDir(), 'sessions', `${pid}.json`);
+      session = (JSON.parse(fs.readFileSync(file, 'utf8')) as { sessionId?: string }).sessionId;
+    } catch {
+      // Not a Claude Code session, or its record is gone.
+    }
+    const who = session ? `session ${session}` : `pid ${pid}`;
+    lines.push({ level: 'warn', text: `channels: ${who} asks for ${refused.join(', ')} on --channels, and ${policyRefusal(refused[0] as string, policy)}. That channel never loads. Restart it with --dangerously-load-development-channels, or add the plugin to allowedChannelPlugins in ${policy.dir}.` });
+  }
+  return lines;
 }
 
 function machineLabel(host: string): string {

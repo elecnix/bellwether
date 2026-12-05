@@ -45,6 +45,8 @@ claude --dangerously-load-development-channels plugin:bellwether@elecnix-plugins
 
 To load another development channel in the same session, put its name in the same value, joined with a comma: `--dangerously-load-development-channels server:your-attention,plugin:bellwether@elecnix-plugins`. Repeating the flag once per channel works too.
 
+A plugin channel loads on `--channels` instead, with no dialog, only when the machine's managed settings allow that plugin in `allowedChannelPlugins`. Bellwether reads that policy and puts every entry it adds on the form that the policy admits. Without that file, Claude Code drops a `--channels=plugin:...` entry on this fleet's plugins without a word, and `bellwether doctor` names each session whose command line asks for one anyway.
+
 Check the result:
 
 ```sh

@@ -39,11 +39,13 @@ test('the committed plugin tree lists exactly what a build of these sources writ
   const fresh = filesUnder(built);
   assert.deepEqual(filesUnder(shipped), fresh, 'the plugin tree lists the files a build writes. Run npm run plugin:build');
   for (const file of fresh) {
-    assert.deepEqual(
-      fs.readFileSync(path.join(shipped, file)),
-      fs.readFileSync(path.join(built, file)),
-      `${file} is stale. Run npm run plugin:build`,
-    );
+    // Compared byte for byte with a message that names the file, never through
+    // deepEqual: its failure prints both bundles' contents, and two differ
+    // megabytes made an assertion whose error ran to gigabytes, which the OOM
+    // killer ended on CI with a SIGKILL that named no test at all.
+    const want = fs.readFileSync(path.join(built, file));
+    const have = fs.readFileSync(path.join(shipped, file));
+    assert.ok(have.length === want.length && have.equals(want), `${file} is stale. Run npm run plugin:build`);
   }
 });
 

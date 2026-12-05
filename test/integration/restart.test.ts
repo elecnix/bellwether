@@ -273,6 +273,22 @@ test('a restart whose only model is a route tier takes the route instead of star
   assert.deepEqual(children(id)[0]?.route, { name: 'example-router', tier: 'example-front' });
 });
 
+test('a restart judges the pane herdr reports for the session, not a stale pane on the record', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-live-pane');
+  // A resume by hand left the record naming a pane that no longer exists.
+  upsertChild(id, worker({ origin: 'adopt', paneId: 'w1:p9', tabId: 'w1:t9' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'worker' });
+
+  assert.match(text, /Restarted worker .*kept pane w1:p3/);
+  assert.equal(rig.world.panes.get('w1:p3')?.agent, 'claude', 'the pane that runs the session got the new harness');
+  assert.equal(children(id)[0]?.paneId, 'w1:p3', 'and the record now names it');
+  assert.equal(children(id)[0]?.tabId, 'w1:t3');
+});
+
 test('an adopted child restarts with the files it names and every channel its session loaded', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);

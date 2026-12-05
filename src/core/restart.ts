@@ -65,7 +65,7 @@ import { sameSession } from './pane-fate.ts';
 import { readRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
 import { listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
-import { resumeArgs, sessionOf, type HarnessSession } from './resume.ts';
+import { holdsSession, resumeArgs, sessionOf, type HarnessSession } from './resume.ts';
 import { clearRetirement } from './retire.ts';
 import { RESTART_DEFER_MS, restartAnswered, restartArmed, restartDisarmed, restartFailedEnds, restartPhase, restartRanSince, restartRequested, restartStalled, restartTaken, waitStatusSeen } from './requests.ts';
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
@@ -537,7 +537,7 @@ export async function restartChild(client: HerdrClient, parentId: string, childI
 
 async function restartChildLocked(client: HerdrClient, parentId: string, childId: string, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
   const parent = readParent(parentId);
-  const child = parent?.children.find((entry) => entry.id === childId);
+  let child = parent?.children.find((entry) => entry.id === childId);
   if (!parent || !child) throw new RestartRefused(`child ${childId} is gone from the registry of ${parentId}, so there is nothing to restart.`);
   // A move closes and reopens the child itself, and outlasts the lock's stale age.
   if (isMoving(child)) throw new RestartRefused(`${child.name} (child ${child.id}) is being moved to ${child.moving?.to === LOCAL_HOST ? 'this machine' : `machine ${child.moving?.to}`}, since ${child.moving?.since}. Wait for the move to finish, then restart it.`);
@@ -546,6 +546,20 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
   requireAuthority(child, 'restart', {}, (message) => new RestartRefused(message));
   const session = sessionOf(child);
   if (!session) throw new RestartRefused(await withSessionCause(`${child.name} (child ${child.id}, pane ${child.paneId || 'none'}) has no recorded session, so agent_restart cannot reopen it. Resume it once with agent_spawn and resume, which records the session herdr reports.`, client, requireHarness(child.kind), child));
+  // A record's pane can lag the pane that runs its session, as a resume by hand
+  // leaves it (#643). The restart judges the pane herdr reports, or its
+  // background gate reads a dead pane's empty process tree and falls back to
+  // transcript markers that stand for work which ended long ago.
+  if ((child.host ?? LOCAL_HOST) === LOCAL_HOST) {
+    const live = (await client.agentList()).find((pane) => holdsSession(pane, session));
+    if (live && live.paneId !== child.paneId) {
+      const from = child.paneId;
+      const id = child.id;
+      updateChild(parentId, id, (entry) => paneOpened(entry, { paneId: live.paneId, tabId: live.tabId }, false));
+      child = readParent(parentId)?.children.find((entry) => entry.id === id) ?? child;
+      hooks.log?.(`restart: ${child.name} runs in pane ${live.paneId}, and its record named pane ${from}, so the restart reads the pane herdr reports`);
+    }
+  }
   // Decided before the old pane closes, so a refused route leaves the child running.
   // A child on another machine has its route decided there, by the same rule a
   // spawn follows: that machine's file describes the launcher that runs there.

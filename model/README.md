@@ -617,8 +617,6 @@ Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and 
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
 
-<<<<<<< HEAD
-<<<<<<< HEAD
 ### A peer link, at PEERLINK_COMMIT
 
 `PeerLink.tla` came with `agent_peer`, which links two running sessions as peers with no parent or child step between (issue [#686](https://github.com/elecnix/bellwether/issues/686)). A link writes two peer books, the target's on the machine that runs it and then the caller's own, and each machine writes its book under a lock. Nothing orders two links of one pair that start at its two ends at once, one on each machine, and a message passes only when the target's book keeps the sender's token.
@@ -633,13 +631,7 @@ Two books, two links and the token each link would mint make up its state. Each 
 
 `PeerLink.cfg` runs all three together from a pair with no link. Each `PeerLink-<Invariant>.cfg`, `PeerLinkLinked-KeepsToken.cfg` and `PeerLinkLost-Heals.cfg` runs one from the start it names, and the calibrations are `PeerLinkNewestWins-Agree.cfg`, `PeerLinkNoProbe-KeepsToken.cfg` and `PeerLinkNoProbe-Heals.cfg`. The spec leaves out the notice and the messages, which change no book; `test/integration/peer-link.test.ts` and `test/integration/peer-link-remote.test.ts` cover them.
 
-### The schedule clock, at 94f1230
-=======
-### The schedule clock, at f20d37e
->>>>>>> fec475c (feat: a scheduled tick messages its agent or starts one with proof it ended)
-=======
-### The schedule clock, at d5d1068
->>>>>>> b187d4e (chore: move the schedule note to 0.1.29 and name pull request 649)
+### The schedule clock, at ea280ef
 
 `Schedule.tla` covers the clock over scheduled jobs that the daemon keeps (docs/design/scheduled-spawns.md, issues [#628](https://github.com/elecnix/bellwether/issues/628) and [#629](https://github.com/elecnix/bellwether/issues/629)). The due time, the lock, the pending mark, the spawn, the record, the id a tick message keeps, the hold that tells the owner and the pause a crash loop earns are a mutation, and two daemons meet during a hand-over and in the minute a restarted daemon catches up.
 
@@ -658,7 +650,6 @@ One job, two daemons and three due times make up its state. The steps are the cl
 | `OneUnreadTick` | Breaks in 10,907 states, on `Begin, WriteMark, Spawn, WriteCurrent, Record, Begin, MarkMessage, SendMessage, Crash, Begin, MarkMessage, SendMessage`, with `NoCoalesce` on; and in 4,573 states, on `Begin, WriteMark, Spawn, WriteCurrent, Record, Begin, SendMessage, Crash, Begin, SendMessage`, with `SendFirst` on | **Holds**, 892,824 states | **An agent holds at most one unread tick message, with a crash allowed between the id the job keeps and the message it names.** `NoCoalesce` sends beside an unread message. `SendFirst` sends before the job keeps the id, so a daemon that stops between the two leaves a message no id names, and the next tick sends a second. |
 | `OneHoldNotice` | Breaks in 717 states, on `Begin, ActHold, Notify, Crash, Begin, ActHold, Notify`, with `NoReceipt` on | **Holds**, 892,824 states | **The owner hears of one hold streak once.** The notice carries the streak's key, so the write a crashed daemon repeats is the same line rather than a second one. |
 
-<<<<<<< HEAD
 `Schedule.cfg` runs all five invariants together. Each `Schedule-<Invariant>.cfg` runs one, and the calibrations are `ScheduleNoLock-OneTickPerDue.cfg`, `ScheduleIgnoreState-EndedNoSpawn.cfg`, `ScheduleSpawnOnDoubt-OneLiveAgent.cfg`, `ScheduleSpawnEarly-PendingBeforeSpawn.cfg`, `ScheduleNoAdopt-OneLiveAgent.cfg` and `ScheduleHoldMovesCurrent-HoldKeepsCurrent.cfg`. The spec leaves out the message a tick sends, the coalescing of an unread tick, the crash-loop pause and the end that stops an agent, which arrive with issues [#629](https://github.com/elecnix/bellwether/issues/629) and [#631](https://github.com/elecnix/bellwether/issues/631).
 
 ### A child's event to its parent, before its release
@@ -674,6 +665,4 @@ A child's report reached a Claude Code parent twice, about a minute apart, with 
 `ParentEvent-EventEnteredOnce.cfg` runs the invariant against the change, `ParentEvent.cfg` runs it beside `TypeOK`, and the calibrations are `ParentEventNoSettle-EventEnteredOnce.cfg`, `ParentEventCrossing-EventEnteredOnce.cfg` and `ParentEventReplayQueued-EventEnteredOnce.cfg`. `ReplayAllowed` off leaves the crossing publish as the only path into the view, which is what makes the second trace the recurrence itself. The spec leaves out the child's own turn, the outbox's supersede rule and the roster line; `test/integration/report-once.test.ts` covers the first two from the channel server's side.
 
 `QueuedCopySurvivesRestart` stands for the window `Watch.tla` calls `RestartWhileQueued`: a copy the harness still queues when the adapter process ends, and the hello replay that pushes it again because no delivery line reached the transcript yet. `ParentEventReplayQueued-EventEnteredOnce` shows it breaking `EventEnteredOnce` with the fix in place, which is the window this change does not close and `Watch.tla` already names.
-=======
 `Schedule.cfg` runs all seven invariants together. Each `Schedule-<Invariant>.cfg` runs one, and the calibrations are `ScheduleNoLock-OneTickPerDue.cfg`, `ScheduleIgnoreState-EndedNoSpawn.cfg`, `ScheduleIgnoreState-PausedNoSpawn.cfg`, `ScheduleSpawnOnDoubt-OneLiveAgent.cfg`, `ScheduleSpawnEarly-PendingBeforeSpawn.cfg`, `ScheduleNoAdopt-OneLiveAgent.cfg`, `ScheduleHoldMovesCurrent-HoldKeepsCurrent.cfg`, `ScheduleNoCoalesce-OneUnreadTick.cfg`, `ScheduleSendFirst-OneUnreadTick.cfg` and `ScheduleNoReceipt-OneHoldNotice.cfg`. The spec leaves out the words of a tick message and the end that stops an agent, which arrives with issue [#631](https://github.com/elecnix/bellwether/issues/631).
->>>>>>> 29e13a6 (feat: a scheduled tick messages its agent or starts one with proof it ended)

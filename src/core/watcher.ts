@@ -686,7 +686,7 @@ export class Watcher {
     updateChild(this.parentId, child.id, (entry) => {
       tabClosed(entry, new Date().toISOString());
     });
-    removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child) });
+    removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child), keepLaunch: true });
     // A consultation stops being one when its child leaves (issue #501).
     if (child.session?.value) endConsultation({ kind: child.kind, session: child.session.value }, child.id);
     void this.releaseWorkspace(child);
@@ -882,7 +882,7 @@ export class Watcher {
     });
     child = viewOf(child, { ...(harnessEnded ? { harnessEnded } : {}), ...(detail.session || detail.reason ? { paneEnd: { pane: child.paneId, how, at: new Date().toISOString(), ...detail } } : {}) });
     // A brief nothing shows the child read stays for the resume that hands it over (issue #132).
-    removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child) });
+    removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child), keepLaunch: true });
     // A consultation stops being one when its child exits, and its later work counts again (issue #501).
     if (child.session?.value) endConsultation({ kind: child.kind, session: child.session.value }, child.id);
     if (hostOf(child) !== LOCAL_HOST && this.cleanupRemote) {

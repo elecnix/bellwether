@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { writeBrief } from '../../src/core/brief.ts';
 import { writeMcpConfig } from '../../src/core/mcp-config.ts';
+import { writeClaudeSettings } from '../../src/core/claude-hooks.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, saveParent, updateChild } from '../../src/core/registry.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -30,7 +31,7 @@ function child(id: string, name: string, paneId: string): ChildRecord {
   return { id, name, kind: 'claude', harness: 'claude-code', paneId, host: 'local', startedAt: long, lastStatus: 'working', statusChangedAt: long, lastBusyAt: long, depth: 1 };
 }
 
-test('an exit names the child by its pane, removes its MCP config, and keeps a brief only when nothing shows the child read it', async () => {
+test('an exit names the child by its pane, keeps the launch files its resume line names, and keeps a brief only when nothing shows the child read it', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-watcher-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
@@ -44,6 +45,7 @@ test('an exit names the child by its pane, removes its MCP config, and keeps a b
   const read = writeBrief('aaaa1111', 'the brief');
   const unread = writeBrief('bbbb2222', 'the brief');
   const configs = parent.children.map((entry) => writeMcpConfig(entry.id));
+  const settingsFile = writeClaudeSettings('aaaa1111', { hook: false });
   let entries: OutboxEntry[] = [];
   const watcher = new Watcher({ client: new HerdrClient({ socketPath: herdr.socketPath }), parentId: parent.id, onEntries: (next) => (entries = next), tickMs: 60_000 });
   try {
@@ -51,8 +53,11 @@ test('an exit names the child by its pane, removes its MCP config, and keeps a b
     await until('two exit events', () => (entries.length === 2 ? entries : undefined));
     const firstLines = entries.map((entry) => entry.text.split('\n')[0]).sort();
     assert.deepEqual(firstLines, ['npm-publish (w74:pJ) exited.', 'npm-publish (w74:pK) exited.']);
-    // A child that exits takes its MCP config, and its brief once it has read it.
-    assert.deepEqual(configs.filter((file) => fs.existsSync(file)), []);
+    // A child that exits keeps the MCP config and the settings file a printed
+    // resume line names, so that line still starts the session. Retirement
+    // removes them; the brief goes once the child has read it.
+    assert.deepEqual(configs.filter((file) => fs.existsSync(file)).length, 2, 'both launch files stay for a resume');
+    assert.equal(fs.existsSync(settingsFile), true, 'the settings file a resume line names stays too');
     assert.equal(fs.existsSync(read), false);
     assert.equal(fs.readFileSync(unread, 'utf8'), 'the brief', 'a brief nothing shows the child read stays for a resume');
   } finally {

@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { cliEntry } from '../../src/core/claude-hooks.ts';
-import { channelEntry, mcpConfig } from '../../src/core/mcp-config.ts';
+import { channelEntry, mcpConfig, removeChildFiles, writeMcpConfig } from '../../src/core/mcp-config.ts';
+import { writeClaudeSettings } from '../../src/core/claude-hooks.ts';
 import { claudeSettingsPath, mcpConfigPath } from '../../src/core/paths.ts';
 import { inspectToolFile, repairToolFiles, stablePath, toolFileLines } from '../../src/core/tool-files.ts';
 
@@ -129,4 +130,26 @@ test('a missing path that no file of this install replaces stays, and doctor nam
   const lines = toolFileLines();
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? '', /^warn {2}tool file: child example-other: .* names \/gone\/somewhere\/else\/server\.py, which no longer exists, and no file of this install takes its place/);
+});
+
+test('an exit keeps the launch files its resume line names, and a stop removes them', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-files-'));
+  const previous = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env['BELLWETHER_HOME'];
+    else process.env['BELLWETHER_HOME'] = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const config = writeMcpConfig('child-keep');
+  const settings = writeClaudeSettings('child-keep', { hook: false });
+  // What the watcher does for an exit: the brief goes when the child read it,
+  // and the launch files stay so the printed resume line still starts it.
+  removeChildFiles('child-keep', undefined, { briefs: true, keepLaunch: true });
+  assert.equal(fs.existsSync(config), true, 'the MCP config a resume line names stays');
+  assert.equal(fs.existsSync(settings), true, 'and so does the settings file');
+  // What a stop does: every file the child owned goes.
+  removeChildFiles('child-keep');
+  assert.equal(fs.existsSync(config), false);
+  assert.equal(fs.existsSync(settings), false);
 });

@@ -37,6 +37,14 @@ test('the scan flags each way a module could write a job field without the owner
   assert.deepEqual(rules("const next = { ...record, history: [] };"), ['copy']);
 });
 
+test('the scan covers the hold a tick leaves and the mark a spawn writes', () => {
+  const rules = (source: string): string[] => SCANNER.scanSource('src/core/schedule-tick.ts', source).map((finding) => finding.rule);
+  assert.deepEqual(rules("record.hold = { ticks: 1, since: at, told: false };"), ['write'], 'a hold is the owner\'s');
+  assert.deepEqual(rules("record.pending = { tick: 2, startedAt: at };"), ['write'], 'so is the mark a spawn writes');
+  assert.deepEqual(rules("record.unreadTick = 't-j-1-2';"), ['write'], 'and the id a tick message keeps');
+  assert.deepEqual(rules("record.spawnsWithoutReport = 0;"), ['write'], 'and the crash loop\'s count');
+});
+
 test('the scan leaves reads and the owner alone', () => {
   const rules = (source: string, file = 'src/daemon/example.ts'): string[] => SCANNER.scanSource(file, source).map((finding) => finding.rule);
   assert.deepEqual(rules("if (record.state === 'active') lines.push(line);"), []);

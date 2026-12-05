@@ -121,6 +121,12 @@ export interface MessageInput {
   gone?: Promise<never>;
   /** Runs before the fallback types, and throws to stop it, as a start does when the harness has exited. */
   beforeTyping?: () => Promise<void>;
+  /**
+   * The message id the caller keeps for this message, which a scheduled tick
+   * writes on its job before the push so a re-send names the same message
+   * (issue #629). Defaults to a fresh id.
+   */
+  id?: string;
   /** Wait for a just-started child's session to connect, as a brief does, for a message that is not a brief. */
   awaitSession?: boolean;
   /**
@@ -165,7 +171,7 @@ const VIA_LABEL: Record<string, string> = {
 /** Send a parent's message to a live child, by its session where it can, and record the path. */
 export async function messageChild(input: MessageInput): Promise<MessageOutcome> {
   const { child, parentId, text } = input;
-  const id = `m-${crypto.randomBytes(4).toString('hex')}`;
+  const id = input.id ?? `m-${crypto.randomBytes(4).toString('hex')}`;
   const at = new Date().toISOString();
   const refusal = sessionPathRefusal(child, input.inbox);
   const brief = input.brief ? { brief: input.brief.n } : {};

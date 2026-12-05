@@ -6,13 +6,28 @@
 \* step, which leaves the pending mark a spawn wrote.
 \*
 \* The spawn is three writes, not one: the mark, the child, and the record that
-\* names it. A crash between the last two leaves a child nothing records, which
-\* is the window the mark exists for: the tick that follows finds the mark and
-\* adopts that child rather than starting a second one.
+\* names it and clears the mark. A crash between the last two leaves a child
+\* nothing records, which is the window the mark exists for: the tick that
+\* follows finds the mark and adopts that child rather than starting a second
+\* one. A spawn that fails leaves the mark where it stood, so the next tick
+\* either adopts the child it started or clears the mark once the record shows
+\* that nothing started.
+\*
+\* A tick message is two writes as well: the id the job keeps for it, then the
+\* message on the child's record. The id goes first, so a crash between the
+\* two leaves an id naming no message, which the next tick sends again, and
+\* never a message no id names, which the next tick would send beside.
+\*
+\* A hold that reaches its threshold writes one notice to the owner's spool,
+\* keyed by the streak, before the tick records that it told the owner. A
+\* crash between the two writes the notice again under the same key, which the
+\* spool takes once. A crash loop pauses the job in the write that records
+\* the tick.
 \*
 \* The questions are which order of the steps can start a second agent, spawn
-\* a child under a job that has ended, move `current` on a tick that held, and
-\* serve one due time twice.
+\* a child under a job that has ended or paused, move `current` on a tick that
+\* held, serve one due time twice, leave two tick messages unread, and tell the
+\* owner about one hold twice.
 EXTENDS Naturals, FiniteSets
 
 \* D is how many due times this run has. NoLock is a daemon that ticks without
@@ -21,7 +36,11 @@ EXTENDS Naturals, FiniteSets
 \* agent still runs. SpawnEarly spawns before it writes the pending mark.
 \* HoldMovesCurrent clears `current` on a tick that held. NoAdopt is a tick
 \* that leaves a mark standing instead of adopting the child it finds.
-CONSTANTS D, NoLock, IgnoreState, SpawnOnDoubt, SpawnEarly, HoldMovesCurrent, NoAdopt
+\* SendFirst sends a tick message before the job keeps its id. NoCoalesce
+\* sends a tick while the last one is unread. NoReceipt writes the hold notice
+\* without the key that makes a second write of it a no-op.
+CONSTANTS D, NoLock, IgnoreState, SpawnOnDoubt, SpawnEarly, HoldMovesCurrent, NoAdopt,
+          SendFirst, NoCoalesce, NoReceipt
 
 Daemons == {"a", "b"}
 Children == {"c1", "c2"}
@@ -29,10 +48,11 @@ Due == 0..(D - 1)
 
 \* now: the clock, as an index into the due times that have come.
 \* next: the due time the record holds, or D when it holds none left.
-\* jobState: active or ended.
+\* jobState: active, paused or ended.
 \* lock: the daemon whose tick holds the job's lock, or "none".
 \* alive: the daemons that run.
-\* stage: where each daemon stands in its tick: idle, read, marked, spawned, or record.
+\* stage: where each daemon stands in its tick: idle, read, marked, spawned,
+\*   msgmarked, sent, held, told, or record.
 \* readDue: the due time the daemon read.
 \* foundMark: the daemon's tick began with a pending mark standing.
 \* pending: the spawn mark, a due time or D for no mark.
@@ -41,16 +61,31 @@ Due == 0..(D - 1)
 \* lastSpawned: the child the newest spawn started, which the record is about to name.
 \* spawnedWithoutMark: a child appeared before the pending mark stood.
 \* spawnedWhileEnded: a child appeared while the job had ended.
+\* spawnedWhilePaused: a child appeared while the job was paused.
 \* coveredBy: how many ticks served each due time.
 \* holding: a tick that could not decide, and the `current` it read.
 \* spawns: how many children this run started.
+\* msgMark: the tick message the job keeps an id for: "none", "written" for an
+\*   id that names no message yet, or the child whose record holds that message.
+\* markUnread: the message msgMark names is unread on its child.
+\* unread: how many tick messages each child holds unread.
+\* holds: how many ticks in a row recorded a hold.
+\* told: the hold streak's record says the owner was told.
+\* noticeKept: the owner's spool holds the notice for this streak.
+\* notices: how many notices for this streak reached the owner.
 VARIABLES now, next, jobState, lock, alive, stage, readDue, foundMark, pending, current,
-          live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-          heldCurrent, spawns
+          live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+          coveredBy, holding, heldCurrent, spawns, msgMark, markUnread, unread, holds,
+          told, noticeKept, notices
 
 vars == <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending, current,
-          live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-          heldCurrent, spawns>>
+          live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+          coveredBy, holding, heldCurrent, spawns, msgMark, markUnread, unread, holds,
+          told, noticeKept, notices>>
+
+\* The variables a tick's message and hold steps leave alone.
+msgVars == <<msgMark, markUnread, unread>>
+holdVars == <<holds, told, noticeKept, notices>>
 
 Init ==
   /\ now = 0
@@ -67,10 +102,18 @@ Init ==
   /\ lastSpawned = "none"
   /\ spawnedWithoutMark = FALSE
   /\ spawnedWhileEnded = FALSE
+  /\ spawnedWhilePaused = FALSE
   /\ coveredBy = [i \in Due |-> 0]
   /\ holding = FALSE
   /\ heldCurrent = "none"
   /\ spawns = 0
+  /\ msgMark = "none"
+  /\ markUnread = FALSE
+  /\ unread = [c \in Children |-> 0]
+  /\ holds = 0
+  /\ told = FALSE
+  /\ noticeKept = FALSE
+  /\ notices = 0
 
 \* The clock moves forward without the record moving with it, as it does
 \* across a daemon restart or a suspended machine.
@@ -78,24 +121,35 @@ AdvanceClock ==
   /\ now < D - 1
   /\ now' \in (now + 1)..(D - 1)
   /\ UNCHANGED <<next, jobState, lock, alive, stage, readDue, foundMark, pending, current,
-                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy,
-                 holding, heldCurrent, spawns>>
+                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
 \* The job reaches its end.
 End ==
   /\ jobState = "active"
   /\ jobState' = "ended"
   /\ UNCHANGED <<now, next, lock, alive, stage, readDue, foundMark, pending, current, live,
-                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-                 heldCurrent, spawns>>
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
 \* An agent that ends is what a tick reads as "ended".
 AgentEnds(id) ==
   /\ id \in live
   /\ live' = live \ {id}
   /\ UNCHANGED <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending,
-                 current, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy,
-                 holding, heldCurrent, spawns>>
+                 current, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
+
+\* The agent's model reads the tick messages it holds, which the adapter's
+\* receipt writes on its record.
+AgentReads(id) ==
+  /\ id \in live
+  /\ unread[id] > 0
+  /\ unread' = [unread EXCEPT ![id] = 0]
+  /\ markUnread' = IF msgMark = id THEN FALSE ELSE markUnread
+  /\ UNCHANGED <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending,
+                 current, live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded,
+                 spawnedWhilePaused, coveredBy, holding, heldCurrent, spawns, msgMark, holdVars>>
 
 \* Step 1: a daemon whose due time has come takes the lock and reads the record,
 \* which tells it whether a mark from an earlier tick stands. The hold a crashed
@@ -111,7 +165,8 @@ Begin(d) ==
   /\ readDue' = [readDue EXCEPT ![d] = next]
   /\ foundMark' = [foundMark EXCEPT ![d] = pending \in Due]
   /\ UNCHANGED <<now, next, jobState, alive, pending, current, live, lastSpawned,
-                 spawnedWithoutMark, spawnedWhileEnded, coveredBy, heldCurrent, spawns>>
+                 spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused, coveredBy,
+                 heldCurrent, spawns, msgVars, holdVars>>
 
 \* Step 2's other answer: the tick began with a mark standing and finds no child
 \* for it, so it clears the mark and carries on as an ordinary tick. NoAdopt is
@@ -125,23 +180,72 @@ ClearMark(d) ==
   /\ pending' = D
   /\ foundMark' = [foundMark EXCEPT ![d] = FALSE]
   /\ UNCHANGED <<now, next, jobState, lock, alive, stage, readDue, current, live,
-                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-                 heldCurrent, spawns>>
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
-\* Step 4, the agent still runs: the tick sends its message and changes nothing else.
+\* Step 4, the agent still runs and its last tick message is unread: the tick
+\* sends nothing and counts itself coalesced. NoCoalesce never takes this step.
 \* A tick that began with a mark standing answers for it first, by Adopt or by
 \* ClearMark, so it never reaches this step with that mark still down.
-ActAlive(d) ==
+Coalesce(d) ==
   /\ stage[d] = "read"
   /\ alive[d]
   /\ ~foundMark[d]
+  /\ ~NoCoalesce
+  /\ current \in live
+  /\ msgMark = current
+  /\ markUnread
   /\ stage' = [stage EXCEPT ![d] = "record"]
   /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
-                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy,
-                 holding, heldCurrent, spawns>>
+                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
+
+\* Step 4, the agent still runs and holds no unread tick: the job keeps the id
+\* of the message it is about to send. SendFirst keeps it after the send.
+\* The guard on SendFirst's second step only lets the id follow the message.
+MarkMessage(d) ==
+  /\ alive[d]
+  /\ ~foundMark[d]
+  /\ current \in live
+  /\ \/ /\ stage[d] = "read"
+        /\ ~SendFirst
+        /\ (NoCoalesce \/ ~(msgMark = current /\ markUnread))
+        /\ msgMark' = "written"
+        /\ markUnread' = FALSE
+        /\ stage' = [stage EXCEPT ![d] = "msgmarked"]
+     \/ /\ stage[d] = "sent"
+        /\ SendFirst
+        /\ msgMark' = current
+        /\ markUnread' = TRUE
+        /\ stage' = [stage EXCEPT ![d] = "record"]
+  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
+                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, unread, holdVars>>
+
+\* The message reaches the child's record unread, under the id the job keeps.
+SendMessage(d) ==
+  /\ alive[d]
+  /\ ~foundMark[d]
+  /\ current \in live
+  /\ unread' = [unread EXCEPT ![current] = unread[current] + 1]
+  /\ \/ /\ stage[d] = "msgmarked"
+        /\ ~SendFirst
+        /\ msgMark = "written"
+        /\ msgMark' = current
+        /\ markUnread' = TRUE
+        /\ stage' = [stage EXCEPT ![d] = "record"]
+     \/ /\ stage[d] = "read"
+        /\ SendFirst
+        /\ (NoCoalesce \/ ~(msgMark = current /\ markUnread))
+        /\ stage' = [stage EXCEPT ![d] = "sent"]
+        /\ UNCHANGED <<msgMark, markUnread>>
+  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
+                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, holdVars>>
 
 \* Step 2: the tick began with a mark standing and finds a child it did not
-\* record, so it adopts that child instead of starting a second one.
+\* record, so it adopts that child instead of starting a second one, naming it
+\* and clearing the mark in one write.
 Adopt(d) ==
   /\ stage[d] = "read"
   /\ alive[d]
@@ -150,10 +254,11 @@ Adopt(d) ==
   /\ pending \in Due
   /\ live /= {}
   /\ current' = CHOOSE id \in live : TRUE
+  /\ pending' = D
   /\ stage' = [stage EXCEPT ![d] = "record"]
-  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, live,
-                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-                 heldCurrent, spawns>>
+  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, live,
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
 \* Step 4, the agent has ended: the mark goes down first, unless SpawnEarly
 \* writes it after the child. A tick that began with a mark standing never
@@ -167,8 +272,8 @@ WriteMark(d) ==
   /\ pending' = readDue[d]
   /\ stage' = [stage EXCEPT ![d] = IF SpawnEarly THEN "spawned" ELSE "marked"]
   /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, current, live,
-                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-                 heldCurrent, spawns>>
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
 \* The child starts. With SpawnEarly the mark is still to come, which is the
 \* order the invariant PendingBeforeSpawn catches.
@@ -186,12 +291,14 @@ Spawn(d) ==
        /\ spawns' = spawns + 1
        /\ spawnedWithoutMark' = IF (SpawnEarly /\ pending = D) THEN TRUE ELSE spawnedWithoutMark
        /\ spawnedWhileEnded' = IF jobState = "ended" THEN TRUE ELSE spawnedWhileEnded
+       /\ spawnedWhilePaused' = IF jobState = "paused" THEN TRUE ELSE spawnedWhilePaused
        /\ stage' = [stage EXCEPT ![d] = "spawned"]
        /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
-                      coveredBy, holding, heldCurrent>>
+                      coveredBy, holding, heldCurrent, msgVars, holdVars>>
 
-\* The record names the child. A tick that stops before this write leaves the
-\* child live under no record, which the mark brings back to the next tick.
+\* The record names the child and clears the mark in one write. A tick that
+\* stops before this write leaves the child live under no record, which the
+\* mark brings back to the next tick.
 WriteCurrent(d) ==
   /\ stage[d] = "spawned"
   /\ alive[d]
@@ -199,10 +306,11 @@ WriteCurrent(d) ==
   /\ lastSpawned /= "none"
   /\ lastSpawned \in live
   /\ current' = lastSpawned
+  /\ pending' = D
   /\ stage' = [stage EXCEPT ![d] = "record"]
-  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, live,
-                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding,
-                 heldCurrent, spawns>>
+  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, live,
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
 \* Step 4, the tick cannot tell whether the agent runs: it holds, and `current`
 \* stays where it was. HoldMovesCurrent clears it instead.
@@ -213,47 +321,101 @@ ActHold(d) ==
   /\ holding' = TRUE
   /\ heldCurrent' = current
   /\ current' = IF HoldMovesCurrent THEN "none" ELSE current
-  /\ stage' = [stage EXCEPT ![d] = "record"]
+  /\ stage' = [stage EXCEPT ![d] = "held"]
   /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, live,
-                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy, spawns>>
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, spawns, msgVars, holdVars>>
+
+\* A hold that reaches the threshold, on a streak whose record has not said so,
+\* writes the owner's notice under the streak's key. The spool takes a second
+\* write under that key as a no-op, unless NoReceipt writes it without one.
+\* The threshold itself, three holds and an hour, is the unit tests' to check:
+\* here any hold may reach it.
+Notify(d) ==
+  /\ stage[d] = "held"
+  /\ alive[d]
+  /\ ~told
+  /\ notices' = IF noticeKept /\ ~NoReceipt THEN notices ELSE notices + 1
+  /\ noticeKept' = TRUE
+  /\ stage' = [stage EXCEPT ![d] = "told"]
+  /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
+                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holds, told>>
+
+\* The covers and the next due time, as every recording step writes them.
+Covered(d) == [i \in Due |-> IF i \in readDue[d]..now THEN coveredBy[i] + 1 ELSE coveredBy[i]]
 
 \* Step 5: the tick records the due times it stood for, computes the next due
-\* time from the clock now, clears the mark, and lets the lock go. A tick that
-\* held still moves the due time on: its evidence is what the next tick reads.
+\* time from the clock now, and lets the lock go. A tick that held still moves
+\* the due time on: its evidence is what the next tick reads. A hold adds to the
+\* streak, and says whether it told the owner; any other tick ends the streak.
 Record(d) ==
-  /\ stage[d] = "record"
+  /\ stage[d] \in {"record", "held", "told"}
   /\ alive[d]
-  /\ coveredBy' = [i \in Due |-> IF i \in readDue[d]..now THEN coveredBy[i] + 1 ELSE coveredBy[i]]
+  /\ coveredBy' = Covered(d)
   /\ next' = now + 1
-  /\ pending' = D
   /\ lock' = "none"
   /\ stage' = [stage EXCEPT ![d] = "idle"]
   /\ holding' = FALSE
-  /\ UNCHANGED <<now, jobState, alive, readDue, foundMark, current, live, lastSpawned,
-                 spawnedWithoutMark, spawnedWhileEnded, heldCurrent, spawns>>
+  /\ IF stage[d] = "record"
+       THEN /\ holds' = 0
+            /\ told' = FALSE
+            /\ noticeKept' = FALSE
+            /\ notices' = 0
+       ELSE /\ holds' = holds + 1
+            /\ told' = (told \/ stage[d] = "told")
+            /\ UNCHANGED <<noticeKept, notices>>
+  /\ UNCHANGED <<now, jobState, alive, readDue, foundMark, pending, current, live,
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 heldCurrent, spawns, msgVars>>
+
+\* Step 4, the agent has ended and the last spawns ended without a report:
+\* the tick pauses the job in the write that records it, and starts nothing.
+Pause(d) ==
+  /\ stage[d] = "read"
+  /\ alive[d]
+  /\ ~foundMark[d]
+  /\ jobState = "active"
+  /\ (current = "none" \/ current \notin live)
+  /\ jobState' = "paused"
+  /\ coveredBy' = Covered(d)
+  /\ next' = now + 1
+  /\ lock' = "none"
+  /\ stage' = [stage EXCEPT ![d] = "idle"]
+  /\ holding' = FALSE
+  /\ holds' = 0
+  /\ told' = FALSE
+  /\ noticeKept' = FALSE
+  /\ notices' = 0
+  /\ UNCHANGED <<now, alive, readDue, foundMark, pending, current, live, lastSpawned,
+                 spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused, heldCurrent,
+                 spawns, msgVars>>
 
 \* A daemon stops where it stands, which loses its stage and lets go of its lock.
-\* The pending mark, which a spawn wrote, stays for the tick that follows.
+\* The pending mark, which a spawn wrote, stays for the tick that follows, and
+\* so does every other write already made.
 Crash(d) ==
   /\ alive[d]
   /\ alive' = [alive EXCEPT ![d] = FALSE]
   /\ lock' = IF lock = d THEN "none" ELSE lock
   /\ stage' = [stage EXCEPT ![d] = "idle"]
   /\ UNCHANGED <<now, next, jobState, pending, current, live, lastSpawned,
-                 spawnedWithoutMark, spawnedWhileEnded, coveredBy, holding, heldCurrent,
-                 spawns, readDue, foundMark>>
+                 spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused, coveredBy,
+                 holding, heldCurrent, spawns, readDue, foundMark, msgVars, holdVars>>
 
 DaemonStart(d) ==
   /\ ~alive[d]
   /\ alive' = [alive EXCEPT ![d] = TRUE]
   /\ UNCHANGED <<now, next, jobState, lock, stage, readDue, foundMark, pending, current,
-                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, coveredBy,
-                 holding, heldCurrent, spawns>>
+                 live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
 Next ==
-  \/ \E d \in Daemons : Begin(d) \/ ActAlive(d) \/ Adopt(d) \/ ClearMark(d) \/ WriteMark(d) \/ Spawn(d)
-                        \/ WriteCurrent(d) \/ ActHold(d) \/ Record(d) \/ Crash(d) \/ DaemonStart(d)
-  \/ \E id \in Children : AgentEnds(id)
+  \/ \E d \in Daemons : Begin(d) \/ Coalesce(d) \/ MarkMessage(d) \/ SendMessage(d) \/ Adopt(d)
+                        \/ ClearMark(d) \/ WriteMark(d) \/ Spawn(d)
+                        \/ WriteCurrent(d) \/ ActHold(d) \/ Notify(d) \/ Record(d) \/ Pause(d)
+                        \/ Crash(d) \/ DaemonStart(d)
+  \/ \E id \in Children : AgentEnds(id) \/ AgentReads(id)
   \/ AdvanceClock
   \/ End
 
@@ -269,10 +431,21 @@ PendingBeforeSpawn == ~spawnedWithoutMark
 \* A job that has ended starts no child.
 EndedNoSpawn == ~spawnedWhileEnded
 
+\* A job that a crash loop paused starts no child.
+PausedNoSpawn == ~spawnedWhilePaused
+
 \* A tick that holds leaves `current` as it read it.
 HoldKeepsCurrent == holding => current = heldCurrent
 
 \* One tick serves each due time, however late it runs.
 OneTickPerDue == \A i \in Due : coveredBy[i] <= 1
+
+\* An agent holds at most one unread tick message, with a crash allowed
+\* between the id the job keeps and the message it names.
+OneUnreadTick == \A c \in Children : unread[c] <= 1
+
+\* The owner hears of one hold streak once, with a crash allowed between the
+\* notice and the record that says it went.
+OneHoldNotice == notices <= 1
 
 ====

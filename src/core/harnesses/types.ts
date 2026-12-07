@@ -120,6 +120,21 @@ export interface LocalContext {
 }
 
 /**
+ * A planned launch, as a harness reads the environment it would start with:
+ * its directory, the environment the launch gives it, and the settings file
+ * Bellwether writes for it. A harness that refuses an environment it cannot
+ * work in asks this before anything is written or closed.
+ */
+export interface LaunchEnvAsk {
+  /** Where the session runs, whose project settings the harness also reads. */
+  cwd?: string;
+  /** What the launch gives the harness: this machine's environment, plus whatever a route adds. */
+  env: NodeJS.ProcessEnv;
+  /** The settings files Bellwether writes for this launch, where a route's document can add one. */
+  settingsFiles?: readonly string[];
+}
+
+/**
  * The settings documents a child's route hands its harness, folded into the
  * child's own settings file. Claude Code keeps the last `--settings` on its
  * line and no other, so a route's document never arrives as a second flag
@@ -377,6 +392,13 @@ export interface HarnessEntry {
   bareModel?: string;
   /** Refuse a spawn that cannot work, before the record is written. */
   preflight?(input: PreflightInput, hooks: HarnessHooks): Promise<void>;
+  /**
+   * Why this harness cannot work in the environment a launch would give it, or
+   * undefined when it can. Every start and restart of the harness asks it
+   * before anything is written or closed, because a session that starts in such
+   * an environment looks healthy and silently does nothing a parent can hear.
+   */
+  envRefusal?(input: LaunchEnvAsk): string | undefined;
   /**
    * How this harness loads a channel beyond Bellwether's own (issue #561): the
    * forms its launch line takes, what Bellwether puts there itself, and what a

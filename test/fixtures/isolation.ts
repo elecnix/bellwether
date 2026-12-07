@@ -116,6 +116,11 @@ delete process.env['YOUR_ATTENTION_TOKEN'];
 // with that identity, and a case that leaves it in the environment starts its
 // children on a launcher the test's own routes file never defined.
 for (const key of ['BELLWETHER_PARENT', 'BELLWETHER_CHILD', 'BELLWETHER_CHILD_NAME', 'BELLWETHER_DEPTH', 'BELLWETHER_HARNESS', 'BELLWETHER_PI_EXTENSION', 'BELLWETHER_ROUTE', 'BELLWETHER_ROUTE_TIER', 'BELLWETHER_ROUTE_KEY_FILE']) delete process.env[key];
+// A variable that turns off Claude Code's feature-flag client refuses a
+// Claude Code launch (src/core/channel-env.ts). A shell or a CI runner that
+// exports one would fail every case that starts a Claude Code child, and a
+// case that tests it sets its own.
+for (const key of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_GROWTHBOOK', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS']) delete process.env[key];
 
 /** The path a net call names, in any of its argument shapes. */
 function socketPath(args: unknown[]): string | undefined {

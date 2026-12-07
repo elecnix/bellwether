@@ -2,6 +2,7 @@
 // first, then create the tab with the Bellwether environment, then ask herdr
 // to start the harness in the tab's root pane, then watch the new pane.
 import { briefDelivered, briefOnLaunch, firstBriefs } from './delivery.ts';
+import { launchEnvRefusalIn, refuseLaunchEnv } from './channel-env.ts';
 import { acquired } from './authority.ts';
 import os from 'node:os';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
@@ -310,6 +311,9 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
   if (reports.via === 'none') throw new Error(spawnRefusal(entry, child.name));
   if ((child.host ?? LOCAL_HOST) === LOCAL_HOST) {
     const tools = reports.local(child, { env: childEnv(parent, child), model, piExtension, ...(settings ? { settings } : {}) });
+    // A harness whose channels a variable would silence is refused here, on the
+    // machine that runs it, before its brief is written (channel-env.ts).
+    refuseLaunchEnv(entry, child.name, { ...(child.cwd ? { cwd: child.cwd } : {}), env: { ...process.env, ...tools.env }, ...(tools.claudeSettingsFile ? { settingsFiles: [tools.claudeSettingsFile] } : {}) });
     const history = prompt === undefined ? undefined : writeBrief(child.id, prompt, briefNumber);
     const briefFile = prompt === undefined ? undefined : entry.brief.where === 'workdir' && child.cwd ? writeBriefIn(child.cwd, child.id, prompt, briefNumber) : history;
     return { ...tools, ...(briefFile ? { briefFile } : {}), registered: false };
@@ -340,6 +344,10 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
     // worded why. It leads, because the caller can drop that entry or install it
     // there (issue #574).
     if (error instanceof FarChannelRefused) throw new Error(`${child.name} was not started on machine ${child.host}: ${error.message}`);
+    // That machine refuses a launch whose environment would silence its
+    // channels, and that refusal leads over the wrapper of a failed command.
+    const refused = launchEnvRefusalIn((error as Error).message);
+    if (refused) throw new Error(`${child.name} was not started on machine ${child.host}: ${refused}`);
     if (needsExtension) throw new Error(`${child.name} was not started on machine ${child.host}, because Bellwether could not register it there to name the ${entry.label} extension it would load: ${(error as Error).message}`);
     if (prompt !== undefined) throw new Error(`${child.name} was not started on machine ${child.host}, because its brief could not be copied there: ${(error as Error).message}`);
     throw new Error(withoutIdentity(child, `Bellwether could not register it there: ${(error as Error).message}`));
@@ -373,9 +381,13 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
  * `bellwether relay-register` writes them at a spawn, and the daemon here
  * writes them again for a restart the parent asks for over the relay.
  */
-export function farChildFiles(child: Pick<ChildRecord, 'id' | 'kind' | 'cwd' | 'reads'>, settings?: RouteSettings): ChildFiles & { env: Record<string, string>; dropped: DroppedVariable[] } {
+export function farChildFiles(child: Pick<ChildRecord, 'id' | 'kind' | 'cwd' | 'reads'> & { name?: string }, settings?: RouteSettings): ChildFiles & { env: Record<string, string>; dropped: DroppedVariable[] } {
   const reports = harnessFor(child.kind)?.reports;
   const tools = reports && reports.via !== 'none' && reports.remote ? reports.local({ id: child.id, cwd: child.cwd, host: LOCAL_HOST, ...(child.reads?.length ? { reads: child.reads } : {}) }, { env: {}, farEnd: true, ...(settings ? { settings } : {}) }) : undefined;
+  // This machine runs the child, so its own settings and environment decide
+  // whether the harness can take a channel message here.
+  const entry = harnessFor(child.kind);
+  if (entry) refuseLaunchEnv(entry, child.name ?? child.id, { ...(child.cwd ? { cwd: child.cwd } : {}), env: { ...process.env, ...tools?.env }, ...(tools?.claudeSettingsFile ? { settingsFiles: [tools.claudeSettingsFile] } : {}) });
   const { env, dropped } = farEnvironment(tools?.env);
   return { ...tools, env, dropped };
 }

@@ -59,6 +59,7 @@ import { freedEntry, freedNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
+import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { sameSession } from './pane-fate.ts';
@@ -679,6 +680,10 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   try {
     files = await store.startFiles(child, launch.harnessModel);
   } catch (error) {
+    // A refusal about the environment the child would start in is not a file
+    // that could not be written: it names the variable and the file that sets
+    // it, and nothing was closed (channel-env.ts).
+    if (error instanceof LaunchEnvRefused) throw new RestartRefused(`${child.name} was not restarted, and nothing was closed: ${error.reason}`);
     throw new RestartRefused(`${child.name} was not restarted: its start files could not be written, so nothing was closed or started: ${(error as Error).message}`);
   }
   const toolSource = files.toolSource;
@@ -1821,6 +1826,11 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // the way the operator starts it by hand.
   const change = options.change ?? {};
   const launch = parentLaunch(record, change);
+  // The environment the session would start in is read before its pane is
+  // quit or closed, because a session whose channels a variable silences
+  // looks healthy and hears nothing (channel-env.ts).
+  const envRefusal = harnessFor(plan.kind)?.envRefusal?.({ ...(record.cwd ? { cwd: record.cwd } : {}), env: process.env });
+  if (envRefusal) throw new RestartRefused(`session ${record.id} was not restarted, and nothing was closed: ${envRefusal}`);
   // Every channel the new line names, decided before the pane closes (issue #561).
   const launched = parentChannels(record, change);
   const args = parentArgs(record, launch, plan.resume, launched);
@@ -2139,6 +2149,10 @@ async function restartUnmanagedPane(client: HerdrClient, pane: HerdrPane, hooks:
   }
   const resume = resumeArgs(kind, session);
   const command = `${kind} ${resume.join(' ')}`;
+  // A harness whose channels the pane's environment would silence is refused
+  // before any key goes out, so the session is left where it runs.
+  const envRefusal = entry.envRefusal?.({ ...(pane.cwd ? { cwd: pane.cwd } : {}), env: process.env });
+  if (envRefusal) throw new RestartRefused(`${label} in pane ${paneId} was not restarted, and nothing was sent to it: ${envRefusal}`);
   const quit = await quitHarness(client, { name: label, kind, paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, allowMidTurn: before === 'turn-cut' }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
   if (quit.ended === 'not-reusable') {
     const next = quit.holds === 'draft' ? ' Send it or clear it, then restart.' : '';

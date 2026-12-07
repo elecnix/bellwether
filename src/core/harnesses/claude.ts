@@ -13,6 +13,7 @@ import { BELLWETHER_VERSION, claudeConfigDir, claudePluginsFile } from '../versi
 import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
 import { policyAllows, readChannelPolicy, type ChannelPolicy } from '../channel-policy.ts';
+import { flagClientRefusal } from '../channel-env.ts';
 import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
 
 /** The channel entry that loads the child's own server, so its events reach the session. */
@@ -170,6 +171,10 @@ export const claude: HarnessEntry = {
   // startup dialogs, so the pane shows the task rather than a path to it.
   brief: { where: 'prompts' },
   chosenBy: 'flag',
+  // A session whose settings or launch environment turn off Claude Code's
+  // feature-flag client reads its channel flag false and drops every message
+  // Bellwether sends, so no start or restart may run one (2026-12-07).
+  envRefusal: (ask) => flagClientRefusal(ask),
   // Claude Code resumes a session on the model its file saved, and `default`
   // is the alias it resolves to the account's own recommendation, so a bare
   // start that left a route cannot land on a model only that route served.

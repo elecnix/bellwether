@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # GitHub refuses to re-run a run it never started (startup_failure, zero
+  # jobs), and the release needs a green ci run on origin/main's commit. A
+  # dispatch starts one on that commit without a push.
+  workflow_dispatch:
 
 permissions:
   contents: read

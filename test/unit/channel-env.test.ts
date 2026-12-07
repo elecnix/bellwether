@@ -55,6 +55,7 @@ for (const variable of FLAG_CLIENT_VARIABLES) {
     const reason = flagClientRefusal({ cwd: p.cwd, env: p.env }) ?? '';
     assert.ok(reason.includes(variable), reason);
     assert.ok(reason.includes(file), reason);
+    assert.match(reason, /Remove it from that file/);
     assert.match(reason, /feature-flag client/);
     assert.match(reason, /tengu_harbor/);
     assert.ok(!reason.includes('\n'), 'the refusal is one line');
@@ -85,7 +86,12 @@ test('each settings source and the launch environment is read', async (t) => {
     const p = place(t);
     const hits = flagClientHits({ cwd: p.cwd, env: { ...p.env, DO_NOT_TRACK: '1' } });
     assert.deepEqual(hits, [{ variable: 'DO_NOT_TRACK', source: 'the launch environment' }]);
-    assert.match(flagClientReason(hits) ?? '', /DO_NOT_TRACK is set in the launch environment/);
+    const reason = flagClientReason(hits) ?? '';
+    assert.match(reason, /DO_NOT_TRACK is set in the launch environment/);
+    // The next step for an environment hit is the daemon's own environment,
+    // never a file, so the sentence must not send a reader after one.
+    assert.match(reason, /Unset it in the environment that starts the session/);
+    assert.doesNotMatch(reason, /that file|those files/);
   });
 });
 

@@ -141,7 +141,13 @@ test('the launch environment refuses the spawn, and the refusal says so in words
     if (before === undefined) delete process.env['DO_NOT_TRACK'];
     else process.env['DO_NOT_TRACK'] = before;
   });
-  await assert.rejects(space.tool('agent_spawn', { kind: 'claude', name: 'worker', cwd, prompt: 'Do the thing.' }), /Bellwether will not start Claude Code for worker: DO_NOT_TRACK is set in the launch environment, which turns off Claude Code's feature-flag client/);
+  await assert.rejects(space.tool('agent_spawn', { kind: 'claude', name: 'worker', cwd, prompt: 'Do the thing.' }), (error: Error) => {
+    assert.match(error.message, /Bellwether will not start Claude Code for worker: DO_NOT_TRACK is set in the launch environment, which turns off Claude Code's feature-flag client/);
+    // The fix for an environment hit is the environment, never a file.
+    assert.match(error.message, /Unset it in the environment that starts the session, such as the shell or the service that starts the daemon/);
+    assert.doesNotMatch(error.message, /that file/);
+    return true;
+  });
   assert.deepEqual(readParent(space.parentId)?.children, []);
 });
 

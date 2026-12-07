@@ -99,14 +99,29 @@ function hitsClause(hits: readonly FlagClientHit[]): string {
 }
 
 /**
+ * The step that fixes the hits: the file or files to edit, or, when the
+ * environment itself sets one, the shell or service that starts the session.
+ * An environment hit is never sent after a settings file, because no file holds
+ * it.
+ */
+function fixWords(hits: readonly FlagClientHit[]): string {
+  const inEnvironment = hits.some((hit) => hit.source === LAUNCH_ENVIRONMENT);
+  const inFiles = hits.some((hit) => hit.source !== LAUNCH_ENVIRONMENT);
+  if (inEnvironment && inFiles) return 'Remove it from each file above, unset it in the environment that starts the session, then start the session again.';
+  if (inEnvironment) return 'Unset it in the environment that starts the session, such as the shell or the service that starts the daemon, then start the session again.';
+  return `Remove it from ${hits.length > 1 ? 'those files' : 'that file'} and start the session again.`;
+}
+
+/**
  * The one sentence that says why a launch that carries a flag-client variable
  * cannot work, or undefined when it carries none. It names the variable and the
- * file that sets it, and the mechanism, so a reader knows what fixing it buys:
- * the channel messages the session would otherwise drop without a word.
+ * place that sets it, the mechanism, and the step that fixes it, so a reader
+ * knows what fixing it buys: the channel messages the session would otherwise
+ * drop without a word.
  */
 export function flagClientReason(hits: readonly FlagClientHit[]): string | undefined {
   if (!hits.length) return undefined;
-  return `${hitsClause(hits)}, which turns off Claude Code's feature-flag client, so its tengu_harbor flag reads false and it drops every channel notification Bellwether's server sends. Remove it there and restart the session.`;
+  return `${hitsClause(hits)}, which turns off Claude Code's feature-flag client, so its tengu_harbor flag reads false and it drops every channel notification Bellwether's server sends. ${fixWords(hits)}`;
 }
 
 /** The refusal for a planned launch, or undefined when the launch is clean. */

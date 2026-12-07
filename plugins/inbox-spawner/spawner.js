@@ -30,12 +30,53 @@ const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
  * @typedef {Record<string, any> & { type: string }} Frame
  * @typedef {Record<string, unknown> & { type: string, id: string }} Step
  * @typedef {{ id: string, steps: Step[], at: string }} Kept
- * @typedef {{ url: string, token: string, id: string, hosts: string[] }} Pairing
+ * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[] }} Pairing
  */
 
 /** A host as a card's origin gives it: the machine name up to its first dot. */
 export function shortHost(name = os.hostname()) {
   return name.split('.')[0] || 'localhost';
+}
+
+/**
+ * Where this machine's key sits in the your-attention home, which the agent's client reads too.
+ * @param {{ env?: Record<string, string | undefined>, home?: string }} [options]
+ */
+export function machineKeyFile(options = {}) {
+  const env = options.env ?? process.env;
+  const home = env['YOUR_ATTENTION_HOME'] || path.join(options.home ?? os.homedir(), '.your-attention');
+  return path.join(home, 'machine-key');
+}
+
+/**
+ * The id a public key gives: SHA-256 of its DER form, hex, first 16 bytes, as your-attention computes it.
+ * @param {import('node:crypto').KeyObject} publicKey
+ */
+export function machineIdOf(publicKey) {
+  return crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 32);
+}
+
+/**
+ * This machine's id, from the key the agent's client keeps at machine-key.
+ * @param {{ env?: Record<string, string | undefined>, home?: string }} [options]
+ * The spawner makes the key when the client has not yet, with the same format
+ * and mode, so both converge on one identity. A hostname that macOS renames
+ * never enters it, and a start carrying this id reaches this spawner whatever
+ * the machine is called today.
+ */
+export function ensureMachineId(options = {}) {
+  const file = machineKeyFile(options);
+  try {
+    return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
+  } catch (error) {
+    if (/** @type {{ code?: string }} */ (error).code !== 'ENOENT') throw new Error(`the machine key at ${file} cannot be read: ${/** @type {Error} */ (error).message}`);
+  }
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.dirname(file), 0o700);
+  fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  return machineIdOf(publicKey);
 }
 
 /** The same slug the registry gives a session id in `<harness>-<session>` (src/core/paths.ts). */
@@ -137,6 +178,7 @@ const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
  * @property {Record<string, string | undefined>} env
  * @property {string} home
  * @property {string} [hostname]
+ * @property {string} [machineId] This machine's key id, as your-attention stamps it; read or made from the key when absent.
  * @property {() => string[]} machines The other machines where this daemon has child records.
  * @property {(request: ResumeRequest, queued: (answer: ResumeAnswer) => void) => Promise<ResumeAnswer>} resume
  * @property {(state: 'ok' | 'degraded' | 'waiting', reason?: string) => void} status
@@ -157,6 +199,9 @@ export class InboxSpawner {
   constructor(options) {
     this.o = options;
     this.self = shortHost(options.hostname ?? os.hostname());
+    this.machineId = options.machineId ?? ensureMachineId({ env: options.env, home: options.home });
+    /** @type {{ host: string, id: string }[]} The machine ids the last hello sent, after the pairing approved them. */
+    this.machineIds = [];
     this.log = options.log ?? ((/** @type {string} */ line) => process.stderr.write(`${line}\n`));
     this.fetch = options.fetch ?? globalThis.fetch;
     this.instance = crypto.randomBytes(8).toString('hex');
@@ -179,12 +224,24 @@ export class InboxSpawner {
     return [...new Set([this.self, ...this.o.machines().map((host) => shortHost(host))])].slice(0, 16);
   }
 
+  /** The machines this machine declares: its own host with the id its key gives it. */
+  machines() {
+    return [{ host: this.self, id: this.machineId }];
+  }
+
+  /** The machine ids a hello lists: the ones declared now that the pairing approved. */
+  helloMachines(/** @type {Pairing} */ pairing) {
+    const approved = pairing.machines ?? [];
+    return this.machines().filter((one) => approved.some((yes) => yes.host === one.host && yes.id === one.id));
+  }
+
   /** The machines changed: say hello again, on a new socket, when the hosts the hello would list differ. */
   machinesChanged() {
     const pairing = this.pairing();
     if (!pairing || !this.rehello) return;
     const next = this.helloHosts(pairing);
-    if (next.join(',') !== this.hosts.join(',')) this.rehello();
+    const ids = this.helloMachines(pairing);
+    if (next.join(',') !== this.hosts.join(',') || ids.map((one) => one.id).join(',') !== this.machineIds.map((one) => one.id).join(',')) this.rehello();
   }
 
   /** @returns {Pairing | undefined} */
@@ -242,10 +299,11 @@ export class InboxSpawner {
     const { signal } = this.o;
     const hosts = this.declared();
     try {
-      const asked = await this.fetch(`${url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `Bellwether on ${this.self}`, role: 'spawner', hosts }), signal });
+      const machines = this.machines();
+      const asked = await this.fetch(`${url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `Bellwether on ${this.self}`, role: 'spawner', hosts, machines }), signal });
       const body = /** @type {{ id?: string, code?: string, error?: string }} */ (await asked.json());
       if (!asked.ok || !body.id) throw new Error(body.error ?? `the inbox answered ${asked.status}`);
-      this.o.status('waiting', `approve the pairing card in the inbox at ${url} that shows code ${body.code}, for ${hosts.join(', ')}`);
+      this.o.status('waiting', `approve the pairing card in the inbox at ${url} that shows code ${body.code}, for ${hosts.join(', ')} (machine ${machines.map((one) => one.id).join(', ')})`);
       for (;;) {
         await sleep(this.o.pairPollMs ?? 2_000, signal);
         if (signal.aborted) return undefined;
@@ -257,7 +315,7 @@ export class InboxSpawner {
         }
         if (got.token) {
           /** @type {Pairing} */
-          const pairing = { url, token: got.token, id: `bellwether-${slug(this.self).replace(/\./g, '-').slice(0, 40)}-${crypto.randomBytes(6).toString('hex')}`, hosts };
+          const pairing = { url, token: got.token, id: `bellwether-${slug(this.self).replace(/\./g, '-').slice(0, 40)}-${crypto.randomBytes(6).toString('hex')}`, hosts, machines };
           writePrivate(this.pairingFile, pairing);
           this.log(`paired with ${url} for ${hosts.join(', ')}`);
           return pairing;
@@ -299,8 +357,9 @@ export class InboxSpawner {
       ws.addEventListener('open', () => {
         opened = true;
         this.hosts = hosts;
+        this.machineIds = this.helloMachines(pairing);
         send({ type: 'auth', token: pairing.token });
-        send({ type: 'spawner-hello', protocol: PROTOCOL, self: hosts.includes(this.self) ? this.self : hosts[0], hosts, harnesses: Object.keys(HARNESSES), capabilities: ['resume'], instance: this.instance });
+        send({ type: 'spawner-hello', protocol: PROTOCOL, self: hosts.includes(this.self) ? this.self : hosts[0], hosts, ...(this.machineIds.length ? { machines: this.machineIds } : {}), harnesses: Object.keys(HARNESSES), capabilities: ['resume'], instance: this.instance });
         send({ type: 'start-state', requests: Object.values(this.starts).map((kept) => ({ id: kept.id, state: String(kept.steps.at(-1)?.type ?? '').replace(/^start-/, '') })) });
         this.send = send;
         this.rehello = () => {
@@ -359,7 +418,8 @@ export class InboxSpawner {
       this.send?.({ ...frame, id: record.id });
     };
     if ('refused' in request) return step({ type: 'start-refused', ...request.refused });
-    if (start['host'] !== this.self && !this.hosts.includes(String(start['host']))) return step({ type: 'start-refused', reason: 'not allowed', detail: `this spawner does not serve ${String(start['host']).slice(0, 64)}` });
+    const byId = typeof start['machine'] === 'string' && this.machineIds.some((one) => one.id === start['machine']);
+    if (!byId && start['host'] !== this.self && !this.hosts.includes(String(start['host']))) return step({ type: 'start-refused', reason: 'not allowed', detail: `this spawner does not serve ${String(start['host']).slice(0, 64)}, and the card carries no machine id it approved` });
     if (!record.steps.length) step({ type: 'start-accepted' });
     const work = this.o
       .resume(request, (queued) => {

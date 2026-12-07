@@ -37,13 +37,13 @@ Both files are in `~/.your-attention`, or in the directory from `YOUR_ATTENTION_
 
 ## Pairing
 
-The spawner pairs once. Its token is its own, with the role `spawner`, because an agent token must never start a session. The pairing request gives `Bellwether on <host>` and the hosts it serves, and the inbox posts a pairing card with a six-digit code and each of those hosts. Until the person answers, the watch's state shows the same code, in `bellwether doctor` and in the daemon log.
+The spawner pairs once. Its token is its own, with the role `spawner`, because an agent token must never start a session. A pairing request gives `Bellwether on <host>`, the hosts it serves, and each machine's key id beside its host. That id is the fingerprint of the ed25519 key at `machine-key` in this machine's your-attention home, which the agent's client makes and keeps at mode 0600. A pairing card then shows a six-digit code, each host and each id. Until the person answers, the watch's state shows that code, in `bellwether doctor` and in the daemon log.
 
-`pairing.json`, in the watch's state directory with mode 0600, keeps the token, the inbox's address, the spawner id and the approved hosts. A changed inbox address pairs again, and so does a token that the person revoked. A denied or expired pairing waits an hour.
+`pairing.json`, in the watch's state directory with mode 0600, keeps the token, the inbox's address, the spawner id, and the approved hosts and machine ids. A changed inbox address pairs again, and so does a token that the person revoked. A denied or expired pairing waits an hour.
 
 ## The hosts it declares
 
-The hello lists this machine, by its name up to the first dot, and each saved herdr machine where this daemon holds child records. The daemon sends that list when the plugin starts, and again whenever it changes. The plugin then says hello again on a new socket.
+The hello lists this machine by its name up to the first dot. Beside it goes this machine's key id, which the pairing approved, and each saved herdr machine where this daemon holds child records. A start whose card names that id goes to this spawner, whatever name the machine answers to today. When the plugin starts, the daemon sends that list, and again whenever it changes. A new socket then carries the plugin's hello again.
 
 A hello never lists a host that the pairing didn't approve. To serve a machine added later, delete `pairing.json` and approve the new pairing card. Each machine's daemon resumes its own sessions, so here a start for a session that ran on another machine gets `no such agent`, and the inbox sends the request on to the next spawner.
 

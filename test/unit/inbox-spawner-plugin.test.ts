@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { slug } from '../../src/core/paths.ts';
-import { findInbox, refusalOf, resumeRequestOf, shortHost } from '../../plugins/inbox-spawner/spawner.js';
+import { ensureMachineId, findInbox, InboxSpawner, refusalOf, resumeRequestOf, shortHost, machineKeyFile } from '../../plugins/inbox-spawner/spawner.js';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 function home(): string {
@@ -75,4 +75,51 @@ test("a host is the machine name up to its first dot, as a card's origin gives i
   assert.equal(shortHost('hawthorne.example.lan'), 'hawthorne');
   assert.equal(shortHost('example-self'), 'example-self');
   assert.equal(shortHost(''), 'localhost');
+});
+
+test('the machine key gives one id, kept at the your-attention home and shared with the agent client', () => {
+  const dir = home();
+  const options = { env: { YOUR_ATTENTION_HOME: dir }, home: dir };
+  const id = ensureMachineId(options);
+  assert.match(id, /^[0-9a-f]{32}$/);
+  assert.equal(ensureMachineId(options), id, 'a second call answers the same id');
+  const file = machineKeyFile(options);
+  assert.equal(fs.existsSync(file), true);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test('a start whose card names the machine id reaches the spawner although the host was renamed', async () => {
+  const dir = home();
+  const id = '0123456789abcdef0123456789abcdef';
+  const frames: Record<string, unknown>[] = [];
+  const spawner = new InboxSpawner({
+    stateDir: dir,
+    env: { YOUR_ATTENTION_HOME: dir },
+    home: dir,
+    hostname: 'MacBookPro-de-Nicolas-6181',
+    machineId: id,
+    machines: () => [],
+    resume: async () => ({ outcome: 'resumed', paneId: 'w1:p2' }),
+    status: () => {},
+    signal: new AbortController().signal,
+    WebSocket: globalThis.WebSocket,
+  });
+  // What a hello does: the approved machine ids are what a start may name.
+  const pairing = { url: 'http://inbox.test', token: 't', id: 's1', hosts: ['MacBookPro-de-Nicolas-6181'], machines: [{ host: 'MacBookPro-de-Nicolas-6181', id }] };
+  assert.deepEqual(spawner.helloMachines(pairing), [{ host: 'MacBookPro-de-Nicolas-6181', id }]);
+  spawner.hosts = ['MacBookPro-de-Nicolas-6181'];
+  spawner.machineIds = spawner.helloMachines(pairing);
+  spawner.send = (frame: unknown) => void frames.push(frame as Record<string, unknown>);
+  await spawner.handleStart({ type: 'start', id: 's_a', key: 'c1:1', card: 'c1', agent: 'claude:8d93', harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: id, by: 'person', why: 'answer', at: 1 });
+  const types = frames.map((frame) => frame['type']);
+  assert.ok(types.includes('start-started'), types.join(', '));
+  assert.ok(!types.includes('start-refused'), 'the renamed host does not matter when the id matches');
+
+  const wrong = new InboxSpawner({ stateDir: dir, env: { YOUR_ATTENTION_HOME: dir }, home: dir, hostname: 'MacBookPro-de-Nicolas-6181', machineId: 'ffffffffffffffffffffffffffffffff', machines: () => [], resume: async () => ({ outcome: 'resumed' }), status: () => {}, signal: new AbortController().signal, WebSocket: globalThis.WebSocket });
+  wrong.hosts = ['MacBookPro-de-Nicolas-6181'];
+  wrong.machineIds = spawner.machineIds;
+  const refused: Record<string, unknown>[] = [];
+  wrong.send = (frame: unknown) => void refused.push(frame as Record<string, unknown>);
+  await wrong.handleStart({ type: 'start', id: 's_b', key: 'c2:1', card: 'c2', agent: 'claude:8d93', harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: 'ffffffffffffffffffffffffffffffff', by: 'person', why: 'answer', at: 2 });
+  assert.equal(refused.find((frame) => frame['type'] === 'start-refused')?.['reason'], 'not allowed');
 });

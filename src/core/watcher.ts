@@ -27,7 +27,7 @@ import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
 import { reportViaLine } from './report.ts';
-import { sameSession } from './pane-fate.ts';
+import { closedAfterKeptRestart, sameSession } from './pane-fate.ts';
 import { resumedChildFor } from './adopted-session.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
@@ -882,7 +882,9 @@ export class Watcher {
       // A message in the session that the model never received is undelivered, and the exit event says so.
       unread = childExited(entry, 'the child exited before its model received it');
     });
-    child = viewOf(child, { ...(harnessEnded ? { harnessEnded } : {}), ...(detail.session || detail.reason ? { paneEnd: { pane: child.paneId, how, at: new Date().toISOString(), ...detail } } : {}) });
+    // The view keeps the pane's end whether or not it carries a session or a
+    // reason: the exit text reads it to say a kept pane closed anyway.
+    child = viewOf(child, { ...(harnessEnded ? { harnessEnded } : {}), paneEnd: { pane: child.paneId, how, at: new Date().toISOString(), ...detail } });
     // A brief nothing shows the child read stays for the resume that hands it over (issue #132).
     removeChildFiles(child.id, hostOf(child) === LOCAL_HOST ? child.cwd : undefined, { briefs: !this.keepsBriefs(child), keepLaunch: true });
     // A consultation stops being one when its child exits, and its later work counts again (issue #501).
@@ -1715,9 +1717,12 @@ export class Watcher {
     if (child.paneEnd?.how === 'adopt-refused') return `${childLabel(child)} is not a child of this session: machine ${hostOf(child)} refused the adoption Bellwether was not sure of: ${child.paneEnd.reason ?? 'it gave no reason'}. Bellwether stopped watching pane ${child.paneId}.`;
     if (child.paneEnd?.how === 'session-changed') return `${childLabel(child)} left its pane: herdr reports ${child.paneEnd.session ? `session ${child.paneEnd.session}` : 'another session'} in pane ${child.paneId} now, not ${child.session?.value ?? 'the adopted one'}, the session this parent adopted. Bellwether stopped watching the pane: adopt it again to watch the new session.`;
     const coded = code === undefined ? '' : ` with code ${code}`;
+    // A restart that reported keeping this pane owes the parent the news that
+    // the pane went anyway (2026-12-07: a pi pane closed after a kept restart).
+    const kept = closedAfterKeptRestart(child) ? ` Its pane ${child.paneId} closed at ${child.paneEnd?.at}, though the restart at ${child.restartedAt} reported keeping it.` : '';
     const tab = child.harnessEnded ? ' Its tab stays open on the shell the harness ran in, with what the harness printed before it ended: agent_read shows that screen, and agent_stop closes the tab.' : '';
     if (beforeStart) return `${childLabel(child)} never started: its ${child.kind} process ended${coded} before it reported anything, so it did not run its task.${tab}`;
-    return `${childLabel(child)} exited${coded}.${tab}`;
+    return `${childLabel(child)} exited${coded}.${kept}${tab}`;
   }
 
   /**

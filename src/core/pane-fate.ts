@@ -136,6 +136,23 @@ export const GONE_SESSION_WINDOW_MS = 24 * 60 * 60 * 1000;
  * to the daemon, one quiet for longer than a day, and a record the command
  * line made for itself are left out. A restart that failed has its own line.
  */
+/**
+ * Whether a pane closed right after a restart reported keeping it. herdr hands
+ * a closed pane's id to the next one it opens, and a start that keeps its pane
+ * still ends if the harness leaves afterwards, so the line that said `kept
+ * pane` owes a reader this fact (2026-12-07).
+ */
+export function closedAfterKeptRestart(record: Pick<ChildRecord, 'paneEnd' | 'restartedAt' | 'paneId'>, windowMs = 15 * 60_000): boolean {
+  const end = record.paneEnd;
+  if (!end || !record.restartedAt) return false;
+  if (end.pane !== record.paneId) return false;
+  if (end.how !== 'closed' && end.how !== 'exited' && end.how !== 'missing') return false;
+  const closedAt = Date.parse(end.at);
+  const restartedAt = Date.parse(record.restartedAt);
+  if (!Number.isFinite(closedAt) || !Number.isFinite(restartedAt)) return false;
+  return closedAt >= restartedAt && closedAt - restartedAt <= windowMs;
+}
+
 export function goneSessionLines(parents: readonly ParentRecord[], view: HerdrView, options: { connected: ReadonlySet<string>; now: number; isLocal: (record: ParentRecord) => boolean }): string[] {
   const found: { at: string; line: string }[] = [];
   for (const record of parents) {

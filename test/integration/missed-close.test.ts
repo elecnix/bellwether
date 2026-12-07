@@ -38,7 +38,7 @@ async function until(what: string, check: () => boolean, timeoutMs = 5_000): Pro
 class Far {
   gone = false;
   respond = (request: RecordedRequest): { result: unknown } | { error: { code: string; message: string } } | undefined => {
-    const info = { pane_id: PANE, workspace_id: 'w2', tab_id: TAB, agent: 'claude', name: 'kid', agent_status: 'working', completion_seq: 1, state_change_seq: 1 };
+    const info = { pane_id: PANE, workspace_id: 'w2', tab_id: TAB, agent: 'claude', name: 'kid', agent_status: 'unknown', completion_seq: 1, state_change_seq: 1 };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: this.gone ? [] : [{ pane_id: PANE, tab_id: TAB }] } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: this.gone ? [] : [info] } } };
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: this.gone ? [] : [info] } };
@@ -58,7 +58,7 @@ async function rig(t: test.TestContext, host: string): Promise<{ far: Far; publi
   let now = START;
   const at = new Date(START - MINUTE).toISOString();
   const record = emptyParent('claude-code', 'missed-close', home, { workspaceId: 'w1' });
-  record.children.push({ id: '6a3f07e92fb6c9e2', name: 'bw-inactive-backoff', kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: TAB, host, origin: 'spawn', startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: 1, stateChangeSeq: 1 });
+  record.children.push({ id: '6a3f07e92fb6c9e2', name: 'bw-inactive-backoff', kind: 'claude', harness: 'claude-code', paneId: PANE, tabId: TAB, host, origin: 'spawn', startedAt: at, lastStatus: 'unknown', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: 1, stateChangeSeq: 1 });
   const parent = saveParent(record);
   const published: OutboxEntry[] = [];
   const watcher = new Watcher({

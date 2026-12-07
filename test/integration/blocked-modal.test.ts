@@ -63,7 +63,7 @@ interface Rig {
   stop(): Promise<void>;
 }
 
-async function rig(pane: Pane, shape: Pick<ChildRecord, 'kind' | 'harness' | 'lastStatus'>, before?: (rig: Pick<Rig, 'parentId' | 'child'>) => void, herdrDelayMs = 0): Promise<Rig> {
+async function rig(pane: Pane, shape: Pick<ChildRecord, 'kind' | 'harness' | 'lastStatus'> & Partial<Pick<ChildRecord, 'lastBusyAt' | 'stuckMs'>>, before?: (rig: Pick<Rig, 'parentId' | 'child'>) => void, herdrDelayMs = 0): Promise<Rig> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-modal-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
@@ -133,10 +133,30 @@ test('a pi child on an extension dialog that herdr calls idle reads blocked, wit
     await sleep(200);
     assert.deepEqual(r.published.map((entry) => entry.event), ['blocked']);
     const [first, second] = (r.published[0]?.text ?? '').split('\n');
-    assert.equal(first?.endsWith(`is blocked on a dialog after 0s: ${title}`), true, first);
+    // The line gives the measured wait, which a loaded runner can round to 1s.
+    assert.match(first ?? '', new RegExp(`is blocked on a dialog after \\d+s: ${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), first);
     assert.match(second ?? '', /Bellwether does not answer it/);
     // pi named the dialog, so the screen was never read for it.
     assert.deepEqual(r.fake.requests.filter((request) => request.method === 'pane.read'), []);
+    assertNoInput(r);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a dialog that herdr calls idle reads blocked on a child herdr has no status for, before any stuck', async () => {
+  const title = 'Share anonymous usage totals with the example-tool maintainers?';
+  const long = new Date(Date.now() - 60_000).toISOString();
+  // The child has been quiet past its stuck threshold and herdr names no status,
+  // which is the one case a stuck event speaks for. The dialog still wins.
+  const r = await rig(new Pane('unknown', PI_SCREEN), { kind: 'pi', harness: 'pi', lastStatus: 'unknown', lastBusyAt: long, stuckMs: 50 }, ({ child }) => {
+    notePromptForCaller({ childId: child.id, paneId: PANE }, { open: true, title, kind: 'confirm' });
+  });
+  try {
+    await until('the blocked event', () => r.published.length > 0);
+    await sleep(200);
+    assert.deepEqual(r.published.map((entry) => entry.event), ['blocked'], 'a dialog is blocked, never stuck');
+    assert.match(r.published[0]?.text ?? '', /is blocked on a dialog after \d+s: /);
     assertNoInput(r);
   } finally {
     await r.stop();

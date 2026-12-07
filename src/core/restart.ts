@@ -79,7 +79,7 @@ import { CONSULT_DELIVER_ENV, consultEnvironment } from './knowledge.ts';
 import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
-import { harnessFor, requireHarness, resolveTranscript } from './harnesses/index.ts';
+import { harnessFor, harnessNamed, requireHarness, resolveTranscript } from './harnesses/index.ts';
 import type { ChildFiles } from './harnesses/types.ts';
 import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
@@ -720,11 +720,14 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // before anything changes when closing it would lose something: an adopted
   // child's pane is never Bellwether's to close, and text nobody sent is lost
   // whichever start opened the pane (issue #423). Every other reason gives way
-  // to a new tab below.
+  // to a new tab below. A child that restarts itself ends its own adapter when
+  // its harness quits, and the daemon stops its service then (issue #407), so
+  // from here the act runs on its own.
+  const { signal: _serviceSignal, ...act } = hooks;
   let quit: QuitResult | undefined;
   if (oldPane) {
     try {
-      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, childId: child.id, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
+      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, log: hooks.log, childId: child.id, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
     } catch (error) {
       release();
       throw new RestartRefused(`${child.name} was not restarted: ${(error as Error).message}`);
@@ -861,7 +864,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // 5. Read what herdr reports for the new pane: the session it names, and the
   // status. herdr names a session only once the harness's integration has
   // reported it, so the read waits for one (issue #423).
-  const agent = await agentAfterStart(client, child.kind, newPane, hooks);
+  const agent = await agentAfterStart(client, child.kind, newPane, act);
   const reported = agent.session;
   const status = agent.status;
   const matched = sameSessionValue(reported?.value, session.value);
@@ -1514,6 +1517,32 @@ async function workspaceLabelOf(client: HerdrClient, workspaceId: string): Promi
   return listed.find((entry) => entry.id === workspaceId)?.label || undefined;
 }
 
+/** The label herdr gives one tab, which a restart gives the tab it opens in that tab's place. */
+async function tabLabelOf(client: HerdrClient, tabId: string | undefined, workspaceId: string | undefined): Promise<string | undefined> {
+  if (!tabId || !workspaceId) return undefined;
+  const tabs = await client.tabList(workspaceId).catch(() => [] as Record<string, unknown>[]);
+  const label = tabs.find((entry) => entry['tab_id'] === tabId)?.['label'];
+  return typeof label === 'string' && label.length ? label : undefined;
+}
+
+/**
+ * The label a restarted session's tab carries: what the caller named, then the
+ * label of the pane and of the tab it ran in, then the record's, then the name
+ * the harness gave the agent, then a name this session's own folder and id
+ * make. The harness kind never names a tab: a restart that found nothing else
+ * wrote `claude-code` on the record, and every restart after it kept that.
+ */
+function sessionLabel(record: ParentRecord, named: { caller?: string | undefined; pane?: HerdrPane | undefined; tab?: string | undefined }): string {
+  for (const candidate of [named.caller, named.pane?.label, named.tab, record.label, record.agentName, named.pane?.name]) {
+    if (!candidate) continue;
+    if (candidate === record.harness || harnessNamed(candidate)) continue;
+    return candidate;
+  }
+  // Two sessions started a second apart share the front of a time-ordered id, so the label takes its end.
+  const id = path.basename(record.session, '.jsonl');
+  return `${path.basename(record.cwd) || record.harness}-${id.slice(-6)}`;
+}
+
 /**
  * Open the tab a restarted session runs in. When herdr no longer knows the
  * workspace, the session gets a new one under the old label: a session that
@@ -1811,7 +1840,8 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       throw new RestartRefused(`pane ${live.paneId} now holds session ${live.agentSessionId}, not ${record.session}, so agent_restart closed nothing and started nothing.`);
     }
   }
-  const label = live?.label ?? live?.name ?? options.label ?? record.label ?? record.harness;
+  const tabLabel = live ? await tabLabelOf(client, live.tabId, live.workspaceId) : undefined;
+  const label = sessionLabel(record, { caller: options.label, pane: live, tab: tabLabel });
   let waitedMs: number | undefined;
   if (options.wait && live) {
     const wait = await waitForTurnEnd(client, label, { paneId: live.paneId, tabId: live.tabId }, { timeoutMs: options.waitTimeoutMs ?? hooks.waitTimeoutMs ?? RESTART_WAIT_MS, signal: hooks.signal });
@@ -1839,9 +1869,14 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const bringBack = `\`bellwether resume ${record.id}\`, or by hand with \`${reopen}\` in ${record.cwd}`;
   // Keep the pane the session already has when its harness can leave it
   // cleanly, so the tab keeps its id, its place and its label (issue #420).
+  // The quit ends this session's own adapter, and the daemon stops its service
+  // then (issue #407), so from here the act runs on its own: a self-restart
+  // that took that stop would lose the very event that says the harness left,
+  // and open a new tab instead of keeping the pane.
+  const { signal: _serviceSignal, ...act } = hooks;
   let quit: QuitResult | undefined;
   if (live) {
-    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, signal: hooks.signal, log: hooks.log, session: record.session, cwd: record.cwd }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
+    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, log: hooks.log, session: record.session, cwd: record.cwd }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
   }
   // Work a session still runs in the background stops the restart here too,
   // and its pane keeps running (issue #573).
@@ -1960,7 +1995,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     throw new RestartRefused(`Restarting session ${record.id} failed: ${message}. ${closed} bring it back with ${bringBack}.`);
   }
 
-  const agent = await agentAfterStart(client, plan.kind, newPane, hooks);
+  const agent = await agentAfterStart(client, plan.kind, newPane, act);
   const reported = agent.session;
   const matched = sameSessionValue(reported?.value, record.session);
   const at = new Date().toISOString();
@@ -2331,7 +2366,7 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   hooks.defer(`child:${child.id}`, () => deferredChildRestart(client, ownParentId, parent.id, child.id, paneId, child.tabId, hooks));
   const moved = routeMove(child.route, launch);
   const channels = channelOutcome(launched, child.kind);
-  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon closes pane ${paneId} and starts ${child.kind} in a new tab with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue.${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the new pane carries on this session.`;
+  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon restarts it on the same session with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue. It keeps pane ${paneId} when the harness can leave it cleanly, and opens a new tab when it cannot.${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
 }
 
 function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: CallerIdentity, hooks: RestartHooks, change?: RouteChange): string {
@@ -2358,7 +2393,7 @@ function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: C
   hooks.hold?.(true);
   hooks.defer(`parent:${record.id}`, () => deferredParentRestart(client, record.id, paneId, hooks));
   const what = requested.via !== undefined || requested.model !== undefined ? `${launchWords(launch)} ` : '';
-  return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon closes this pane (${paneId}) and starts ${plan.kind} in a new tab with ${args.join(' ')} in ${record.cwd}, on the same session. ${what}Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the new pane carries on this session.`;
+  return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
 }
 
 /** Keep the status herdr reports for the waiting pane on the record, for a second call and doctor. */

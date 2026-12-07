@@ -55,7 +55,7 @@ A harness that leaves the pane to its shell starts the same session there again,
 
 The reply says whether the session kept its pane. A new tab follows when the pane closed with its harness, and also when its shell gave the foreground to a program, which Bellwether leaves open as it found it. It follows as well when nothing in that pane would quit.
 
-When a new tab does follow, it opens before the old pane closes, and the harness starts in it only after that close, so one process holds the session at a time and you have no old pane to close. Should herdr have closed the old pane already, its workspace going with it, the session opens a new workspace under the old label.
+When a new tab does follow, it opens before the old pane closes, and the harness starts in it only after that close, so one process holds the session at a time and you have no old pane to close. Bellwether labels the new tab from herdr's label for its pane, else its tab's label, else the record's `label`, else its `agentName`. The harness kind never labels a tab. Should herdr have closed the old pane already, its workspace going with it, the session opens a new workspace under the old label.
 
 Either way the child keeps its child id and gains `restartedAt`, so its history, receipts and retire state continue. A Claude Code child gets its MCP configuration and its settings file written again, and the record keeps the pane marked as closing until the harness has started, so the watcher reads the old harness leaving as part of the restart, not as an exit. When the start fails anyway, the refusal says what became of the old pane: closed with its harness, or still standing with something else in the foreground. Bellwether answers the startup dialogs as it does at spawn.
 

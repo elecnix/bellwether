@@ -170,7 +170,13 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
   const panes = new Map<string, FakePane>();
   const labels = new Map<string, string>();
   let next = 10;
-  const agents = (): FakePane[] => [...panes.values()].filter((pane) => pane.agent);
+  // herdr reports a tab's label on the tab, not on the agent it lists, and
+  // Bellwether reads it from `tab.list` (a restart gives its new tab that label).
+  const agents = (): FakePane[] => [...panes.values()].filter((pane) => pane.agent).map(({ label: _tabLabel, ...pane }) => pane);
+  const tabsOf = (workspaceId: string): Record<string, unknown>[] => [...new Set([...panes.values()].filter((pane) => pane.workspace_id === workspaceId).map((pane) => pane.tab_id))].map((tab) => {
+    const pane = [...panes.values()].find((entry) => entry.tab_id === tab);
+    return { tab_id: tab, workspace_id: workspaceId, label: pane?.label ?? null };
+  });
   const add = (pane: Partial<FakePane> & { pane_id: string }): FakePane => {
     const full: FakePane = { tab_id: `${workspace}:t-${pane.pane_id}`, workspace_id: workspace, terminal_id: `term-${pane.pane_id}`, agent_status: pane.agent ? 'idle' : 'unknown', foreground: 'program', ...pane };
     panes.set(full.pane_id, full);
@@ -321,6 +327,8 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           add({ pane_id: `${id}:p1`, tab_id: `${id}:t1`, workspace_id: id, cwd: typeof params['cwd'] === 'string' ? params['cwd'] : undefined });
           return { type: 'workspace_created', workspace: { workspace_id: id, label }, tab: { tab_id: `${id}:t1`, workspace_id: id }, root_pane: { pane_id: `${id}:p1` } };
         }
+        case 'tab.list':
+          return { type: 'tab_list', tabs: tabsOf(String(params['workspace_id'])) };
         case 'workspace.list': {
           const held = [...panes.values()].map((pane) => pane.workspace_id);
           const ids = [...new Set(options.closeEmptyWorkspaces ? held : [workspace, ...held])];

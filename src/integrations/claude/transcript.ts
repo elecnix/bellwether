@@ -28,25 +28,58 @@ export function findTranscript(session: string, cwd?: string, configDir?: string
   return undefined;
 }
 
-/** Read a byte range in pieces, so a long session log never sits in memory whole. */
-function readRange(file: string, from: number, to: number): string {
-  const pieces: string[] = [];
+/** Bytes read per pass, so a transcript is never held in memory whole. */
+const CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The longest line the scan holds. A JSONL record over this size is not a
+ * channel delivery, and a file with no line break in it is one line that no
+ * scan can hold: the scan reads past it and goes on with the lines after it.
+ */
+const MAX_LINE_BYTES = 8 * 1024 * 1024;
+
+/** The receipts found in a byte range, and how far into the last whole line the read went. */
+interface RangeScan {
+  found: Set<string>;
+  /** The offset of the end of the last complete line, which an incremental scan resumes from. */
+  consumed: number;
+}
+
+/**
+ * Read a byte range in pieces and report the receipts its complete lines
+ * carry. A session's transcript can outgrow the longest string a process can
+ * hold, which is 512 MiB, and joining the whole file into one string then ends
+ * the server that reads it (a 1.9 GB session did, on 2026-12-07). So the scan
+ * holds one piece and the unfinished line between pieces, and never the file.
+ */
+function scanRange(file: string, from: number, to: number, wanted: readonly string[]): RangeScan {
+  const found = new Set<string>();
+  let consumed = from;
+  if (to <= from || !wanted.length) return { found, consumed };
   const fd = fs.openSync(file, 'r');
+  const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, to - from));
+  // The bytes after the last newline read: the line that is still being written, or one too long to hold.
+  let carry = Buffer.alloc(0);
   try {
-    const size = 4 * 1024 * 1024;
     let at = from;
     while (at < to) {
-      const length = Math.min(size, to - at);
-      const buffer = Buffer.alloc(length);
-      const read = fs.readSync(fd, buffer, 0, length, at);
+      const read = fs.readSync(fd, chunk, 0, Math.min(chunk.length, to - at), at);
       if (read <= 0) break;
-      pieces.push(buffer.toString('utf8', 0, read));
       at += read;
+      const piece = carry.length ? Buffer.concat([carry, chunk.subarray(0, read)]) : chunk.subarray(0, read);
+      const end = piece.lastIndexOf(0x0a);
+      const rest = end >= 0 ? piece.subarray(end + 1) : piece;
+      if (end >= 0) {
+        for (const receipt of deliveredReceipts(piece.subarray(0, end + 1).toString('utf8'), wanted)) found.add(receipt);
+        consumed = at - rest.length;
+      }
+      // A copy, because the next read overwrites the piece this one points into.
+      carry = rest.length > MAX_LINE_BYTES ? Buffer.alloc(0) : Buffer.from(rest);
     }
   } finally {
     fs.closeSync(fd);
   }
-  return pieces.join('');
+  return { found, consumed };
 }
 
 /** Whether a channel server name is this server, under its own name or as a plugin's copy. */
@@ -83,11 +116,6 @@ function deliveredReceipts(content: string, wanted: readonly string[]): Set<stri
     for (const receipt of wanted) if (text.includes(receipt)) found.add(receipt);
   }
   return found;
-}
-
-/** The length of the part of a chunk that ends with a whole line. */
-function wholeLines(content: string): number {
-  return content.lastIndexOf('\n') + 1;
 }
 
 /**
@@ -136,7 +164,7 @@ export class ReceiptScan {
       return found;
     }
     if (size === 0) return found;
-    return deliveredReceipts(readRange(file, 0, size), wanted);
+    return scanRange(file, 0, size, wanted).found;
   }
 
   /** The receipt ids that a channel delivery brought into the transcript since the last scan. */
@@ -153,10 +181,9 @@ export class ReceiptScan {
       return seen;
     }
     if (size <= this.offset) return seen;
-    const added = readRange(this.transcript, this.offset, size);
-    // A line Claude Code is still writing waits for the next look.
-    const complete = wholeLines(added);
-    this.offset += Buffer.byteLength(added.slice(0, complete), 'utf8');
-    return deliveredReceipts(added.slice(0, complete), wanted);
+    const range = scanRange(this.transcript, this.offset, size, wanted);
+    // The scan resumes after the last whole line: a line Claude Code is still writing waits for the next look.
+    if (range.consumed > this.offset) this.offset = range.consumed;
+    return range.found;
   }
 }

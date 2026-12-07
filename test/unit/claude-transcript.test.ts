@@ -108,6 +108,39 @@ test('a line still being written is read whole on the next look', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('search reads a transcript longer than one string can hold, in pieces', () => {
+  const { root, cwd, session, file } = scratch();
+  // The incident's session held 1.9 GB of transcript. A scan that joins the
+  // whole file into one string dies at V8's limit before the server can answer
+  // a single tool call, so this file is only a little over that limit, and
+  // sparse, which writes nothing to the disk.
+  fs.writeFileSync(file, '');
+  fs.truncateSync(file, 545 * 1024 * 1024);
+  // A file with no newline in it is one line no scan can hold: it ends here.
+  fs.appendFileSync(file, '\n');
+  append(file, 'receipt bw-huge00000001');
+  const scan = new ReceiptScan(session, cwd, root);
+  assert.deepEqual([...scan.search(['bw-huge00000001'])], ['bw-huge00000001']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a delivery line that straddles a read boundary is read whole', () => {
+  const { root, cwd, session, file } = scratch();
+  // The scan reads 4 MiB at a time, so the line starts 20 bytes before a
+  // boundary and ends past it.
+  const boundary = 4 * 1024 * 1024;
+  const filler = `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'x' } })}\n`;
+  const room = boundary - 20;
+  let body = filler.repeat(Math.floor(room / filler.length));
+  body += `${'x'.repeat(room - Buffer.byteLength(body))}\n`;
+  assert.equal(Buffer.byteLength(body), boundary - 19);
+  fs.writeFileSync(file, body);
+  append(file, 'receipt bw-boundary0001');
+  const scan = new ReceiptScan(session, cwd, root);
+  assert.deepEqual([...scan.search(['bw-boundary0001'])], ['bw-boundary0001']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('a missing transcript is quiet, not thrown', () => {
   const scan = new ReceiptScan('no-such-session', '/nowhere', fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-empty-')));
   scan.start();

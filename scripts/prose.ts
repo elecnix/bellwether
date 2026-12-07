@@ -62,7 +62,12 @@ export function coverageConfig(ini: string, stylesPath: string): string {
     .split('\n')
     .map((line) => {
       if (/^\s*StylesPath\s*=/.test(line)) return `StylesPath = ${stylesPath}`;
-      if (/^\s*BasedOnStyles\s*=/.test(line)) return `${line.trimEnd()}, ${COVERAGE_STYLE}`;
+      // The coverage run counts the files Vale read, so it runs the counting
+      // rule alone. Keeping the prose styles would run their script rules
+      // again, and a loaded runner stops one at Vale's own 2 s limit, which no
+      // setting raises: the coverage step then failed on a rule it does not
+      // need (2026-12-07).
+      if (/^\s*BasedOnStyles\s*=/.test(line)) return `BasedOnStyles = ${COVERAGE_STYLE}`;
       return line;
     })
     .join('\n');
@@ -91,6 +96,28 @@ export function valeFailure(root: string, status: number | null, output: string)
  * Any other line, such as a rule that crashed or a missing style pack, makes
  * the run a failure to lint, and the list comes back empty.
  */
+/** The same, read from a `--output=JSON` run, whose alerts arrive on stdout. Empty unless every alert is a timeout. */
+export function timedOutRulesInJson(stdout: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const rules: string[] = [];
+  for (const value of Object.values(parsed as Record<string, unknown>)) {
+    for (const alert of Array.isArray(value) ? value : [value]) {
+      const entry = alert && typeof alert === 'object' ? (alert as Record<string, unknown>) : {};
+      const check = typeof entry['Check'] === 'string' ? entry['Check'] : '';
+      const message = typeof entry['Message'] === 'string' ? entry['Message'] : '';
+      if (!check || !/did not finish within/.test(message)) return [];
+      rules.push(check);
+    }
+  }
+  return rules;
+}
+
 export function timedOutRules(output: string): string[] {
   const lines = output.split('\n').map((line) => line.trim()).filter(Boolean);
   const rules = lines.map((line) => /:E201:(\S+): did not finish within \S+$/.exec(line)?.[1]);
@@ -143,7 +170,10 @@ export function vale(root: string, args: string[], run: ValeRun = spawnVale): Va
     if (result.error) throw new Error(`vale did not run (${result.error.message}). Install Vale 3.20.0, the version CI pins, then run the check again in ${root}. The styles are in the checkout, so nothing else needs fetching.`);
     // Vale exits 1 when it reports an error-level alert, and 2 when it cannot run or a script rule ran out of time.
     if (result.status === 0 || result.status === 1) return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-    const rules = result.status === 2 ? timedOutRules(result.stderr) : [];
+    // A text run names the rule on stderr; a `--output=JSON` run names it in an
+    // alert on stdout, and the coverage step reads that output.
+    const text = result.status === 2 ? timedOutRules(result.stderr) : [];
+    const rules = text.length > 0 ? text : result.status === 2 ? timedOutRulesInJson(result.stdout) : [];
     if (rules.length === 0) throw new Error(valeFailure(root, result.status, result.stderr.trim() || result.stdout));
     if (attempt > 1) throw new ValeUnfinished(rules);
     console.error(`vale: ${rules.join(', ')} did not finish within 2s, so the gate ran Vale once more.`);

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { COVERAGE_RULE, coverage, coverageConfig, lint, timedOutRules, valeFailure, PROSE_PATHS, RELEASE_BODIES, releaseBodyAlerts, SIGNATURE_CASES, signatureFindings, trackedPages, ValeUnfinished, type ValeOutput, type ValeRun } from '../../scripts/prose.ts';
+import { COVERAGE_RULE, coverage, coverageConfig, lint, timedOutRules, timedOutRulesInJson, valeFailure, PROSE_PATHS, RELEASE_BODIES, releaseBodyAlerts, SIGNATURE_CASES, signatureFindings, trackedPages, ValeUnfinished, type ValeOutput, type ValeRun } from '../../scripts/prose.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -56,8 +56,11 @@ test('the coverage config keeps the repository sections and adds the read rule t
   const out = coverageConfig(ini, '/scratch/styles');
   assert.match(out, /^StylesPath = \/scratch\/styles$/m);
   assert.match(out, /^Vocab = Bellwether$/m);
-  assert.match(out, /^\[\*\.md\]\nTokenIgnores = \(x\)\nBasedOnStyles = ai-tells, noslop, BellwetherCoverage$/m);
-  assert.match(out, /^\[docs\/\*\.txt\]\nBasedOnStyles = Vale, BellwetherCoverage$/m);
+  // The counting run runs the counting rule alone: a prose style's script rule
+  // can stop at Vale's 2 s limit on a loaded runner, and the count does not
+  // need it (2026-12-07).
+  assert.match(out, /^\[\*\.md\]\nTokenIgnores = \(x\)\nBasedOnStyles = BellwetherCoverage$/m);
+  assert.match(out, /^\[docs\/\*\.txt\]\nBasedOnStyles = BellwetherCoverage$/m);
   assert.equal(COVERAGE_RULE, 'BellwetherCoverage.Read');
 });
 
@@ -286,6 +289,14 @@ test('the lint on a machine without Vale names the install, and nothing to fetch
 // timeout, and a case that still needs the binary skips when the rule stops
 // at that limit (issue #527).
 const TIMEOUT_LINE = '/repo/.github/vale/styles/ai-tells-experimental/ContentDuplication.yml:2:E201:ai-tells-experimental.ContentDuplication: did not finish within 2s';
+
+test('a timeout reads from a JSON run too, and only when every alert is one', () => {
+  const timeout = (check: string) => ({ Check: check, Message: 'did not finish within 2s' });
+  assert.deepEqual(timedOutRulesInJson(JSON.stringify({ 'docs/a.md': [timeout('ai-tells-experimental.ContentDuplication')] })), ['ai-tells-experimental.ContentDuplication']);
+  assert.deepEqual(timedOutRulesInJson(JSON.stringify({ 'docs/a.md': [timeout('x.Slow'), { Check: 'ai-tells.EmDashUsage', Message: 'an em dash' }] })), [], 'a timeout beside a finding is not only a timeout');
+  assert.deepEqual(timedOutRulesInJson('not json'), []);
+  assert.deepEqual(timedOutRulesInJson('{}'), []);
+});
 
 test('only a script rule that did not finish reads as a timeout', () => {
   assert.deepEqual(timedOutRules(`${TIMEOUT_LINE}\n`), ['ai-tells-experimental.ContentDuplication']);

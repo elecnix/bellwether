@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { HerdrPane } from '../../src/core/herdr-client.ts';
 import { helloKeepsFollowed, paneVerdict } from '../../src/core/parent-pane.ts';
+import { closedAfterKeptRestart } from '../../src/core/pane-fate.ts';
 import { emptyParent } from '../../src/core/registry.ts';
 import type { ParentRecord } from '../../src/core/types.ts';
 
@@ -66,4 +67,15 @@ test('a hello that still reports the pane the record left keeps the pane herdr r
   assert.equal(helloKeepsFollowed(followed, { paneId: 'w32:p9M' }), false, 'a hello from the pane the record names writes it again');
   assert.equal(helloKeepsFollowed(followed, {}), false);
   assert.equal(helloKeepsFollowed(record(), { paneId: 'w9F:p1' }), false, 'a record that never followed takes its hello');
+});
+
+test('a pane that closed after a restart reported keeping it is named as such, and a later close is not', () => {
+  // A restart that keeps its pane still ends if the harness leaves afterwards
+  // (2026-12-07: three pi restarts kept their pane, and the pane closed).
+  const at = '2026-12-07T22:00:00.000Z';
+  const kept = { paneId: 'w1:p1', restartedAt: at, paneEnd: { pane: 'w1:p1', how: 'closed' as const, at: '2026-12-07T22:01:00.000Z' } };
+  assert.equal(closedAfterKeptRestart(kept), true);
+  assert.equal(closedAfterKeptRestart({ ...kept, paneEnd: { pane: 'w1:p1', how: 'closed', at: '2026-12-07T23:00:00.000Z' } }), false, 'a close much later is another matter');
+  assert.equal(closedAfterKeptRestart({ ...kept, restartedAt: undefined }), false, 'no restart kept it');
+  assert.equal(closedAfterKeptRestart({ ...kept, paneEnd: { pane: 'w1:p2', how: 'closed', at: '2026-12-07T22:01:00.000Z' } }), false, 'another pane closed');
 });

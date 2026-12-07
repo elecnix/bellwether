@@ -15,6 +15,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { releaseEvents } from '../../src/core/incarnation.ts';
+import { restartAnswered, restartRequested } from '../../src/core/requests.ts';
 
 async function until<T>(what: string, check: () => T | undefined, timeoutMs = 5_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -151,6 +152,36 @@ function freshChild(session: string, paneId: string): { home: string; parentId: 
     },
   };
 }
+
+test('an exit after a restart that reported keeping its pane says the pane closed anyway', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-watcher-'));
+  const previous = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = home;
+  const herdr = await startFakeHerdr();
+  const parent = emptyParent('pi', 'watcher-kept-closed', home);
+  // The restart kept this pane a moment ago, and herdr now lists no pane for it.
+  parent.children.push(child('eeee5555', 'kept', 'w1:p6'));
+  saveParent(parent);
+  const at = new Date().toISOString();
+  updateChild(parent.id, 'eeee5555', (entry) => {
+    // A restart asked for, then answered: the record says it kept the pane.
+    restartRequested(entry, at, { until: new Date(Date.now() + 60_000).toISOString(), paneId: 'w1:p6' });
+    restartAnswered(entry, at);
+  });
+  let entries: OutboxEntry[] = [];
+  const watcher = new Watcher({ client: new HerdrClient({ socketPath: herdr.socketPath }), parentId: parent.id, onEntries: (next) => (entries = next), tickMs: 40 });
+  try {
+    watcher.start();
+    const exit = await until('the exit event', () => entries.find((entry) => entry.event === 'exited'));
+    assert.match(exit.text, /^kept \(w1:p6\) exited\. Its pane w1:p6 closed at .* though the restart at .* reported keeping it\./, exit.text);
+  } finally {
+    watcher.stop();
+    await herdr.stop();
+    if (previous === undefined) delete process.env['BELLWETHER_HOME'];
+    else process.env['BELLWETHER_HOME'] = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('a child whose harness herdr releases before it reported anything is reported once, as never started', async () => {
   const space = freshChild('watcher-released', 'w1:p4');

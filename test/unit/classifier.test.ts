@@ -41,17 +41,26 @@ test('a blocked child reports its dialog once, after its own settle', () => {
   assert.equal(advance(fired.state, { status: 'blocked' }, limits.blockedMs * 4, limits).event, undefined);
 });
 
-test('a quiet working child fires stuck once per quiet period', () => {
-  const fired = advance(initialState('working', 0), { status: 'working' }, limits.stuckMs, limits);
+test('a child herdr reports working is never stuck, however long it stays quiet', () => {
+  // herdr says it is working, so the child is mid-turn. The inactivity notice
+  // is what reaches its parent, and stuck no longer speaks for a live turn
+  // (2026-12-07: a stuck event interrupted a child that was mid-turn).
+  const quiet = advance(initialState('working', 0), { status: 'working' }, limits.stuckMs, limits);
+  assert.notEqual(quiet.event, 'stuck');
+  assert.notEqual(advance(quiet.state, { status: 'working' }, limits.stuckMs * 4, limits).event, 'stuck');
+});
+
+test('a child herdr has no status for fires stuck once per quiet period, and growth keeps it off', () => {
+  const fired = advance(initialState('unknown', 0), { status: 'unknown' }, limits.stuckMs, limits);
   assert.equal(fired.event, 'stuck');
   // The inactive notice is a separate event and may fire in this quiet stretch;
   // this test is about stuck, which must not fire a second time.
-  assert.notEqual(advance(fired.state, { status: 'working' }, limits.stuckMs * 2, limits).event, 'stuck');
+  assert.notEqual(advance(fired.state, { status: 'unknown' }, limits.stuckMs * 2, limits).event, 'stuck');
 
-  // Movement restarts the clock, so a later quiet stretch fires again.
-  const moved = advance(fired.state, { status: 'working', busy: true }, limits.stuckMs * 2, limits);
-  assert.equal(moved.event, undefined);
-  assert.equal(advance(moved.state, { status: 'working' }, limits.stuckMs * 3, limits).event, 'stuck');
+  // A transcript that grew since the last look is activity, so the clock restarts.
+  const grew = advance(fired.state, { status: 'unknown', busy: true }, limits.stuckMs * 2, limits);
+  assert.equal(grew.event, undefined);
+  assert.equal(advance(grew.state, { status: 'unknown' }, limits.stuckMs * 3, limits).event, 'stuck');
 });
 
 test('a state seeded from the record keeps the quiet the record already measured (#592)', () => {
@@ -60,10 +69,10 @@ test('a state seeded from the record keeps the quiet the record already measured
   // through one. The inactivity clock already starts from the record's activity.
   const now = Date.parse('2026-12-02T15:30:00.000Z');
   const at = new Date(now - 11 * 60_000).toISOString();
-  const child = { id: 'c1', name: 'kid', kind: 'codex', paneId: 'w1:p1', lastStatus: 'working' as const, statusChangedAt: at, lastBusyAt: at, startedAt: at, depth: 1 } as ChildRecord;
+  const child = { id: 'c1', name: 'kid', kind: 'codex', paneId: 'w1:p1', lastStatus: 'unknown' as const, statusChangedAt: at, lastBusyAt: at, startedAt: at, depth: 1 } as ChildRecord;
   const state = seedFor(child, now, {});
   assert.equal(state.lastBusyAt, Date.parse(at), 'the seeded quiet starts where the record left it');
-  assert.equal(advance(state, { status: 'working' }, now + 10_000, limits).event, 'stuck');
+  assert.equal(advance(state, { status: 'unknown' }, now + 10_000, limits).event, 'stuck');
 });
 
 test('a working child inside a tool call is not stuck, and the inactivity notice still reaches its parent (#592)', () => {
@@ -81,11 +90,11 @@ test('a working child inside a tool call is not stuck, and the inactivity notice
 
 test('a child whose call returned is stuck once it goes quiet again (#592)', () => {
   const quiet = { ...limits, stuckMs: 2 * 60_000 };
-  const inside = advance(initialState('working', 0), { status: 'working', inCall: true }, quiet.stuckMs, quiet).state;
+  const inside = advance(initialState('unknown', 0), { status: 'unknown', inCall: true }, quiet.stuckMs, quiet).state;
   // The result lands: the transcript grows, which is movement.
-  const landed = advance(inside, { status: 'working', busy: true }, quiet.stuckMs + 1_000, quiet).state;
-  assert.equal(advance(landed, { status: 'working' }, quiet.stuckMs * 2, quiet).event, undefined, 'still inside the threshold');
-  assert.equal(advance(landed, { status: 'working' }, quiet.stuckMs * 2 + 1_000, quiet).event, 'stuck');
+  const landed = advance(inside, { status: 'unknown', busy: true }, quiet.stuckMs + 1_000, quiet).state;
+  assert.equal(advance(landed, { status: 'unknown' }, quiet.stuckMs * 2, quiet).event, undefined, 'still inside the threshold');
+  assert.equal(advance(landed, { status: 'unknown' }, quiet.stuckMs * 2 + 1_000, quiet).event, 'stuck');
 });
 
 test('a new completionSeq opens a fresh turn', () => {

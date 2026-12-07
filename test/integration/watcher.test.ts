@@ -15,6 +15,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { releaseEvents } from '../../src/core/incarnation.ts';
+import { transcriptFound } from '../../src/core/turn.ts';
 
 async function until<T>(what: string, check: () => T | undefined, timeoutMs = 5_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -173,6 +174,45 @@ test('a child whose harness herdr releases before it reported anything is report
     herdr.send({ event: 'tab_closed', data: { tab_id: 'w1:t4' } });
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.deepEqual(entries.map((entry) => entry.event), ['exited']);
+  } finally {
+    watcher.stop();
+    await herdr.stop();
+    space.restore();
+  }
+});
+
+test('a stuck event names what it measured, and a child herdr reports working is never stuck', async () => {
+  const space = freshChild('watcher-stuck', 'w1:p5');
+  const transcript = path.join(space.home, 'stuck-transcript.jsonl');
+  fs.writeFileSync(transcript, '{"type":"user","message":"work"}\n');
+  updateChild(space.parentId, 'dddd4444', (entry) => {
+    transcriptFound(entry, { path: transcript });
+  });
+  let status = 'working';
+  const herdr = await startFakeHerdr({
+    respond: (request) => {
+      const agent = { pane_id: 'w1:p5', workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: 'term-5', agent: 'pi', agent_status: status, completion_seq: null };
+      if (request.method === 'agent.list' || request.method === 'agent.get') return { result: request.method === 'agent.get' ? { type: 'agent_info', agent } : { type: 'agent_list', agents: [agent] } };
+      if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [agent] } } };
+      if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: 'w1:p5', tab_id: 'w1:t5', agent_status: status }] } };
+      return undefined;
+    },
+  });
+  let entries: OutboxEntry[] = [];
+  const watcher = new Watcher({ client: new HerdrClient({ socketPath: herdr.socketPath }), parentId: space.parentId, onEntries: (next) => (entries = next), tickMs: 40, screenPollMs: 0, limits: { idleMs: 10, blockedMs: 10, stuckMs: 150 } });
+  try {
+    watcher.start();
+    await herdr.waitFor('events.subscribe');
+    // herdr reports it working, so it is mid-turn: no stuck event, however quiet.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(entries.filter((entry) => entry.event === 'stuck'), [], 'a working child is never stuck');
+    // herdr stops reporting a status, and the child moves in no way.
+    status = 'unknown';
+    herdr.send({ event: 'pane.agent_status_changed', data: { pane_id: 'w1:p5', workspace_id: 'w1', agent_status: 'unknown' } });
+    const stuck = await until('the stuck event', () => entries.find((entry) => entry.event === 'stuck'));
+    const size = fs.statSync(transcript).size;
+    assert.match(stuck.text, /^briefless \(w1:p5\) has been quiet for \d+[sm], and herdr reports no status for it\./, stuck.text);
+    assert.ok(stuck.text.includes(`Its transcript is ${size} bytes (unchanged since the last look).`), stuck.text);
   } finally {
     watcher.stop();
     await herdr.stop();

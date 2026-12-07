@@ -80,6 +80,7 @@ import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeE
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript } from './harnesses/index.ts';
+import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
 import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
@@ -1538,6 +1539,11 @@ function sessionLabel(record: ParentRecord, named: { caller?: string | undefined
     if (candidate === record.harness || harnessNamed(candidate)) continue;
     return candidate;
   }
+  return fallbackSessionLabel(record);
+}
+
+/** The label a session has when nothing names it: its folder and the end of its id. */
+function fallbackSessionLabel(record: ParentRecord): string {
   // Two sessions started a second apart share the front of a time-ordered id, so the label takes its end.
   const id = path.basename(record.session, '.jsonl');
   return `${path.basename(record.cwd) || record.harness}-${id.slice(-6)}`;
@@ -1733,10 +1739,15 @@ export function restartNoticeFor(record: ParentRecord): string | undefined {
   return record.restartNotice && !record.restartNotice.toldAt ? record.restartNotice.text : undefined;
 }
 
-/** Mark the notice read by the session, so a later connection is not told again. */
+/**
+ * Mark the notice read by the session, so a later connection is not told again.
+ * A session that has read what its restart left no longer needs the failure
+ * line `bellwether doctor` prints, so that goes with the notice.
+ */
 export function restartNoticeTold(parentId: string): void {
-  mutateParent(parentId, (record) => {
-    if (record.restartNotice) record.restartNotice.toldAt = new Date().toISOString();
+  mutateParent(parentId, (parentRecord) => {
+    if (parentRecord.restartNotice) parentRecord.restartNotice.toldAt = new Date().toISOString();
+    delete parentRecord.restartFailed;
   });
 }
 
@@ -1842,6 +1853,10 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   }
   const tabLabel = live ? await tabLabelOf(client, live.tabId, live.workspaceId) : undefined;
   const label = sessionLabel(record, { caller: options.label, pane: live, tab: tabLabel });
+  // herdr takes a name that reads as a slug and a tab takes free text, so the
+  // label names the tab and the name goes to the agent. A person may rename a
+  // tab to anything, and a restart must never fail on that (2026-12-07).
+  const agentName = agentNameFor(live?.name, label, fallbackSessionLabel(record));
   let waitedMs: number | undefined;
   if (options.wait && live) {
     const wait = await waitForTurnEnd(client, label, { paneId: live.paneId, tabId: live.tabId }, { timeoutMs: options.waitTimeoutMs ?? hooks.waitTimeoutMs ?? RESTART_WAIT_MS, signal: hooks.signal });
@@ -1867,6 +1882,14 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const notice = options.consult ? undefined : launchNotice(record, launch);
   const reopen = `${plan.kind} ${args.join(' ')}`;
   const bringBack = `\`bellwether resume ${record.id}\`, or by hand with \`${reopen}\` in ${record.cwd}`;
+  // A session whose folder this machine does not have is not started anywhere:
+  // a kept pane would take the `cd` and leave the harness in the shell's own
+  // folder, and a new tab would open somewhere else (2026-12-07). Refused
+  // before any key, so the session keeps running.
+  const missingFolder = [record.cwd, live?.cwd].find((folder) => folder !== undefined && !isDirectory(folder));
+  if (missingFolder !== undefined) {
+    throw new RestartRefused(`session ${record.id} runs in folder ${missingFolder}, and this machine has no such folder, so agent_restart closed nothing and started nothing; the session keeps running. Point its record at the folder the session really runs in with \`bellwether resume ${record.id} --cwd <folder>\`, or restore ${missingFolder}, then restart.`);
+  }
   // Keep the pane the session already has when its harness can leave it
   // cleanly, so the tab keeps its id, its place and its label (issue #420).
   // The quit ends this session's own adapter, and the daemon stops its service
@@ -1973,7 +1996,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     // A consultation takes no card answer (issue #596), and any other start clears what an earlier consultation left in the shell.
     const env = { ...routeEnvironment(launch.route), ...consultEnvironment(options.consult === true) };
     const place = { ...(record.cwd ? { cwd: record.cwd } : {}), env, unset: [ROUTE_ENV, ROUTE_TIER_ENV, ROUTE_KEY_FILE_ENV, CONSULT_DELIVER_ENV].filter((name) => env[name] === undefined) };
-    await startParentSession(client, { name: label, kind: plan.kind, paneId: newPane, args, launch, kept: change.via === undefined, ...(inPlace ? { inPlace: place } : {}) });
+    await startParentSession(client, { name: agentName, kind: plan.kind, paneId: newPane, args, launch, kept: change.via === undefined, ...(inPlace ? { inPlace: place } : {}) });
     if (startup) {
       await startup.answer();
       startup.close();
@@ -1985,8 +2008,14 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: record.session, error: message, reopen: bringBack };
     mutateParent(record.id, (parentRecord) => {
       delete parentRecord.paneId;
-      delete parentRecord.restartNotice;
       parentRecord.restartFailed = failure;
+      // A self-restart answers its caller before the act runs, so a failure has
+      // nobody left to tell there. The notice waits on the record and reaches
+      // the session at its next connection (2026-12-07).
+      parentRecord.restartNotice = {
+        at: failure.at,
+        text: `Bellwether could not restart this session at ${failure.at}: ${message}. This session runs again now. Run \`bellwether doctor\` for the record of it, and \`agent_restart\` to try again.`,
+      };
       restartFailedEnds(parentRecord);
     });
     hooks.log?.(`restart of session ${record.id} failed${inPlace ? ` in kept pane ${oldPane}` : oldPane ? ` after closing ${oldPane}` : ''}: ${message}`);
@@ -2132,6 +2161,15 @@ function declaredSession(file: string): string | undefined {
   }
 }
 
+/** Whether a folder exists here and is a folder, which a start line may change into. */
+function isDirectory(folder: string): boolean {
+  try {
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Restart a live agent that no registry holds, in the pane it already has:
  * quit its harness at that pane's prompt, then start the same harness on the
@@ -2145,6 +2183,11 @@ async function restartUnmanagedPane(client: HerdrClient, pane: HerdrPane, hooks:
   const paneId = pane.paneId;
   const label = pane.name ?? pane.label ?? pane.agent ?? paneId;
   const kind = pane.agent;
+  // The start line changes into the pane's folder, so a folder this machine
+  // does not have would leave the pane at a shell with no harness (2026-12-07).
+  if (pane.cwd !== undefined && !isDirectory(pane.cwd)) {
+    throw new RestartRefused(`pane ${paneId} runs in folder ${pane.cwd}, and this machine has no such folder, so agent_restart closed nothing and started nothing, and the session keeps running. Bring its shell to a folder that exists, then restart it.`);
+  }
   if (!kind) throw new RestartRefused(`Pane ${paneId} holds no agent herdr recognizes, so there is nothing to restart.`);
   const entry = harnessFor(kind);
   if (!entry) throw new RestartRefused(`Pane ${paneId} runs ${kind}, and Bellwether's harness registry has no entry for it, so it knows neither the keys that quit that harness nor the flag that reopens its session. Nothing was sent to the pane.`);
@@ -2199,7 +2242,7 @@ async function restartUnmanagedPane(client: HerdrClient, pane: HerdrPane, hooks:
   // harness's directory and runs the program through `env`, as a kept child
   // pane does (issue #420).
   try {
-    await startHarness(client, { name: label, kind, paneId, args: resume, inPlace: { ...(pane.cwd ? { cwd: pane.cwd } : {}), env: {}, unset: [] } }, hooks.signal);
+    await startHarness(client, { name: agentNameFor(pane.name, label), kind, paneId, args: resume, inPlace: { ...(pane.cwd ? { cwd: pane.cwd } : {}), env: {}, unset: [] } }, hooks.signal);
   } catch (error) {
     throw new RestartRefused(`pane ${paneId} is at its shell, and ${kind} did not start there, so the session is not running: ${(error as Error).message} Start it with \`${command}\` in that pane.`);
   }

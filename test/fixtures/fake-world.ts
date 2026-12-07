@@ -335,11 +335,15 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           return { type: 'workspace_list', workspaces: ids.map((id) => ({ workspace_id: id, label: labels.get(id) ?? id, tab_count: new Set([...panes.values()].filter((pane) => pane.workspace_id === id).map((pane) => pane.tab_id)).size })) };
         }
         case 'agent.start': {
+          // herdr takes an agent NAME that reads as a slug, which a tab LABEL
+          // need not: a person renames a tab to anything (2026-12-07).
+          const name = String(params['name']);
+          if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) return { error: { code: 'invalid_agent_name', message: "herdr agent name must start with a lowercase letter and contain only lowercase letters, digits, '-' or '_' (1-32 characters)" } };
           const pane = panes.get(String(params['pane_id']));
           if (!pane) return { error: { code: 'pane_not_found', message: 'no such pane' } };
           const kind = String(params['kind']);
           const args = Array.isArray(params['args']) ? (params['args'] as string[]) : [];
-          pane.name = String(params['name']);
+          pane.name = name;
           // herdr types the kind's bare name at the shell prompt, so a function of that name runs.
           start(this, pane, kind, [...(shellFunctions.get(kind) ?? []), ...args]);
           return { type: 'agent_started' };

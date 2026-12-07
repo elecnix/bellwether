@@ -20,7 +20,7 @@ import path from 'node:path';
 import type { HerdrClient } from './herdr-client.ts';
 import { childOwner, herdrView, paneHolding, sameSession } from './pane-fate.ts';
 import { parentId as registryIdOf } from './paths.ts';
-import { listParents } from './registry.ts';
+import { listParents, mutateParent } from './registry.ts';
 import { restartParent, type RestartHooks } from './restart.ts';
 import { hostName, herdrLink } from './spawn.ts';
 import { kindOfHarness, requireHarness } from './harnesses/index.ts';
@@ -63,6 +63,11 @@ function shortLabel(record: ParentRecord): string {
 export interface ResumeOptions {
   /** The tab label, when the record keeps none. */
   label?: string;
+  /**
+   * The folder the session runs in, when its record names one this machine
+   * does not have. The record keeps it, so a later restart starts there too.
+   */
+  cwd?: string;
 }
 
 /**
@@ -82,7 +87,12 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
       : `its record ran on ${record.host}, and this machine is ${here}, and the record predates the machine id that would tell the two names apart`;
     throw new ResumeRefused(`session ${record.id} ran on another machine: ${why}. This machine's daemon resumes only its own sessions. Run \`bellwether resume ${record.id}\` there.`);
   }
-  if (!fs.existsSync(record.cwd) || !fs.statSync(record.cwd).isDirectory()) throw new ResumeRefused(`session ${record.id} ran in folder ${record.cwd}, which is gone, so its harness has nowhere to start. Restore the folder, then resume it.`);
+  const folder = options.cwd === undefined ? record.cwd : path.resolve(options.cwd);
+  if (options.cwd !== undefined) {
+    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ResumeRefused(`--cwd names ${folder}, and this machine has no such folder, so session ${record.id} has nowhere to start and nothing was changed.`);
+    if (folder !== record.cwd) mutateParent(record.id, (parentRecord) => { parentRecord.cwd = folder; });
+  }
+  if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ResumeRefused(`session ${record.id} ran in folder ${folder}, which is gone, so its harness has nowhere to start. Restore the folder, or pass the folder it runs in with --cwd, then resume it.`);
   sessionFile(record);
   // A child that came back without its child id would report to nobody.
   const owner = childOwner(record, listParents());
@@ -101,6 +111,6 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   const moved = workspace && record.workspaceId && workspace !== record.workspaceId ? `, a new workspace, because herdr removed workspace ${record.workspaceId}` : '';
   const before = lastPane ? ` Its last pane was ${lastPane}.` : '';
   const matched = outcome.sessionMatched ? 'herdr reports the same session in the new pane.' : 'herdr reports another session in the new pane, so read it before trusting it.';
-  return `Resumed session ${record.id} in folder ${record.cwd}: started ${outcome.kind} in pane ${outcome.newPane}${outcome.newTab ? `, tab ${outcome.newTab} (${outcome.name})` : ''}${workspace ? `, workspace ${workspace}${moved}` : ''}, with ${outcome.command}.${before} ${matched}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+  return `Resumed session ${record.id} in folder ${folder}: started ${outcome.kind} in pane ${outcome.newPane}${outcome.newTab ? `, tab ${outcome.newTab} (${outcome.name})` : ''}${workspace ? `, workspace ${workspace}${moved}` : ''}, with ${outcome.command}.${before} ${matched}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
 }
 

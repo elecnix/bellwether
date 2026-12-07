@@ -322,7 +322,7 @@ test('a restart moves a bare child onto a route and back off it, keeping its ses
 
 test('a parent session restarts through a route, and its record keeps the route and the tier it ran', async (t) => {
   const r = await rig(t, 'routes-parent');
-  const target = saveParent(emptyParent('claude-code', 'ops-routed', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' })).id;
+  const target = saveParent(emptyParent('claude-code', 'ops-routed', bellwetherHome(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' })).id;
   r.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-routed' }, screen: CLAUDE_EMPTY });
 
   const text = await r.tool('agent_restart', { target: 'ops-routed', via: 'example-router' });
@@ -339,7 +339,7 @@ test('a parent session restarts through a route, and its record keeps the route 
 
 test('a parent session leaving a route keeps the model its bare start names', async (t) => {
   const r = await rig(t, 'routes-parent-off');
-  const target = saveParent(emptyParent('claude-code', 'ops-leaving', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', route: { name: 'example-router', tier: 'example-deep' } })).id;
+  const target = saveParent(emptyParent('claude-code', 'ops-leaving', bellwetherHome(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', route: { name: 'example-router', tier: 'example-deep' } })).id;
   r.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-leaving' }, screen: CLAUDE_EMPTY });
 
   const text = await r.tool('agent_restart', { target: 'ops-leaving', via: 'none' });

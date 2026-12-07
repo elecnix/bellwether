@@ -22,7 +22,7 @@ import { hostName } from '../../src/core/spawn.ts';
 import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { restartFailureLines, type RestartHooks } from '../../src/core/restart.ts';
+import { restartFailureLines, restartNoticeFor, restartNoticeTold, type RestartHooks } from '../../src/core/restart.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -48,8 +48,26 @@ async function herdr(t: test.TestContext, options: Parameters<typeof fakeWorld>[
   return { fake, world, client: new HerdrClient({ socketPath: fake.socketPath }) };
 }
 
+
+/**
+ * A folder that exists on this machine, under the case's own root: a restart
+ * refuses to start a session in a folder that is not there (2026-12-07), and a
+ * fixture's folder has to be one a person could have.
+ */
+function folder(name: string): string {
+  const dir = path.join(bellwetherHome(), 'folders', name);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+const workspaceFolder = (): string => folder('work');
+const repoFolder = (): string => folder('repo');
+const opsFolder = (): string => folder('ops');
+const elsewhereFolder = (): string => folder('elsewhere');
+const strayFolder = (): string => folder('stray');
+
 function parent(session: string, extra: Partial<ParentRecord> = {}): string {
-  return saveParent(emptyParent('claude-code', session, '/work', { workspaceId: 'w1', host: hostName(), ...extra })).id;
+  return saveParent(emptyParent('claude-code', session, workspaceFolder(), { workspaceId: 'w1', host: hostName(), ...extra })).id;
 }
 
 /** The model the claude entry gives a bare start, which a fixture never names itself. */
@@ -69,7 +87,7 @@ function worker(extra: Partial<ChildRecord> = {}): ChildRecord {
     workspaceId: 'w1',
     host: LOCAL_HOST,
     origin: 'spawn',
-    cwd: '/work/repo',
+    cwd: repoFolder(),
     startedAt: at,
     lastStatus: 'idle',
     statusChangedAt: at,
@@ -223,10 +241,10 @@ test('an adopted child restarts in the pane it already has, and its pane is neve
   assert.equal(child?.launchedAt, undefined, 'so every adopted policy still applies');
   // The line carries the child's own directory and variables, and clears the
   // ones an earlier child in that shell left behind.
-  assert.match(String(pane?.typed), /^cd \/work\/repo && BELLWETHER_PARENT=/);
+  assert.ok(String(pane?.typed).startsWith(`cd ${repoFolder()} && BELLWETHER_PARENT=`), String(pane?.typed));
   assert.match(String(pane?.typed), /BELLWETHER_CHILD=child-worker/);
   assert.match(String(pane?.typed), / -u BELLWETHER_ROUTE /);
-  assert.equal(pane?.cwd, '/work/repo', 'the harness runs in the child\'s directory');
+  assert.equal(pane?.cwd, repoFolder(), 'the harness runs in the child\'s directory');
 });
 
 
@@ -533,9 +551,9 @@ test('an adopted child whose pane closes with its harness comes back in a new ta
 test('a parent session restarts in the pane it already has, in its own directory', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  const ops = emptyParent('claude-code', 'ops-kept', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
+  const ops = emptyParent('claude-code', 'ops-kept', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
   saveParent(ops);
-  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-kept' }, cwd: '/work/elsewhere', screen: CLAUDE_EMPTY });
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-kept' }, cwd: elsewhereFolder(), screen: CLAUDE_EMPTY });
   const callerId = parent('restart-parent-kept');
 
   const text = await context(callerId, rig).tool('agent_restart', { target: 'ops-kept' });
@@ -543,16 +561,16 @@ test('a parent session restarts in the pane it already has, in its own directory
   assert.equal(calls(rig.fake, 'pane.close').length, 0, 'the session keeps its pane');
   assert.equal(calls(rig.fake, 'tab.create').length, 0);
   const cd = calls(rig.fake, 'pane.send_input').find((request) => String(request.params['text'] ?? '').startsWith('cd '));
-  assert.equal(cd?.params['text'], 'cd /work/ops', 'the shell changes into the session\'s own directory first');
+  assert.equal(cd?.params['text'], `cd ${opsFolder()}`, 'the shell changes into the session\'s own directory first');
   assert.equal(readParent(registryId('claude-code', 'ops-kept'))?.paneId, 'w1:p7');
 });
 
 test('a session holding a draft is refused as well, and its pane keeps the text', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  const ops = emptyParent('claude-code', 'ops-draft', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
+  const ops = emptyParent('claude-code', 'ops-draft', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
   saveParent(ops);
-  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-draft' }, cwd: '/work/ops', screen: CLAUDE_DRAFT, draft: 'a half sentence' });
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-draft' }, cwd: opsFolder(), screen: CLAUDE_DRAFT, draft: 'a half sentence' });
   const callerId = parent('restart-parent-draft');
 
   await assert.rejects(
@@ -583,7 +601,8 @@ test('a resume starts in the pane a harness left at its shell, keeping that tab'
   assert.equal(resumed.child.tabId, 'w1:t3');
   assert.equal(calls(rig.fake, 'tab.create').length, 0, 'no new tab');
   assert.equal(harnessStarts(rig.fake)[0]?.paneId, 'w1:p3');
-  assert.match(String(rig.world.panes.get('w1:p3')?.typed), /^cd \/work\/repo && BELLWETHER_PARENT=.* BELLWETHER_CHILD=child-worker/);
+  assert.ok(String(rig.world.panes.get('w1:p3')?.typed).startsWith(`cd ${repoFolder()} && BELLWETHER_PARENT=`), String(rig.world.panes.get('w1:p3')?.typed));
+  assert.match(String(rig.world.panes.get('w1:p3')?.typed), /BELLWETHER_CHILD=child-worker/);
 });
 
 test('a child restart closes its tab and starts it on the same session under the same child id', async (t) => {
@@ -606,7 +625,7 @@ test('a child restart closes its tab and starts it on the same session under the
   assert.deepEqual(calls(rig.fake, 'tab.close').map((request) => request.params['tab_id']), ['w1:t3']);
   const created = calls(rig.fake, 'tab.create')[0]?.params;
   assert.equal(created?.['label'], 'worker', 'same tab label');
-  assert.equal(created?.['cwd'], '/work/repo', 'same working directory');
+  assert.equal(created?.['cwd'], repoFolder(), 'same working directory');
   const env = created?.['env'] as Record<string, string>;
   assert.equal(env['BELLWETHER_CHILD'], 'child-worker', 'same child id');
   assert.equal(env['BELLWETHER_PARENT'], id, 'same parent');
@@ -741,9 +760,9 @@ test('a session that has to come back in a new tab keeps the tab label it had, n
   const rig = await herdr(t);
   // A session a person started by hand: herdr names no agent for it, the tab
   // carries the label, and an earlier restart wrote the harness kind on the record.
-  const ops = emptyParent('claude-code', 'ops-label', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', label: 'claude-code' });
+  const ops = emptyParent('claude-code', 'ops-label', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', label: 'claude-code' });
   saveParent(ops);
-  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-label' }, cwd: '/work/ops', screen: CLAUDE_EMPTY, quitLeaves: 'program', label: 'First Mate' });
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-label' }, cwd: opsFolder(), screen: CLAUDE_EMPTY, quitLeaves: 'program', label: 'First Mate' });
   const callerId = parent('restart-parent-label');
 
   const text = await context(callerId, rig).tool('agent_restart', { target: 'ops-label' });
@@ -751,12 +770,109 @@ test('a session that has to come back in a new tab keeps the tab label it had, n
   const created = calls(rig.fake, 'tab.create')[0]?.params;
   assert.equal(created?.['label'], 'First Mate', 'the new tab carries the label the old one had');
   assert.equal(readParent(ops.id)?.label, 'First Mate', 'and the record keeps it for the next restart');
+  assert.equal(lastStart(rig.fake).name, 'first-mate', 'herdr is given a name it takes, not the label');
+});
+
+test('a restart keeps a free-text tab label and gives herdr a name it takes', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('parent-free-label', { paneId: 'w1:p1' });
+  // A person renamed the tab after the session started, and herdr names no
+  // agent for a session started by hand. The restart must not pass the label
+  // to herdr as the agent name (2026-12-07).
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', agent_status: 'working', label: 'First Mate', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-free-label' }, screen: CLAUDE_EMPTY });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnQuit(rig, service);
+
+  await tool('agent_restart', {}, { paneId: 'w1:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w1:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+
+  const record = readParent(id);
+  assert.equal(record?.restartFailed, undefined, 'a label never fails a restart');
+  assert.equal(record?.label, 'First Mate', 'the record keeps the free-text tab label');
+  const kept = lastStart(rig.fake);
+  assert.equal(kept.paneId, 'w1:p1', 'the pane is kept');
+  assert.equal(kept.name, 'first-mate', 'herdr is given the name its rule takes');
+  assert.equal(rig.world.panes.get('w1:p1')?.label, 'First Mate', 'the tab keeps what the person wrote');
+});
+
+test('a restart keeps the agent name herdr already reports, whatever the tab label says', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('parent-named', { paneId: 'w1:p1' });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'first-mate', label: 'First Mate: the sequel', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-named' }, screen: CLAUDE_EMPTY });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnQuit(rig, service);
+
+  await tool('agent_restart', {}, { paneId: 'w1:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w1:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+
+  assert.equal(lastStart(rig.fake).name, 'first-mate', 'the name herdr already has is kept');
+  assert.equal(readParent(id)?.label, 'First Mate: the sequel', 'the label stays free text');
+});
+
+test('a self-restart that cannot start leaves doctor a fail line and the session a notice', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('parent-failed', { paneId: 'w1:p1' });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-failed' }, screen: CLAUDE_EMPTY });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnQuit(rig, service);
+  // herdr takes the quit keys and then refuses the start.
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => request.method === 'agent.start' ? { error: { code: 'agent_start_failed', message: 'herdr could not start the example harness' } } : answer(request);
+
+  await tool('agent_restart', {}, { paneId: 'w1:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w1:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+
+  const record = readParent(id);
+  assert.match(record?.restartFailed?.error ?? '', /herdr could not start the example harness/, 'the record keeps what failed');
+  assert.match(record?.restartFailed?.reopen ?? '', /bellwether resume /, 'and the way back');
+  const lines = restartFailureLines(listParents());
+  assert.ok(lines.some((line) => line.startsWith('fail  restart: session ') && line.includes('herdr could not start the example harness')), lines.join('\n'));
+  const notice = record?.restartNotice;
+  assert.ok(notice, 'the session is left a notice for its next connection');
+  assert.equal(notice?.toldAt, undefined, 'which it has not read yet');
+  assert.match(notice?.text ?? '', /herdr could not start the example harness/);
+  assert.match(notice?.text ?? '', /agent_restart/, 'and says how to try again');
+  assert.equal(restartNoticeFor(record as ParentRecord), notice?.text, 'the hello reads it');
+  restartNoticeTold(id);
+  assert.equal(restartNoticeFor(readParent(id) as ParentRecord), undefined, 'the session is told once');
+  assert.equal(readParent(id)?.restartFailed, undefined, 'and doctor needs no fail line once the session has read it');
+});
+
+test('a restart refuses before any key when the folder the record names does not exist here', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  // A record adopted with a folder from another machine, which this one lacks.
+  const gone = path.join(bellwetherHome(), 'no-such-folder');
+  const ops = emptyParent('claude-code', 'ops-gone-folder', gone, { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' });
+  saveParent(ops);
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-gone-folder' }, cwd: gone, screen: CLAUDE_EMPTY });
+  const callerId = parent('restart-parent-gone-folder');
+
+  const named = gone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await assert.rejects(context(callerId, rig).tool('agent_restart', { target: 'ops-gone-folder' }), (error: Error) => {
+    assert.match(error.message, new RegExp(`session ${registryId('claude-code', 'ops-gone-folder')} runs in folder ${named}, and this machine has no such folder, so agent_restart closed nothing and started nothing; the session keeps running`));
+    assert.match(error.message, /bellwether resume claude-code-ops-gone-folder --cwd <folder>/, 'the refusal names the fix');
+    return true;
+  });
+  assert.deepEqual(calls(rig.fake, 'agent.send_keys'), [], 'no quit key went out');
+  assert.deepEqual(calls(rig.fake, 'pane.close'), [], 'nothing was closed');
+  assert.equal(rig.world.panes.get('w1:p7')?.agent, 'claude', 'the harness still runs there');
+  assert.equal(readParent(ops.id)?.paneId, 'w1:p7', 'and the record still names it');
 });
 
 test('a session with no live pane and a record labelled by its harness comes back under its agent name', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  const ops = emptyParent('claude-code', 'ops-named', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', label: 'claude-code', agentName: 'example-otter-42', disconnectedAt: new Date().toISOString() });
+  const ops = emptyParent('claude-code', 'ops-named', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', label: 'claude-code', agentName: 'example-otter-42', disconnectedAt: new Date().toISOString() });
   saveParent(ops);
   const callerId = parent('restart-parent-named');
 
@@ -833,7 +949,7 @@ test('a parent session comes back with every channel its command line loaded, an
 test('a parent pane that now holds another session is refused, and nothing is closed or started', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  saveParent(emptyParent('claude-code', 'ops-session', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
+  saveParent(emptyParent('claude-code', 'ops-session', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
   rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'other', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'someone-else' } });
   await assert.rejects(context(parent('restart-reused'), rig).tool('agent_restart', { target: 'ops-session' }), /pane w1:p7 now holds session someone-else, not ops-session, so agent_restart closed nothing and started nothing/);
   assert.equal(calls(rig.fake, 'pane.close').length, 0);
@@ -847,7 +963,7 @@ test('a session that is itself a child restarts as that child, under its child i
   const outer = parent('outer');
   upsertChild(outer, worker());
   liveWorker(rig.world);
-  const nested = saveParent(emptyParent('claude-code', 'sess-1', '/work/repo', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p3', depth: 1 })).id;
+  const nested = saveParent(emptyParent('claude-code', 'sess-1', repoFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p3', depth: 1 })).id;
 
   const text = await context(parent('restart-nested-caller'), rig).tool('agent_restart', { target: nested });
   assert.match(text, /Restarted worker/);
@@ -944,7 +1060,7 @@ test('an adopted child, and a child on another machine with no relay to it, are 
   assert.equal(calls(rig.fake, 'tab.close').length, 0);
 });
 
-function piSessionFile(root: string, id: string, cwd = '/work/stray'): string {
+function piSessionFile(root: string, id: string, cwd = strayFolder()): string {
   const dir = path.join(root, '.pi', 'agent', 'sessions', '--work-stray--');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `2026-11-27T00-00-00-000Z_${id}.jsonl`);
@@ -954,7 +1070,7 @@ function piSessionFile(root: string, id: string, cwd = '/work/stray'): string {
 
 /** A pane no registry holds: a bare `pi` the operator started, herdr naming its session file. */
 function unmanagedPi(world: FakeWorld, paneId: string, file: string, extra: Partial<FakePane> = {}): void {
-  world.add({ pane_id: paneId, tab_id: `w1:t${paneId.slice(3).replace(/^p/, '')}`, agent: 'pi', name: 'stray', agent_status: 'idle', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file }, cwd: '/work/stray', screen: CLAUDE_EMPTY, ...extra });
+  world.add({ pane_id: paneId, tab_id: `w1:t${paneId.slice(3).replace(/^p/, '')}`, agent: 'pi', name: 'stray', agent_status: 'idle', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file }, cwd: strayFolder(), screen: CLAUDE_EMPTY, ...extra });
 }
 
 test('a pi session no registry holds restarts in its own pane, and this session gains no child', async (t) => {
@@ -1004,11 +1120,11 @@ test('a restart of a pane no registry holds refuses what it cannot prove, and se
   const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000002');
 
   // herdr reports no session for the pane.
-  rig.world.add({ pane_id: 'w1:p10', tab_id: 'w1:t10', agent: 'pi', name: 'stray-a', agent_status: 'idle', cwd: '/work/stray', screen: CLAUDE_EMPTY });
+  rig.world.add({ pane_id: 'w1:p10', tab_id: 'w1:t10', agent: 'pi', name: 'stray-a', agent_status: 'idle', cwd: strayFolder(), screen: CLAUDE_EMPTY });
   await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p10' }), /herdr reports no session for pane w1:p10, which runs pi and reads idle, so Bellwether cannot tell which session to reopen\. Nothing was sent to the pane\./);
 
   // A harness whose entry names no keys to quit it.
-  rig.world.add({ pane_id: 'w1:p11', tab_id: 'w1:t11', agent: 'cline', name: 'stray-b', agent_status: 'idle', agent_session: { agent: 'cline', kind: 'id', source: 'herdr:cline', value: 'cline-1' }, cwd: '/work/stray', screen: CLAUDE_EMPTY });
+  rig.world.add({ pane_id: 'w1:p11', tab_id: 'w1:t11', agent: 'cline', name: 'stray-b', agent_status: 'idle', agent_session: { agent: 'cline', kind: 'id', source: 'herdr:cline', value: 'cline-1' }, cwd: strayFolder(), screen: CLAUDE_EMPTY });
   await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p11' }), /Bellwether's entry for the cline harness names no keys that quit it, so agent_restart cannot leave pane w1:p11 at its shell and will not close it\. Nothing was sent to the pane\./);
 
   // A session file that is not on this machine.
@@ -1018,7 +1134,7 @@ test('a restart of a pane no registry holds refuses what it cannot prove, and se
 
   // A file herdr names that carries another session.
   const swapped = path.join(path.dirname(file), '2026-11-27T00-00-00-000Z_7f3c1d90-1111-4a2b-9c3d-000000000004.jsonl');
-  fs.writeFileSync(swapped, `${JSON.stringify({ type: 'session', version: 3, id: '7f3c1d90-1111-4a2b-9c3d-000000000099', timestamp: '2026-11-27T00:00:00.000Z', cwd: '/work/stray' })}\n`);
+  fs.writeFileSync(swapped, `${JSON.stringify({ type: 'session', version: 3, id: '7f3c1d90-1111-4a2b-9c3d-000000000099', timestamp: '2026-11-27T00:00:00.000Z', cwd: strayFolder() })}\n`);
   unmanagedPi(rig.world, 'w1:p13', swapped);
   await assert.rejects(context(id, rig).tool('agent_restart', { target: 'w1:p13' }), /carries session 7f3c1d90-1111-4a2b-9c3d-000000000099, not .*000000000004\.jsonl, so Bellwether cannot prove it is the session herdr reported\. Nothing was sent to the pane\./);
 
@@ -1073,7 +1189,7 @@ test('a record that already names the session is reused, so the session shows on
   const rig = await herdr(t);
   const id = parent('restart-unmanaged-held');
   const file = piSessionFile(root, '7f3c1d90-1111-4a2b-9c3d-000000000007');
-  upsertChild(id, worker({ kind: 'pi', harness: 'pi', name: 'stray', paneId: '', tabId: undefined, session: { kind: 'path', value: file }, cwd: '/work/stray' }));
+  upsertChild(id, worker({ kind: 'pi', harness: 'pi', name: 'stray', paneId: '', tabId: undefined, session: { kind: 'path', value: file }, cwd: strayFolder() }));
   unmanagedPi(rig.world, 'w1:p9', file);
 
   const text = await context(id, rig).tool('agent_restart', { target: 'w1:p9' });
@@ -1088,8 +1204,8 @@ test('a record that already names the session is reused, so the session shows on
 test('a parent session named by its session id restarts in a new pane whose command carries that session', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  saveParent(emptyParent('claude-code', 'ops-session', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
-  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-session' }, cwd: '/work/ops' });
+  saveParent(emptyParent('claude-code', 'ops-session', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-session' }, cwd: opsFolder() });
   const callerId = parent('restart-caller');
 
   const text = await context(callerId, rig).tool('agent_restart', { target: 'ops-session' });
@@ -1103,7 +1219,7 @@ test('a parent session named by its session id restarts in a new pane whose comm
   const newPane = String(started.paneId);
   assert.equal(rig.world.panes.get(newPane)?.agent_session?.value, 'ops-session');
   assert.equal(readParent(registryId('claude-code', 'ops-session'))?.paneId, newPane, 'the parent record points at the new pane');
-  assert.equal(calls(rig.fake, 'tab.create')[0]?.params['cwd'], '/work/ops', 'same working directory');
+  assert.equal(calls(rig.fake, 'tab.create')[0]?.params['cwd'], opsFolder(), 'same working directory');
 });
 
 test('a parent session whose recorded pane lives under another herdr session is refused, not started twice', async (t) => {
@@ -1113,7 +1229,7 @@ test('a parent session whose recorded pane lives under another herdr session is 
   // for it, is the same ambiguity here.
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  saveParent(emptyParent('claude-code', 'ops-session', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p9' }));
+  saveParent(emptyParent('claude-code', 'ops-session', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p9' }));
   const callerId = parent('restart-elsewhere-caller');
 
   await assert.rejects(
@@ -1131,7 +1247,7 @@ test('a pi session restarts with its session file passed to --session', async (t
   fs.mkdirSync(sessions, { recursive: true });
   const file = path.join(sessions, '2026-11-27T00-00-00_pi-sess.jsonl');
   fs.writeFileSync(file, '{}\n');
-  saveParent(emptyParent('pi', 'pi-sess', '/work', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p8' }));
+  saveParent(emptyParent('pi', 'pi-sess', workspaceFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p8' }));
   rig.world.add({ pane_id: 'w1:p8', tab_id: 'w1:t8', agent: 'pi', name: 'scribe', agent_status: 'idle', agent_session: { agent: 'pi', kind: 'id', source: 'herdr:pi', value: 'pi-sess' } });
   const callerId = parent('restart-pi-caller');
 
@@ -1146,7 +1262,7 @@ test('a pi session restarts with its session file passed to --session', async (t
 test('a claude session whose record holds a process marker instead of a session id is refused', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  saveParent(emptyParent('claude-code', 'pid-4242', '/work', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p2' }));
+  saveParent(emptyParent('claude-code', 'pid-4242', workspaceFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p2' }));
   await assert.rejects(context(parent('restart-pid'), rig).tool('agent_restart', { target: 'pid-4242' }), /session claude-code-pid-4242 holds pid-4242, a process marker, so there is no session to resume/);
   assert.equal(calls(rig.fake, 'tab.create').length, 0);
 });
@@ -1159,7 +1275,7 @@ test('a daemon that starts with a pending restart re-arms it', async (t) => {
   liveWorker(rig.world, 'working');
 
   const daemon: Daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), home, idleMs: 300_000 });
-  const client = await DaemonClient.connect({ harness: 'claude-code', session: 'rearm', cwd: '/work', host: hostName(), depth: 0, herdrSocket: rig.fake.socketPath }, { socketPath: daemon.socketPath, home, spawn: false });
+  const client = await DaemonClient.connect({ harness: 'claude-code', session: 'rearm', cwd: workspaceFolder(), host: hostName(), depth: 0, herdrSocket: rig.fake.socketPath }, { socketPath: daemon.socketPath, home, spawn: false });
   t.after(async () => {
     await client.close();
     await daemon.close();
@@ -1312,7 +1428,7 @@ test('a session alone in its workspace restarts itself, and the new tab opens in
 test('a restart whose workspace disappears under it opens a new workspace carrying the old label', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await closingHerdr(t, 'w74');
-  saveParent(emptyParent('claude-code', 'ops-session', '/work/ops', { workspaceId: 'w74', host: hostName(), paneId: 'w74:p1' }));
+  saveParent(emptyParent('claude-code', 'ops-session', opsFolder(), { workspaceId: 'w74', host: hostName(), paneId: 'w74:p1' }));
   rig.world.add({ pane_id: 'w74:p1', tab_id: 'w74:t1', workspace_id: 'w74', agent: 'claude', name: 'ops', label: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-session' } });
   // herdr lists w74 as "ops", then the workspace goes before the tab opens in it.
   const answer = rig.world.answer.bind(rig.world);
@@ -1404,7 +1520,8 @@ test('a session restart that fails to start leaves a line on its record and a do
   const lines = restartFailureLines(listParents());
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? '', new RegExp(`^fail +restart: session ${id} \\(claude-code, last pane w74:p1 in workspace w74\\) did not come back`));
-  assert.match(lines[0] ?? '', new RegExp(`Bring it back with \x60bellwether resume ${id}\x60, or by hand with \x60claude .*--resume lost-session\x60 in /work\\.`));
+  assert.ok((lines[0] ?? '').includes(`Bring it back with \x60bellwether resume ${id}\x60, or by hand with \x60claude`), lines[0]);
+  assert.ok((lines[0] ?? '').includes(`--resume lost-session\x60 in ${workspaceFolder()}.`), lines[0]);
   assert.equal(restartLog().at(-1)?.['outcome'], 'failed');
 });
 
@@ -1496,8 +1613,8 @@ test('while tab.close is in flight the record names the old pane, marked as clos
 test('a session restart whose pane.close answers an error after herdr closed the pane goes on in the new pane', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
-  saveParent(emptyParent('claude-code', 'ops-session', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
-  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-session' }, cwd: '/work/ops' });
+  saveParent(emptyParent('claude-code', 'ops-session', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-session' }, cwd: opsFolder() });
   const answer = rig.world.answer.bind(rig.world);
   rig.world.answer = (request) => {
     if (request.method === 'pane.close' && request.params['pane_id'] === 'w1:p7') {

@@ -412,6 +412,15 @@ test('a red main is refused before the gates run', async () => {
   assert.ok(!h.calls.some((call) => call.startsWith('npm test')));
 });
 
+test('a main whose ci never started names the dispatch that starts a fresh run', async () => {
+  const h = await harness({ ciConclusion: 'startup_failure' });
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => assert.fail('the release went on'), (caught: Error) => caught);
+  assert.match(error.message, /GitHub never started ci run 7 on origin\/main/, error.message);
+  assert.match(error.message, /cannot re-run/, 'it says why gh run rerun is no answer');
+  assert.ok(error.message.includes('gh workflow run ci.yml -R elecnix/bellwether --ref main'), error.message);
+  assert.ok(!h.calls.some((call) => call.startsWith('npm test')));
+});
+
 test('a conclusion GitHub has not written yet is read again, and a green run releases', async () => {
   const h = await harness({
     ciRuns: [

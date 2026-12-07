@@ -630,6 +630,9 @@ class Release {
       }
       run = await this.ciConclusion(read, run);
     }
+    if (run.conclusion === 'startup_failure') {
+      throw new ReleaseError(`GitHub never started ci run ${run.databaseId} on origin/main (${sha.slice(0, 7)}): it ended startup_failure with no jobs, and GitHub cannot re-run a run it never started. Start a fresh run on the same commit with \`gh workflow run ci.yml -R ${REPO} --ref main\`, wait for it to pass, then run the release again.`);
+    }
     if (run.conclusion !== 'success') {
       throw new ReleaseError(`ci on origin/main (${sha.slice(0, 7)}) ended ${run.conclusion}. Fix main before a release.`);
     }

@@ -111,9 +111,14 @@ export function writeChildToolFiles(childId: string, cwd: string | undefined, op
  * false` the briefs in the prompts directory stay, for a child that exited
  * before anything showed it read its newest one (`keepsBriefs`).
  */
-export function removeChildFiles(childId: string, cwd?: string, options: { briefs?: boolean } = {}): void {
+export function removeChildFiles(childId: string, cwd?: string, options: { briefs?: boolean; keepLaunch?: boolean } = {}): void {
   if (options.briefs ?? true) removeBrief(childId);
-  removeMcpConfig(childId);
-  removeClaudeSettings(childId);
+  // A child that exits keeps the launch files its resume line names, so the
+  // line Bellwether printed still starts the session after the exit. They go
+  // when the child is retired, which removes every file it owned.
+  if (!options.keepLaunch) {
+    removeMcpConfig(childId);
+    removeClaudeSettings(childId);
+  }
   if (cwd) removeBriefAt(workdirBriefPath(cwd, childId));
 }

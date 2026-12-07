@@ -124,6 +124,16 @@ export interface MessageInput {
   /** Wait for a just-started child's session to connect, as a brief does, for a message that is not a brief. */
   awaitSession?: boolean;
   /**
+   * Type the message into the pane instead of pushing it to the session's
+   * channel. A start whose channel copies went unread uses this as its last
+   * resort: Claude Code gates channel notifications on a feature flag read at
+   * startup, and when it read false the adapter is connected while the TUI
+   * discards every notification, so no read receipt can ever come.
+   */
+  typed?: boolean;
+  /** What the record says the typed path was taken for, when it is a start's last resort. */
+  typedReason?: string;
+  /**
    * False for a message that must never be typed, such as a teleport's notice
    * (issue #226). When the session does not take it, the message stays on the
    * record for its session's next hello, and the outcome says why.
@@ -171,7 +181,7 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
   const brief = input.brief ? { brief: input.brief.n } : {};
   let reason = refusal;
   const fresh: NewMessage = { id, at, text, from: input.from, ...(input.brief ? { brief: input.brief.n } : {}) };
-  if (!refusal && input.inbox) {
+  if (!refusal && input.inbox && !input.typed) {
     // Recorded before the push, so a read that comes back at once finds it.
     let sent!: ChildMessage;
     updateChild(parentId, child.id, (entry) => {
@@ -260,7 +270,7 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
   // the typing path as it was: a person's live message to a running child is
   // not a start's promise, and its reply names the pane that took it.
   await input.beforeTyping?.();
-  return typeInto(input, id, at, reason ?? 'the session path was not available');
+  return typeInto(input, id, at, reason ?? input.typedReason ?? 'the session path was not available');
 }
 
 /**

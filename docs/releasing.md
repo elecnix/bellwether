@@ -1,30 +1,46 @@
 # Releasing
 
-Maintainers use this page. npm's staged publishing carries every version, so a person approves it before npm serves it. `npm run release` does the rest, and you run it twice:
+Maintainers use this page. One run of `npm run release` takes a version from nothing to a release npm serves:
 
 ```sh
-npm run release -- 0.1.5    # gates, version bump, release PR, merge, stage, review
-# the person approves the stage at https://www.npmjs.com/settings/elecnix/staged-packages
-npm run release -- 0.1.5    # the Homebrew formula and the documentation site
+npm run release -- 0.1.5    # bump PR, merge, install check, tag, publish, tap, pin, site
 ```
+
+The run goes through these steps in order:
+
+1. The script opens a pull request that moves the version, and merges it once CI passes.
+2. A tarball of the merged commit gets installed twice, to prove it installs.
+3. Then the tag `v<version>` goes out at that commit.
+4. The `release` workflow publishes the tagged commit to npm, with provenance.
+5. npm serves the version.
+6. The Homebrew formula and the Claude Code marketplace pin move to it.
+7. Last, the documentation site shows the version.
 
 ## Running it over SSH
 
 `npm run release` starts with `scripts/release-check.js`, which refuses a Node that cannot strip TypeScript types, and a `PATH` with no `gh` on it. Each refusal says that nothing changed and gives the command that works. On this machine that command puts `$HOME/.local/bin` and `$HOME/.local/node/bin` ahead of the rest, as `PATH=$HOME/.local/bin:$HOME/.local/node/bin:$PATH` does. Naming the prefix in the command is what an ssh session needs, because that shell's `PATH` supplies neither, and the Node it does find may reject the script before its first line runs.
 
-## Approving a staged version
+## Trusted publishing from the release workflow
 
-npm offers this account a passkey rather than an authenticator app, so no code exists for a shell to answer. The person approves in a browser, signed in as the account owner:
+`.github/workflows/release.yml` publishes the package through npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers). GitHub gives the job a short-lived OIDC token, and npm accepts it because the package's settings on npmjs.com name this trust:
 
-1. Open [npm's staged packages](https://www.npmjs.com/settings/elecnix/staged-packages).
+- the owner `elecnix` and the repository `bellwether`;
+- the workflow file `release.yml`;
+- the environment `npm`.
 
-2. Approve the stage whose id the first run printed.
+The workflow doesn't hold an npm token, and a person doesn't approve the publish. npm attaches provenance on its own, because the repository and the package are public. The releasing machine doesn't need an npm login, because it only reads the registry.
 
-An agent cannot take this step. It reports the stage id and that URL, and stops there. A staged version nobody has approved is a fact to report, never a failure to retry: nothing is wrong with the release, which waits for the person.
+The workflow starts when a tag that matches `v*` reaches GitHub. It refuses a tag whose version differs from `package.json` or `.claude-plugin/plugin.json`, and a tagged commit that `origin/main` doesn't carry.
 
-Each run reads where the release stands, then takes it one stage further:
+The workflow then runs `npm ci` and publishes with npm 12, because trusted publishing needs npm 11.5.1 or later. When npm already serves the version, the workflow publishes nothing and passes, so a rerun is safe. Last, it reads `npm view` every 10 seconds for up to 10 minutes, and fails if npm never serves the version.
 
-1. Once npm serves the version, the script pushes the tag `v<version>` at the release commit, the commit that set the version. A rerun of the same release finds its tag already there, and passes. A tag at another commit stops the run and prints both shas, because nothing rewrites a tag.
+Renaming the workflow file stops every publish until the trust on npmjs.com specifies the new file.
+
+## The stages of a run
+
+Each run reads where the release stands, then takes it to the end:
+
+1. Once npm serves the version, the script makes sure the tag `v<version>` is at the release commit, the commit that set the version. A rerun of the same release finds its tag already there, and passes. A tag at another commit stops the run and prints both shas, because nothing rewrites a tag.
 
    Then the script bumps `Formula/bellwether.rb` in `elecnix/homebrew-tap`. It downloads the tarball and writes the new `url` and `sha256` on a `bellwether-<version>` branch through the GitHub API. Then it opens the pull request and merges it once the tap's CI passes. The script leaves a formula alone when the formula already points at the version, or when the version is older than npm's `latest`. A failed tag push stops the run before the formula moves, so a rerun repeats both.
 
@@ -36,27 +52,31 @@ Each run reads where the release stands, then takes it one stage further:
 
    On a machine without network access to the site, pass `--skip-site`. The script then prints that it skipped the site, and you open the page and check its byline yourself.
 
-2. With the version staged on npm, the script waits up to 30 minutes while the registry's review shows `validating`, then prints the stage id and the URL where the person approves it. A rejected stage stops it.
+2. If `origin/main` already declares the version, the script checks the pull requests merged into that commit, as [A pull request that merges during the gates](#a-pull-request-that-merges-during-the-gates) describes. It then checks out the commit that set the version in a `release-<version>` worktree beside the current one. After `npm ci` there, it checks that the packed tarball installs.
 
-3. If `origin/main` already declares the version, the script checks the pull requests merged into that commit, as [A pull request that merges during the gates](#a-pull-request-that-merges-during-the-gates) describes. It then checks out the commit that set the version in a `release-<version>` worktree beside the current one. After `npm ci` there, it checks that the packed tarball installs. Then it stages the version and continues as in step 2.
+   The check installs the tarball into an empty global prefix and over the version npm serves as `latest`, each a throwaway prefix, then reads `bellwether --version` and `bellwether help`. A failed install stops the script before the tag, naming the case and npm's error.
 
-   The check installs the tarball into an empty global prefix and over the version npm serves as `latest`, each a throwaway prefix, then reads `bellwether --version` and `bellwether help`. A failed install stops the script before `npm stage publish`, naming the case and npm's error.
+   Then the script pushes the tag, which publishes, as step 1 describes. It finds the `release.yml` run for the release commit, waiting up to 3 minutes for GitHub to list it, and watches it with `gh monitor --run-id` until it ends. Once the run passes, the script reads npm until it serves the version, for up to 10 minutes, and continues as in step 1.
 
-4. While a pull request from `release/<version>` is open, the script waits for its CI with `gh monitor`. Once every check passes, it squash-merges. A failing check stops it and leaves the pull request open.
+   A red run stops the script with the run's URL and leaves the formula, the pin and the site alone. Once its log shows why it failed, `gh run rerun <run id> -R elecnix/bellwether --failed` repeats the run on the same commit, because pushing an unchanged tag again doesn't start a run.
 
-5. With none of those in place, the script refuses a checkout with uncommitted changes, and an `origin/main` whose last `ci` run didn't pass. Next, it creates the `release-<version>` worktree from `origin/main` and runs `npm ci`. It then stops on any pull request merged since the last release that has no line, as [Each merged pull request needs a line](#each-merged-pull-request-needs-a-line) describes. After that it checks that Vale runs and that the vendored prose styles are complete, then runs typecheck, the three test tiers and `doctor`. The unit tier fails while the plugin's compiled tree under `plugin/` is behind `src/`, so a release commit includes the tree it built. Then it bumps the version in `package.json` and `package-lock.json` and pushes `release/<version>` with a pull request. From there, it continues as in step 4.
+   A run that GitHub never started ends `startup_failure`, and GitHub can't re-run it, so start a fresh one on the tag with `gh workflow run release.yml -R elecnix/bellwether --ref v<version>`. Once the run passes, run the release again.
+
+3. While a pull request from `release/<version>` is open, the script waits for its CI with `gh monitor`. Once every check passes, it squash-merges. A failing check stops it and leaves the pull request open.
+
+4. With none of those in place, the script refuses a checkout with uncommitted changes, and an `origin/main` whose last `ci` run didn't pass. Next, it creates the `release-<version>` worktree from `origin/main` and runs `npm ci`. It then stops on any pull request merged since the last release that has no line, as [Each merged pull request needs a line](#each-merged-pull-request-needs-a-line) describes. After that it checks that Vale runs and that the vendored prose styles are complete, then runs typecheck, the three test tiers and `doctor`. The unit tier fails while the plugin's compiled tree under `plugin/` is behind `src/`, so a release commit includes the tree it built. Then it bumps the version in `package.json` and `package-lock.json` and pushes `release/<version>` with a pull request. From there, it continues as in step 3.
 
    The prose gate in the unit tier needs Vale and the styles that `.vale.ini` applies. Git holds the styles under `.github/vale/styles`, so a new worktree has them and nothing downloads a rule. `scripts/check-vale-styles.sh` checks the copy before the tests start. When Vale doesn't run or a style directory has no rules, the run stops there, and its error says what to install or restore.
 
    Typecheck, tests and `doctor` run by hand in a new worktree need only `npm ci` first.
 
-Run it again after any stop, whether a failed check, a timeout or a closed terminal, and it resumes from the same stage. The script stops at the approval step and leaves it to the person. The script runs on the machine's `gh` and `npm` logins, which need write access to both repositories and publish rights on the package. It doesn't use a token or an Actions secret.
+Run it again after any stop, whether a failed check, a timeout or a closed terminal, and it resumes from the same stage. The script runs on the machine's `gh` login, which needs write access to the three repositories. It doesn't use an npm login, a token or an Actions secret.
 
 After the release, follow [upgrading.md](upgrading.md) on each machine.
 
 ## Checking what npm serves
 
-The second run bumps the Homebrew formula from the tarball it downloads, and reads the site byline. Both come from the registry, so read the registry's answers as well:
+The run bumps the Homebrew formula from the tarball it downloads, and reads the site byline. Both come from the registry, so read the registry's answers as well:
 
 1. `npm view @elecnix/bellwether dist-tags.latest` prints the new version, once npm moves the `latest` tag.
 
@@ -104,11 +124,11 @@ Before its gates, the script lists the pull requests merged into `origin/main` s
 - a note under `release-notes/<version>/` for a change in what Bellwether does, or the `prs` of a `FEATURES` entry for a tool, request, notice or argument;
 - the `release-note: none` label, for a change a person would not read about. Examples are a test fix, a typo, a dependency bump and a fix to the release tooling.
 
-The error lists each such pull request with its title and how to add either one. It stops before any push or stage, so notes go in through a pull request of their own, never mid-release.
+The error lists each such pull request with its title and how to add either one. It stops before any push or tag, so notes go in through a pull request of their own, never mid-release.
 
 ### A pull request that merges during the gates
 
-GitHub squash-merges the release branch into `origin/main` as main stands at that moment. A pull request that merged while the gates ran goes out in the release, although the check before the gates never saw it ([#211](https://github.com/elecnix/bellwether/issues/211)). So the script checks again before it stages. It lists the pull requests from the previous release commit up to the release commit, and reads the notes and `FEATURES` on `origin/main` as it stands then. When one of them has neither a line nor the label, the release stops before `npm stage publish`. Add a note under `release-notes/<version>/` whose front matter names that pull request, or give it the label, then run the script again.
+GitHub squash-merges the release branch into `origin/main` as main stands at that moment. A pull request that merged while the gates ran goes out in the release, although the check before the gates never saw it ([#211](https://github.com/elecnix/bellwether/issues/211)). So the script checks again before it pushes the tag. It lists the pull requests from the previous release commit up to the release commit, and reads the notes and `FEATURES` on `origin/main` as it stands then. When one of them has neither a line nor the label, the release stops before the tag. Add a note under `release-notes/<version>/` whose front matter names that pull request, or give it the label, then run the script again.
 
 ### A note under a published version
 
@@ -155,9 +175,9 @@ Until 0.1.9, every note was a line in one array in `src/daemon/features.ts`. Eac
 
 Changing `DAEMON_PROTOCOL` in `src/daemon/protocol.ts` needs a new entry in `PROTOCOL_HISTORY` beside it. The entry says whether the change breaks the protocol before it. A daemon serves every protocol back to the newest breaking entry, so a change that only adds doesn't drop any session.
 
-`npm run release` compares the value with the published `latest`, and flags a change in the release pull request and beside the approval step. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it and the release pull request lists it under its version.
+`npm run release` compares the value with the published `latest`, and flags a change in the release pull request and in the line it prints before the tag push. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it and the release pull request lists it under its version.
 
-Before the person approves a release that changes the protocol, the releasing agent does this:
+The tag publishes a release as soon as it reaches GitHub, so nothing pauses for a protocol change. Before anyone installs the release on a machine, the releasing agent does this:
 
 1. Lists the live sessions with `bellwether doctor`, which gives the adapter version and protocol of each one.
 

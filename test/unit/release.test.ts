@@ -8,10 +8,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { FEATURES, type Feature } from '../../src/daemon/features.ts';
 import { readNotes, type Behavior } from '../../scripts/release-notes.ts';
-import { approvalNotice, behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, listedTag, NO_ENTRY_LABEL, prBody, STAGED_PACKAGES_URL, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
+import { behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, listedTag, NO_ENTRY_LABEL, prBody, publishNotice, RELEASE_WORKFLOW, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
+/** The release workflow's run for the tag, as `gh run list` names it. */
+const RUN_URL = 'https://github.com/elecnix/bellwether/actions/runs/21';
 /** The marketplace document, whose bellwether entry pins the tag of the release before. */
 const MARKETPLACE = (ref: string): string => `${JSON.stringify({
   name: 'elecnix-plugins',
@@ -35,7 +37,13 @@ const short = (sha: string): string => sha.slice(0, 7);
 interface World {
   published: string[];
   latest: string;
-  stages: Array<Array<{ id: string; packageName: string; version: string; status: string }>>;
+  /**
+   * Each read of the release workflow's runs for the release commit, in order;
+   * the last one repeats. An empty read is a run GitHub has not listed yet.
+   */
+  releaseRuns: Array<Array<{ status: string; conclusion: string }>>;
+  /** Whether a release run that ends green leaves npm serving the version; true by default. */
+  publishOnGreen?: boolean;
   mainVersion: string;
   prs: Array<{ number: number; state: string; url: string }>;
   monitor: string;
@@ -91,7 +99,7 @@ async function harness(overrides: Partial<World> = {}) {
   const world: World = {
     published: ['0.1.3'],
     latest: '0.1.3',
-    stages: [[]],
+    releaseRuns: [[{ status: 'completed', conclusion: 'success' }]],
     mainVersion: '0.1.3',
     prs: [],
     monitor: '{"type":"ci-all-green"}',
@@ -149,11 +157,6 @@ async function harness(overrides: Partial<World> = {}) {
     if (line.endsWith('dist.tarball')) {
       const version = args[1]!.split('@').pop()!;
       return ok(`https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-${version}.tgz\n`);
-    }
-    if (line.startsWith('npx -y npm@12 stage list')) return ok(JSON.stringify(world.stages.length > 1 ? world.stages.shift() : world.stages[0]));
-    if (line.startsWith('npx -y npm@12 stage publish')) {
-      world.stages = [[{ id: 'stage-1', packageName: '@elecnix/bellwether', version: '0.1.4', status: 'staged' }]];
-      return ok();
     }
     if (line === 'git rev-parse --show-toplevel') return ok(`${top}\n`);
     if (line === 'git show origin/main:package.json') return ok(JSON.stringify({ type: 'module', version: world.mainVersion }));
@@ -214,6 +217,15 @@ async function harness(overrides: Partial<World> = {}) {
     if (line.startsWith('git checkout')) {
       await writeFile(path.join(options.cwd!, 'package.json'), JSON.stringify({ type: 'module', version: world.mainVersion }));
       return ok();
+    }
+    // The release workflow publishes the tagged commit: a run that ends green
+    // leaves npm serving the version that commit sets.
+    if (line.startsWith('gh run list') && args.includes(RELEASE_WORKFLOW)) {
+      const rows = world.releaseRuns.length > 1 ? world.releaseRuns.shift()! : world.releaseRuns[0]!;
+      const version = sets.get(args[args.indexOf('--commit') + 1]!);
+      const green = rows.some((row) => row.status === 'completed' && row.conclusion === 'success');
+      if (version && green && world.publishOnGreen !== false && !world.published.includes(version)) world.published.push(version);
+      return ok(JSON.stringify(rows.map((row) => ({ databaseId: 21, status: row.status, conclusion: row.conclusion, url: RUN_URL }))));
     }
     if (line.startsWith('gh run list')) {
       const next = world.ciRuns.length > 1 ? world.ciRuns.shift()! : world.ciRuns[0]!;
@@ -338,23 +350,21 @@ test('a version that is not newer than the published latest is refused', async (
   await assert.rejects(release({ version: '0.1.4' }, h.deps), /not newer than 0\.1\.5/);
 });
 
-test('a fresh release runs the gates, bumps, opens and merges the pull request, then stages from the merged commit', async () => {
+/** What a fresh run of 0.1.4 ends with: the workflow published it, and the tap, the pin and the site follow. */
+const FRESH = { state: 'published', formula: 'merged', tapPr: 'https://github.com/elecnix/homebrew-tap/pull/7', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current', publishRun: RUN_URL } as const;
+
+test('a fresh release runs the gates, merges the pull request, tags the merged commit, and follows the workflow to npm', async () => {
   const h = await harness();
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.deepEqual(outcome, {
-    state: 'awaiting-approval',
-    stageId: 'stage-1',
-    approveUrl: STAGED_PACKAGES_URL,
-    protocolChange: { from: 2, to: 3 },
-  });
-  const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40 -R elecnix/bellwether --once', 'gh monitor 40 -R elecnix/bellwether --until', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npx -y npm@12 stage publish'];
+  assert.deepEqual(outcome, FRESH);
+  const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40 -R elecnix/bellwether --once', 'gh monitor 40 -R elecnix/bellwether --until', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npm pack', `git tag v0.1.4 ${relSha('0.1.4')}`, 'git push origin refs/tags/v0.1.4', `gh run list -R elecnix/bellwether --workflow release.yml --commit ${relSha('0.1.4')}`, 'npm view @elecnix/bellwether@0.1.4 version', 'gh pr create -R elecnix/homebrew-tap', 'gh pr create -R elecnix/claude-plugins'];
   let at = -1;
   for (const step of order) {
     const next = h.calls.findIndex((call, index) => index > at && call.startsWith(step));
     assert.ok(next > at, `${step} runs after the step before it:\n${h.calls.join('\n')}`);
     at = next;
   }
-  assert.ok(!h.calls.some((call) => call.includes('stage approve')), 'the script never approves');
+  assert.deepEqual(h.siteReads, [SITE_URL], 'one run takes the release as far as the site');
 
   const tree = path.join(h.root, 'release-0.1.4');
   const plugin = JSON.parse(await readFile(path.join(tree, '.claude-plugin/plugin.json'), 'utf8')) as { version?: string };
@@ -430,9 +440,9 @@ test('a conclusion GitHub has not written yet is read again, and a green run rel
     ],
   });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
+  assert.equal(outcome.state, 'published');
   assert.ok(h.calls.some((call) => call === 'gh monitor -R elecnix/bellwether --run-id 7'), 'the run is waited on first');
-  assert.equal(h.calls.filter((call) => call.startsWith('gh run list')).length, 3, 'the empty conclusion is read again');
+  assert.equal(h.calls.filter((call) => call.startsWith('gh run list') && call.includes('--workflow ci.yml')).length, 3, 'the empty conclusion is read again');
 });
 
 test('a conclusion that never lands stops the release and names the run and its status', async () => {
@@ -441,15 +451,15 @@ test('a conclusion that never lands stops the release and names the run and its 
     release({ version: '0.1.4' }, h.deps),
     /ci run 7 on origin\/main: the run's conclusion was still empty after 30 s, and GitHub last reported status completed/,
   );
-  assert.ok(h.calls.filter((call) => call.startsWith('gh run list')).length > 1, 'the row is read again inside the bound');
+  assert.ok(h.calls.filter((call) => call.startsWith('gh run list') && call.includes('--workflow ci.yml')).length > 1, 'the row is read again inside the bound');
   assert.ok(!h.calls.some((call) => call === 'npm test'), 'no gate runs without a verdict');
 });
 
 test('a second run resumes the open release pull request instead of opening another', async () => {
   const h = await harness({ prs: [{ number: 40, state: 'OPEN', url: 'https://github.com/elecnix/bellwether/pull/40' }] });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
-  assert.ok(!h.calls.some((call) => call.startsWith('gh pr create')));
+  assert.equal(outcome.state, 'published');
+  assert.ok(!h.calls.some((call) => call.startsWith('gh pr create -R elecnix/bellwether')), 'the open release pull request is the one merged');
   assert.ok(!h.calls.some((call) => call.startsWith('npm test')), 'the gates ran when the pull request was opened');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
 });
@@ -460,7 +470,7 @@ test('a pull request that is already green merges without a watch', async () => 
   // release sat an hour on #647 that way.
   const h = await harness({ once: '{"type":"ci-all-green"}', monitor: '{"type":"timeout"}' });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
+  assert.equal(outcome.state, 'published');
   assert.ok(!h.calls.some((call) => call.includes('--until')), 'an already-green pull request is not watched');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
 });
@@ -470,7 +480,7 @@ test('a pull request whose repository runs no checks merges without a watch', as
   // would wait out its hour: the 0.1.28 marketplace pin stalled that way.
   const h = await harness({ once: '{"type":"first-poll"}', monitor: '{"type":"timeout"}', checks: 0 });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
+  assert.equal(outcome.state, 'published');
   assert.ok(!h.calls.some((call) => call.includes('--until')), 'nothing is watched when there is no check to watch');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
 });
@@ -482,7 +492,7 @@ test('a pull request opened seconds ago shows an empty rollup and is watched, no
   // makes an empty rollup settled.
   const h = await harness({ once: '{"type":"first-poll"}', monitor: '{"type":"ci-all-green"}', checks: 0, mergeState: 'BLOCKED' });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
+  assert.equal(outcome.state, 'published');
   assert.ok(h.calls.some((call) => call.includes('--until')), 'a blocked empty rollup falls through to the watch');
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 40')));
 });
@@ -490,7 +500,7 @@ test('a pull request opened seconds ago shows an empty rollup and is watched, no
 test('a pull request still waiting on CI is watched from the state it was read in', async () => {
   const h = await harness({ once: '{"type":"first-poll"}', monitor: '{"type":"ci-all-green"}' });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
+  assert.equal(outcome.state, 'published');
   const once = h.calls.findIndex((call) => call.includes('gh monitor 40') && call.includes('--once'));
   const watch = h.calls.findIndex((call) => call.includes('gh monitor 40') && call.includes('--until'));
   assert.ok(once >= 0 && watch > once, 'the state is read before the watch starts');
@@ -502,31 +512,94 @@ test('a failing check stops the release without a merge', async () => {
   assert.ok(!h.calls.some((call) => call.startsWith('gh pr merge')));
 });
 
-test('a merged release with nothing staged goes straight to stage publish', async () => {
+test('a merged release goes straight to the install check and the tag', async () => {
   const h = await harness({ mainVersion: '0.1.4' });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
-  assert.ok(!h.calls.some((call) => /^gh pr (create|merge)/.test(call)), 'a merged release opens and merges no pull request');
+  assert.deepEqual(outcome, FRESH);
+  assert.ok(!h.calls.some((call) => /^gh pr (create|merge) -R elecnix\/bellwether/.test(call)), 'a merged release opens and merges no release pull request');
   assert.ok(h.calls.some((call) => call.startsWith('git worktree add --detach')));
 });
 
-test('a staged version under review is waited on, then the approve command is returned', async () => {
-  const item = { id: 'stage-9', packageName: '@elecnix/bellwether', version: '0.1.4' };
-  const h = await harness({ stages: [[{ ...item, status: 'validating' }], [{ ...item, status: 'validating' }], [{ ...item, status: 'staged' }]] });
+// npm trusts the release workflow, so the releasing machine never publishes,
+// never stages and needs no npm login: the tag push is what publishes.
+test('a release never publishes from this machine and needs no npm login', async () => {
+  const h = await harness();
+  await release({ version: '0.1.4' }, h.deps);
+  const npmWrites = h.calls.filter((call) => /^(npx|npm (publish|stage|login|whoami|adduser|token))\b/.test(call));
+  assert.deepEqual(npmWrites, [], h.calls.join('\n'));
+});
+
+test('a protocol change is announced before the tag goes out, because the tag publishes', async () => {
+  const h = await harness({ mainVersion: '0.1.4' });
+  const events: string[] = [];
+  const run = h.deps.run;
+  h.deps.run = async (cmd, args, options) => {
+    events.push(`${cmd} ${args.join(' ')}`);
+    return run(cmd, args, options);
+  };
+  h.deps.log = (line) => events.push(`log: ${line}`);
+  await release({ version: '0.1.4' }, h.deps);
+  const notice = events.indexOf(`log: ${publishNotice({ from: 2, to: 3 })}`);
+  const push = events.indexOf('git push origin refs/tags/v0.1.4');
+  assert.ok(notice >= 0 && push > notice, events.join('\n'));
+});
+
+test('a tag already pushed whose run is still going is watched, and the release goes on once npm serves it', async () => {
+  const h = await harness({
+    mainVersion: '0.1.4',
+    remoteTag: `${relSha('0.1.4')}\trefs/tags/v0.1.4\n`,
+    releaseRuns: [[{ status: 'in_progress', conclusion: '' }], [{ status: 'completed', conclusion: 'success' }]],
+  });
+  const outcome = await release({ version: '0.1.4' }, h.deps);
+  assert.deepEqual(outcome, { ...FRESH, tagged: false });
+  assert.ok(h.calls.includes('gh monitor -R elecnix/bellwether --run-id 21'), h.calls.join('\n'));
+  assert.ok(!h.calls.some((call) => call.startsWith('git push') || call.startsWith('git tag')), 'the tag is not pushed twice');
+});
+
+test('a run GitHub has not listed yet is read again until it appears', async () => {
+  const h = await harness({ releaseRuns: [[], [], [{ status: 'completed', conclusion: 'success' }]] });
   const outcome = await release({ version: '0.1.4', pollMs: 1 }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
-  assert.equal(h.sleeps(), 2);
-  assert.ok(!h.calls.some((call) => call.startsWith('git') || call.includes('stage publish')), 'a staged run touches neither git nor the stage');
+  assert.deepEqual(outcome, FRESH);
+  assert.equal(h.calls.filter((call) => call.includes(`--workflow ${RELEASE_WORKFLOW}`)).length, 3);
 });
 
-test('a staged version the review rejected stops with its status', async () => {
-  const h = await harness({ stages: [[{ id: 'stage-9', packageName: '@elecnix/bellwether', version: '0.1.4', status: 'rejected' }]] });
-  await assert.rejects(release({ version: '0.1.4' }, h.deps), /is rejected/);
+test('a run that never appears stops the release and names the workflow file at the release commit', async () => {
+  const h = await harness({ releaseRuns: [[]] });
+  const error = await release({ version: '0.1.4', pollMs: 10, runTimeoutMs: 30 }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.match(error.message, /no release\.yml run for v0\.1\.4/);
+  assert.match(error.message, /\.github\/workflows\/release\.yml/);
+  assert.ok(!h.calls.some((call) => call.includes('contents/Formula/bellwether.rb')), 'the formula waits for npm');
 });
 
-test('a review that never finishes times out with an instruction to run again', async () => {
-  const h = await harness({ stages: [[{ id: 'stage-9', packageName: '@elecnix/bellwether', version: '0.1.4', status: 'validating' }]] });
-  await assert.rejects(release({ version: '0.1.4', pollMs: 10, validateTimeoutMs: 30 }, h.deps), /still validating/);
+test('a red release run stops with its URL and the rerun that repeats the same commit', async () => {
+  const h = await harness({ releaseRuns: [[{ status: 'completed', conclusion: 'failure' }]] });
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.ok(error.message.includes(RUN_URL), error.message);
+  assert.match(error.message, /ended failure/);
+  assert.ok(error.message.includes('gh run rerun 21 -R elecnix/bellwether --failed'), error.message);
+  assert.match(error.message, /starts no run/, 'it says why pushing the tag again is no answer');
+  assert.doesNotMatch(error.message, /git push/);
+  assert.ok(!h.calls.some((call) => call.includes('contents/Formula/bellwether.rb')), 'the formula waits for npm');
+});
+
+test('a release run GitHub never started names the dispatch on the tag', async () => {
+  const h = await harness({ releaseRuns: [[{ status: 'completed', conclusion: 'startup_failure' }]] });
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.ok(error.message.includes('gh workflow run release.yml -R elecnix/bellwether --ref v0.1.4'), error.message);
+  assert.doesNotMatch(error.message, /gh run rerun/);
+});
+
+test('a green run whose version npm never serves fails past its bound', async () => {
+  const h = await harness({ publishOnGreen: false });
+  const error = await release({ version: '0.1.4', pollMs: 10, serveTimeoutMs: 30 }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.ok(error.message.includes(RUN_URL), error.message);
+  assert.match(error.message, /npm does not serve 0\.1\.4/);
+  assert.ok(h.sleeps() >= 3, 'npm is read again inside the bound');
+  assert.ok(!h.calls.some((call) => call.includes('contents/Formula/bellwether.rb')), 'the formula waits for npm');
 });
 
 test('a published version opens and merges the tap pull request with the new url and sha256', async () => {
@@ -674,9 +747,9 @@ test('the real ls-remote peels an annotated tag only when it lists every tag', a
   assert.notEqual(listedTag(one, 'refs/tags/v0.1.4'), second);
 });
 
-test('a run that has not published pushes no tag', async () => {
-  const h = await harness();
-  await release({ version: '0.1.4' }, h.deps);
+test('a run that stops on a check pushes no tag', async () => {
+  const h = await harness({ merged: [MERGED] });
+  await assert.rejects(release({ version: '0.1.4' }, h.deps), /no note/);
   assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push origin refs/tags/')), h.calls.join('\n'));
 });
 
@@ -753,7 +826,7 @@ test('each release message points at a docs file that exists, never at the READM
   const { readFile } = await import('node:fs/promises');
   const messages = [
     prBody('0.1.4', '0.1.3', { from: 2, to: 3 }, FEATURES),
-    approvalNotice({ from: 2, to: 3 }),
+    publishNotice({ from: 2, to: 3 }),
     installNotice('0.1.4', 'the tap formula already points at 0.1.4'),
   ];
   for (const message of messages) {
@@ -771,13 +844,13 @@ test('each release message points at a docs file that exists, never at the READM
   }
 });
 
-test('the release tarball installs into an empty global prefix and over the published latest before it is staged', async () => {
+test('the release tarball installs into an empty global prefix and over the published latest before the tag', async () => {
   const h = await harness({ mainVersion: '0.1.4' });
   await release({ version: '0.1.4' }, h.deps);
   const pack = h.calls.findIndex((call) => call.startsWith('npm pack'));
   const installs = h.calls.filter((call) => call.startsWith('npm install'));
-  const stage = h.calls.findIndex((call) => call.startsWith('npx -y npm@12 stage publish'));
-  assert.ok(pack >= 0 && pack < stage, h.calls.join('\n'));
+  const tag = h.calls.findIndex((call) => call.startsWith('git push origin refs/tags/'));
+  assert.ok(pack >= 0 && pack < tag, h.calls.join('\n'));
   assert.equal(installs.length, 3, installs.join('\n'));
   for (const call of installs) assert.match(call, /^npm install --global --prefix \S+bellwether-install-\S+ /, 'every install names a throwaway prefix, never the real global one');
   assert.match(installs[0]!, /\/empty .*\.tgz$/);
@@ -785,10 +858,10 @@ test('the release tarball installs into an empty global prefix and over the publ
   assert.match(installs[2]!, /\/over .*\.tgz$/, 'then the release tarball goes over it');
   const checks = h.calls.filter((call) => call.includes(`${path.sep}bin${path.sep}bellwether `));
   assert.deepEqual(checks.map((call) => call.split(' ').slice(1).join(' ')), ['--version', 'help', '--version', 'help']);
-  assert.ok(h.calls.findLastIndex((call) => call.includes(`${path.sep}bin${path.sep}bellwether `)) < stage, 'every check runs before the stage');
+  assert.ok(h.calls.findLastIndex((call) => call.includes(`${path.sep}bin${path.sep}bellwether `)) < tag, 'every check runs before the tag');
 });
 
-test('a release tarball that fails to install over the published latest stops the release before it is staged', async () => {
+test('a release tarball that fails to install over the published latest stops the release before the tag', async () => {
   const installOver = { code: 217, stdout: '', stderr: "npm ERR! code ENOTEMPTY\nnpm ERR! syscall rename\nnpm ERR! ENOTEMPTY: directory not empty, rename '/p/lib/node_modules/@elecnix/bellwether' -> '/p/lib/node_modules/@elecnix/.bellwether-Ab12'\n" };
   const h = await harness({ mainVersion: '0.1.4', installOver });
   await assert.rejects(release({ version: '0.1.4' }, h.deps), (error: Error) => {
@@ -797,13 +870,13 @@ test('a release tarball that fails to install over the published latest stops th
     assert.match(error.message, /ENOTEMPTY: directory not empty/);
     return true;
   });
-  assert.ok(!h.calls.some((call) => call.includes('stage publish')), 'nothing was staged');
+  assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push origin refs/tags/')), 'no tag went out');
 });
 
-test('an installed release that reports another version or lacks relay-bridge stops before it is staged', async () => {
+test('an installed release that reports another version or lacks relay-bridge stops before the tag', async () => {
   const h = await harness({ mainVersion: '0.1.4', installedVersion: '0.1.3' });
   await assert.rejects(release({ version: '0.1.4' }, h.deps), /into an empty global prefix.*prints 0\.1\.3, not 0\.1\.4/s);
-  assert.ok(!h.calls.some((call) => call.includes('stage publish')));
+  assert.ok(!h.calls.some((call) => call.startsWith('git push origin refs/tags/')));
 });
 
 const CURRENT_FORMULA = bumpFormula(FORMULA, TARBALL, 'b'.repeat(64));
@@ -888,7 +961,7 @@ test('a release whose merged pull request added no note stops before the gates, 
   assert.match(error.message, /#170 retire: the daemon removes a worktree/);
   assert.ok(error.message.includes('release-notes/0.1.4/<name>.md'), 'the error says where the note goes');
   assert.ok(error.message.includes(NO_ENTRY_LABEL), 'the error says how to mark a pull request that needs no entry');
-  for (const step of ['npm test', 'npm run typecheck', 'npm version', 'git push', 'gh pr create', 'npx -y npm@12 stage publish']) {
+  for (const step of ['npm test', 'npm run typecheck', 'npm version', 'git push', 'gh pr create', 'git tag']) {
     assert.ok(!h.calls.some((call) => call.startsWith(step)), `${step} ran before the check stopped the release:\n${h.calls.join('\n')}`);
   }
   const range = h.calls.find((call) => call.startsWith('git log --first-parent --format=%H%x09%s'))!;
@@ -913,7 +986,7 @@ test('a merged subject that ends with the issue number still finds the pull requ
 test('a merged pull request labelled as needing no entry passes the check', async () => {
   const h = await harness({ merged: [{ ...MERGED, labels: [NO_ENTRY_LABEL] }] });
   const outcome = await release({ version: '0.1.4' }, h.deps);
-  assert.equal(outcome.state, 'awaiting-approval');
+  assert.equal(outcome.state, 'published');
 });
 
 test('a wire feature that names its pull request covers it', () => {

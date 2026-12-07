@@ -2,6 +2,8 @@
 // which inbox it serves, how a start request becomes a resume request, and
 // which of the inbox's reasons a daemon refusal becomes.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -86,6 +88,28 @@ test('the machine key gives one id, kept at the your-attention home and shared w
   const file = machineKeyFile(options);
   assert.equal(fs.existsSync(file), true);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test('a machine key another client is still writing is read once its bytes land, not reported corrupt', async () => {
+  const dir = home();
+  const options = { env: { YOUR_ATTENTION_HOME: dir }, home: dir };
+  const file = machineKeyFile(options);
+  // Empty file at first, as a concurrent `wx` create leaves it; the PEM lands
+  // 30 ms later.
+  fs.writeFileSync(file, '');
+  const pem = String(crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  // Another process finishes the write, as a concurrent client does: a timer
+  // in this process cannot fire while the reader waits.
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.env.KEY_FILE, process.env.KEY_PEM), 30)'], {
+    env: { ...process.env, KEY_FILE: file, KEY_PEM: pem },
+    stdio: 'ignore',
+  });
+  try {
+    const id = ensureMachineId(options);
+    assert.match(id, /^[0-9a-f]{32}$/, 'the reader returns the winner\'s id');
+  } finally {
+    child.unref();
+  }
 });
 
 test('a start whose card names the machine id reaches the spawner although the host was renamed', async () => {

@@ -66,15 +66,36 @@ export function machineIdOf(publicKey) {
  */
 export function ensureMachineId(options = {}) {
   const file = machineKeyFile(options);
-  try {
-    return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
-  } catch (error) {
-    if (/** @type {{ code?: string }} */ (error).code !== 'ENOENT') throw new Error(`the machine key at ${file} cannot be read: ${/** @type {Error} */ (error).message}`);
+  // A key another client is writing exists before its bytes land, so a read
+  // that fails waits for it: the file is healthy, and reporting it corrupt
+  // would tell a person to remove the key that client's cards already name.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
+    } catch (error) {
+      if (/** @type {{ code?: string }} */ (error).code === 'ENOENT') break;
+      if (attempt >= 50) throw new Error(`the machine key at ${file} cannot be read: ${/** @type {Error} */ (error).message}`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
   }
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.dirname(file), 0o700);
-  fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  try {
+    fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (/** @type {{ code?: string }} */ (error).code !== 'EEXIST') throw error;
+    // The winner created it first; read the id it wrote.
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      try {
+        return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
+      } catch (retry) {
+        if (/** @type {{ code?: string }} */ (retry).code === 'ENOENT') throw retry;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    throw new Error(`the machine key at ${file} was created by another client and never became readable`);
+  }
   fs.chmodSync(file, 0o600);
   return machineIdOf(publicKey);
 }

@@ -991,6 +991,12 @@ export interface ResumeRequest {
   herdrSocket?: string;
   /** The tab label, when the record keeps none. */
   label?: string;
+  /**
+   * The folder the session runs in, when its record names a folder this
+   * machine does not have. `bellwether resume` takes it as `--cwd`, and the
+   * record keeps it.
+   */
+  cwd?: string;
 }
 
 /**

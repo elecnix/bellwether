@@ -198,6 +198,24 @@ test('a folder that is gone, a session that already runs and an unknown target a
   assert.equal(harnessStarts(rig.fake).length, 0);
 });
 
+test('a resume takes the folder the session runs in, when its record names one this machine does not have', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = 'moved-folder-session';
+  piSessionFile(root, session);
+  // A record adopted from another machine keeps that machine's folder.
+  const elsewhere = path.join(root, 'linux-folder-that-is-gone');
+  const id = saveParent(emptyParent('pi', session, elsewhere, { host: hostName(), paneId: 'w74:p2', workspaceId: 'w74' })).id;
+  const real = folder(root, 'the-real-folder');
+
+  await assert.rejects(resumeSession(rig.client, id, {}, { cwd: path.join(root, 'no-such-folder') }), /--cwd names .*no-such-folder, and this machine has no such folder/);
+  assert.equal(readParent(id)?.cwd, elsewhere, 'a folder that does not exist changes nothing');
+
+  const text = await resumeSession(rig.client, id, {}, { cwd: real });
+  assert.match(text, new RegExp(`Resumed session ${id} in folder ${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.equal(readParent(id)?.cwd, real, 'the record keeps the folder it was given');
+});
+
 test('a session that is a child of a parent here is sent to its parent\'s resume, which keeps its child id', async (t) => {
   const { root } = isolate(t, 'bellwether-resume-');
   const rig = await herdr(t);

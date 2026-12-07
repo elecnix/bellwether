@@ -2016,7 +2016,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const text = await resumeSession(new HerdrClient({ socketPath: request.herdrSocket }), request.target, { log }, request.label ? { label: request.label } : {});
+          const text = await resumeSession(new HerdrClient({ socketPath: request.herdrSocket }), request.target, { log }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
           log(`resume ${request.target}: ${text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {

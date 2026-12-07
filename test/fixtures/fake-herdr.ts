@@ -91,6 +91,8 @@ export interface HarnessStartRequest {
   paneId: string;
   kind: string;
   args: string[];
+  /** The agent name herdr was given, for a start through `agent.start`. */
+  name?: string;
   /** How it started: herdr's agent.start, or a line typed behind `command`. */
   via: 'agent.start' | 'typed';
 }
@@ -231,7 +233,7 @@ export function harnessStart(request: RecordedRequest): HarnessStartRequest | un
   const paneId = String(request.params['pane_id'] ?? '');
   if (request.method === 'agent.start') {
     const args = Array.isArray(request.params['args']) ? (request.params['args'] as string[]) : [];
-    return { request, paneId, kind: String(request.params['kind']), args, via: 'agent.start' };
+    return { request, paneId, kind: String(request.params['kind']), args, name: String(request.params['name'] ?? ''), via: 'agent.start' };
   }
   if (request.method !== 'pane.send_input') return undefined;
   const keys = Array.isArray(request.params['keys']) ? (request.params['keys'] as unknown[]) : [];

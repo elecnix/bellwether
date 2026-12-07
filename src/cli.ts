@@ -788,7 +788,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'daemon', text: '  daemon [--socket PATH]                   run the local daemon in the foreground' },
   { verb: 'drain', text: '  drain  [--socket PATH] [--stop]          replace the running daemon with this install\'s once its calls finish; with --stop, leave the next client to start it' },
   { verb: 'version', text: '  version                                  print the installed version and the commit it was built from (also --version), without asking the daemon' },
-  { verb: 'resume', text: '  resume SESSION [--label L]                bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane' },
+  { verb: 'resume', text: '  resume SESSION [--label L] [--cwd DIR]    bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane. --cwd points the record at the folder the session runs in, when the one it names is gone' },
   { verb: 'watch', text: '  watch list | remove ID                    the watches on this machine, and how to end one whichever session owns it' },
   { verb: 'watch-host', text: '  watch-host MODULE                         run a watch plugin written as a JavaScript module; a plugin manifest names it as its command' },
   { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
@@ -1106,7 +1106,7 @@ async function ancestryCommand(agent: string | undefined, flags: Flags): Promise
 async function resumeCommand(target: string | undefined, flags: Flags): Promise<number> {
   if (!target) throw new Error('resume needs a session: its registry id, its session id or the pane it last ran in. `bellwether doctor` lists each session whose pane is gone.');
   try {
-    console.log(await daemonResume({ target, herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }), label: str(flags, 'label') }, { log: (message) => console.error('[bellwether]', message) }));
+    console.log(await daemonResume({ target, herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
     return 0;
   } catch (error) {
     console.error(`bellwether resume: ${(error as Error).message}`);

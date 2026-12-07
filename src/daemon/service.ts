@@ -233,7 +233,10 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);
   });
   // A session whose restart failed is connected again, so it came back by hand.
-  if (readParent(record.id)?.restartFailed) {
+  // A failure that left the session a notice keeps its record until the session
+  // reads that notice, which is what clears both (src/core/restart.ts).
+  const cameBack = readParent(record.id);
+  if (cameBack?.restartFailed && !cameBack.restartNotice) {
     mutateParent(record.id, (parentRecord) => {
       delete parentRecord.restartFailed;
     });

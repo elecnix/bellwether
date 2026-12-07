@@ -1,9 +1,10 @@
 // The Bellwether tools, in one list, so the Pi extension and the Claude
 // MCP channel server register exactly the same names and schemas.
 import { heldByAdoption, requireAuthority } from '../core/authority.ts';
-import { childPaneEnd, herdrView, type HerdrView } from '../core/pane-fate.ts';
+import { childPaneEnd, herdrView, sameSession, type HerdrView } from '../core/pane-fate.ts';
+import fs from 'node:fs';
 import os from 'node:os';
-import { HerdrApiError, type HerdrClient } from '../core/herdr-client.ts';
+import { HerdrApiError, type HerdrClient, type HerdrPane } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
@@ -55,6 +56,7 @@ import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '
 import { runEnds } from '../core/incarnation.ts';
 import { disposeNow } from '../core/disposition.ts';
 import { transcriptFound } from '../core/turn.ts';
+import { quietAge } from '../core/roster.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
 import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
 import { describeSecrets } from '../core/secrets.ts';
@@ -647,6 +649,31 @@ export function toolSchema(name: string): Record<string, unknown> | undefined {
  * by pane, and failing those by the name the harness gave itself. Two children
  * that answer to the harness name are refused, never guessed between.
  */
+/**
+ * Refuse an act on a pane or tab whose id herdr reused for another session.
+ * herdr numbers panes and tabs per workspace and hands a closed one's id to the
+ * next it opens, so a record's pane id alone proves nothing (2026-12-07).
+ */
+function requirePaneSession(child: ChildRecord, agents: HerdrPane[] | undefined, act: 'read' | 'stop', where: 'pane' | 'tab' = 'pane'): void {
+  if (!agents || !child.session) return;
+  const holder = agents.find((pane) => (where === 'tab' ? pane.tabId === child.tabId : pane.paneId === child.paneId));
+  if (holder?.agentSessionId && !sameSession(holder.agentSessionId, child.session.value)) {
+    const named = where === 'tab' ? `tab ${child.tabId}` : `pane ${child.paneId}`;
+    const did = act === 'read' ? 'read nothing' : 'closed nothing';
+    throw new Error(`${child.name}'s record names ${named}, and herdr reports session ${holder.agentSessionId} there, so Bellwether ${did}: another session holds it. Call agent_list, and adopt the session herdr reports if it is yours.`);
+  }
+}
+
+/** What a child's transcript measures, for a refusal that had to look: its size, or the fact that there is none. */
+function transcriptFacts(child: ChildRecord): string {
+  if (!child.transcript) return 'its harness keeps no transcript Bellwether can read.';
+  try {
+    return `its transcript is ${fs.statSync(child.transcript).size} bytes.`;
+  } catch {
+    return `its transcript at ${child.transcript} is not there.`;
+  }
+}
+
 function resolve(record: ReturnType<typeof readParent>, child: string): ChildRecord | undefined {
   if (!record) return undefined;
   const direct = childById(record, child);
@@ -1292,6 +1319,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   const herdr = await clientFor(ctx, hostOf(child));
 
   if (name === 'agent_read') {
+    // herdr reuses a closed pane's id, so a read of the recorded pane must find
+    // this child's session there, or it would show a stranger's screen.
+    requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'read');
     const lines = typeof args['lines'] === 'number' ? (args['lines'] as number) : undefined;
     // Pane feature: agent_read with lines, a screen the parent asked to see.
     if (lines) return shownScreen(await herdr.paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines }));
@@ -1313,6 +1343,17 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const text = optionalString(args['text']);
     const keys = Array.isArray(args['keys']) ? (args['keys'] as string[]) : undefined;
     if (keys?.length) {
+      // Keys go into a pane, so the pane must be the child's: herdr reuses a
+      // closed pane's id, and a working child's turn is not a parent's to cut
+      // short (2026-12-07: a parent released a child that was mid-turn).
+      const live = (await herdr.agentList().catch(() => undefined))?.find((pane) => pane.paneId === child.paneId);
+      if (live?.agentSessionId && child.session && !sameSession(live.agentSessionId, child.session.value)) {
+        throw new Error(`${child.name}'s record names pane ${child.paneId}, and herdr reports session ${live.agentSessionId} there, so Bellwether sent no keys: another session holds that pane. Call agent_list, and restart or adopt the session herdr reports.`);
+      }
+      const status = live?.agentStatus ?? child.lastStatus;
+      if (status === 'working') {
+        throw new Error(`${child.name} is working, and Bellwether sends no keys to a child mid-turn: herdr reports ${status}, it has been quiet for ${quietAge(child.lastBusyAt, Date.now())}, and ${transcriptFacts(child)} Send text with agent_send, or wait for its turn to end.`);
+      }
       // Pane feature: agent_send keys, which the parent chose to send.
       await herdr.sendKeys(child.paneId, keys);
       return `Sent ${keys.join(' ')} to ${child.name}.`;
@@ -1345,6 +1386,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // and the daemon removes the worktree after it, never the child. Issue #143.
     const retireOps = ctx.retireOps ?? realRetireOps();
     const leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
+    // herdr reuses a closed tab's id, so the tab about to close must hold this
+    // child's session: another session there is not this parent's to end.
+    requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
     // A tab or pane herdr no longer has is already closed, as a pane herdr
     // dropped with no event reaching the watcher leaves it: the stop finishes
     // the record instead of failing on a close of nothing.

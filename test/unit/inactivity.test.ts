@@ -72,7 +72,9 @@ function run(
   limits: SettleLimits,
   to: number,
   observed: Record<number, Observation> = {},
-  start: ClassifierState = initialState('working', 0),
+  // A child herdr has no status for: the stuck event, which stands in for a
+  // notice due at the same moment, speaks only for such a child (2026-12-07).
+  start: ClassifierState = initialState('unknown', 0),
   from = 0,
 ): { state: ClassifierState; events: Event[]; inactive: number[] } {
   let state = start;
@@ -180,11 +182,14 @@ test('any observed activity restarts the clock', () => {
 
   // Output or a moving transcript.
   const busy = run(limits, 15 * MINUTE, { [4 * MINUTE]: { status: 'working', busy: true } });
-  assert.deepEqual(busy.inactive, [9 * MINUTE], 'the clock restarts at four minutes');
+  // The first notice comes five minutes after the activity, and the second ten
+  // minutes after it: a working child hears through inactivity, since stuck
+  // speaks only for a child herdr has no status for (2026-12-07).
+  assert.deepEqual(busy.inactive, [9 * MINUTE, 14 * MINUTE], 'the clock restarts at four minutes');
 
   // A new turn while the child keeps working.
   const turn = run(limits, 15 * MINUTE, { [4 * MINUTE]: { status: 'working', completionSeq: 1 } });
-  assert.deepEqual(turn.inactive, [9 * MINUTE]);
+  assert.deepEqual(turn.inactive, [9 * MINUTE, 14 * MINUTE]);
 });
 
 test('a report restarts the clock', () => {
@@ -217,7 +222,7 @@ test('a restart resumes the quiet spell instead of starting a new one', async ()
 
   // Activity after the restart opens a new spell, which then fires again.
   const moved = run(limits, 20 * MINUTE, { [6 * MINUTE]: { status: 'working', busy: true } }, seedFor(restored, 0));
-  assert.deepEqual(moved.inactive, [11 * MINUTE]);
+  assert.deepEqual(moved.inactive, [11 * MINUTE, 16 * MINUTE]);
 });
 
 test('a record that never fired still fires after a restart', async () => {

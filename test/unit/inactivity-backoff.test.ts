@@ -70,8 +70,8 @@ test('activity starts a new spell, whose first notice comes at the threshold aga
 });
 
 test('a stuck event stands in for the inactive notice due at the same moment', () => {
-  // A working child: stuck at ten minutes, which is also when the second notice is due.
-  const { events } = run({ ...FIVE, stuckMs: 10 * MINUTE }, 45 * MINUTE, initialState('working', 0));
+  // A child herdr has no status for: stuck at ten minutes, which is also when the second notice is due.
+  const { events } = run({ ...FIVE, stuckMs: 10 * MINUTE }, 45 * MINUTE, initialState('unknown', 0));
   assert.deepEqual(
     events.map((entry) => `${entry.event}@${entry.at / MINUTE}`),
     ['inactive@5', 'stuck@10', 'inactive@20', 'inactive@40'],
@@ -87,7 +87,7 @@ function quietRecord(fields: Partial<ChildRecord>): ChildRecord {
     host: 'local',
     paneId: 'w1:p1',
     startedAt: new Date(0).toISOString(),
-    lastStatus: 'working',
+    lastStatus: 'unknown',
     statusChangedAt: new Date(0).toISOString(),
     lastBusyAt: new Date(0).toISOString(),
     inactiveMs: 5 * MINUTE,

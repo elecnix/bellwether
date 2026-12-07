@@ -37,7 +37,9 @@ async function until(what: string, check: () => boolean, timeoutMs = 5_000): Pro
 
 /** One pane whose herdr status a case moves by hand, with a screen that never changes. */
 class Pane {
-  status = 'working';
+  // herdr has no status for this child: the stuck event speaks only for one
+  // it cannot name (2026-12-07).
+  status = 'unknown';
   seq = 1;
   stateSeq = 1;
   screen = 'Waiting three minutes in the foreground, then printing finished · 2m 1s\nbash -c `sleep 180; echo finished`';
@@ -81,7 +83,7 @@ async function rig(t: test.TestContext, child: Partial<ChildRecord> & Pick<Child
   const client = new HerdrClient({ socketPath: fake.socketPath });
   const at = new Date(START - MINUTE).toISOString();
   const record = emptyParent('pi', 'stuck-call', home, { workspaceId: 'w1' });
-  record.children.push({ id: 'c0ffee59', name: 'kid', paneId: PANE, tabId: 'w1:t1', host: 'local', startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: pane.seq, ...child } as ChildRecord);
+  record.children.push({ id: 'c0ffee59', name: 'kid', paneId: PANE, tabId: 'w1:t1', host: 'local', startedAt: at, lastStatus: 'unknown', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: pane.seq, ...child } as ChildRecord);
   const parent = saveParent(record);
   const published: OutboxEntry[] = [];
   const watcher = new Watcher({

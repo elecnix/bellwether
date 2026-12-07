@@ -212,6 +212,8 @@ export class Watcher {
   private readonly states = new Map<string, ClassifierState>();
   private readonly screenReadAt = new Map<string, number>();
   private readonly transcriptSizes = new Map<string, number>();
+  /** The size and the growth of each child's transcript at the last look, for an event that says what it measured. */
+  private readonly transcriptMoved = new Map<string, { bytes: number; delta: number }>();
   /** Each store-backed child's activity stamp at the last look, read from its harness's store. */
   private readonly storeStamps = new Map<string, number>();
   private readonly transcriptLookAt = new Map<string, number>();
@@ -1581,6 +1583,7 @@ export class Watcher {
         const size = fs.statSync(transcript).size;
         const previous = this.transcriptSizes.get(child.id);
         this.transcriptSizes.set(child.id, size);
+        this.transcriptMoved.set(child.id, { bytes: size, delta: previous === undefined ? 0 : Math.max(0, size - previous) });
         // The first look only sets the baseline.
         if (previous === undefined || size <= previous) return false;
         if (!conversationGrowth(readRange(transcript, previous, size))) return false;
@@ -1640,7 +1643,11 @@ export class Watcher {
     }
     // Measure the quiet period on the classifier's own clock. The registry's
     // lastBusyAt can be written by another process that only sees file size.
-    if (event === 'stuck') return `${childLabel(child)} has been quiet for ${this.age(quietSince, now)}. Last screen lines:\n${trim(await this.screenTail(child))}`;
+    // A stuck event is a claim about a child herdr cannot name a status for, so
+    // it carries the measurements the claim rests on: the status, the
+    // transcript and its growth since the last look, and the quiet time
+    // (2026-12-07: a stuck event interrupted a child that was mid-turn).
+    if (event === 'stuck') return `${childLabel(child)} has been quiet for ${this.age(quietSince, now)}, and herdr reports no status for it. ${this.stuckMeasures(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
     if (event === 'inactive') {
       const call = inside ? this.insideCall(inside, now) : '';
       return `${childLabel(child)} has shown no activity for ${this.age(quietSince, now)}, and its status is ${child.lastStatus}.${call}${this.awayWarning(child)}${this.relayWarning(child)}${this.nextNotice(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
@@ -1654,6 +1661,21 @@ export class Watcher {
     // so, and label the screen, so an empty prompt never reads as its answer.
     if (last.why) return `${childLabel(child)} went idle after ${age}${silence(child)}. ${last.why}${this.relayWarning(child)}${screen ? ` Last screen lines:\n${screen}` : ' Its screen shows nothing readable either.'}`;
     return `${childLabel(child)} went idle after ${age}${silence(child)}:${screen ? `\n${screen}` : ' no message and no readable screen.'}`;
+  }
+
+  /** What the watcher measured about a child it calls stuck: its transcript, or the fact that it has none to read. */
+  private stuckMeasures(child: ChildRecord): string {
+    const moved = this.transcriptMoved.get(child.id);
+    if (!moved) return 'Its harness keeps no transcript Bellwether can read.';
+    const grown = moved.delta > 0 ? `+${this.bytes(moved.delta)} since the last look` : 'unchanged since the last look';
+    return `Its transcript is ${this.bytes(moved.bytes)} (${grown}).`;
+  }
+
+  /** A size in bytes, or in kB or MB for a long transcript. */
+  private bytes(size: number): string {
+    if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+    if (size >= 1024) return `${(size / 1024).toFixed(1)} kB`;
+    return `${size} bytes`;
   }
 
   /** For a child whose machine's herdr the watcher cannot reach, one sentence that says it is unreachable, not exited. */

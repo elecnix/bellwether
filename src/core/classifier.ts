@@ -17,7 +17,7 @@ export interface SettleLimits {
   idleMs: number;
   /** How long a blocked child waits before its dialog is worth reading. */
   blockedMs: number;
-  /** How long a working child may be quiet before it is stuck. */
+  /** How long a child herdr has no status for may be quiet before it is stuck. */
   stuckMs: number;
   /**
    * How long a child may show no activity of any kind before it is reported.
@@ -339,7 +339,12 @@ export function advance(state: ClassifierState, observation: Observation, now: n
   if (isReady(next.status) && next.completionSeq === undefined && state.status !== next.status && now - next.statusSince >= limits.idleMs) {
     return { state: { ...next, completionSeq: 1, reportedFor: 1 }, event: 'idle' };
   }
-  if ((next.status === 'working' || next.status === 'unknown') && !observation.inCall && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
+  // Only a child herdr has no status for can be stuck. A child herdr reports
+  // working is mid-turn, and calling that stuck interrupted a live turn on
+  // 2026-12-07: its parent read the event and released it. Work that goes
+  // quiet reaches its parent through the inactivity notice below, which names
+  // what the child is doing. Growth since the last look already moves the clock.
+  if (next.status === 'unknown' && !observation.inCall && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
     // A stuck event is a notice about the same quiet, so when one comes due in
     // this pass the stuck event stands for it: the outbox holds one entry per
     // child, and a second offer would drop the one that says more.

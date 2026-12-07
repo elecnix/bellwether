@@ -521,20 +521,37 @@ test('a model that does not take the first copy gets the brief once more, and th
   assert.deepEqual(prompted(space.fake, child?.paneId ?? ''), [], 'nothing typed');
 });
 
-test('a model that takes neither copy fails the spawn by name, and leaves no record that claims delivery', async (t) => {
+test('a model that takes neither channel copy gets the brief typed into its pane, and a turn there takes it', async (t) => {
+  // Claude Code gates channel notifications on a feature flag read at session
+  // start; when that read is false the adapter is connected and the TUI
+  // discards every notification, so both copies go unread and only a typed
+  // line can reach the model.
   const space = await room(t, { briefTurnWaitMs: 500 });
   const pushes: { id: string; text: string; replay: boolean; at: number }[] = [];
   space.world.onStart = (pane) => {
     const child = childInPane(space, pane);
     if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => undefined);
   };
+  const reply = await space.parent.tool('agent_spawn', { kind: 'claude', name: 'mute', prompt: TASK });
+  assert.equal(pushes.length, 2, 'two channel copies, then the typed fallback');
+  assert.ok(space.fake.requests.some((request) => request.method === 'agent.prompt'), 'the brief is typed into the pane after both copies went unread');
+  assert.match(reply, /Prompted mute|typed/i);
+});
+
+test('a typed fallback with no turn fails the spawn by name, and leaves no record that claims delivery', async (t) => {
+  const space = await room(t, { briefTurnWaitMs: 500 });
+  const pushes: { id: string; text: string; replay: boolean; at: number }[] = [];
+  space.world.onStart = (pane) => {
+    // A pane that swallows the typed line: herdr accepts the prompt and reports no turn.
+    pane.takesTyping = false;
+    const child = childInPane(space, pane);
+    if (child) void bareSession(t, space, child, 'claude-code', 'claude-channel', pushes, () => undefined);
+  };
   await assert.rejects(space.parent.tool('agent_spawn', { kind: 'claude', name: 'mute', prompt: TASK }), (error: Error) => {
-    assert.match(error.message, /BriefNotTaken: mute's Bellwether channel received its brief twice, as messages m-[0-9a-f]{8} and m-[0-9a-f]{8}, but its model did not read and begin a turn on either within 0\.5 s of each, so the spawn failed and its pane is closed\./);
+    assert.match(error.message, /BriefNotTaken: herdr typed mute's brief into its pane as message m-[0-9a-f]{8}, because its channel took no turn on two copies, which a channel notification the session never registered looks like, but herdr reported no turn within 0\.5 s of the typing/);
     return true;
   });
-  assert.equal(pushes.length, 2, 'one resend, not more');
-  assert.equal(childNamed(space, 'mute'), undefined, 'the failed spawn left no record, so nothing says the brief arrived');
-  assert.deepEqual(space.fake.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing typed');
+  assert.equal(childNamed(space, 'mute'), undefined, 'the failed spawn left no record');
 });
 
 // Issue #211, item 1 (Delivery.tla TakenMeansTurn): herdr's "working" names no

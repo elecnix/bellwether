@@ -155,7 +155,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
     },
     controller.signal,
   );
-  const send = (): Promise<MessageOutcome> => {
+  const send = (typed = false): Promise<MessageOutcome> => {
     // Each copy opens its own window for a turn.
     pushing = true;
     turnAt = undefined;
@@ -167,6 +167,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
       text: input.text,
       inbox: input.inbox,
       ...(input.brief ? { brief: { n: input.brief.n } } : {}),
+      ...(typed ? { typed: true, typedReason: 'its channel took no turn on two copies, which a channel notification the session never registered looks like' } : {}),
       awaitSession: true,
       ...(input.notice ? { typing: false } : {}),
       gone,
@@ -327,7 +328,23 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
           // machine whose receipt was on its way back: it settles the brief,
           // and no third copy goes.
           seen = await watch([outcome.message.id, first.id]);
-          if (!seen.read && !input.notice) throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed and its pane is closed. Of the second copy, Bellwether saw ${signsSeen()}.`);
+          if (!seen.read && !input.notice && first.via !== 'claude-channel') {
+            throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed and its pane is closed. Of the second copy, Bellwether saw ${signsSeen()}.`);
+          }
+          if (!seen.read && !input.notice) {
+            // The channel may be silently dead: Claude Code gates every
+            // channel notification on a feature flag it reads at session
+            // start, and when that read false the adapter is connected while
+            // the TUI discards every notification, so no read can ever come.
+            // Typing the brief into the pane is the one path a turn proves.
+            const typed = await send(true);
+            if (typed.message.path !== 'keystrokes') {
+              throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed and its pane is closed. Of the second copy, Bellwether saw ${signsSeen()}.`);
+            }
+            const turn = await watchTurn();
+            if (!turn) throw await typedNotTaken(typed);
+            delivery = briefTypedSettled(briefResent(briefPushed(typed, new Date().toISOString()), first.id), turn);
+          }
           if (!seen.read) notTaken = `${child.name}'s ${viaLabel(first.via)} received its teleport notice twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s of either. Of the second copy, Bellwether saw ${signsSeen()}.`;
         } else {
           seen = {};

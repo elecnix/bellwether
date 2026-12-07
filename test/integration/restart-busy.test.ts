@@ -107,7 +107,7 @@ function context(id: string, rig: Rig, deferTimeoutMs: number): { tool: (args: R
 test('a session that never ends a turn gives up its restart within the bound, naming the live turn and its working child', async (t) => {
   isolate(t, 'bellwether-restart-busy-');
   const rig = await herdr(t);
-  const id = saveParent(emptyParent('claude-code', 'busy-lead', '/work', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
+  const id = saveParent(emptyParent('claude-code', 'busy-lead', bellwetherHome(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
   upsertChild(id, child());
   rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: LEAD_SESSION });
   rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'working', agent_session: { ...LEAD_SESSION, value: 'sess-1' } });
@@ -145,7 +145,7 @@ test('a session that never ends a turn gives up its restart within the bound, na
 test('a child that receives messages through its wait gives up by name, counting the messages that kept it busy', async (t) => {
   isolate(t, 'bellwether-restart-busy-');
   const rig = await herdr(t);
-  const id = saveParent(emptyParent('claude-code', 'outer', '/work', { workspaceId: 'w1', host: hostName() })).id;
+  const id = saveParent(emptyParent('claude-code', 'outer', bellwetherHome(), { workspaceId: 'w1', host: hostName() })).id;
   upsertChild(id, child());
   rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'working', agent_session: { ...LEAD_SESSION, value: 'sess-1' } });
   const { tool, jobs } = context(id, rig, 600);
@@ -175,13 +175,13 @@ test('a child that receives messages through its wait gives up by name, counting
 test('a session whose own events start every turn restarts between two turns, because the daemon holds those events while it waits', async (t) => {
   const { home } = isolate(t, 'bellwether-restart-busy-');
   const rig = await herdr(t);
-  const id = saveParent(emptyParent('claude-code', 'busy-lead', '/work', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
+  const id = saveParent(emptyParent('claude-code', 'busy-lead', bellwetherHome(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
   upsertChild(id, child());
   rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: LEAD_SESSION });
   rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'working', agent_session: { ...LEAD_SESSION, value: 'sess-1' } });
 
   const daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), home, idleMs: 300_000 });
-  const session = await DaemonClient.connect({ harness: 'claude-code', session: 'busy-lead', cwd: '/work', host: hostName(), depth: 0, paneId: 'w1:p1', herdrSocket: rig.fake.socketPath }, { socketPath: daemon.socketPath, home, spawn: false });
+  const session = await DaemonClient.connect({ harness: 'claude-code', session: 'busy-lead', cwd: bellwetherHome(), host: hostName(), depth: 0, paneId: 'w1:p1', herdrSocket: rig.fake.socketPath }, { socketPath: daemon.socketPath, home, spawn: false });
   t.after(async () => {
     clearInterval(reports);
     clearInterval(turns);

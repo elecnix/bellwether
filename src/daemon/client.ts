@@ -1536,11 +1536,11 @@ export const RESUME_TIMEOUT_MS = 90_000;
  * it starts or hands over first as a report does (issue #187). Resolves with
  * the daemon's answer, and throws its refusal as the error's message.
  */
-export async function daemonResume(request: { target: string; herdrSocket?: string; label?: string }, options: ConnectOptions = {}): Promise<string> {
+export async function daemonResume(request: { target: string; herdrSocket?: string; label?: string; cwd?: string }, options: ConnectOptions = {}): Promise<string> {
   const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
-  const line = formatRequest({ type: 'resume', id: 'resume1', target: request.target, ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}), ...(request.label ? { label: request.label } : {}) });
+  const line = formatRequest({ type: 'resume', id: 'resume1', target: request.target, ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}), ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const reply = await askOnce(socketPath, line, options.timeoutMs ?? RESUME_TIMEOUT_MS);
     if (reply.type === 'result' && reply.retry) {

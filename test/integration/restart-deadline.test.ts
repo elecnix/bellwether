@@ -74,7 +74,7 @@ function context(id: string, rig: Rig, deferTimeoutMs: number): { tool: (args: R
 }
 
 function lead(paneId?: string): string {
-  return saveParent(emptyParent('claude-code', 'quiet-lead', '/work', { workspaceId: 'w1', host: hostName(), ...(paneId ? { paneId } : {}) })).id;
+  return saveParent(emptyParent('claude-code', 'quiet-lead', bellwetherHome(), { workspaceId: 'w1', host: hostName(), ...(paneId ? { paneId } : {}) })).id;
 }
 
 test('a pane herdr reports idle and never changes restarts at the deadline instead of giving up on a turn that had ended', async (t) => {

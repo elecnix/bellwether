@@ -14,6 +14,10 @@ Without it, a person copies prompts and replies between windows by hand. A paren
 
 A child on a second machine needs more. Both machines need Bellwether, and the parent's machine needs a saved herdr profile for the other one. SSH must log in each way with a key and no prompt, under a host name that resolves. [docs/remote-machines.md](docs/remote-machines.md) lists each requirement.
 
+## Channels need the feature-flag client on
+
+Claude Code takes a channel message only when its own feature-flag client is on. A session started with `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_GROWTHBOOK` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` set, in a settings file or in its environment, reads the channel flag false and drops every message Bellwether sends, while its server still connects and nothing looks wrong. So Bellwether refuses to start or restart a Claude Code session with one of them set, and names the variable and the file that sets it. Remove the variable there and start the session again. No flag overrides the refusal.
+
 ## Install
 
 Install the `bellwether` command, through Homebrew or through npm:

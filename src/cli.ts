@@ -13,6 +13,7 @@ import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { addChannel, describeChannelConfig, listChannelConfig, migrateLegacyChannels, oneArgumentRefusal, removeChannel } from './core/channel-config.ts';
 import { ChannelRefused } from './core/channels.ts';
+import { channelEnvLines, type LiveSessionEnv } from './core/channel-env.ts';
 import { decideFarChannels, parseChannelAsk } from './core/far-channels.ts';
 import { workspaceColumn } from './core/workspace.ts';
 import { execFileSync } from 'node:child_process';
@@ -20,7 +21,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
-import { bellwetherHome, parentId as parentRecordId } from './core/paths.ts';
+import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
@@ -390,6 +391,25 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const channelLines = describeChannelConfig();
   for (const line of channelLines) console.log(`  ${line}`);
   failures += channelLines.filter((line) => line.startsWith('fail')).length;
+  // A live Claude Code session whose settings or launch environment turn off
+  // its feature-flag client takes no channel message at all, so a restart of it
+  // would be refused (channel-env.ts). One fail line per session names the
+  // variable and the file that sets it, and the child on another machine is
+  // that machine's to judge.
+  const sessionEnv: LiveSessionEnv[] = [];
+  for (const parent of listParents()) {
+    const sessionEntry = harnessNamed(parent.harness);
+    if (sessionEntry) sessionEnv.push({ label: `session ${parent.id} (${sessionEntry.label})`, entry: sessionEntry, ...(parent.cwd ? { cwd: parent.cwd } : {}) });
+    for (const child of parent.children) {
+      if (child.exitedAt || hostOf(child) !== LOCAL_HOST) continue;
+      const childEntry = harnessNamed(child.harness) ?? harnessFor(child.kind);
+      const settings = claudeSettingsPath(child.id);
+      sessionEnv.push({ label: `${child.name} (${child.kind})`, ...(childEntry ? { entry: childEntry } : {}), ...(child.cwd ? { cwd: child.cwd } : {}), ...(fs.existsSync(settings) ? { settingsFiles: [settings] } : {}) });
+    }
+  }
+  const sessionEnvLines = channelEnvLines(sessionEnv, process.env);
+  for (const line of sessionEnvLines) console.log(`  ${line}`);
+  failures += sessionEnvLines.filter((line) => line.startsWith('fail')).length;
   // A restart that closed a session's pane and never brought it back (issue #185).
   const lostRestarts = restartFailureLines(listParents());
   // A session this machine handed to another one (issue #383): an info line once it runs there, and a fail line while the crossing is unfinished.

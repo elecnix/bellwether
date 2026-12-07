@@ -141,6 +141,19 @@ function byeOnClose(rig: Rig, service: AbortController, close: { method: 'tab.cl
   };
 }
 
+/**
+ * The session's own adapter leaves as its harness quits: the harness's process
+ * ends, its server goes with it, and the daemon stops the service the act runs
+ * in (issue #407). The restart must outlive that, as a child's restart does.
+ */
+function byeOnQuit(rig: Rig, service: AbortController): void {
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => {
+    if (request.method === 'agent.send_keys') service.abort();
+    return answer(request);
+  };
+}
+
 function calls(fake: FakeHerdr, method: string): RecordedRequest[] {
   return fake.requests.filter((request) => request.method === method);
 }
@@ -685,18 +698,17 @@ test('a child restarting itself defers to the end of its turn and then restarts 
   assert.equal(restartLog().at(-1)?.['sessionMatched'], true);
 });
 
-test('a session restarting itself closes its own pane after its turn and reopens the same session with its channel', async (t) => {
+test('a session restarting itself keeps its own pane and tab, even as its own service stops', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
   const id = parent('parent-session', { paneId: 'w1:p1' });
-  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-session' } });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-session' }, screen: CLAUDE_EMPTY });
   const { tool, jobs, service } = context(id, rig);
-  byeOnClose(rig, service, { method: 'pane.close', id: 'w1:p1' });
+  byeOnQuit(rig, service);
 
   const text = await tool('agent_restart', {}, { paneId: 'w1:p1' });
-  assert.match(text, /Restart requested\. Once this turn ends, the daemon closes this pane \(w1:p1\)/);
-  assert.equal(calls(rig.fake, 'pane.close').length, 0, 'the caller is not killed mid-call');
-  assert.equal(rig.world.panes.size, 1, 'no new pane yet');
+  assert.match(text, /Restart requested\. Once this turn ends/);
+  assert.equal(calls(rig.fake, 'agent.send_keys').length, 0, 'the caller is not killed mid-call');
   assert.ok(readParent(id)?.restartRequestedAt, 'the deferral is on the parent record');
   assert.ok(jobs.has(`parent:${id}`));
 
@@ -704,36 +716,57 @@ test('a session restarting itself closes its own pane after its turn and reopens
   setStatus(rig, 'w1:p1', 'idle');
   await jobs.get(`parent:${id}`);
 
-  assert.deepEqual(calls(rig.fake, 'pane.close').map((request) => request.params['pane_id']), ['w1:p1'], 'the old pane is closed');
-  assert.equal(service.signal.aborted, true, 'the caller\'s service stopped when its pane closed');
-  assert.equal(rig.world.panes.has('w1:p1'), false);
-  const order = rig.fake.requests.map((request) => request.method).filter((method) => method === 'pane.close' || method === 'agent.start');
-  assert.deepEqual(order, ['pane.close', 'agent.start'], 'one process holds the session at a time');
+  assert.equal(service.signal.aborted, true, 'the caller\'s service stopped when its harness quit');
+  assert.deepEqual(calls(rig.fake, 'pane.close'), [], 'the pane stays');
+  assert.deepEqual(calls(rig.fake, 'tab.create'), [], 'no new tab');
+  const kept = lastStart(rig.fake);
+  assert.equal(kept.paneId, 'w1:p1', 'the harness starts again in the same pane');
   const record = readParent(id);
-  const newPane = record?.paneId ?? '';
-  assert.ok(newPane && newPane !== 'w1:p1', 'the record points at the new pane');
+  assert.equal(record?.paneId, 'w1:p1', 'the record keeps the pane');
   assert.equal(record?.restartRequestedAt, undefined);
   assert.ok(record?.restartedAt);
-  assert.equal(rig.world.panes.size, 1, 'only the new pane is left');
-
-  const started = lastStart(rig.fake);
-  assert.equal(started.paneId, newPane);
-  const args = started.args;
+  assert.equal(rig.world.panes.get('w1:p1')?.agent_session?.value, 'parent-session');
+  const args = kept.args;
   assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'parent-session'], 'the harness command carries the same session');
   assert.ok(args.includes('--dangerously-load-development-channels=plugin:bellwether@elecnix-plugins'), `the restarted session loads the Bellwether channel: ${JSON.stringify(args)}`);
-  assert.equal(rig.world.panes.get(newPane)?.screen?.includes('Loading development channels'), false, 'the daemon answered the channel question');
-  assert.equal(rig.world.panes.get(newPane)?.agent_session?.value, 'parent-session');
-  const created = calls(rig.fake, 'tab.create')[0]?.params;
-  assert.equal(created?.['label'], 'lead', 'same tab label');
-  const env = created?.['env'] as Record<string, string>;
-  assert.equal(env['BELLWETHER_CHILD'], undefined, 'a top-level session keeps no child environment');
-  assert.equal(env['BELLWETHER_PARENT'], undefined);
+  assert.equal(rig.world.panes.get('w1:p1')?.screen?.includes('Loading development channels'), false, 'the daemon answered the channel question');
+  assert.equal(record?.label, 'lead', 'the record keeps the tab label');
   const log = restartLog().at(-1);
   assert.equal(log?.['target'], 'parent');
-  assert.equal(log?.['oldPane'], 'w1:p1');
-  assert.equal(log?.['newPane'], newPane);
-  assert.equal(log?.['sessionMatched'], true);
+  assert.equal(log?.['keptPane'], true, 'the log says the pane was kept');
 });
+
+test('a session that has to come back in a new tab keeps the tab label it had, never the harness kind', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  // A session a person started by hand: herdr names no agent for it, the tab
+  // carries the label, and an earlier restart wrote the harness kind on the record.
+  const ops = emptyParent('claude-code', 'ops-label', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', label: 'claude-code' });
+  saveParent(ops);
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-label' }, cwd: '/work/ops', screen: CLAUDE_EMPTY, quitLeaves: 'program', label: 'First Mate' });
+  const callerId = parent('restart-parent-label');
+
+  const text = await context(callerId, rig).tool('agent_restart', { target: 'ops-label' });
+  assert.match(text, /pane w1:p7 came back with something other than its shell in the foreground, so Bellwether left it open and started a new tab\./);
+  const created = calls(rig.fake, 'tab.create')[0]?.params;
+  assert.equal(created?.['label'], 'First Mate', 'the new tab carries the label the old one had');
+  assert.equal(readParent(ops.id)?.label, 'First Mate', 'and the record keeps it for the next restart');
+});
+
+test('a session with no live pane and a record labelled by its harness comes back under its agent name', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const ops = emptyParent('claude-code', 'ops-named', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7', label: 'claude-code', agentName: 'example-otter-42', disconnectedAt: new Date().toISOString() });
+  saveParent(ops);
+  const callerId = parent('restart-parent-named');
+
+  const text = await context(callerId, rig).tool('agent_restart', { target: 'ops-named' });
+  assert.doesNotMatch(text, /claude-code/, 'the harness kind never names the session');
+  const created = calls(rig.fake, 'tab.create')[0]?.params;
+  assert.equal(created?.['label'], 'example-otter-42', 'the agent name labels the new tab');
+  assert.equal(readParent(ops.id)?.label, 'example-otter-42');
+});
+
 
 test('a session restarting itself with via none starts bare on its harness bare model, and its record and notice say what changed', async (t) => {
   isolate(t, 'bellwether-restart-');

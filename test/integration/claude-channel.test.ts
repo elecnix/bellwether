@@ -255,6 +255,31 @@ test('a channel server that starts before its daemon keeps reaching it, and neve
   }
 });
 
+test('a session whose transcript outgrew one string still answers tools, on a record whose pane no herdr lists', async () => {
+  const room = lab();
+  seed(room, entry('bw-huge00000001'));
+  // First Mate's transcript reached 1.9 GB, and a scan that joins the whole
+  // file dies at V8's limit before the server answers its first tool call.
+  // Sparse, so this file costs the disk nothing.
+  fs.truncateSync(room.transcript, 545 * 1024 * 1024);
+  fs.appendFileSync(room.transcript, '\n');
+  // The record still names the pane the restart closed, which no herdr lists.
+  const record = emptyParent('claude-code', session, room.cwd, { host: 'local', paneId: 'w32:p9M' });
+  fs.mkdirSync(room.parents, { recursive: true });
+  fs.writeFileSync(path.join(room.parents, `${slug(parentId('claude-code', session))}.json`), `${JSON.stringify(record, null, 2)}\n`);
+  const { client } = await connect(room.env);
+  try {
+    const listed = await client.listTools();
+    assert.ok(listed.tools.some((tool) => tool.name === 'agent_list'), 'the server lists its tools');
+    // And it is still the process that listed them, not one that closed after connecting.
+    const answer = await client.callTool({ name: 'agent_list', arguments: {} });
+    assert.match(JSON.stringify(answer.content), /No children yet/);
+  } finally {
+    await client.close();
+    await closeLab(room);
+  }
+});
+
 test('a receipt already in the transcript is not pushed a second time', async () => {
   const room = lab();
   seed(room, entry('bw-0123456789ab'));

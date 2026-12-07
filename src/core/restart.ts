@@ -1791,6 +1791,13 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // daemon's to close, and starting it again would make a second copy.
   const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, record.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
   if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. The daemon follows it to pane ${elsewhere.paneId} on its next pass.`);
+  // A pane this daemon's herdr does not list, on a record that reports no end
+  // for it, may run under another herdr session (a separate herdr server),
+  // where this daemon can neither see nor quit it. Starting it here would make
+  // a second copy of one session, as it did on hawthorne (2026-12-07).
+  if (!live && !options.paneGone && record.paneId && !record.paneEnd && !record.disconnectedAt) {
+    throw new RestartRefused(`session ${record.id} names pane ${record.paneId}, which this daemon's herdr does not list, and its record reports no end for that pane, so the session may run under another herdr session, where Bellwether cannot quit it. agent_restart started nothing. Run the restart from the herdr session that holds the pane, or stop the session there and bring it back here with \`bellwether resume ${record.id}\`.`);
+  }
   if (live) {
     // The pane on the record must still be this session, or closing it would
     // end something else.

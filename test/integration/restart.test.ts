@@ -1073,6 +1073,24 @@ test('a parent session named by its session id restarts in a new pane whose comm
   assert.equal(calls(rig.fake, 'tab.create')[0]?.params['cwd'], '/work/ops', 'same working directory');
 });
 
+test('a parent session whose recorded pane lives under another herdr session is refused, not started twice', async (t) => {
+  // Hawthorne, 2026-12-07: the pane was in the hosttest herdr server while the
+  // daemon read the default one, so the restarted session ran as a duplicate on
+  // the same session file. A pane this herdr cannot list, with no end reported
+  // for it, is the same ambiguity here.
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  saveParent(emptyParent('claude-code', 'ops-session', '/work/ops', { workspaceId: 'w1', host: hostName(), paneId: 'w1:p9' }));
+  const callerId = parent('restart-elsewhere-caller');
+
+  await assert.rejects(
+    context(callerId, rig).tool('agent_restart', { target: 'w1:p9' }),
+    /names pane w1:p9, which this daemon's herdr does not list, and its record reports no end for that pane/,
+  );
+  assert.equal(harnessStarts(rig.fake).length, 0, 'nothing started');
+  assert.equal(calls(rig.fake, 'tab.create').length, 0, 'no new tab');
+});
+
 test('a pi session restarts with its session file passed to --session', async (t) => {
   const { root } = isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);

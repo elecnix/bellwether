@@ -13,7 +13,7 @@ import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
-import { childById, describeDecisions, mutateParent, parentId, readParent, updateChild } from '../core/registry.ts';
+import { childById, describeDecisions, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
 import { archivedByAgentName } from '../core/exited.ts';
@@ -678,7 +678,10 @@ function resolve(record: ReturnType<typeof readParent>, child: string): ChildRec
   if (!record) return undefined;
   const direct = childById(record, child);
   if (direct) return direct;
-  const named = record.children.filter((entry) => entry.agentName === child);
+  // The name a harness gave itself follows the same rule: the one live child that has it wins (issue #473).
+  const all = record.children.filter((entry) => entry.agentName === child);
+  const live = all.filter((entry) => !entry.exitedAt);
+  const named = live.length ? live : all;
   if (named.length > 1) throw new Error(`"${child}" is the name ${named.map((entry) => entry.name).join(' and ')} each gave themselves. Name the child by the name you gave it, or by its pane.`);
   if (named[0]) return named[0];
   // An exited child the prune archived answers to the same id, name and pane, so a call that names it finds it there (issue #447).
@@ -737,7 +740,7 @@ function describeGrandchildren(children: readonly ChildRecord[]): string[] {
   return rows;
 }
 
-function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolContext['relayState'], view?: HerdrView): string {
+function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolContext['relayState'], view?: HerdrView, shared?: ReturnType<typeof sharedNames>): string {
   const unread = watcher.outboxEntries().filter((entry) => !entry.read && entry.childId === child.id).length;
   const age = Math.max(0, Math.round((Date.now() - Date.parse(child.startedAt)) / 1000));
   const restart = child.restartRequestedAt ? ', restart pending' : '';
@@ -752,7 +755,9 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${restart}${retire}`;
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
-  const name = child.agentName ? `${child.name} (${child.agentName})` : child.name;
+  // A name more than one record has carries a mark, because a call by that name reaches one of them (issue #473).
+  const sharing = shared?.get(child.name)?.records.length;
+  const name = `${child.name}${sharing ? ` [name shared by ${sharing} records]` : ''}${child.agentName ? ` (${child.agentName})` : ''}`;
   // A session running on a pair other than the one it started on says so in its own column.
   const substituted = child.modelChanges?.at(-1);
   const current = child.model ? `${child.model.provider}/${child.model.id}` : undefined;
@@ -999,7 +1004,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // A parent withdraws the teleport it asked for on a child that still works (issue #398).
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_teleport needs a child to cancel its teleport');
-    const child = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
+    const child = childById(record, target);
     if (!child) throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
     return cancelTeleport(ctx.parentId, child);
   }
@@ -1205,7 +1210,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const channels = describeChannels(record.children);
     // A child that adopted or spawned children of its own holds them in a registry of its own, which this machine keeps (issue #575).
     const grandchildren = describeGrandchildren(record.children);
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view)), ...tail, ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    // An exited child keeps its name, so a respawn under that name leaves two rows that answer to it (issue #473).
+    const shared = sharedNames(record.children);
+    const sharing = [...shared].map(([shareName, { records, reaches }]) => {
+      const live = records.filter((child) => !child.exitedAt).length;
+      if (!reaches) return `${shareName}: ${records.length} records share this name, and ${live} of them are live, so a call by the name is refused. Name a pane or an id.`;
+      const which = live ? `the live child, ${reaches.id} in pane ${reaches.paneId}` : `the newest, ${reaches.id} in pane ${reaches.paneId}`;
+      return `${shareName}: ${records.length} records share this name${live ? '' : ', none of them live'}. A call by the name reaches ${which}. Name a pane or an id to reach another.`;
+    });
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view, shared)), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === GIVE_TOOL || name === RETURN_TOOL) {
@@ -1243,7 +1256,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   if (name === 'agent_move') {
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_move needs a child');
-    const known = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
+    const known = childById(record, target);
     try {
       const result = await moveChild(
         {
@@ -1274,7 +1287,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   if (name === 'agent_teleport') {
     const target = optionalString(args['child']);
     if (!target) throw new Error('agent_teleport needs a child');
-    const known = record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target);
+    const known = childById(record, target);
     if (!known) throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
     const request = { machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true, ...(args['close_adopted'] === true ? { closeAdopted: true } : {}), ...(args['model_map'] !== undefined ? { modelMap: readModelMap(args['model_map']) } : {}) };
     const remote = ctx.remote;

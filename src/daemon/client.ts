@@ -27,6 +27,12 @@ import { handOverAgentNotice } from '../core/ssh-agent.ts';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const START_TIMEOUT_MS = 10_000;
 const RECONNECT_DELAY_MS = 200;
+/**
+ * How many receipts the client keeps settled. A publish crossing a receipt
+ * reaches the adapter within one socket write, so a receipt older than a few
+ * hundred events cannot be the one a replay carries (issue #77).
+ */
+const SETTLED_KEPT = 512;
 
 /**
  * How a client that keeps trying reaches a daemon that is not up yet. A
@@ -179,6 +185,16 @@ export class DaemonClient {
   private served: ServedTool[] | undefined;
   private readonly paneHandlers = new Map<string, Set<(status: string) => void>>();
   private readonly received = new Map<string, OutboxEntry>();
+  /**
+   * Entries this session settled, by receipt, so a copy that crosses its
+   * receipt never puts one back in the unread view (issue #77). A publish
+   * hands the adapter every entry the outbox still calls unread, and one
+   * written before the daemon read a receipt reaches the adapter after it, so
+   * that publish carries an entry the adapter has already dropped. Held as
+   * the last SETTLED_KEPT receipts, because only a crossing that short can
+   * bring one back.
+   */
+  private readonly settled = new Set<string>();
   private readonly unsentReceipts: string[] = [];
   private readonly messageHandlers = new Set<(message: InboxMessage, replay: boolean) => void>();
   private readonly secretKeyHandlers = new Set<(ask: SecretKeyAsk) => void>();
@@ -555,12 +571,32 @@ export class DaemonClient {
 
   receipts(receipts: string[]): void {
     if (!receipts.length) return;
-    for (const receipt of receipts) this.received.delete(receipt);
+    for (const receipt of receipts) this.settle(receipt);
     if (!this.connection) {
       this.unsentReceipts.push(...receipts);
       return;
     }
     this.write(formatRequest({ type: 'receipt', receipts }));
+  }
+
+  /**
+   * Drop one entry from the unread view and keep its receipt settled, so no
+   * publish or hello that still carries the entry shows it again. Only a
+   * crossing as short as one socket write can bring a settled entry back, so
+   * the oldest are dropped past SETTLED_KEPT.
+   */
+  private settle(receipt: string): void {
+    this.settled.add(receipt);
+    while (this.settled.size > SETTLED_KEPT) {
+      const oldest = this.settled.values().next().value as string;
+      this.settled.delete(oldest);
+    }
+    this.received.delete(receipt);
+  }
+
+  /** Forget every settled receipt, which the session a resume moves to has none of. */
+  private forgetSettled(): void {
+    this.settled.clear();
   }
 
   /** Ask the daemon to close, which it does once the calls in flight finish. */
@@ -619,6 +655,7 @@ export class DaemonClient {
     }
     // Events and receipts belong to the parent id the old session had.
     this.received.clear();
+    this.forgetSettled();
     this.lastEvents = [];
     await this.reconnected();
   }
@@ -758,7 +795,8 @@ export class DaemonClient {
       throw new Error(`the daemon answered ${reply.type} to a hello`);
     }
     this.attach(connection);
-    const pending = Array.isArray(reply.pending) ? reply.pending : [];
+    // A settled receipt stays out of the hello's replay, which can still carry its entry.
+    const pending = (Array.isArray(reply.pending) ? reply.pending : []).filter((entry) => entry && typeof entry.receipt === 'string' && !this.settled.has(entry.receipt));
     this.lastEvents = pending;
     this.lastRoster = rosterFrom(reply.roster);
     for (const entry of pending) this.received.set(entry.receipt, entry);
@@ -910,11 +948,13 @@ export class DaemonClient {
       const unread: OutboxEntry[] = [];
       for (const entry of reply.entries) {
         if (!entry || typeof entry.receipt !== 'string') continue;
-        if (entry.read) this.received.delete(entry.receipt);
-        else {
-          this.received.set(entry.receipt, entry);
-          unread.push(entry);
+        // A publish written before the daemon read this receipt still carries the entry, and it changes nothing.
+        if (entry.read || this.settled.has(entry.receipt)) {
+          this.received.delete(entry.receipt);
+          continue;
         }
+        this.received.set(entry.receipt, entry);
+        unread.push(entry);
       }
       if (unread.length) for (const handler of this.handlers) handler(unread);
       return;

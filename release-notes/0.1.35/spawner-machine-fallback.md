@@ -1,0 +1,4 @@
+---
+prs: [680]
+---
+The inbox spawner now keeps serving when this machine's key can't give it an id, and it pairs again when the inbox refuses an id that an older inbox never approved. Before this change, a `machine-key` the spawner could not read stopped the plugin. Now the spawner behaves as the your-attention client does, which posts without an id and lets the inbox match the host. It pairs and says hello by host name, and the log gives the reason. A pairing made with an inbox from before machine ids kept an id that inbox never approved. Then a newer inbox refused every hello with 4403, and the spawner tried again each minute without end. Now it pairs again once, so the person can approve the id. If the inbox refuses that id a second time, the spawner serves its hosts by name. The spawner also writes a new key beside its name and links it into place, as the client does. A spawner stopped during that write doesn't leave an empty key behind.

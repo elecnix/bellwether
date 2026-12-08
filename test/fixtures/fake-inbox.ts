@@ -2,7 +2,8 @@
 // your-attention's SPEC.md, "Pairing" and "Spawners". It answers
 // `POST /v1/pair` and `GET /v1/pair/<id>`, opens `/v1/ws?spawner=<id>`,
 // checks the sign-in and the hello the way the inbox does, acknowledges each
-// step, and records every frame, so a case can send a start request and read
+// step, checks a hello's machine ids against the ones its pairing approved,
+// and records every frame, so a case can send a start request and read
 // what the spawner answered. Every name and token is synthetic.
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -16,6 +17,10 @@ export interface PairRequest {
   name: string;
   role: string;
   hosts: string[];
+  /** The machine ids the spawner asked for, as `{host, id}`. */
+  asked: { host: string; id: string }[];
+  /** The machine ids the approval kept: what an inbox from before machine ids keeps is none. */
+  machines: { host: string; id: string }[];
   status: 'pending' | 'approved' | 'denied';
   token?: string;
   taken?: boolean;
@@ -28,7 +33,8 @@ export interface FakeInbox {
   frames: (Frame & { connection: number })[];
   /** How many sockets the spawner opened. */
   opened: number;
-  approve(index?: number): void;
+  /** Approve a pairing. `{ machines: false }` keeps no machine id, as an inbox from before machine ids did. */
+  approve(index?: number, options?: { machines?: boolean }): void;
   deny(index?: number): void;
   /** Send a start request now, or after the next hello when no socket is open. */
   start(frame: Frame): void;
@@ -49,7 +55,7 @@ export async function startFakeInbox(): Promise<FakeInbox> {
   const waiting: Frame[] = [];
   let connections = 0;
 
-  const approvedHosts = (token: string): string[] | undefined => pairs.find((pair) => pair.token === token && !revoked.has(token))?.hosts;
+  const approvedPair = (token: string): PairRequest | undefined => pairs.find((pair) => pair.token === token && !revoked.has(token));
   const send = (socket: Socket, frame: Frame): void => {
     if (!socket.destroyed) socket.write(textFrame(JSON.stringify(frame)));
   };
@@ -68,9 +74,9 @@ export async function startFakeInbox(): Promise<FakeInbox> {
       let body = '';
       request.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
       request.on('end', () => {
-        const parsed = JSON.parse(body || '{}') as { name?: string; role?: string; hosts?: string[] };
+        const parsed = JSON.parse(body || '{}') as { name?: string; role?: string; hosts?: string[]; machines?: { host: string; id: string }[] };
         if (parsed.role !== 'spawner' || !Array.isArray(parsed.hosts) || parsed.hosts.length < 1 || parsed.hosts.length > 16) return reply(400, { error: 'a spawner pairs with 1 to 16 hosts' });
-        const pair: PairRequest = { id: `pair-example-${pairs.length + 1}`, name: String(parsed.name ?? ''), role: parsed.role, hosts: parsed.hosts, status: 'pending' };
+        const pair: PairRequest = { id: `pair-example-${pairs.length + 1}`, name: String(parsed.name ?? ''), role: parsed.role, hosts: parsed.hosts, asked: parsed.machines ?? [], machines: [], status: 'pending' };
         pairs.push(pair);
         reply(201, { id: pair.id, code: '123456' });
       });
@@ -118,12 +124,17 @@ export async function startFakeInbox(): Promise<FakeInbox> {
           continue;
         }
         if (!state.hello) {
-          const approved = token ? approvedHosts(token) : undefined;
-          if (!approved) return shut(socket, 4401, 'the token is unknown or revoked');
+          const pair = token ? approvedPair(token) : undefined;
+          const approved = pair?.hosts;
+          if (!pair || !approved) return shut(socket, 4401, 'the token is unknown or revoked');
           const hosts = Array.isArray(frame['hosts']) ? (frame['hosts'] as string[]) : [];
           if (frame.type !== 'spawner-hello' || !hosts.length || !hosts.includes(String(frame['self']))) return shut(socket, 4400, 'the first frame is not a valid hello');
           const outside = hosts.find((host) => !approved.includes(host));
           if (outside) return shut(socket, 4403, `the pairing did not approve ${outside}`);
+          const listed = Array.isArray(frame['machines']) ? (frame['machines'] as { host: string; id: string }[]) : [];
+          const unapproved = listed.find((one) => !pair.machines.some((yes) => yes.host === one.host && yes.id === one.id));
+          // The sentence the inbox closes with (your-attention, src/core/spawners.ts, readHello).
+          if (unapproved) return shut(socket, 4403, `machine ${unapproved.id.slice(0, 40)} was not approved for this spawner: pair again to serve it`);
           state.hello = true;
           for (const start of waiting.splice(0)) send(socket, start);
           continue;
@@ -150,9 +161,10 @@ export async function startFakeInbox(): Promise<FakeInbox> {
     get opened() {
       return connections;
     },
-    approve(index) {
+    approve(index, options = {}) {
       const pair = pick(index);
       pair.status = 'approved';
+      pair.machines = options.machines === false ? [] : pair.asked;
       pair.token = `example-spawner-token-${crypto.randomBytes(4).toString('hex')}`;
     },
     deny(index) {

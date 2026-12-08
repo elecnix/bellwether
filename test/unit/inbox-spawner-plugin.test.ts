@@ -88,6 +88,7 @@ test('the machine key gives one id, kept at the your-attention home and shared w
   const file = machineKeyFile(options);
   assert.equal(fs.existsSync(file), true);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith('machine-key')), ['machine-key'], 'the mint links its key into place and leaves no temporary file');
 });
 
 test('a machine key another client is still writing is read once its bytes land, not reported corrupt', async () => {

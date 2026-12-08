@@ -3,7 +3,8 @@
 // npm and gh are scripted. GitHub's squash merge of the release pull request
 // lands on main as it stands at that moment, after anything that merged while
 // the gates ran, as it does on GitHub. The run stops at `npm pack`, the first
-// step of staging, so a run that reaches it would have staged the version.
+// step of the install check before the tag, so a run that reaches it passed
+// every check and would have pushed the tag that publishes the version.
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,7 +21,7 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: 'test@example.invalid',
   GIT_EDITOR: 'false',
 };
-const STAGING = 'SENTINEL: the release reached staging';
+const PASSED = 'SENTINEL: the release passed its checks and reached the install check';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 
 function git(cwd: string, args: string[]): Promise<RunResult> {
@@ -40,9 +41,10 @@ async function mustGit(cwd: string, args: string[]): Promise<string> {
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
-/** What one release run did: reached staging, or refused with the pull requests it named. */
+/** What one release run did: passed its checks on the way to the tag, or refused with the pull requests it named. */
 export interface ReleaseRun {
-  staged: boolean;
+  /** The run passed every check and reached the install check, the last step before the tag push publishes. */
+  passed: boolean;
   /** The pull request numbers the refusal lists, one per `  #N title` line. */
   missing: number[];
   error?: string;
@@ -62,9 +64,9 @@ export interface ReleaseWorld {
   root: string;
   /** Squash-merge a pull request onto main: its subject ends with `(#N)` when it has a number. */
   merge(subject: string, files: Record<string, string>, labels?: string[]): Promise<void>;
-  /** Run the release of `version` from the operator's clone, up to staging. */
+  /** Run the release of `version` from the operator's clone, up to the install check before the tag. */
   release(version: string, options?: ReleaseRunOptions): Promise<ReleaseRun>;
-  /** npm serves `version` from now on, as an approved stage would make it. */
+  /** npm serves `version` from now on, as the release workflow's publish would make it. */
   publish(version: string): void;
   /** Give a merged pull request a label, as `gh pr edit --add-label` does. */
   label(pr: number, name: string): void;
@@ -146,7 +148,6 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
       if (line === 'npm view @elecnix/bellwether dist-tags.latest') return ok(`${published.at(-1)}\n`);
       if (line.endsWith(' dist.tarball')) return ok('https://registry.npmjs.org/@elecnix/bellwether/-/bellwether.tgz\n');
       if (line.startsWith('tar -xzOf')) return ok('export const DAEMON_PROTOCOL = 3;\n');
-      if (line.startsWith('npx -y npm@12 stage list')) return ok('[]');
       if (line === 'npm ci' || line === 'vale --version' || line === 'bash scripts/check-vale-styles.sh' || line === 'npm run typecheck' || line === 'npm run doctor') return ok();
       if (line === 'npm test') {
         await options.duringGates?.();
@@ -159,7 +160,7 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
         }
         return ok();
       }
-      if (line.startsWith('npm pack')) throw new Error(STAGING);
+      if (line.startsWith('npm pack')) throw new Error(PASSED);
       if (line.startsWith('gh run list')) return ok(JSON.stringify([{ databaseId: 1, status: 'completed', conclusion: 'success' }]));
       if (line.startsWith('gh pr list')) return ok(JSON.stringify(releasePr ? [{ number: releasePr.number, state: releasePr.state, url: releasePr.url }] : []));
       if (line.startsWith('gh pr create')) {
@@ -200,12 +201,12 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
     };
     try {
       await release({ version, skipSite: true, skipTap: true }, deps);
-      return { staged: false, missing: [], error: 'release() returned before staging', logs };
+      return { passed: false, missing: [], error: 'release() returned before the install check', logs };
     } catch (error) {
       const message = (error as Error).message;
       const description = releasePr?.body;
-      if (message.includes(STAGING)) return { staged: true, missing: [], logs, description };
-      return { staged: false, missing: [...message.matchAll(/^ {2}#(\d+) /gm)].map((m) => Number(m[1])), error: message, logs, description };
+      if (message.includes(PASSED)) return { passed: true, missing: [], logs, description };
+      return { passed: false, missing: [...message.matchAll(/^ {2}#(\d+) /gm)].map((m) => Number(m[1])), error: message, logs, description };
     } finally {
       // The operator's next run starts from a clean slate, as after a finished release.
       await git(top, ['worktree', 'remove', '--force', path.join(root, `release-${version}`)]);

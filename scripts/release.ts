@@ -1,25 +1,27 @@
-// Release Bellwether from this machine, up to the one step a person must take.
+// Release Bellwether from this machine, from a version number to a release
+// npm serves.
 //
 //   npm run release -- 0.1.5
 //
-// Each run reads where the release stands and carries it one stage further, so a
+// Each run reads where the release stands and carries it to the end, so a
 // second run after an interruption continues from the stage that stopped:
 //
-//   1. The version is on npm: bump the Homebrew formula in the tap, then wait
-//      for the documentation site to name the version, and stop.
-//   2. The version is staged on npm: wait out `validating`, then print the
-//      stage id and the URL where a person approves it in a browser.
-//   3. origin/main carries the version: build that commit, install its tarball
-//      into throwaway global prefixes as a user would, and stage it.
-//   4. An open pull request from release/<version>: merge it once CI is green.
-//   5. Nothing yet: refuse a dirty tree or a red main, stop on a pull request
+//   1. The version is on npm: push the tag if it is missing, bump the Homebrew
+//      formula in the tap and the marketplace pin, then wait for the
+//      documentation site to name the version, and stop.
+//   2. origin/main carries the version: build that commit, install its tarball
+//      into throwaway global prefixes as a user would, then push the tag
+//      v<version> at it. The release workflow (.github/workflows/release.yml)
+//      stages the tagged commit through npm's trusted publishing, so this
+//      machine needs no npm login. Wait for that run, then read npm briefly:
+//      once it serves the version, go on as in step 1. Until the account
+//      owner approves the stage on npmjs.com, return awaiting-approval with
+//      the approval page, and the run after the approval starts at step 1.
+//   3. An open pull request from release/<version>: merge it once CI is green.
+//   4. Nothing yet: refuse a dirty tree or a red main, stop on a pull request
 //      merged since the last release that no release note names, run the
 //      gates in a worktree of origin/main, bump the version fields, push, open
 //      the pull request and merge it once CI is green.
-//
-// The script never approves a staged version. Approval happens in npm's web
-// interface under the account owner's own login, so the script prints where and
-// exits.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -41,7 +43,11 @@ export const FORMULA = 'Formula/bellwether.rb';
 /** The marketplace that installs the Claude Code plugin, which pins a tag. */
 export const PIN_REPO = 'elecnix/claude-plugins';
 export const MARKETPLACE = '.claude-plugin/marketplace.json';
-const NPM12 = ['-y', 'npm@12'];
+/**
+ * The workflow that publishes a pushed tag. npm's trusted publisher for the
+ * package names this file, so renaming it stops every publish.
+ */
+export const RELEASE_WORKFLOW = 'release.yml';
 
 /** The last CI verdict among the JSON events `gh monitor` printed, if any. */
 export function verdictOf(out: string): string | undefined {
@@ -50,9 +56,6 @@ export function verdictOf(out: string): string | undefined {
   });
   return kinds.reverse().find((kind) => ['ci-all-green', 'new-failing-checks', 'merged', 'closed'].includes(kind));
 }
-
-/** Where the account owner approves a staged version, since npm offers a passkey and no code. */
-export const STAGED_PACKAGES_URL = 'https://www.npmjs.com/settings/elecnix/staged-packages';
 
 export interface RunResult { code: number; stdout: string; stderr: string }
 export interface RunOptions { cwd?: string; inherit?: boolean }
@@ -75,10 +78,12 @@ export interface ReleaseDeps {
 
 export interface ReleaseOptions {
   version: string;
-  /** How often to read `npm stage list` while the review runs. */
+  /** How often to read whether the release workflow's run exists, and whether npm serves the version. */
   pollMs?: number;
-  /** How long the registry's review may stay in `validating`. */
-  validateTimeoutMs?: number;
+  /** How long GitHub may take to list the release workflow's run after the tag push. */
+  runTimeoutMs?: number;
+  /** How long npm may take to serve the version after the release workflow's run passed, before the run reads it as staged. */
+  serveTimeoutMs?: number;
   /** Skip the Homebrew tap once the version is on npm. */
   skipTap?: boolean;
   /** Skip the Claude Code marketplace pin once the version is on npm. */
@@ -91,19 +96,22 @@ export interface ReleaseOptions {
   siteTimeoutMs?: number;
 }
 
+/**
+ * tagged: this run pushed the tag. A tag already on the release commit pushes nothing.
+ * publishRun: the release workflow run this run waited on, absent when npm already served the version.
+ * awaiting-approval: the run passed and staged the version, which npm serves once the owner approves it.
+ */
 export type Outcome =
-  | { state: 'awaiting-approval'; stageId: string; approveUrl: string; protocolChange?: ProtocolChange }
-  /** tagged: this run pushed the tag. A tag already on the release commit pushes nothing. */
-  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; pin: 'current' | 'merged' | 'skipped'; pinPr?: string; tag: string; tagged: boolean; site: SiteCheck };
+  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; pin: 'current' | 'merged' | 'skipped'; pinPr?: string; tag: string; tagged: boolean; site: SiteCheck; publishRun?: string }
+  | { state: 'awaiting-approval'; tag: string; tagged: boolean; approveUrl: string; publishRun?: string; protocolChange?: ProtocolChange };
 
 /** current: the deployed site names the version. skipped: --skip-site. superseded: npm serves a newer version, which the site names. */
 export type SiteCheck = 'current' | 'skipped' | 'superseded';
 
 export interface ProtocolChange { from: number; to: number }
 
-interface StageItem { id: string; packageName: string; version: string; status: string }
 /** One row of `gh run list`: a workflow run, and the conclusion GitHub writes when it finishes. */
-interface CiRun { databaseId: number; status: string; conclusion: string }
+interface CiRun { databaseId: number; status: string; conclusion: string; url?: string }
 interface PullRequest { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; url: string }
 /**
  * The tables on origin/main once the release commit is there, and the pull
@@ -132,6 +140,42 @@ const SITE_POLL_MS = 30_000;
  */
 export const CI_CONCLUSION_WAIT_MS = 30_000;
 const CI_CONCLUSION_POLL_MS = 2_000;
+
+/**
+ * How long GitHub may take to list the release workflow's run after the tag
+ * push. A run usually appears within seconds; one still missing after this
+ * means the tagged commit has no workflow that takes the tag.
+ */
+export const RUN_TIMEOUT_MS = 3 * 60_000;
+/**
+ * How long npm may take to serve the version once the release workflow's run
+ * passed. The trust on npmjs.com allows a stage and no direct publish, so a
+ * green run leaves the version staged until the owner approves it, which can
+ * take hours. A short read covers an approval already given; past it, the
+ * release returns `awaiting-approval` and the next run goes on from npm.
+ */
+export const SERVE_TIMEOUT_MS = 2 * 60_000;
+
+/** Where the account owner approves a staged version, since npm offers a passkey and no code. */
+export const STAGED_PACKAGES_URL = 'https://www.npmjs.com/settings/elecnix/staged-packages';
+
+/** The line printed when the release workflow staged the version and npm does not serve it yet. */
+export function stagedNotice(version: string, run?: string): string {
+  return `the ${RELEASE_WORKFLOW} run${run ? ` ${run}` : ''} passed and staged ${PACKAGE}@${version}, which npm serves once the account owner approves it at ${STAGED_PACKAGES_URL}. `
+    + `npm offers this account a passkey rather than an authenticator app, so the approval never reaches a shell. Once npm serves it, run \`npm run release -- ${version}\` again for the tap, the pin and the site.`;
+}
+
+/** The error for a release workflow run that ended without publishing. */
+export function redRunMessage(version: string, run: { databaseId: number; conclusion: string; url?: string }): string {
+  const where = run.url ? ` (${run.url})` : '';
+  if (run.conclusion === 'startup_failure') {
+    return `GitHub never started the ${RELEASE_WORKFLOW} run ${run.databaseId} for v${version}${where}: it ended startup_failure with no jobs, and GitHub cannot re-run a run it never started. `
+      + `Pushing the tag again starts no run either, because the tag is unchanged. Start a fresh run on the tag with \`gh workflow run ${RELEASE_WORKFLOW} -R ${REPO} --ref v${version}\`, then run \`npm run release -- ${version}\` again.`;
+  }
+  return `the ${RELEASE_WORKFLOW} run ${run.databaseId} for v${version} ended ${run.conclusion}${where}, so npm does not serve ${version}. Read its log. `
+    + `A rerun is safe: the workflow passes a version npm already serves, and \`gh run rerun ${run.databaseId} -R ${REPO} --failed\` repeats the same commit. `
+    + `Pushing the tag again starts no run, because the tag is unchanged. Once the run passes, run \`npm run release -- ${version}\` again for the tap, the pin and the site.`;
+}
 
 /** The error for a deployed site that never named the released version. */
 export function staleSiteMessage(version: string, url: string, shown: string, minutes: number): string {
@@ -214,9 +258,9 @@ export function protocolOf(source: string): number | undefined {
 /** Where the release and upgrade docs live, for a pull request body that GitHub renders. */
 const DOCS_URL = 'https://github.com/elecnix/bellwether/blob/main/docs';
 
-/** The line printed beside the approval instructions when the daemon protocol moves. */
-export function approvalNotice(change: ProtocolChange): string {
-  return `The daemon protocol moves from ${change.from} to ${change.to}. Before you approve, follow the protocol-change steps in docs/releasing.md#a-release-that-changes-the-daemon-protocol.`;
+/** The line printed before the tag push, which publishes, when the daemon protocol moves. */
+export function publishNotice(change: ProtocolChange): string {
+  return `The daemon protocol moves from ${change.from} to ${change.to}, and the tag this run pushes stages it on npm. Before you approve it, follow the protocol-change steps in docs/releasing.md#a-release-that-changes-the-daemon-protocol.`;
 }
 
 /** The line printed once the version is on npm. */
@@ -277,7 +321,7 @@ export function prBody(version: string, previous: string | undefined, change: Pr
   if (change) {
     // The pr-body check reports a description where too many sentences open
     // with the same word, so these vary their openings (SentenceStartRepetition).
-    lines.push(`With this release, the daemon protocol moves from ${change.from} to ${change.to}. On the new install, a session's first call hands the old daemon over. A session still on the old install keeps working, because a daemon serves every protocol back to the last bump marked as breaking in PROTOCOL_HISTORY. Only a session below that floor fails its tool calls until it restarts. Before approving, follow [the steps for a protocol change](${DOCS_URL}/releasing.md#a-release-that-changes-the-daemon-protocol). [docs/upgrading.md](${DOCS_URL}/upgrading.md#daemon-protocol-changes) says what each session sees.`);
+    lines.push(`With this release, the daemon protocol moves from ${change.from} to ${change.to}. On the new install, a session's first call hands the old daemon over. A session still on the old install keeps working, because a daemon serves every protocol back to the last bump marked as breaking in PROTOCOL_HISTORY. Only a session below that floor fails its tool calls until it restarts. Before approving the staged version on npmjs.com, follow [the steps for a protocol change](${DOCS_URL}/releasing.md#a-release-that-changes-the-daemon-protocol). [docs/upgrading.md](${DOCS_URL}/upgrading.md#daemon-protocol-changes) says what each session sees.`);
   } else {
     lines.push('The daemon protocol stays the same, so a running daemon keeps serving sessions after the upgrade.');
   }
@@ -312,7 +356,7 @@ export function lateMessage(version: string, commit: string, missing: readonly M
     '',
     `Give each one a note through a pull request: a file ${NOTES_DIR}/${version}/<name>.md whose front matter names it, \`prs: [<number>]\`. `
       + `A pull request that changes nothing a person would read about takes the \`${NO_ENTRY_LABEL}\` label instead (\`gh pr edit <number> -R ${REPO} --add-label '${NO_ENTRY_LABEL}'\`). `
-      + `This check reads the notes on origin/main, so run \`npm run release -- ${version}\` again once they merge. Nothing was staged.`,
+      + `This check reads the notes on origin/main, so run \`npm run release -- ${version}\` again once they merge. Nothing was published.`,
   ].join('\n');
 }
 
@@ -331,7 +375,7 @@ export function publishedNoteMessage(version: string, previous: string, notes: r
     ...notes.map((note) => `  ${note.file}: ${note.reason}`),
     '',
     'A note stays under a published version only when its front matter names each pull request it describes, and the commit that set that version carries every one of them.',
-    `Move each one to ${NOTES_DIR}/${version}/ through a pull request, then run \`npm run release -- ${version}\` again. Nothing was pushed or staged.`,
+    `Move each one to ${NOTES_DIR}/${version}/ through a pull request, then run \`npm run release -- ${version}\` again. Nothing was pushed or published.`,
   ].join('\n');
 }
 
@@ -345,7 +389,7 @@ export function unrecordedMessage(version: string, previous: string, missing: re
     `Give each one a note: a file ${NOTES_DIR}/${version}/<name>.md that holds one paragraph. A note added by a later pull request names the one it describes in front matter, \`prs: [<number>]\`, because the release otherwise reads the number from the commit that added the file. `
       + `A wire change can instead put its number in the \`prs\` of the tool, request, notice or argument it added. `
       + `A pull request that changes nothing a person would read about, such as a test, a typo or a dependency bump, takes the \`${NO_ENTRY_LABEL}\` label instead (\`gh pr edit <number> -R ${REPO} --add-label '${NO_ENTRY_LABEL}'\`). `
-      + `Merge the entries through a pull request, then run \`npm run release -- ${version}\` again. Nothing was pushed or staged.`,
+      + `Merge the entries through a pull request, then run \`npm run release -- ${version}\` again. Nothing was pushed or published.`,
   ].join('\n');
 }
 
@@ -388,7 +432,8 @@ class Release {
   private readonly version: string;
   private readonly branch: string;
   private readonly pollMs: number;
-  private readonly validateTimeoutMs: number;
+  private readonly runTimeoutMs: number;
+  private readonly serveTimeoutMs: number;
   private readonly sitePollMs: number;
   private readonly siteTimeoutMs: number;
   private readonly options: ReleaseOptions;
@@ -401,7 +446,8 @@ class Release {
     this.version = options.version;
     this.branch = `release/${options.version}`;
     this.pollMs = options.pollMs ?? 15_000;
-    this.validateTimeoutMs = options.validateTimeoutMs ?? 30 * 60_000;
+    this.runTimeoutMs = options.runTimeoutMs ?? RUN_TIMEOUT_MS;
+    this.serveTimeoutMs = options.serveTimeoutMs ?? SERVE_TIMEOUT_MS;
     this.sitePollMs = options.sitePollMs ?? SITE_POLL_MS;
     this.siteTimeoutMs = options.siteTimeoutMs ?? SITE_TIMEOUT_MS;
   }
@@ -413,9 +459,6 @@ class Release {
     if (latest && compareVersions(this.version, latest) <= 0) {
       throw new ReleaseError(`${this.version} is not newer than ${latest}, the version npm serves as latest`);
     }
-
-    const staged = await this.stageItem();
-    if (staged) return this.awaitReview(staged, undefined);
 
     const top = (await this.must('git', ['rev-parse', '--show-toplevel'], { cwd: this.deps.cwd })).trim();
     await this.must('git', ['fetch', '--quiet', 'origin'], { cwd: top });
@@ -445,11 +488,15 @@ class Release {
     const change = await this.protocolChange(tree, latest);
     await this.describeRelease(shipped, latest, change);
     await this.verifyInstall(tree, latest);
-    this.deps.log(`staging ${PACKAGE}@${this.version} from ${commit}`);
-    await this.must('npx', [...NPM12, 'stage', 'publish'], { cwd: tree, inherit: true });
-    const item = await this.stageItem();
-    if (!item) throw new ReleaseError(`npm stage publish finished, but npm stage list shows no ${this.version}`);
-    return this.awaitReview(item, change);
+    // The tag is what publishes, so a protocol change is told before it goes out.
+    if (change) this.deps.log(publishNotice(change));
+    const tag = await this.tagRelease();
+    const run = await this.awaitPublishRun(tag.commit);
+    const publishRun = run.url ? { publishRun: run.url } : {};
+    if (await this.awaitServed()) return { ...(await this.afterPublish(tag)), ...publishRun };
+    // The trust allows a stage and no direct publish: the owner approves it, and the next run goes on from npm.
+    this.deps.log(stagedNotice(this.version, run.url));
+    return { state: 'awaiting-approval', tag: tag.tag, tagged: tag.tagged, approveUrl: STAGED_PACKAGES_URL, ...publishRun, ...(change ? { protocolChange: change } : {}) };
   }
 
   // --- npm ---------------------------------------------------------------
@@ -466,32 +513,51 @@ class Release {
     return result.code === 0 && result.stdout.trim() ? result.stdout.trim() : undefined;
   }
 
-  private async stageItem(): Promise<StageItem | undefined> {
-    const out = await this.must('npx', [...NPM12, 'stage', 'list', PACKAGE, '--json']);
-    const items = JSON.parse(out) as StageItem[];
-    return items.find((item) => item.version === this.version);
+  /**
+   * The release workflow's run for the tagged commit, once it ends green. The
+   * run can take a few seconds to appear after the push, so the listing is
+   * read again within `runTimeoutMs`. A run in progress is watched with
+   * `gh monitor --run-id`, never a loop of reads. A run that ends any other
+   * way stops the release with its URL and the rerun that repeats it.
+   */
+  private async awaitPublishRun(commit: string): Promise<CiRun> {
+    const read = async () => JSON.parse(await this.must('gh', ['run', 'list', '-R', REPO, '--workflow', RELEASE_WORKFLOW, '--commit', commit, '--json', 'databaseId,status,conclusion,url', '--limit', '1'])) as CiRun[];
+    let run = (await read())[0];
+    for (let waited = 0; !run; waited += this.pollMs) {
+      if (waited >= this.runTimeoutMs) {
+        throw new ReleaseError(`v${this.version} is on origin at ${commit.slice(0, 7)}, but GitHub lists no ${RELEASE_WORKFLOW} run for v${this.version} after ${Math.round(waited / 1000)} s. `
+          + `Check that .github/workflows/${RELEASE_WORKFLOW} exists at that commit and takes the tag, then start it with \`gh workflow run ${RELEASE_WORKFLOW} -R ${REPO} --ref v${this.version}\` and run the release again.`);
+      }
+      this.deps.log(`no ${RELEASE_WORKFLOW} run for v${this.version} yet; reading again in ${Math.round(this.pollMs / 1000)} s`);
+      await this.deps.sleep(this.pollMs);
+      run = (await read())[0];
+    }
+    if (run.status !== 'completed' || !run.conclusion) {
+      if (run.status !== 'completed') {
+        this.deps.log(`waiting for the ${RELEASE_WORKFLOW} run ${run.databaseId}${run.url ? ` (${run.url})` : ''}, which publishes v${this.version}`);
+        // The run's own row decides, so the watch's exit status only goes to the log.
+        const watched = await this.deps.run('gh', ['monitor', '-R', REPO, '--run-id', String(run.databaseId)]);
+        if (watched.code !== 0) this.deps.log(`gh monitor --run-id ${run.databaseId} exited ${watched.code}; reading the run's conclusion`);
+      }
+      run = await this.ciConclusion(read, run, `the ${RELEASE_WORKFLOW} run ${run.databaseId} for v${this.version}`);
+    }
+    if (run.conclusion !== 'success') throw new ReleaseError(redRunMessage(this.version, run));
+    this.deps.log(`the ${RELEASE_WORKFLOW} run ${run.databaseId} for v${this.version} passed`);
+    return run;
   }
 
-  private async awaitReview(first: StageItem, change: ProtocolChange | undefined): Promise<Outcome> {
-    let item: StageItem | undefined = first;
-    let waited = 0;
-    while (item?.status === 'validating') {
-      if (waited >= this.validateTimeoutMs) {
-        throw new ReleaseError(`stage ${item.id} is still validating after ${Math.round(waited / 60_000)} minutes. Run again later.`);
-      }
-      this.deps.log(`stage ${item.id} is validating; reading it again in ${Math.round(this.pollMs / 1000)} s`);
+  /**
+   * Whether npm serves the version the green run staged, read for
+   * `serveTimeoutMs`. It does once the owner approved the stage, and until
+   * then the version waits on npmjs.com, which is no failure.
+   */
+  private async awaitServed(): Promise<boolean> {
+    for (let waited = 0; ; waited += this.pollMs) {
+      if (await this.isPublished()) return true;
+      if (waited >= this.serveTimeoutMs) return false;
+      this.deps.log(`npm does not serve ${this.version} yet; reading it again in ${Math.round(this.pollMs / 1000)} s`);
       await this.deps.sleep(this.pollMs);
-      waited += this.pollMs;
-      item = await this.stageItem();
     }
-    if (!item) {
-      if (await this.isPublished()) return this.afterPublish();
-      throw new ReleaseError(`the staged ${this.version} left npm stage list without being published. It was rejected; stage it again.`);
-    }
-    if (item.status !== 'staged') throw new ReleaseError(`stage ${item.id} is ${item.status}, so it cannot be approved`);
-    const outcome: Outcome = { state: 'awaiting-approval', stageId: item.id, approveUrl: STAGED_PACKAGES_URL };
-    if (change) outcome.protocolChange = change;
-    return outcome;
   }
 
   private async protocolChange(tree: string, latest: string | undefined): Promise<ProtocolChange | undefined> {
@@ -514,8 +580,8 @@ class Release {
   }
 
   /**
-   * Install the tarball this release would stage, the way a user installs it,
-   * before npm sees it: into an empty global prefix, and over the version npm
+   * Install the tarball this release would publish, the way a user installs it,
+   * before the tag goes out: into an empty global prefix, and over the version npm
    * serves as latest. Each install goes into a throwaway prefix, never the
    * machine's own global tree. A global install from a git URL fails with npm
    * 9 and 11 (#57); this proves the artifact itself installs both ways, and a
@@ -551,7 +617,7 @@ class Release {
     const lines = (result.stderr || result.stdout).split('\n').map((line) => line.trim()).filter(Boolean);
     const errors = lines.filter((line) => /^npm (ERR!|error) /.test(line) && !/(A complete log|_logs\/|^npm (ERR!|error) *$)/.test(line));
     const why = (errors.find((line) => /: /.test(line) && !/ (code|syscall|errno|path|dest) /.test(line)) ?? errors[0] ?? lines.at(-1) ?? 'no output').replace(/^npm (ERR!|error) /, '');
-    throw new ReleaseError(`${what} failed: npm exited with ${result.code}: ${why}. Nothing was staged.`);
+    throw new ReleaseError(`${what} failed: npm exited with ${result.code}: ${why}. Nothing was published.`);
   }
 
   // --- git and the release pull request ----------------------------------
@@ -628,7 +694,7 @@ class Release {
         this.deps.log(`waiting for ci run ${run.databaseId} on origin/main`);
         await this.must('gh', ['monitor', '-R', REPO, '--run-id', String(run.databaseId)]);
       }
-      run = await this.ciConclusion(read, run);
+      run = await this.ciConclusion(read, run, `ci run ${run.databaseId} on origin/main`);
     }
     if (run.conclusion === 'startup_failure') {
       throw new ReleaseError(`GitHub never started ci run ${run.databaseId} on origin/main (${sha.slice(0, 7)}): it ended startup_failure with no jobs, and GitHub cannot re-run a run it never started. Start a fresh run on the same commit with \`gh workflow run ci.yml -R ${REPO} --ref main\`, wait for it to pass, then run the release again.`);
@@ -644,12 +710,12 @@ class Release {
    * empty string is a verdict GitHub has not written yet, never a red build, so
    * the bounded wait turns a second release run into no run at all.
    */
-  private async ciConclusion(read: () => Promise<CiRun[]>, first: CiRun): Promise<CiRun> {
+  private async ciConclusion(read: () => Promise<CiRun[]>, first: CiRun, what: string): Promise<CiRun> {
     for (let waited = 0; ; waited += CI_CONCLUSION_POLL_MS) {
       const run = (await read()).find((each) => each.databaseId === first.databaseId) ?? first;
       if (run.status === 'completed' && run.conclusion) return run;
       if (waited >= CI_CONCLUSION_WAIT_MS) {
-        throw new ReleaseError(`ci run ${run.databaseId} on origin/main: the run's conclusion was still empty after ${Math.round(CI_CONCLUSION_WAIT_MS / 1000)} s, and GitHub last reported status ${run.status || 'nothing'}. Its build is unknown, so run the release again once GitHub has written the conclusion.`);
+        throw new ReleaseError(`${what}: the run's conclusion was still empty after ${Math.round(CI_CONCLUSION_WAIT_MS / 1000)} s, and GitHub last reported status ${run.status || 'nothing'}. Its build is unknown, so run the release again once GitHub has written the conclusion.`);
       }
       await this.deps.sleep(CI_CONCLUSION_POLL_MS);
     }
@@ -725,7 +791,7 @@ class Release {
   }
 
   /**
-   * Stop before staging when the release commit carries a pull request that
+   * Stop before the tag when the release commit carries a pull request that
    * no note under this version names. The check before the gates read main
    * as it stood then. GitHub squash-merges the release pull request onto main
    * as it stands at the merge, so a pull request that merged during the gates
@@ -930,9 +996,11 @@ class Release {
 
   // --- the Homebrew tap --------------------------------------------------
 
-  private async afterPublish(): Promise<Outcome> {
+  /** The steps after npm serves the version, from the tag this run already pushed, when it did. */
+  private async afterPublish(pushed?: { tag: string; tagged: boolean }): Promise<Outcome> {
     const latest = await this.latest();
-    const tag = await this.tagRelease();
+    const { tag: name, tagged } = pushed ?? (await this.tagRelease());
+    const tag = { tag: name, tagged };
     if (latest && compareVersions(this.version, latest) < 0) {
       this.deps.log(`${this.version} is older than ${latest}, the version npm serves as latest, so the tap formula stays where it is and the site keeps naming ${latest}`);
       return { state: 'published', formula: 'skipped', pin: 'skipped', ...tag, site: 'superseded' };
@@ -946,12 +1014,13 @@ class Release {
   /**
    * Push `v<version>` on the commit that set the version, so a release leaves
    * a ref its consumers can pin instead of a branch that moves under them.
-   * The tag is the only thing this script pushes to refs/tags: a rerun of the
-   * same release finds it on the same commit and pushes nothing, and a tag on
-   * another commit is refused with both shas, never rewritten. The formula
-   * bump follows, so a failed push leaves the run to repeat both.
+   * The tag is the only thing this script pushes to refs/tags, and pushing it
+   * starts the release workflow, which publishes that commit to npm. A rerun
+   * of the same release finds the tag on the same commit and pushes nothing,
+   * and a tag on another commit is refused with both shas, never rewritten.
+   * The formula bump follows, so a failed push leaves the run to repeat both.
    */
-  private async tagRelease(): Promise<{ tag: string; tagged: boolean }> {
+  private async tagRelease(): Promise<{ tag: string; tagged: boolean; commit: string }> {
     const name = `v${this.version}`;
     const ref = `refs/tags/${name}`;
     const top = (await this.must('git', ['rev-parse', '--show-toplevel'], { cwd: this.deps.cwd })).trim();
@@ -963,14 +1032,14 @@ class Release {
     if (here && here !== commit) throw new ReleaseError(tagElsewhereMessage(this.version, 'this clone', here, commit));
     if (onOrigin) {
       this.deps.log(`${name} is already on ${commit}, which is the release commit`);
-      return { tag: name, tagged: false };
+      return { tag: name, tagged: false, commit };
     }
     // A local tag on the release commit rides the push; otherwise create it here first.
     if (!here) await this.must('git', ['tag', name, commit], { cwd: top });
     const pushed = await this.deps.run('git', ['push', 'origin', ref], { cwd: top });
     if (pushed.code !== 0) throw new ReleaseError(tagPushMessage(this.version, (pushed.stderr || pushed.stdout).trim()));
     this.deps.log(`tagged ${name} at ${commit}, and pushed it to origin`);
-    return { tag: name, tagged: true };
+    return { tag: name, tagged: true, commit };
   }
 
   /**
@@ -1206,18 +1275,18 @@ export async function main(argv: string[]): Promise<number> {
   try {
     const outcome = await release({ version, skipTap: argv.includes('--skip-tap'), skipPin: argv.includes('--skip-pin'), skipSite: argv.includes('--skip-site') }, deps);
     if (outcome.state === 'awaiting-approval') {
-      console.log(`\n${PACKAGE}@${version} is staged as ${outcome.stageId} and passed the registry's review.`);
-      if (outcome.protocolChange) {
-        console.log(approvalNotice(outcome.protocolChange));
-      }
-      console.log(`Approve it at ${outcome.approveUrl}, signed in as the account owner. npm offers this account a passkey rather than an authenticator app, so the approval never reaches a shell.\n\nThen run \`npm run release -- ${version}\` again to bump the Homebrew formula.`);
-    } else {
-      const formula = outcome.formula === 'merged' ? `the tap formula moved to ${version} in ${outcome.tapPr}` : outcome.formula === 'current' ? `the tap formula already points at ${version}` : 'the tap was skipped';
-      const tag = outcome.tagged ? `The tag ${outcome.tag} points at the release commit.` : `The tag ${outcome.tag} was already on the release commit.`;
-      console.log(`\n${installNotice(version, formula)}`);
-      console.log(tag);
-      if (outcome.site === 'skipped') console.log(`The documentation site at ${SITE_URL} was not checked. Open it and confirm its byline names ${version}.`);
+      console.log(`\n${PACKAGE}@${version} is staged on npm and waits for the account owner's approval at ${outcome.approveUrl}.`);
+      console.log(outcome.tagged ? `The tag ${outcome.tag} points at the release commit.` : `The tag ${outcome.tag} was already on the release commit.`);
+      if (outcome.protocolChange) console.log(publishNotice(outcome.protocolChange));
+      console.log(`Once npm serves it, run \`npm run release -- ${version}\` again for the Homebrew tap, the marketplace pin and the site.`);
+      return 0;
     }
+    const formula = outcome.formula === 'merged' ? `the tap formula moved to ${version} in ${outcome.tapPr}` : outcome.formula === 'current' ? `the tap formula already points at ${version}` : 'the tap was skipped';
+    const tag = outcome.tagged ? `The tag ${outcome.tag} points at the release commit.` : `The tag ${outcome.tag} was already on the release commit.`;
+    console.log(`\n${installNotice(version, formula)}`);
+    console.log(tag);
+    if (outcome.publishRun) console.log(`The ${RELEASE_WORKFLOW} run ${outcome.publishRun} staged it, and the owner's approval published it with provenance.`);
+    if (outcome.site === 'skipped') console.log(`The documentation site at ${SITE_URL} was not checked. Open it and confirm its byline names ${version}.`);
     return 0;
   } catch (error) {
     console.error(`release: ${error instanceof Error ? error.message : String(error)}`);

@@ -14,47 +14,47 @@ async function world(t: test.TestContext) {
 }
 
 // ShippedHasNote. Trace: Open(#11, no note), StartRelease, Merge(#11), FinishRelease.
-test('a pull request that merges while the gates run, with no note, stops the release before it stages', async (t) => {
+test('a pull request that merges while the gates run, with no note, stops the release before its tag', async (t) => {
   const w = await world(t);
   await w.merge('Add A (#10)', { 'a.txt': 'a\n', 'release-notes/0.2.0/a.md': NOTE });
   const run = await w.release('0.2.0', {
     duringGates: () => w.merge('Add B (#11)', { 'b.txt': 'b\n' }),
   });
-  assert.equal(run.staged, false, `0.2.0 reached staging with #11 in its release commit and no note for it. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `0.2.0 passed its checks with #11 in its release commit and no note for it. Log:\n${run.logs.join('\n')}`);
   assert.deepEqual(run.missing, [11], run.error);
   assert.match(run.error ?? '', /merged while the release pull request was open/);
 });
 
-test('the late pull request stages once a note under the version names it on main', async (t) => {
+test('the late pull request passes once a note under the version names it on main', async (t) => {
   const w = await world(t);
   const first = await w.release('0.2.0', { duringGates: () => w.merge('Add B (#11)', { 'b.txt': 'b\n' }) });
   assert.deepEqual(first.missing, [11], first.error);
   await w.merge('Note for B (#12)', { 'release-notes/0.2.0/b.md': `---\nprs: [11]\n---\n${NOTE}` }, [NO_ENTRY_LABEL]);
   const second = await w.release('0.2.0');
-  assert.equal(second.staged, true, second.error);
+  assert.equal(second.passed, true, second.error);
 });
 
-test('the late pull request stages once it carries the label', async (t) => {
+test('the late pull request passes once it carries the label', async (t) => {
   const w = await world(t);
   const first = await w.release('0.2.0', { duringGates: () => w.merge('Bump a dependency (#11)', { 'b.txt': 'b\n' }) });
   assert.deepEqual(first.missing, [11], first.error);
   w.label(11, NO_ENTRY_LABEL);
   const second = await w.release('0.2.0');
-  assert.equal(second.staged, true, second.error);
+  assert.equal(second.passed, true, second.error);
 });
 
-test('a release with nothing merged during its gates stages', async (t) => {
+test('a release with nothing merged during its gates passes', async (t) => {
   const w = await world(t);
   await w.merge('Add A (#10)', { 'a.txt': 'a\n', 'release-notes/0.2.0/a.md': NOTE });
   const run = await w.release('0.2.0');
-  assert.equal(run.staged, true, run.error);
+  assert.equal(run.passed, true, run.error);
 });
 
 // NoNoteUnderPublished. Trace: Open(#21, note under 0.2.0), StartRelease, FinishRelease, Merge(#21).
 async function after020(t: test.TestContext) {
   const w = await world(t);
   const run = await w.release('0.2.0');
-  assert.equal(run.staged, true, `precondition: 0.2.0 stages\n${run.error}`);
+  assert.equal(run.passed, true, `precondition: 0.2.0 passes\n${run.error}`);
   w.publish('0.2.0');
   return w;
 }
@@ -63,7 +63,7 @@ test('a note under a published version stops the next release, though its pull r
   const w = await after020(t);
   await w.merge('Add X (#21)', { 'x.txt': 'x\n', 'release-notes/0.2.0/x.md': NOTE, 'release-notes/0.3.0/x.md': NOTE });
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, false, `release-notes/0.2.0/x.md merged after 0.2.0 was published, and 0.3.0 staged. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `release-notes/0.2.0/x.md merged after 0.2.0 was published, and 0.3.0 passed. Log:\n${run.logs.join('\n')}`);
   assert.match(run.error ?? '', /release-notes\/0\.2\.0\/x\.md/);
 });
 
@@ -71,7 +71,7 @@ test('a note under a published version stops the next release, though its pull r
   const w = await after020(t);
   await w.merge('Tidy (#22)', { 'release-notes/0.2.0/y.md': NOTE }, [NO_ENTRY_LABEL]);
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, false, `release-notes/0.2.0/y.md merged after 0.2.0 was published, and 0.3.0 staged. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `release-notes/0.2.0/y.md merged after 0.2.0 was published, and 0.3.0 passed. Log:\n${run.logs.join('\n')}`);
   assert.match(run.error ?? '', /release-notes\/0\.2\.0\/y\.md/);
 });
 
@@ -79,7 +79,7 @@ test('a note under a published version stops the next release, though no pull re
   const w = await after020(t);
   await w.merge('direct push', { 'release-notes/0.2.0/z.md': NOTE });
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, false, `release-notes/0.2.0/z.md merged after 0.2.0 was published, and 0.3.0 staged. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `release-notes/0.2.0/z.md merged after 0.2.0 was published, and 0.3.0 passed. Log:\n${run.logs.join('\n')}`);
   assert.match(run.error ?? '', /release-notes\/0\.2\.0\/z\.md/);
 });
 
@@ -91,16 +91,16 @@ async function shippedThenPublished(t: test.TestContext) {
   const w = await world(t);
   await w.merge('Add A (#10)', { 'a.txt': 'a\n', 'release-notes/0.2.0/a-first.md': NOTE });
   const run = await w.release('0.2.0');
-  assert.equal(run.staged, true, `precondition: 0.2.0 stages\n${run.error}`);
+  assert.equal(run.passed, true, `precondition: 0.2.0 passes\n${run.error}`);
   w.publish('0.2.0');
   return w;
 }
 
-test('a note added after its version was published, naming a pull request that shipped in it, lets the next release stage', async (t) => {
+test('a note added after its version was published, naming a pull request that shipped in it, lets the next release pass', async (t) => {
   const w = await shippedThenPublished(t);
   await w.merge('Give each note a file (#21)', { 'release-notes/0.2.0/a.md': `---\nprs: [10]\n---\n${NOTE}` }, [NO_ENTRY_LABEL]);
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, true, `release-notes/0.2.0/a.md names #10, which shipped in 0.2.0, and 0.3.0 refused it:\n${run.error}`);
+  assert.equal(run.passed, true, `release-notes/0.2.0/a.md names #10, which shipped in 0.2.0, and 0.3.0 refused it:\n${run.error}`);
 });
 
 test('a note under a published version that names a pull request merged after that release stops the next release', async (t) => {
@@ -108,7 +108,7 @@ test('a note under a published version that names a pull request merged after th
   await w.merge('Add B (#22)', { 'b.txt': 'b\n', 'release-notes/0.3.0/b.md': NOTE });
   await w.merge('Note for B (#23)', { 'release-notes/0.2.0/b.md': `---\nprs: [22]\n---\n${NOTE}` }, [NO_ENTRY_LABEL]);
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, false, `release-notes/0.2.0/b.md names #22, which merged after 0.2.0, and 0.3.0 staged. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `release-notes/0.2.0/b.md names #22, which merged after 0.2.0, and 0.3.0 passed. Log:\n${run.logs.join('\n')}`);
   assert.match(run.error ?? '', /release-notes\/0\.2\.0\/b\.md/);
   assert.match(run.error ?? '', /#22/);
 });
@@ -118,7 +118,7 @@ test('a note under a published version that names one shipped pull request and o
   await w.merge('Add C (#24)', { 'c.txt': 'c\n', 'release-notes/0.3.0/c.md': NOTE });
   await w.merge('Notes (#25)', { 'release-notes/0.2.0/ac.md': `---\nprs: [10, 24]\n---\n${NOTE}` }, [NO_ENTRY_LABEL]);
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, false, `release-notes/0.2.0/ac.md names #24, which merged after 0.2.0, and 0.3.0 staged. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `release-notes/0.2.0/ac.md names #24, which merged after 0.2.0, and 0.3.0 passed. Log:\n${run.logs.join('\n')}`);
   assert.match(run.error ?? '', /release-notes\/0\.2\.0\/ac\.md/);
 });
 
@@ -126,7 +126,7 @@ test('a note under a published version that names a pull request no commit on ma
   const w = await shippedThenPublished(t);
   await w.merge('Notes (#26)', { 'release-notes/0.2.0/ghost.md': `---\nprs: [999]\n---\n${NOTE}` }, [NO_ENTRY_LABEL]);
   const run = await w.release('0.3.0');
-  assert.equal(run.staged, false, `release-notes/0.2.0/ghost.md names #999, which no commit on main carries, and 0.3.0 staged. Log:\n${run.logs.join('\n')}`);
+  assert.equal(run.passed, false, `release-notes/0.2.0/ghost.md names #999, which no commit on main carries, and 0.3.0 passed. Log:\n${run.logs.join('\n')}`);
   assert.match(run.error ?? '', /release-notes\/0\.2\.0\/ghost\.md/);
 });
 
@@ -142,7 +142,7 @@ test('a note and a feature that merge while the gates run reach the release pull
   const run = await w.release('0.2.0', {
     duringGates: () => w.merge('Add B (#11)', { 'b.txt': 'b\n', 'release-notes/0.2.0/b.md': LATE, 'src/daemon/features.ts': FEATURE_LATE }),
   });
-  assert.equal(run.staged, true, run.error);
+  assert.equal(run.passed, true, run.error);
   const body = run.description ?? '';
   assert.match(body, /^- Bellwether now does something a person reads about\. \(#10\)$/m, body);
   assert.match(body, /^- Bellwether now does a thing that merged while the gates ran\. \(#11\)$/m, `the note #11 merged during the gates is in the release, and the description leaves it out:\n${body}`);
@@ -156,7 +156,7 @@ test('a note filed after the release commit for a pull request it carries reache
   assert.deepEqual(first.missing, [11], first.error);
   await w.merge('Note for B (#12)', { 'release-notes/0.2.0/b.md': `---\nprs: [11]\n---\n${LATE}` }, [NO_ENTRY_LABEL]);
   const second = await w.release('0.2.0');
-  assert.equal(second.staged, true, second.error);
+  assert.equal(second.passed, true, second.error);
   assert.match(second.description ?? '', /^- Bellwether now does a thing that merged while the gates ran\. \(#11\)$/m, second.description);
 });
 
@@ -166,7 +166,7 @@ test('a note under the version for a pull request that merged after the release 
   const run = await w.release('0.2.0', {
     afterRelease: () => w.merge('Add C (#13)', { 'c.txt': 'c\n', 'release-notes/0.2.0/c.md': 'Bellwether now does a thing the release does not carry.\n' }),
   });
-  assert.equal(run.staged, true, run.error);
+  assert.equal(run.passed, true, run.error);
   assert.match(run.description ?? '', /\(#10\)$/m, run.description);
   assert.doesNotMatch(run.description ?? '', /does not carry/, `#13 merged after the release commit, and the description lists its note:\n${run.description}`);
 });

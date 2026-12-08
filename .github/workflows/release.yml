@@ -1,0 +1,102 @@
+name: release
+
+# Stages @elecnix/bellwether on npm when `npm run release` pushes the tag
+# v<version> at the release commit. npm trusts this workflow through trusted
+# publishing (OIDC): the package's settings on npmjs.com name elecnix/bellwether,
+# this file and the npm environment. The trust allows a stage and no direct
+# publish, so the run stages the version and the owner approves it on
+# npmjs.com. No token is needed, and npm attaches provenance on its own.
+# docs/releasing.md gives the whole release.
+on:
+  push:
+    tags: ['v*']
+  # GitHub refuses to re-run a run it never started (startup_failure), and
+  # pushing an unchanged tag again starts no run. A dispatch on the tag,
+  # `gh workflow run release.yml --ref v<version>`, starts a fresh one.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A publish is never cancelled halfway: a second run for the same tag waits.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish to npm
+    # npm accepts an OIDC token only from a GitHub-hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+          # The whole history, so the check below can find the commit on main.
+          fetch-depth: 0
+      # Node 24 meets the engines field and trusted publishing's 22.14. npm
+      # advises no dependency cache in a release build.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: refuse a tag that disagrees with the version or that main does not carry
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::release.yml publishes a tag, and $GITHUB_REF_NAME is a $GITHUB_REF_TYPE. Dispatch it with --ref v<version>."
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          package=$(node -p "require('./package.json').version")
+          plugin=$(node -p "require('./.claude-plugin/plugin.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$package" ] || [ "$plugin" != "$package" ]; then
+            echo "::error::$GITHUB_REF_NAME tags a commit whose package.json declares $package and whose .claude-plugin/plugin.json declares $plugin. Nothing was published."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME tags $(git rev-parse --short HEAD), which origin/main does not carry. A release publishes only a commit on main. Nothing was published."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      # prepare builds dist/.
+      - run: npm ci
+      - name: stage the version, unless npm already serves it
+        run: |
+          set -euo pipefail
+          served() { [ "$(npm view "@elecnix/bellwether@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; }
+          if served; then
+            echo "npm already serves $VERSION, so this run stages nothing and passes."
+            exit 0
+          fi
+          # npm 11.5.1 is the first with trusted publishing. The trust on npmjs.com
+          # allows a stage and no direct publish, so the owner approves each version.
+          if ! npx -y npm@12 stage publish 2>&1 | tee "$RUNNER_TEMP/stage.log"; then
+            if served; then
+              echo "npm refused the stage, and it serves $VERSION: the owner approved an earlier stage of it."
+              exit 0
+            fi
+            exit 1
+          fi
+      # A staged version waits for the owner, so this run passes without npm
+      # serving it. The release script reads npm again when it runs next.
+      - name: read whether npm serves the version, or say it waits for approval
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 6); do
+            if [ "$(npm view "@elecnix/bellwether@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+              echo "npm serves @elecnix/bellwether@$VERSION."
+              exit 0
+            fi
+            echo "npm does not serve $VERSION yet (read $attempt of 6); reading again in 10 s."
+            sleep 10
+          done
+          stage=$(grep -i 'stage' "$RUNNER_TEMP/stage.log" 2>/dev/null | tail -n 1 || true)
+          notice="npm staged @elecnix/bellwether@$VERSION${stage:+ ($stage)}, and serves it once the owner approves it at https://www.npmjs.com/settings/elecnix/staged-packages. After the approval, rerun this run with gh run rerun $GITHUB_RUN_ID -R $GITHUB_REPOSITORY, which stages nothing, and run npm run release -- $VERSION again for the tap, the pin and the site."
+          echo "::notice title=v$VERSION waits for approval::$notice"
+          echo "$notice" >> "$GITHUB_STEP_SUMMARY"

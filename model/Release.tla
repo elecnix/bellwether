@@ -3,7 +3,9 @@
 \* Written at 2645cf4 and brought up to f3fe3a7: #223 added a second check after the
 \* release pull request merges, over the pull requests its release commit carries, and
 \* refused notes under a published version; #260 keeps such a note when that version's
-\* release commit carries every pull request it names. Invariant 9.
+\* release commit carries every pull request it names. Invariant 9. Trusted publishing renamed
+\* Stage and Approve to Tag and Publish: the script pushes the tag after check 2, and the release
+\* workflow publishes the tagged commit, with no person in between. The interleavings are the same.
 \* A note is a file under release-notes/<version>/. No check runs when a pull request merges.
 EXTENDS Naturals
 
@@ -18,7 +20,7 @@ VARIABLES
   published,  \* versions npm serves
   relAt,      \* version -> position of its "release: V" commit, 0 if unreleased
   phase,      \* "idle", "checked" (check 1 passed, the release PR waits on CI), "merged"
-              \* (the release commit is on main), "staged" (check 2 passed, npm stage publish)
+              \* (the release commit is on main), "tagged" (check 2 passed, v<version> pushed)
   clock,
   shippedStale \* ghost: a release went out whose commit carries a note check 2 should refuse
 
@@ -72,23 +74,23 @@ MergeRelease ==
   /\ UNCHANGED <<opened, mergedAt, note, label, cur, published, shippedStale>>
 
 \* Check 2, refuseLateUnrecorded (release.ts:606-618): the pull requests the release commit
-\* carries, and the notes on main's tip. Then npm stage publish, pinned to the release commit.
-Stage ==
+\* carries, and the notes on main's tip. Then the tag v<version>, pinned to the release commit.
+Tag ==
   /\ phase = "merged"
   /\ NoStale(clock) /\ Recorded(relAt[cur] - 1)
-  /\ phase' = "staged"
+  /\ phase' = "tagged"
   /\ UNCHANGED <<opened, mergedAt, note, label, cur, published, relAt, clock, shippedStale>>
 
-\* A person approves the staged release in npm's web interface.
-Approve ==
-  /\ phase = "staged"
+\* The release workflow (.github/workflows/release.yml) publishes the tagged commit.
+Publish ==
+  /\ phase = "tagged"
   /\ shippedStale' = (shippedStale \/ ~NoStale(relAt[cur]))
   /\ published' = published \cup {cur} /\ cur' = cur + 1 /\ phase' = "idle"
   /\ UNCHANGED <<opened, mergedAt, note, label, relAt, clock>>
 
 Next == \/ \E p \in PRs, n \in BOOLEAN, l \in BOOLEAN : Open(p, n, l)
         \/ \E p \in PRs : Merge(p) \/ FixNote(p)
-        \/ StartRelease \/ MergeRelease \/ Stage \/ Approve
+        \/ StartRelease \/ MergeRelease \/ Tag \/ Publish
 Spec == Init /\ [][Next]_vars
 
 \* 9a. Every merged PR that a published release contains has a note (or the label).

@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { FEATURES, type Feature } from '../../src/daemon/features.ts';
 import { readNotes, type Behavior } from '../../scripts/release-notes.ts';
-import { behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, listedTag, NO_ENTRY_LABEL, prBody, publishNotice, RELEASE_WORKFLOW, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
+import { behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, listedTag, NO_ENTRY_LABEL, prBody, publishNotice, RELEASE_WORKFLOW, STAGED_PACKAGES_URL, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
@@ -521,7 +521,7 @@ test('a merged release goes straight to the install check and the tag', async ()
 });
 
 // npm trusts the release workflow, so the releasing machine never publishes,
-// never stages and needs no npm login: the tag push is what publishes.
+// never stages and needs no npm login: the tag push is what stages the version.
 test('a release never publishes from this machine and needs no npm login', async () => {
   const h = await harness();
   await release({ version: '0.1.4' }, h.deps);
@@ -592,14 +592,29 @@ test('a release run GitHub never started names the dispatch on the tag', async (
   assert.doesNotMatch(error.message, /gh run rerun/);
 });
 
-test('a green run whose version npm never serves fails past its bound', async () => {
+// The trust on npmjs.com allows a stage and no direct publish, so a green run
+// leaves the version staged until the owner approves it.
+test('a green run whose version npm does not serve yet waits for the approval and returns without an error', async () => {
   const h = await harness({ publishOnGreen: false });
-  const error = await release({ version: '0.1.4', pollMs: 10, serveTimeoutMs: 30 }, h.deps).then(() => undefined, (caught: unknown) => caught);
-  assert.ok(error instanceof ReleaseError, String(error));
-  assert.ok(error.message.includes(RUN_URL), error.message);
-  assert.match(error.message, /npm does not serve 0\.1\.4/);
+  const outcome = await release({ version: '0.1.4', pollMs: 10, serveTimeoutMs: 30 }, h.deps);
+  const logs = h.logs;
+  assert.deepEqual(outcome, { state: 'awaiting-approval', tag: 'v0.1.4', tagged: true, approveUrl: STAGED_PACKAGES_URL, publishRun: RUN_URL, protocolChange: { from: 2, to: 3 } }, 'the protocol change reaches the approval');
   assert.ok(h.sleeps() >= 3, 'npm is read again inside the bound');
+  assert.ok(logs.some((line) => line.includes(STAGED_PACKAGES_URL) && line.includes('npm run release -- 0.1.4')), logs.join('\n'));
   assert.ok(!h.calls.some((call) => call.includes('contents/Formula/bellwether.rb')), 'the formula waits for npm');
+  assert.ok(!h.calls.some((call) => /^npx|^npm (publish|stage)/.test(call)), 'the script never stages or approves');
+});
+
+test('the run after the approval finds npm serving the version and goes on with the tap, the pin and the site', async () => {
+  const h = await harness({ publishOnGreen: false });
+  const first = await release({ version: '0.1.4', pollMs: 10, serveTimeoutMs: 30 }, h.deps);
+  assert.equal(first.state, 'awaiting-approval');
+  // The owner approves the stage on npmjs.com, and npm serves the version.
+  h.world.published.push('0.1.4');
+  h.world.remoteTag = `${relSha('0.1.4')}\trefs/tags/v0.1.4\n`;
+  const { publishRun: _run, ...served } = FRESH;
+  const second = await release({ version: '0.1.4' }, h.deps);
+  assert.deepEqual(second, { ...served, tagged: false });
 });
 
 test('a published version opens and merges the tap pull request with the new url and sha256', async () => {

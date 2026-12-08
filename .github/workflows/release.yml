@@ -1,11 +1,12 @@
 name: release
 
-# Publishes @elecnix/bellwether to npm when `npm run release` pushes the tag
+# Stages @elecnix/bellwether on npm when `npm run release` pushes the tag
 # v<version> at the release commit. npm trusts this workflow through trusted
 # publishing (OIDC): the package's settings on npmjs.com name elecnix/bellwether,
-# this file and the npm environment. The publish needs no token and no
-# approval, and npm attaches provenance on its own. docs/releasing.md gives the
-# whole release.
+# this file and the npm environment. The trust allows a stage and no direct
+# publish, so the run stages the version and the owner approves it on
+# npmjs.com. No token is needed, and npm attaches provenance on its own.
+# docs/releasing.md gives the whole release.
 on:
   push:
     tags: ['v*']
@@ -65,32 +66,37 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       # prepare builds dist/.
       - run: npm ci
-      - name: publish, unless npm already serves the version
+      - name: stage the version, unless npm already serves it
         run: |
           set -euo pipefail
           served() { [ "$(npm view "@elecnix/bellwether@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; }
           if served; then
-            echo "npm already serves $VERSION, so this run publishes nothing and passes."
+            echo "npm already serves $VERSION, so this run stages nothing and passes."
             exit 0
           fi
-          # npm 11.5.1 is the first with trusted publishing.
-          if ! npx -y npm@12 publish; then
+          # npm 11.5.1 is the first with trusted publishing. The trust on npmjs.com
+          # allows a stage and no direct publish, so the owner approves each version.
+          if ! npx -y npm@12 stage publish 2>&1 | tee "$RUNNER_TEMP/stage.log"; then
             if served; then
-              echo "npm refused the publish, and it serves $VERSION: another run published it first."
+              echo "npm refused the stage, and it serves $VERSION: the owner approved an earlier stage of it."
               exit 0
             fi
             exit 1
           fi
-      - name: wait until npm serves the version
+      # A staged version waits for the owner, so this run passes without npm
+      # serving it. The release script reads npm again when it runs next.
+      - name: read whether npm serves the version, or say it waits for approval
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 6); do
             if [ "$(npm view "@elecnix/bellwether@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
               echo "npm serves @elecnix/bellwether@$VERSION."
               exit 0
             fi
-            echo "npm does not serve $VERSION yet (read $attempt of 60); reading again in 10 s."
+            echo "npm does not serve $VERSION yet (read $attempt of 6); reading again in 10 s."
             sleep 10
           done
-          echo "::error::npm still does not serve @elecnix/bellwether@$VERSION after 10 minutes."
-          exit 1
+          stage=$(grep -i 'stage' "$RUNNER_TEMP/stage.log" 2>/dev/null | tail -n 1 || true)
+          notice="npm staged @elecnix/bellwether@$VERSION${stage:+ ($stage)}, and serves it once the owner approves it at https://www.npmjs.com/settings/elecnix/staged-packages. After the approval, rerun this run with gh run rerun $GITHUB_RUN_ID -R $GITHUB_REPOSITORY, which stages nothing, and run npm run release -- $VERSION again for the tap, the pin and the site."
+          echo "::notice title=v$VERSION waits for approval::$notice"
+          echo "$notice" >> "$GITHUB_STEP_SUMMARY"

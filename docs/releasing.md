@@ -1,9 +1,11 @@
 # Releasing
 
-Maintainers use this page. One run of `npm run release` takes a version from nothing to a release npm serves:
+Maintainers use this page. `npm run release` takes a version from nothing to a release npm serves, with one approval by the account owner on npmjs.com between two runs:
 
 ```sh
-npm run release -- 0.1.5    # bump PR, merge, install check, tag, publish, tap, pin, site
+npm run release -- 0.1.5    # bump PR, merge, install check, tag, stage
+# the owner approves the staged version on npmjs.com
+npm run release -- 0.1.5    # tap, pin, site
 ```
 
 The run goes through these steps in order:
@@ -11,8 +13,8 @@ The run goes through these steps in order:
 1. The script opens a pull request that moves the version, and merges it once CI passes.
 2. A tarball of the merged commit gets installed twice, to prove it installs.
 3. Then the tag `v<version>` goes out at that commit.
-4. The `release` workflow publishes the tagged commit to npm, with provenance.
-5. npm serves the version.
+4. Next, the `release` workflow stages the tagged commit on npm, with provenance.
+5. Once the account owner approves the staged version, npm serves it.
 6. The Homebrew formula and the Claude Code marketplace pin move to it.
 7. Last, the documentation site shows the version.
 
@@ -22,17 +24,17 @@ The run goes through these steps in order:
 
 ## Trusted publishing from the release workflow
 
-`.github/workflows/release.yml` publishes the package through npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers). GitHub gives the job a short-lived OIDC token, and npm accepts it because the package's settings on npmjs.com name this trust:
+`.github/workflows/release.yml` stages the package through npm's [trusted publishing](https://docs.npmjs.com/trusted-publishers). GitHub gives the job a short-lived OIDC token, and npm accepts it because the package's settings on npmjs.com name this trust:
 
 - the owner `elecnix` and the repository `bellwether`;
 - the workflow file `release.yml`;
 - the environment `npm`.
 
-The workflow doesn't hold an npm token, and a person doesn't approve the publish. npm attaches provenance on its own, because the repository and the package are public. The releasing machine doesn't need an npm login, because it only reads the registry.
+The trust allows `npm stage publish` and no direct publish, as npm advises, so each version waits for the account owner's approval at [the staged packages page](https://www.npmjs.com/settings/elecnix/staged-packages). npm offers this account a passkey rather than an authenticator app, so the approval happens in a browser. No npm token sits in the workflow, and the releasing machine doesn't need an npm login, since it only reads the registry. npm attaches provenance on its own, because the repository and the package are public.
 
 The workflow starts when a tag that matches `v*` reaches GitHub. It refuses a tag whose version differs from `package.json` or `.claude-plugin/plugin.json`, and a tagged commit that `origin/main` doesn't carry.
 
-The workflow then runs `npm ci` and publishes with npm 12, because trusted publishing needs npm 11.5.1 or later. When npm already serves the version, the workflow publishes nothing and passes, so a rerun is safe. Last, it reads `npm view` every 10 seconds for up to 10 minutes, and fails if npm never serves the version.
+The workflow then runs `npm ci` and stages the version with npm 12, because trusted publishing needs npm 11.5.1 or later. When npm already serves the version, the workflow stages nothing and passes, so a rerun after the approval is safe. Last, it reads `npm view` every 10 seconds for up to a minute. A staged version that npm doesn't serve yet still ends the run green, with a notice that gives the approval page, the stage line from npm's output, and the rerun to start after the approval.
 
 Renaming the workflow file stops every publish until the trust on npmjs.com specifies the new file.
 
@@ -56,7 +58,9 @@ Each run reads where the release stands, then takes it to the end:
 
    The check installs the tarball into an empty global prefix and over the version npm serves as `latest`, each a throwaway prefix, then reads `bellwether --version` and `bellwether help`. A failed install stops the script before the tag, naming the case and npm's error.
 
-   Then the script pushes the tag, which publishes, as step 1 describes. It finds the `release.yml` run for the release commit, waiting up to 3 minutes for GitHub to list it, and watches it with `gh monitor --run-id` until it ends. Once the run passes, the script reads npm until it serves the version, for up to 10 minutes, and continues as in step 1.
+   Then the script pushes the tag, which stages the version, as [trusted publishing](#trusted-publishing-from-the-release-workflow) describes. It finds the `release.yml` run for the release commit, waiting up to 3 minutes for GitHub to list it, and watches it with `gh monitor --run-id` until it ends. Once the run passes, the script reads npm for up to 2 minutes. When npm serves the version, it continues as in step 1.
+
+   Otherwise the version waits for the owner's approval, which isn't a failure. The script prints the approval page and exits 0. The formula, the pin and the site stay as they are. Once the owner approves the version on npmjs.com, run the release again: npm serves the version, so the run starts at step 1.
 
    A red run stops the script with the run's URL and leaves the formula, the pin and the site alone. Once its log shows why it failed, `gh run rerun <run id> -R elecnix/bellwether --failed` repeats the run on the same commit, because pushing an unchanged tag again doesn't start a run.
 
@@ -177,7 +181,7 @@ Changing `DAEMON_PROTOCOL` in `src/daemon/protocol.ts` needs a new entry in `PRO
 
 `npm run release` compares the value with the published `latest`, and flags a change in the release pull request and in the line it prints before the tag push. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it and the release pull request lists it under its version.
 
-The tag publishes a release as soon as it reaches GitHub, so nothing pauses for a protocol change. Before anyone installs the release on a machine, the releasing agent does this:
+The tag stages a release as soon as it reaches GitHub, and the owner's approval publishes it. Before the owner approves it, the releasing agent does this:
 
 1. Lists the live sessions with `bellwether doctor`, which gives the adapter version and protocol of each one.
 

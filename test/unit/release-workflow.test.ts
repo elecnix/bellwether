@@ -1,5 +1,5 @@
-// npm trusts .github/workflows/release.yml to publish @elecnix/bellwether
-// (trusted publishing, OIDC). These cases hold the workflow to what that trust
+// npm trusts .github/workflows/release.yml to stage @elecnix/bellwether
+// (trusted publishing, OIDC), and the owner approves each staged version. These cases hold the workflow to what that trust
 // and a safe publish need, because no CI run exercises it before a release.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -64,8 +64,11 @@ test('the Node and npm the workflow runs meet trusted publishing and the engines
   assert.ok(node >= 24, `node ${node}: trusted publishing needs 22.14 or later, and engines needs 22.18`);
   const engines = (JSON.parse(read('package.json')) as { engines: { node: string } }).engines.node;
   assert.match(engines, /^>=22\./);
-  assert.match(workflow, /npx -y npm@12 publish/, 'npm 11.5.1 is the first with trusted publishing');
-  assert.doesNotMatch(workflow, /\bstage\b/, 'a stage would still wait for a person to approve it');
+  assert.match(workflow, /npx -y npm@12 stage publish/, 'npm 11.5.1 is the first with trusted publishing');
+});
+
+test('the workflow stages the version, because the trust allows no direct publish', () => {
+  assert.doesNotMatch(workflow, /npm@12 publish/, 'a direct publish fails under a trust whose publish permission is off');
 });
 
 test('the workflow refuses a tag that disagrees with either version field, or that main does not carry', () => {
@@ -75,11 +78,23 @@ test('the workflow refuses a tag that disagrees with either version field, or th
   assert.match(workflow, /merge-base --is-ancestor/);
 });
 
-test('a version npm already serves passes, so a rerun is safe, and the run ends only once npm serves it', () => {
-  const publish = workflow.indexOf('npx -y npm@12 publish');
-  const before = workflow.lastIndexOf('npm view', publish);
-  const after = workflow.indexOf('npm view', publish);
-  assert.ok(before >= 0, 'the workflow asks npm before it publishes');
-  assert.ok(after > publish, 'the workflow reads npm after it publishes');
-  assert.match(workflow, /for attempt in \$\(seq 1 \d+\)/, 'the wait for npm is bounded');
+test('a version npm already serves passes, so a rerun after the approval stages nothing', () => {
+  const stage = workflow.indexOf('npx -y npm@12 stage publish');
+  const before = workflow.lastIndexOf('npm view', stage);
+  assert.ok(stage >= 0 && before >= 0, 'the workflow asks npm before it stages');
+  assert.match(workflow.slice(before, stage), /exit 0/, 'a served version ends the step green');
+});
+
+test('a staged version that npm does not serve yet ends the run green, with the approval page and the rerun', () => {
+  const stage = workflow.indexOf('npx -y npm@12 stage publish');
+  const wait = workflow.slice(workflow.indexOf('for attempt', stage));
+  assert.match(wait, /^for attempt in \$\(seq 1 \d+\)/, 'the read of npm is bounded');
+  const after = wait.slice(wait.indexOf('done'));
+  assert.doesNotMatch(after, /exit 1|::error::/, 'a staged version is a success');
+  assert.match(after, /::notice/);
+  assert.ok(after.includes('https://www.npmjs.com/settings/elecnix/staged-packages'), after);
+  assert.match(after, /gh run rerun \$GITHUB_RUN_ID/);
+  assert.match(after, /stage\.log/, 'the notice quotes the stage the publish output named');
+  const bound = Number(/seq 1 (\d+)/.exec(wait)?.[1]) * Number(/sleep (\d+)/.exec(wait)?.[1]);
+  assert.ok(bound <= 120, `a staged run waits ${bound} s, and the approval may take hours`);
 });

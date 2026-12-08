@@ -12,9 +12,11 @@
 //   2. origin/main carries the version: build that commit, install its tarball
 //      into throwaway global prefixes as a user would, then push the tag
 //      v<version> at it. The release workflow (.github/workflows/release.yml)
-//      publishes the tagged commit through npm's trusted publishing, so this
-//      machine needs no npm login. Wait for that run, then for npm to serve
-//      the version, and go on as in step 1.
+//      stages the tagged commit through npm's trusted publishing, so this
+//      machine needs no npm login. Wait for that run, then read npm briefly:
+//      once it serves the version, go on as in step 1. Until the account
+//      owner approves the stage on npmjs.com, return awaiting-approval with
+//      the approval page, and the run after the approval starts at step 1.
 //   3. An open pull request from release/<version>: merge it once CI is green.
 //   4. Nothing yet: refuse a dirty tree or a red main, stop on a pull request
 //      merged since the last release that no release note names, run the
@@ -80,7 +82,7 @@ export interface ReleaseOptions {
   pollMs?: number;
   /** How long GitHub may take to list the release workflow's run after the tag push. */
   runTimeoutMs?: number;
-  /** How long npm may take to serve the version after the release workflow's run passed. */
+  /** How long npm may take to serve the version after the release workflow's run passed, before the run reads it as staged. */
   serveTimeoutMs?: number;
   /** Skip the Homebrew tap once the version is on npm. */
   skipTap?: boolean;
@@ -97,8 +99,11 @@ export interface ReleaseOptions {
 /**
  * tagged: this run pushed the tag. A tag already on the release commit pushes nothing.
  * publishRun: the release workflow run this run waited on, absent when npm already served the version.
+ * awaiting-approval: the run passed and staged the version, which npm serves once the owner approves it.
  */
-export type Outcome = { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; pin: 'current' | 'merged' | 'skipped'; pinPr?: string; tag: string; tagged: boolean; site: SiteCheck; publishRun?: string };
+export type Outcome =
+  | { state: 'published'; formula: 'current' | 'merged' | 'skipped'; tapPr?: string; pin: 'current' | 'merged' | 'skipped'; pinPr?: string; tag: string; tagged: boolean; site: SiteCheck; publishRun?: string }
+  | { state: 'awaiting-approval'; tag: string; tagged: boolean; approveUrl: string; publishRun?: string; protocolChange?: ProtocolChange };
 
 /** current: the deployed site names the version. skipped: --skip-site. superseded: npm serves a newer version, which the site names. */
 export type SiteCheck = 'current' | 'skipped' | 'superseded';
@@ -144,10 +149,21 @@ const CI_CONCLUSION_POLL_MS = 2_000;
 export const RUN_TIMEOUT_MS = 3 * 60_000;
 /**
  * How long npm may take to serve the version once the release workflow's run
- * passed. The workflow itself waits for npm before it passes, so this covers a
- * registry replica that answers later than the one the workflow read.
+ * passed. The trust on npmjs.com allows a stage and no direct publish, so a
+ * green run leaves the version staged until the owner approves it, which can
+ * take hours. A short read covers an approval already given; past it, the
+ * release returns `awaiting-approval` and the next run goes on from npm.
  */
-export const SERVE_TIMEOUT_MS = 10 * 60_000;
+export const SERVE_TIMEOUT_MS = 2 * 60_000;
+
+/** Where the account owner approves a staged version, since npm offers a passkey and no code. */
+export const STAGED_PACKAGES_URL = 'https://www.npmjs.com/settings/elecnix/staged-packages';
+
+/** The line printed when the release workflow staged the version and npm does not serve it yet. */
+export function stagedNotice(version: string, run?: string): string {
+  return `the ${RELEASE_WORKFLOW} run${run ? ` ${run}` : ''} passed and staged ${PACKAGE}@${version}, which npm serves once the account owner approves it at ${STAGED_PACKAGES_URL}. `
+    + `npm offers this account a passkey rather than an authenticator app, so the approval never reaches a shell. Once npm serves it, run \`npm run release -- ${version}\` again for the tap, the pin and the site.`;
+}
 
 /** The error for a release workflow run that ended without publishing. */
 export function redRunMessage(version: string, run: { databaseId: number; conclusion: string; url?: string }): string {
@@ -244,7 +260,7 @@ const DOCS_URL = 'https://github.com/elecnix/bellwether/blob/main/docs';
 
 /** The line printed before the tag push, which publishes, when the daemon protocol moves. */
 export function publishNotice(change: ProtocolChange): string {
-  return `The daemon protocol moves from ${change.from} to ${change.to}, and the tag this run pushes publishes it. Before you install it on any machine, follow the protocol-change steps in docs/releasing.md#a-release-that-changes-the-daemon-protocol.`;
+  return `The daemon protocol moves from ${change.from} to ${change.to}, and the tag this run pushes stages it on npm. Before you approve it, follow the protocol-change steps in docs/releasing.md#a-release-that-changes-the-daemon-protocol.`;
 }
 
 /** The line printed once the version is on npm. */
@@ -305,7 +321,7 @@ export function prBody(version: string, previous: string | undefined, change: Pr
   if (change) {
     // The pr-body check reports a description where too many sentences open
     // with the same word, so these vary their openings (SentenceStartRepetition).
-    lines.push(`With this release, the daemon protocol moves from ${change.from} to ${change.to}. On the new install, a session's first call hands the old daemon over. A session still on the old install keeps working, because a daemon serves every protocol back to the last bump marked as breaking in PROTOCOL_HISTORY. Only a session below that floor fails its tool calls until it restarts. Before installing the release on any machine, follow [the steps for a protocol change](${DOCS_URL}/releasing.md#a-release-that-changes-the-daemon-protocol). [docs/upgrading.md](${DOCS_URL}/upgrading.md#daemon-protocol-changes) says what each session sees.`);
+    lines.push(`With this release, the daemon protocol moves from ${change.from} to ${change.to}. On the new install, a session's first call hands the old daemon over. A session still on the old install keeps working, because a daemon serves every protocol back to the last bump marked as breaking in PROTOCOL_HISTORY. Only a session below that floor fails its tool calls until it restarts. Before approving the staged version on npmjs.com, follow [the steps for a protocol change](${DOCS_URL}/releasing.md#a-release-that-changes-the-daemon-protocol). [docs/upgrading.md](${DOCS_URL}/upgrading.md#daemon-protocol-changes) says what each session sees.`);
   } else {
     lines.push('The daemon protocol stays the same, so a running daemon keeps serving sessions after the upgrade.');
   }
@@ -476,8 +492,11 @@ class Release {
     if (change) this.deps.log(publishNotice(change));
     const tag = await this.tagRelease();
     const run = await this.awaitPublishRun(tag.commit);
-    await this.awaitServed(run);
-    return { ...(await this.afterPublish(tag)), ...(run.url ? { publishRun: run.url } : {}) };
+    const publishRun = run.url ? { publishRun: run.url } : {};
+    if (await this.awaitServed()) return { ...(await this.afterPublish(tag)), ...publishRun };
+    // The trust allows a stage and no direct publish: the owner approves it, and the next run goes on from npm.
+    this.deps.log(stagedNotice(this.version, run.url));
+    return { state: 'awaiting-approval', tag: tag.tag, tagged: tag.tagged, approveUrl: STAGED_PACKAGES_URL, ...publishRun, ...(change ? { protocolChange: change } : {}) };
   }
 
   // --- npm ---------------------------------------------------------------
@@ -528,17 +547,14 @@ class Release {
   }
 
   /**
-   * Read npm until it serves the version the green run published. The
-   * workflow waits for npm before it passes, so this ends at once unless the
-   * registry replica this machine reads answers later.
+   * Whether npm serves the version the green run staged, read for
+   * `serveTimeoutMs`. It does once the owner approved the stage, and until
+   * then the version waits on npmjs.com, which is no failure.
    */
-  private async awaitServed(run: CiRun): Promise<void> {
+  private async awaitServed(): Promise<boolean> {
     for (let waited = 0; ; waited += this.pollMs) {
-      if (await this.isPublished()) return;
-      if (waited >= this.serveTimeoutMs) {
-        throw new ReleaseError(`the ${RELEASE_WORKFLOW} run ${run.databaseId}${run.url ? ` (${run.url})` : ''} passed, but npm does not serve ${this.version} after ${Math.round(waited / 60_000)} minutes. `
-          + `Read the run's publish step, and \`npm view ${PACKAGE}@${this.version} version\`, then run \`npm run release -- ${this.version}\` again.`);
-      }
+      if (await this.isPublished()) return true;
+      if (waited >= this.serveTimeoutMs) return false;
       this.deps.log(`npm does not serve ${this.version} yet; reading it again in ${Math.round(this.pollMs / 1000)} s`);
       await this.deps.sleep(this.pollMs);
     }
@@ -1258,11 +1274,18 @@ export async function main(argv: string[]): Promise<number> {
   };
   try {
     const outcome = await release({ version, skipTap: argv.includes('--skip-tap'), skipPin: argv.includes('--skip-pin'), skipSite: argv.includes('--skip-site') }, deps);
+    if (outcome.state === 'awaiting-approval') {
+      console.log(`\n${PACKAGE}@${version} is staged on npm and waits for the account owner's approval at ${outcome.approveUrl}.`);
+      console.log(outcome.tagged ? `The tag ${outcome.tag} points at the release commit.` : `The tag ${outcome.tag} was already on the release commit.`);
+      if (outcome.protocolChange) console.log(publishNotice(outcome.protocolChange));
+      console.log(`Once npm serves it, run \`npm run release -- ${version}\` again for the Homebrew tap, the marketplace pin and the site.`);
+      return 0;
+    }
     const formula = outcome.formula === 'merged' ? `the tap formula moved to ${version} in ${outcome.tapPr}` : outcome.formula === 'current' ? `the tap formula already points at ${version}` : 'the tap was skipped';
     const tag = outcome.tagged ? `The tag ${outcome.tag} points at the release commit.` : `The tag ${outcome.tag} was already on the release commit.`;
     console.log(`\n${installNotice(version, formula)}`);
     console.log(tag);
-    if (outcome.publishRun) console.log(`The ${RELEASE_WORKFLOW} run ${outcome.publishRun} published it, with provenance.`);
+    if (outcome.publishRun) console.log(`The ${RELEASE_WORKFLOW} run ${outcome.publishRun} staged it, and the owner's approval published it with provenance.`);
     if (outcome.site === 'skipped') console.log(`The documentation site at ${SITE_URL} was not checked. Open it and confirm its byline names ${version}.`);
     return 0;
   } catch (error) {

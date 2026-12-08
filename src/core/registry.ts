@@ -133,8 +133,52 @@ function ordinal(n: number): string {
   return ['zeroth', 'first', 'second', 'third', 'fourth', 'fifth'][n] ?? `${n}th`;
 }
 
+/**
+ * The child a target names: its id, its name or its pane (issue #473). The
+ * registry keeps an exited child with its name and its last pane, so a child
+ * spawned again under that name, or a pane herdr numbered again, can match
+ * more than one record. The one live record wins. Two live records are
+ * refused, each named with its pane, as `watchersOfPane` refuses a pane that
+ * two children hold (issue #279). An exited record answers only when no live
+ * record matches, and among those the newest does.
+ */
 export function childById(record: ParentRecord, childId: string): ChildRecord | undefined {
-  return record.children.find((child) => child.id === childId || child.name === childId || child.paneId === childId);
+  const byId = record.children.find((child) => child.id === childId);
+  if (byId) return byId;
+  return pickMatch(childId, record.children.filter((child) => child.name === childId || child.paneId === childId));
+}
+
+/** One record out of those a target matches, by the rule `childById` states. */
+export function pickMatch(target: string, matches: readonly ChildRecord[]): ChildRecord | undefined {
+  const live = matches.filter((child) => !child.exitedAt);
+  if (live.length > 1) throw new Error(`"${target}" names ${live.length} live children: ${listed(live.map((child) => `${child.id} in pane ${child.paneId}`))}. Name the child by its pane or its id.`);
+  return live[0] ?? newest(matches);
+}
+
+/** The record that started last, and the later in the list when two started together. */
+function newest(records: readonly ChildRecord[]): ChildRecord | undefined {
+  return records.reduce<ChildRecord | undefined>((best, child) => (!best || Date.parse(child.startedAt) >= Date.parse(best.startedAt) ? child : best), undefined);
+}
+
+function listed(items: readonly string[]): string {
+  return items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
+/**
+ * Each name more than one record of a registry has, with the record a call by
+ * that name reaches, for `agent_list` (issue #473). Two live records with one
+ * name reach neither, so `reaches` is undefined for them.
+ */
+export function sharedNames(children: readonly ChildRecord[]): Map<string, { records: ChildRecord[]; reaches?: ChildRecord }> {
+  const byName = new Map<string, ChildRecord[]>();
+  for (const child of children) byName.set(child.name, [...(byName.get(child.name) ?? []), child]);
+  const shared = new Map<string, { records: ChildRecord[]; reaches?: ChildRecord }>();
+  for (const [name, records] of byName) {
+    if (records.length < 2) continue;
+    const live = records.filter((child) => !child.exitedAt);
+    shared.set(name, { records, ...(live.length > 1 ? {} : { reaches: live[0] ?? newest(records) }) });
+  }
+  return shared;
 }
 
 /**

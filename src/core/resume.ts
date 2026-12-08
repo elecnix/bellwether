@@ -15,7 +15,7 @@ import { withSessionCause } from './herdr-integration.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
-import { readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
+import { childById, readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { clearRetirement, declaredWorktree, removedWorktree } from './retire.ts';
 import { keepCrossing } from './requests.ts';
 import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
@@ -156,7 +156,7 @@ export interface ResumeResult {
 
 /** Find the child a resume names: by id, name or pane, then by the session it ran. */
 export function findResumable(record: ParentRecord, target: string): ChildRecord | undefined {
-  const direct = record.children.find((child) => child.id === target || child.name === target || child.paneId === target);
+  const direct = childById(record, target);
   if (direct) return direct;
   return record.children.find((child) => {
     const session = sessionOf(child);

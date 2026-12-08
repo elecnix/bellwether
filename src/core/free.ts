@@ -27,7 +27,7 @@ import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
 import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf, writeReport } from './report.ts';
-import { listParents, mutateParent, readParent } from './registry.ts';
+import { childById, listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord, unheldAnswer } from './relay-records.ts';
 import { releaseClaims } from './pane-claims.ts';
 import { secretLedger } from './secrets.ts';
@@ -297,7 +297,7 @@ function refusal(child: ChildRecord, asked: FreeInitiator, options: FreeHeldOpti
 
 /** The child in a registry a target names: its id, its name or its pane. */
 function childNamed(record: ParentRecord, target: string): ChildRecord | undefined {
-  return record.children.find((entry) => entry.id === target || entry.name === target || entry.paneId === target) ?? record.children.find((entry) => entry.agentName === target);
+  return childById(record, target) ?? record.children.find((entry) => entry.agentName === target);
 }
 
 /** Whether a registry's live children include what a target names. */

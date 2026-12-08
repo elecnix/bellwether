@@ -41,6 +41,10 @@ The spawner pairs once. Its token is its own, with the role `spawner`, because a
 
 `pairing.json`, in the watch's state directory with mode 0600, keeps the token, the inbox's address, the spawner id, and the approved hosts and machine ids. A changed inbox address pairs again, and so does a token that the person revoked. A denied or expired pairing waits an hour.
 
+When the spawner can't read or make a key, such as a `machine-key` that is a directory or unreadable, the plugin keeps running. It then pairs and says hello without an id, so it serves its hosts by name. The daemon log gives the reason. Each later pairing reads the key again.
+
+An inbox from before machine ids ignored them at pairing. A pairing made with that inbox approved no ids. Once the inbox learns ids, it refuses that hello with 4403. The spawner then pairs again once, and a new pairing card waits for the person to approve the id. If the inbox refuses the id on that second pairing too, the spawner drops the ids from `pairing.json` and serves its hosts by name, so the person doesn't get a card every minute.
+
 ## The hosts it declares
 
 The hello lists this machine by its name up to the first dot. Beside it goes this machine's key id, which the pairing approved, and each saved herdr machine where this daemon holds child records. A start whose card names that id goes to this spawner, whatever name the machine answers to today. When the plugin starts, the daemon sends that list, and again whenever it changes. A new socket then carries the plugin's hello again.

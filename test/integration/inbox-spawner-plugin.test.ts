@@ -23,7 +23,7 @@ interface Rig {
   start(): { spawner: InboxSpawner; stop: () => Promise<void> };
 }
 
-async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: FakeInbox } = {}): Promise<Rig> {
+async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: FakeInbox; env?: Record<string, string> } = {}): Promise<Rig> {
   const inbox = options.inbox ?? (await startFakeInbox());
   if (!options.inbox) t.after(() => inbox.close());
   const stateDir = options.stateDir ?? fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-state-'));
@@ -39,7 +39,7 @@ async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: Fa
       const stop = new AbortController();
       const spawner = new InboxSpawner({
         stateDir,
-        env: { YOUR_ATTENTION_URL: inbox.url },
+        env: { YOUR_ATTENTION_URL: inbox.url, ...options.env },
         home,
         hostname: 'example-self.example.lan',
         machines: () => self.machines,
@@ -203,4 +203,52 @@ test('a machine that gains child records joins the hello on a new socket, within
   spawner.machinesChanged();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(r.inbox.opened, opened, 'the same hosts open no new socket');
+});
+
+test("the hello lists this machine's key id once the pairing approved it", async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  const [asked] = r.inbox.pairs[0]?.asked ?? [];
+  assert.equal(asked?.host, 'example-self');
+  assert.match(String(asked?.id), /^[0-9a-f]{32}$/);
+  assert.deepEqual(r.inbox.framesOf('spawner-hello')[0]?.['machines'], [asked]);
+});
+
+test('a pairing whose inbox kept no machine id pairs again when the inbox refuses the id, and its hello then carries it', async (t) => {
+  const r = await rig(t);
+  r.start();
+  await r.inbox.until('the pairing request', () => r.inbox.pairs.length === 1);
+  // An inbox from before machine ids ignored them at pairing, and refuses them at hello once it learns them.
+  r.inbox.approve(0, { machines: false });
+  await r.inbox.until('a second pairing request', () => r.inbox.pairs.length === 2);
+  assert.ok(r.statuses.some((line) => /^waiting .*pairs again/.test(line)), r.statuses.join('\n'));
+  r.inbox.approve(1);
+  await r.inbox.until('a hello the inbox keeps', () => r.statuses.at(-1) === 'ok' && r.inbox.framesOf('spawner-hello').length === 2);
+  assert.deepEqual(r.inbox.framesOf('spawner-hello')[1]?.['machines'], r.inbox.pairs[1]?.asked);
+});
+
+test('an inbox that refuses the id after the second pairing leaves the spawner serving its hosts by name, with no third card', async (t) => {
+  const r = await rig(t);
+  r.start();
+  await r.inbox.until('the pairing request', () => r.inbox.pairs.length === 1);
+  r.inbox.approve(0, { machines: false });
+  await r.inbox.until('a second pairing request', () => r.inbox.pairs.length === 2);
+  r.inbox.approve(1, { machines: false });
+  await r.inbox.until('a hello without machine ids', () => r.inbox.framesOf('spawner-hello').find((hello) => hello['machines'] === undefined));
+  await r.inbox.until('the socket kept', () => r.statuses.at(-1) === 'ok');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(r.inbox.pairs.length, 2, 'no third pairing card');
+  assert.ok(r.statuses.some((line) => /^degraded .*by name only/.test(line)), r.statuses.join('\n'));
+});
+
+test('a machine key that cannot be read leaves the spawner pairing and serving its hosts by name', async (t) => {
+  const attention = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-attention-'));
+  // A directory where the key should be: no read or mint can give an id.
+  fs.mkdirSync(path.join(attention, 'machine-key'));
+  const r = await rig(t, { env: { YOUR_ATTENTION_HOME: attention } });
+  await paired(r);
+  assert.deepEqual(r.inbox.pairs[0]?.asked, [], 'the pairing asks for no machine id');
+  assert.equal(r.inbox.framesOf('spawner-hello')[0]?.['machines'], undefined);
+  r.inbox.start(start());
+  await r.inbox.until('the start', () => steps(r.inbox).at(-1)?.type === 'start-started');
 });

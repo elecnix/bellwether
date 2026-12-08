@@ -30,7 +30,7 @@ const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
  * @typedef {Record<string, any> & { type: string }} Frame
  * @typedef {Record<string, unknown> & { type: string, id: string }} Step
  * @typedef {{ id: string, steps: Step[], at: string }} Kept
- * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[] }} Pairing
+ * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[], askedAgain?: boolean }} Pairing
  */
 
 /** A host as a card's origin gives it: the machine name up to its first dot. */
@@ -81,11 +81,21 @@ export function ensureMachineId(options = {}) {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.dirname(file), 0o700);
+  // The key is written beside its name and linked into place, as the agent's
+  // client does: the name appears only once its bytes are complete, so a
+  // spawner stopped mid-write never leaves an empty key, and a link never
+  // replaces the key another client landed first.
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
-  } catch (error) {
-    if (/** @type {{ code?: string }} */ (error).code !== 'EEXIST') throw error;
-    // The winner created it first; read the id it wrote.
+    fs.writeFileSync(temp, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+    fs.chmodSync(temp, 0o600);
+    try {
+      fs.linkSync(temp, file);
+      return machineIdOf(publicKey);
+    } catch (error) {
+      if (/** @type {{ code?: string }} */ (error).code !== 'EEXIST') throw error;
+    }
+    // Another client linked its key first; read the id it wrote.
     for (let attempt = 0; attempt < 50; attempt += 1) {
       try {
         return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
@@ -95,10 +105,29 @@ export function ensureMachineId(options = {}) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
     throw new Error(`the machine key at ${file} was created by another client and never became readable`);
+  } finally {
+    fs.rmSync(temp, { force: true });
   }
-  fs.chmodSync(file, 0o600);
-  return machineIdOf(publicKey);
 }
+
+/**
+ * This machine's id, or nothing when the key cannot be read or made, as
+ * your-attention's `machineOriginOrNone` answers. A spawner without an id
+ * still serves its hosts by name, so a key it cannot read costs only the
+ * match that survives a rename.
+ * @param {{ env?: Record<string, string | undefined>, home?: string }} [options]
+ * @returns {{ id?: string, error?: string }}
+ */
+export function machineIdOrNone(options = {}) {
+  try {
+    return { id: ensureMachineId(options) };
+  } catch (error) {
+    return { error: /** @type {Error} */ (error).message };
+  }
+}
+
+/** The close reason the inbox gives a hello that lists a machine id the pairing did not approve. */
+const MACHINE_NOT_APPROVED = /^machine \S+ was not approved/;
 
 /** The same slug the registry gives a session id in `<harness>-<session>` (src/core/paths.ts). */
 function slug(/** @type {string} */ value) {
@@ -199,7 +228,7 @@ const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
  * @property {Record<string, string | undefined>} env
  * @property {string} home
  * @property {string} [hostname]
- * @property {string} [machineId] This machine's key id, as your-attention stamps it; read or made from the key when absent.
+ * @property {string} [machineId] This machine's key id, as your-attention stamps it; read or made from the key when absent. A key that cannot be read or made leaves the spawner serving its hosts by name.
  * @property {() => string[]} machines The other machines where this daemon has child records.
  * @property {(request: ResumeRequest, queued: (answer: ResumeAnswer) => void) => Promise<ResumeAnswer>} resume
  * @property {(state: 'ok' | 'degraded' | 'waiting', reason?: string) => void} status
@@ -220,7 +249,9 @@ export class InboxSpawner {
   constructor(options) {
     this.o = options;
     this.self = shortHost(options.hostname ?? os.hostname());
-    this.machineId = options.machineId ?? ensureMachineId({ env: options.env, home: options.home });
+    /** @type {string | undefined} */
+    this.machineId = options.machineId;
+    if (!this.machineId) this.readMachineKey();
     /** @type {{ host: string, id: string }[]} The machine ids the last hello sent, after the pairing approved them. */
     this.machineIds = [];
     this.log = options.log ?? ((/** @type {string} */ line) => process.stderr.write(`${line}\n`));
@@ -238,6 +269,8 @@ export class InboxSpawner {
     this.hosts = [];
     /** @type {(() => void) | undefined} */
     this.rehello = undefined;
+    /** Whether the next pairing follows an inbox that refused this machine's id. */
+    this.machinesAskedAgain = false;
   }
 
   /** This machine, then each machine with child records, at most 16. */
@@ -245,9 +278,16 @@ export class InboxSpawner {
     return [...new Set([this.self, ...this.o.machines().map((host) => shortHost(host))])].slice(0, 16);
   }
 
-  /** The machines this machine declares: its own host with the id its key gives it. */
+  /** Read this machine's id from its key, or log why the spawner serves its hosts by name alone. */
+  readMachineKey() {
+    const got = machineIdOrNone({ env: this.o.env, home: this.o.home });
+    this.machineId = got.id;
+    if (got.error) (this.o.log ?? ((/** @type {string} */ line) => process.stderr.write(`${line}\n`)))(`no machine id, so this spawner serves its hosts by name only: ${got.error}`);
+  }
+
+  /** The machines this machine declares: its own host with the id its key gives it, or none without a key. */
   machines() {
-    return [{ host: this.self, id: this.machineId }];
+    return this.machineId ? [{ host: this.self, id: this.machineId }] : [];
   }
 
   /** The machine ids a hello lists: the ones declared now that the pairing approved. */
@@ -300,6 +340,22 @@ export class InboxSpawner {
         this.o.status('waiting', 'the inbox no longer knows this spawner token, so it pairs again');
         continue;
       }
+      if (closed.code === 4403 && MACHINE_NOT_APPROVED.test(closed.reason)) {
+        // The pairing record lists a machine id the inbox never approved: an
+        // inbox from before machine ids ignored them at pairing, and checks
+        // them at hello once it learns them. Pairing again asks the person to
+        // approve the id. A pairing that already asked again keeps serving
+        // its hosts by name, so the person never gets a card a minute.
+        if (!pairing.askedAgain) {
+          fs.rmSync(this.pairingFile, { force: true });
+          this.machinesAskedAgain = true;
+          this.o.status('waiting', 'the inbox did not approve this machine\'s id for the spawner token, so it pairs again to have the person approve it');
+          continue;
+        }
+        writePrivate(this.pairingFile, { ...pairing, machines: [] });
+        this.o.status('degraded', `the inbox refused this machine's id again (${closed.reason}); the spawner serves its hosts by name only`);
+        continue;
+      }
       if (closed.rehello) continue;
       if (closed.opened) wait = this.o.reconnectMs ?? 1_000;
       const pause = closed.code === 4403 || closed.code === 4400 ? Math.max(wait, 60_000) : wait;
@@ -320,11 +376,14 @@ export class InboxSpawner {
     const { signal } = this.o;
     const hosts = this.declared();
     try {
+      // A key that could not be read at start may be readable now, and only a
+      // pairing can have the person approve its id.
+      if (!this.machineId) this.readMachineKey();
       const machines = this.machines();
-      const asked = await this.fetch(`${url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `Bellwether on ${this.self}`, role: 'spawner', hosts, machines }), signal });
+      const asked = await this.fetch(`${url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: `Bellwether on ${this.self}`, role: 'spawner', hosts, ...(machines.length ? { machines } : {}) }), signal });
       const body = /** @type {{ id?: string, code?: string, error?: string }} */ (await asked.json());
       if (!asked.ok || !body.id) throw new Error(body.error ?? `the inbox answered ${asked.status}`);
-      this.o.status('waiting', `approve the pairing card in the inbox at ${url} that shows code ${body.code}, for ${hosts.join(', ')} (machine ${machines.map((one) => one.id).join(', ')})`);
+      this.o.status('waiting', `approve the pairing card in the inbox at ${url} that shows code ${body.code}, for ${hosts.join(', ')}${machines.length ? ` (machine ${machines.map((one) => one.id).join(', ')})` : ''}`);
       for (;;) {
         await sleep(this.o.pairPollMs ?? 2_000, signal);
         if (signal.aborted) return undefined;
@@ -336,7 +395,8 @@ export class InboxSpawner {
         }
         if (got.token) {
           /** @type {Pairing} */
-          const pairing = { url, token: got.token, id: `bellwether-${slug(this.self).replace(/\./g, '-').slice(0, 40)}-${crypto.randomBytes(6).toString('hex')}`, hosts, machines };
+          const pairing = { url, token: got.token, id: `bellwether-${slug(this.self).replace(/\./g, '-').slice(0, 40)}-${crypto.randomBytes(6).toString('hex')}`, hosts, machines, ...(this.machinesAskedAgain ? { askedAgain: true } : {}) };
+          this.machinesAskedAgain = false;
           writePrivate(this.pairingFile, pairing);
           this.log(`paired with ${url} for ${hosts.join(', ')}`);
           return pairing;

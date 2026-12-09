@@ -342,6 +342,13 @@ export interface ChannelForm {
    * The answer is the whole sentence a caller reads, naming the machine.
    */
   installed?(entry: string, where: { cwd?: string; env: NodeJS.ProcessEnv; machine: string }): string | undefined;
+  /**
+   * The settings file through which the harness already loads the entry in
+   * every session started in `cwd`, or undefined. A launch leaves such an
+   * entry off its line, because a second copy of an extension the harness
+   * loads on its own makes it exit, and the reply names the file.
+   */
+  loadedBySettings?(entry: string, where: { cwd?: string }): string | undefined;
   /** The arguments a launch line carries for these entries. */
   args(entries: readonly string[]): string[];
   /**

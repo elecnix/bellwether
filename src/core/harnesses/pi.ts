@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { argValue } from '../args.ts';
 import { LOCAL_HOST } from '../machine.ts';
-import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, piSourceIsBellwether, resolvePiExtension } from '../pi-extension.ts';
+import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, piSettingsLoad, piSourceIsBellwether, resolvePiExtension } from '../pi-extension.ts';
 import { lastTranscriptModel, lastTurnError, locatePiTranscript, openCallIn, piSessionModel } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
@@ -65,6 +65,10 @@ const piChannels: ChannelForm = {
     if (source === undefined || !path.isAbsolute(source)) return undefined;
     if (fs.existsSync(source)) return undefined;
     return `${entry} does not exist on machine ${where.machine}: pi would load ${source} there, and that file is not on its disk. Install the extension there, or drop the entry from add_channels.`;
+  },
+  loadedBySettings(entry, where) {
+    const source = piEntrySource(entry);
+    return source === undefined ? undefined : piSettingsLoad(source, where.cwd);
   },
   args: (entries) => entries.flatMap((entry) => {
     const source = piEntrySource(entry);

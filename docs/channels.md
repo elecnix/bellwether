@@ -110,7 +110,7 @@ A removal takes an entry off that one target. The machine's list still gives the
 
 pi has no channel of its own. Its equivalent is the extension list on its launch line, which `-e` adds one extension at a time, and Bellwether treats an `extension:` entry the same way it treats a channel.
 
-pi also loads the extensions its own settings list, in `extensions` or in a package it installed, whatever a launch line contains. `--no-extensions` disables every extension at once, and `-e` can only add, so a launch can switch off every extension or none. A removal here changes only what the launch line names, and an extension pi's own settings load comes back anyway. The reply to `bellwether restart --remove-channel` says that, and `pi remove <source>` is the way to stop one of those, which changes every pi session on the machine.
+pi also loads the extensions its own settings list, in `extensions` or in a package it installed, whatever a launch line contains. `--no-extensions` disables every extension at once, and `-e` can only add, so a launch can switch off every extension or none. A removal here changes only what the launch line names, and an extension pi's own settings load comes back anyway. The reply to `bellwether restart --remove-channel` says that, and `pi remove <source>` is the way to stop one of those, which changes every pi session on the machine. A launch leaves off its line every entry that pi's user settings, or the project's `.pi/settings.json`, already load. Another copy from `-e` registers the same tools twice, and pi exits. Bellwether's reply names the settings file that matched. The record keeps the entry, so the line lists it again once those settings drop it.
 
 ## The channel plan on the record
 

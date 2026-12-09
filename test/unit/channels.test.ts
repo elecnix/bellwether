@@ -6,6 +6,7 @@
 // session's own report as its own choice.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ChannelRefused, checkChannelChange, describeChannels, launchChannels } from '../../src/core/channels.ts';
@@ -166,4 +167,31 @@ test('a Claude Code entry must be one that machine defines or has installed, and
 test('agent_list names what the last launch decided, and a child with no plan is left out', () => {
   const child = (name: string, plan?: { added?: string[]; removed?: string[]; listed?: string[] }) => ({ name, channelPlan: plan }) as never;
   assert.deepEqual(describeChannels([child('plain'), child('kept', { listed: ['server:example-inbox'] }), child('asked', { added: ['extension:/work/review.ts'], removed: ['server:example-old'] })]), ['kept: from the list on the machine that ran it server:example-inbox.', 'asked: added extension:/work/review.ts; removed server:example-old.']);
+});
+
+test('a pi launch skips an extension pi\'s own settings load, and says so, and a removal still finds it', () => {
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-pi-settings-'));
+  const before = process.env['PI_CODING_AGENT_DIR'];
+  process.env['PI_CODING_AGENT_DIR'] = agentDir;
+  try {
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: ['git:github.com/example/schedule-tools', { source: 'npm:example-tools@1.2.0' }], extensions: ['/opt/example/review.ts'] }));
+    const entry = 'extension:git:github.com/example/schedule-tools';
+    const settings = path.join(agentDir, 'settings.json');
+
+    // The entry an earlier restart added, which the session's line then reported.
+    const restart = launchChannels({ kind: 'pi', list: [], reported: [entry], plan: { added: [entry] } });
+    assert.deepEqual(restart.channels, [], 'the line leaves out the extension pi loads on its own');
+    assert.match(restart.note ?? '', new RegExp(`${entry} is not on the launch line: pi's settings in ${settings} already load it`), 'the reply says why');
+    assert.deepEqual(restart.plan.added, [entry], 'the record keeps the add, so the line names it again once pi\'s settings drop it');
+
+    const forms = launchChannels({ kind: 'pi', list: ['extension:npm:example-tools', 'extension:/opt/example/review.ts', 'extension:builtin:mcp'], change: { add: ['extension:https://github.com/example/schedule-tools.git'] } });
+    assert.deepEqual(forms.channels, ['extension:builtin:mcp'], 'a package by another version, a listed path and a git source in URL form all match what pi loads');
+
+    const removed = launchChannels({ kind: 'pi', list: [], reported: [entry], plan: { added: [entry] }, change: { remove: [entry] } });
+    assert.deepEqual(removed.removed, [entry], 'a removal finds an entry the record holds');
+    assert.deepEqual(removed.plan.added ?? [], [], 'and the record drops it');
+  } finally {
+    if (before === undefined) delete process.env['PI_CODING_AGENT_DIR'];
+    else process.env['PI_CODING_AGENT_DIR'] = before;
+  }
 });

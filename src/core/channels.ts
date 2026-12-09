@@ -277,15 +277,26 @@ export function launchChannels(launch: ChannelLaunch): ChannelOutcome {
   const loading = [...base, ...listed, ...added].filter((one) => !removed.includes(one));
   // Bellwether's own entry stays last, and the inbox comes first, so the line
   // reads the way the docs write it and a duplicate reaches it once.
-  const channels = [...new Set([...inbox.filter((one) => !removed.includes(one)), ...loading, ...own])];
+  const planned = [...new Set([...inbox.filter((one) => !removed.includes(one)), ...loading, ...own])];
+  // An entry the harness's own settings already load stays off the line: a
+  // second copy makes the harness exit (pi refuses two extensions with one
+  // tool). The plan keeps it, so the line names it again once those settings
+  // drop it, and a removal still finds it.
+  const skipped: string[] = [];
+  const channels = planned.filter((one) => {
+    if (own.includes(one)) return true;
+    const file = form.loadedBySettings?.(one, { ...(launch.cwd ? { cwd: launch.cwd } : {}) });
+    if (file) skipped.push(`${one} is not on the launch line: ${requireHarness(launch.kind).label}'s settings in ${file} already load it, and ${form.secondCopy}.`);
+    return !file;
+  });
   const plan: ChannelPlan = {};
-  const keptAdded = added.filter((one) => channels.includes(one));
-  const keptRemoved = removed.filter((one) => !channels.includes(one));
-  const keptListed = listed.filter((one) => channels.includes(one));
+  const keptAdded = added.filter((one) => planned.includes(one));
+  const keptRemoved = removed.filter((one) => !planned.includes(one));
+  const keptListed = listed.filter((one) => planned.includes(one));
   if (keptAdded.length) plan.added = keptAdded;
   if (keptRemoved.length) plan.removed = keptRemoved;
   if (keptListed.length) plan.listed = keptListed;
-  const note = launchConfigNote(launch.config);
+  const note = [launchConfigNote(launch.config), ...skipped].filter(Boolean).join(' ');
   return {
     channels,
     plan,

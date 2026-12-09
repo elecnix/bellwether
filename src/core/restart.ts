@@ -315,6 +315,12 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
     const self = childOfCaller(caller);
     if (self) return { kind: 'child', parent: self.parent, child: self.child, self: true };
     if (!own) throw new RestartRefused(`No Bellwether registry for ${ownParentId}, so this session cannot be restarted.`);
+    // A session that was started as a child restarts as that child, which is
+    // what the act does anyway. The change it asks for is checked against the
+    // record the act launches from, so a removal finds what that record put
+    // on the line, and the reply names the line the act will run.
+    const asChild = sessionAsChild(own);
+    if (asChild) return { kind: 'child', parent: asChild.parent, child: asChild.child, self: true };
     return { kind: 'parent', parent: own, self: true };
   }
 
@@ -1775,10 +1781,21 @@ function parentSessionPlan(record: ParentRecord): { kind: string; sessionValue: 
 }
 
 /** The child record of a session that was itself started as a child, so a restart keeps its parent. */
-function sessionAsChild(paneId: string | undefined): { parent: ParentRecord; child: ChildRecord } | undefined {
-  if (!paneId) return undefined;
-  for (const parent of listParents()) {
-    const child = parent.children.find((entry) => !entry.exitedAt && entry.paneId === paneId && hostOf(entry) === LOCAL_HOST);
+function sessionAsChild(record: Pick<ParentRecord, 'id' | 'paneId' | 'session'>): { parent: ParentRecord; child: ChildRecord } | undefined {
+  const live = (entry: ChildRecord): boolean => !entry.exitedAt && hostOf(entry) === LOCAL_HOST;
+  // The pane first, as before. A child record can name the pane its last run
+  // had while the session's own record names the one it runs in now, so the
+  // harness session, which both records name, finds it too.
+  const parents = listParents().filter((parent) => parent.id !== record.id);
+  if (record.paneId) {
+    for (const parent of parents) {
+      const child = parent.children.find((entry) => live(entry) && entry.paneId === record.paneId);
+      if (child) return { parent, child };
+    }
+  }
+  if (!record.session) return undefined;
+  for (const parent of parents) {
+    const child = parent.children.find((entry) => live(entry) && entry.session !== undefined && sameSessionValue(entry.session.value, record.session));
     if (child) return { parent, child };
   }
   return undefined;
@@ -1813,7 +1830,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // A session that was itself started as a child restarts as that child: the
   // same child id and MCP configuration, and its own parent reads the close as
   // part of the restart rather than as an exit.
-  const asChild = options.paneGone ? undefined : sessionAsChild(record.paneId);
+  const asChild = options.paneGone ? undefined : sessionAsChild(record);
   if (asChild) {
     const outcome = await restartChild(client, asChild.parent.id, asChild.child.id, hooks, options);
     mutateParent(record.id, (parentRecord) => {

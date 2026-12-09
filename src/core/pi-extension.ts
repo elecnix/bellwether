@@ -168,6 +168,63 @@ export function piExtensionEntries(argv: readonly string[], cwd?: string): strin
   return entries;
 }
 
+/**
+ * One pi extension source in the form two spellings of it share: an npm
+ * package without its version, a git repository without its scheme, user,
+ * `.git` or ref, and a path made absolute against the directory that names it.
+ */
+function sourceKey(source: string, base: string): string {
+  const trimmed = source.trim();
+  if (trimmed.startsWith('npm:')) return `npm:${trimmed.slice(4).replace(/(?<=.)@[^/]*$/, '')}`;
+  const git = /^(git:|https?:\/\/|ssh:\/\/|git@)/i.test(trimmed);
+  if (git) {
+    const repo = trimmed
+      .replace(/^git:/i, '')
+      .replace(/^[a-z]+:\/\//i, '')
+      .replace(/^[^@/]+@/, '')
+      .replace(/^([^/:]+):(?!\d)/, '$1/')
+      .replace(/@[^/]*$/, '')
+      .replace(/\.git$/, '')
+      .replace(/\/+$/, '');
+    return `git:${repo.toLowerCase()}`;
+  }
+  if (/^[a-z]+:/i.test(trimmed)) return trimmed;
+  return path.resolve(base, trimmed.replace(/^~(?=\/)/, os.homedir()));
+}
+
+/**
+ * The settings file that already has pi load an extension source in every
+ * session started in `cwd`, or undefined when none does. pi loads each entry
+ * of `packages` and of `extensions`, from the user's settings and from the
+ * project's `.pi/settings.json`, whatever a launch line names, and a second
+ * copy from `-e` registers the same tools twice, which makes pi exit. A
+ * package whose filter lists no extension loads none.
+ */
+export function piSettingsLoad(source: string, cwd: string | undefined, agentDir: string = piAgentDir()): string | undefined {
+  const files = [path.join(agentDir, 'settings.json'), ...(cwd ? [path.join(cwd, '.pi', 'settings.json')] : [])];
+  for (const file of files) {
+    const settings = readSettings(file);
+    if (!settings) continue;
+    const base = path.dirname(file);
+    const wanted = sourceKey(source, cwd ?? base);
+    const named: string[] = [];
+    if (Array.isArray(settings['packages'])) {
+      for (const entry of settings['packages'] as unknown[]) {
+        if (typeof entry === 'string') named.push(entry);
+        else if (typeof entry === 'object' && entry !== null) {
+          const { source: from, extensions } = entry as { source?: unknown; extensions?: unknown };
+          if (typeof from !== 'string') continue;
+          if (Array.isArray(extensions) && extensions.length === 0) continue;
+          named.push(from);
+        }
+      }
+    }
+    if (Array.isArray(settings['extensions'])) named.push(...(settings['extensions'] as unknown[]).filter((entry): entry is string => typeof entry === 'string'));
+    if (named.some((one) => sourceKey(one, base) === wanted)) return file;
+  }
+  return undefined;
+}
+
 /** Whether a Bellwether copy carries the stand-down guard, built or in its sources. */
 function hasGuard(dir: string): boolean {
   return fs.existsSync(path.join(dir, 'dist', 'core', 'pi-extension.js')) || fs.existsSync(path.join(dir, 'src', 'core', 'pi-extension.ts'));

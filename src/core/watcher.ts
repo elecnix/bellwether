@@ -1900,7 +1900,11 @@ export class Watcher {
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
     const record = readParent(this.parentId);
-    const child = record?.children.find((entry) => entry.id === report.childId || entry.name === report.childName);
+    // The child id decides. A name can belong to a stopped child and to the
+    // live one spawned after it under the same name, so a name alone finds
+    // only a child that has not exited.
+    const children = record?.children ?? [];
+    const child = (report.childId ? children.find((entry) => entry.id === report.childId) : undefined) ?? children.find((entry) => !entry.exitedAt && entry.name === report.childName);
     if (!child) {
       // The child was given away while this line waited: it belongs to the session that took it now (issue #600).
       const handed = record && report.childId ? giftedHolder(record, report.childId) : undefined;

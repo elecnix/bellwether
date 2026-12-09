@@ -394,6 +394,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * of closes costs one `pane.list`, not one per session.
    */
   const reconcileQuiet = (): void => {
+    // A closed daemon judges no pane: the next daemon on this home serves its sessions, and their records are that one's to write.
+    if (closed) return;
     if (quietRun) {
       quietAgain = true;
       return;
@@ -405,7 +407,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const client = herdrOfThisMachine();
           const exits = await reconcileQuietParents({
             client,
-            connected: (parentId) => services.has(parentId),
+            // Once this daemon closes, every session counts as connected, so a pass in flight writes no exit.
+            connected: (parentId) => closed || services.has(parentId),
             log,
             now,
             retireOps,
@@ -420,6 +423,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           } catch {
             // Not being able to ask is no proof that a child stopped, so the loose match keeps its record.
           }
+          if (closed) return;
           pruneRelayRecords({
             connected: connectedChildIds(),
             ...(agents ? { agents } : {}),
@@ -461,7 +465,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         );
       }
       const agents = reads.get(socket);
-      if (!agents) continue;
+      // A read that answered after this daemon closed is no verdict on a session the next daemon may serve.
+      if (!agents || closed) continue;
       followParentPane(record.id, agents, { connected: [...attached.values()].some((entry) => entry.parentId === record.id), log, now });
     }
   };

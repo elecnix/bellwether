@@ -252,3 +252,31 @@ test('a service closes, its pane then goes away, and the quiet pass records the 
     }
   });
 });
+
+test('a daemon that closes stops its quiet pass, so a session it never served keeps its pane', async () => {
+  await inHome(async (space) => {
+    const herdr = await startFakeHerdr({ respond: panesFrom([]) });
+    // The start's pass reads herdr's agents; holding that read keeps the pass in flight across the close.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    class Held extends HerdrClient {
+      override async agentList(): ReturnType<HerdrClient['agentList']> {
+        await held;
+        return super.agentList();
+      }
+    }
+    try {
+      const daemon = await startDaemon({ socketPath: space.socket, home: space.home, factory: fakeFactory, herdr: () => new Held({ socketPath: herdr.socketPath }) });
+      await daemon.close();
+      // A session the next daemon on this home serves: its pane is that daemon's to judge, never this closed one's.
+      const later = emptyParent('pi', 'served-next', space.home, { paneId: 'w1:p9', herdrSocket: herdr.socketPath });
+      saveParent(later);
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(readParent(later.id)?.paneEnd, undefined, 'the closed daemon wrote a pane end');
+    } finally {
+      release();
+      await herdr.stop();
+    }
+  });
+});

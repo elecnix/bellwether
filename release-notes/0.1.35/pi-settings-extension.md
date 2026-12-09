@@ -1,5 +1,5 @@
 ---
-prs: [PRNUM]
+prs: [683]
 ---
 A pi session whose own settings already load an extension no longer has that extension on its launch line too. Before this change, a restart that included such an entry started pi with `-e <source>` next to the copy that pi's settings load. pi then exited at once, because two extensions registered the same tool.
 

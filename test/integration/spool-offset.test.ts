@@ -4,6 +4,8 @@
 // (issue #477).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
@@ -53,7 +55,7 @@ async function watch(parentId: string, tickMs = 20): Promise<{ stop: () => Promi
 }
 
 test('a parent that read a spool with non-ASCII text is quiet enough to prune', async () => {
-  const home = fs.mkdtempSync('/tmp/bellwether-spool-offset-');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-spool-offset-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
   const at = Date.now() - 10 * DAY;
@@ -86,7 +88,7 @@ test('a parent that read a spool with non-ASCII text is quiet enough to prune', 
 });
 
 test('a report appended after a non-ASCII one is read once, and the record keeps the position in bytes', async () => {
-  const home = fs.mkdtempSync('/tmp/bellwether-spool-resume-');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-spool-resume-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
   const at = Date.now() - 10 * DAY;

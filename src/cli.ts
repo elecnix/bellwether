@@ -47,7 +47,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, daemonCron, ensureDaemon, requireDaemonFeature, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -279,24 +279,57 @@ async function observeCommand(flags: Flags): Promise<number> {
   const socketPath = process.env['BELLWETHER_DAEMON_SOCKET'] ?? path.join(home, 'daemon.sock');
   let interrupted = false;
   let current: { close: () => void } | undefined;
+  let wake: () => void = () => {};
   process.on('SIGINT', () => {
     interrupted = true;
     current?.close();
+    wake();
   });
-  let snapshot: Topology | undefined;
-  for (;;) {
-    const stream = await observeDaemon({
-      home,
-      socketPath,
-      observer: name,
-      token,
-      ...(machines.length ? { machines } : {}),
-      onSnapshot: (next) => {
-        if (json) console.log(JSON.stringify({ type: 'snapshot', topology: next }));
-        else for (const line of describeTopology(next)) console.log(line);
-      },
-      onEvent: (events) => printEvents(events, json),
+  const pause = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
     });
+  let snapshot: Topology | undefined;
+  // An observer never starts a daemon (issue #728). With none to connect to,
+  // it says so once and tries again after a wait that doubles up to a
+  // ceiling, for as long as the home exists, so a collector run as a service
+  // outlasts a restart of the daemon.
+  let waitMs = OBSERVE_RETRY_FIRST_MS;
+  let waiting = false;
+  for (;;) {
+    if (!fs.existsSync(home)) {
+      console.error(`Bellwether's home ${home} was removed, so this observer has no daemon to wait for and stops.`);
+      return 1;
+    }
+    let stream: Awaited<ReturnType<typeof observeDaemon>>;
+    try {
+      stream = await observeDaemon({
+        home,
+        socketPath,
+        observer: name,
+        token,
+        ...(machines.length ? { machines } : {}),
+        onSnapshot: (next) => {
+          if (json) console.log(JSON.stringify({ type: 'snapshot', topology: next }));
+          else for (const line of describeTopology(next)) console.log(line);
+        },
+        onEvent: (events) => printEvents(events, json),
+      });
+    } catch (error) {
+      if (!(error instanceof NoDaemonToObserve)) throw error;
+      if (!waiting) console.error(error.message);
+      waiting = true;
+      await pause(waitMs);
+      if (interrupted) return 0;
+      waitMs = Math.min(waitMs * 2, OBSERVE_RETRY_CEILING_MS);
+      continue;
+    }
+    waiting = false;
+    waitMs = OBSERVE_RETRY_FIRST_MS;
     current = stream;
     // A hand-over closed the stream: the same snapshot names what changed while the observer was away.
     const previous = snapshot;
@@ -304,9 +337,14 @@ async function observeCommand(flags: Flags): Promise<number> {
     await stream.done;
     if (interrupted) return 0;
     if (previous && !json) console.log('RECONNECTED the daemon handed over, or stopped; watching again');
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await pause(OBSERVE_RETRY_FIRST_MS);
+    if (interrupted) return 0;
   }
 }
+
+/** The first wait of an observer with no daemon to connect to, and the ceiling its doubling stops at. */
+export const OBSERVE_RETRY_FIRST_MS = 250;
+export const OBSERVE_RETRY_CEILING_MS = 30_000;
 
 /**
  * Which level a machine doctor cannot connect to takes (issue #511). A machine

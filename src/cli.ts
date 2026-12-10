@@ -4,6 +4,7 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
+import { binariesLines } from './core/machine-binaries.ts';
 import { placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
@@ -23,7 +24,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
-import { machineHerdrReport, machineHerdrSession, setMachineHerdr } from './core/machine-config.ts';
+import { machineHerdrReport, machineHerdrSession, setMachineBinary, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
@@ -399,6 +400,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
   const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
   for (const line of machine.lines) console.log(`  ${line}`);
+  // gh, git and ssh as the daemon found them, which a service unit's PATH may lack (issue #551).
+  for (const line of binariesLines(daemonLive ? readLock(bellwetherHome())?.binaries : undefined, daemonLive)) console.log(`  ${line}`);
   // The saved herdr machines, listed once for the move check and the placement lines below.
   let listing: Promise<MachineProfile[]> | undefined;
   const savedMachines: MachineLister = () => (listing ??= listMachines());
@@ -793,8 +796,17 @@ async function cronCommand(verb: string | undefined, named: string | undefined, 
  * watches into the machine file (issue #504). A running daemon reads the file
  * at each call, so nothing restarts.
  */
-function machineCommand(verb: string | undefined, flags: Flags): number {
-  if (verb !== 'herdr') throw new Error(`unknown machine command ${verb ?? '(none)'}; expected \`bellwether machine herdr --session NAME\` or \`--socket PATH\``);
+function machineCommand(verb: string | undefined, flags: Flags, name?: string): number {
+  if (verb === 'binary') {
+    // Where this machine's daemon runs gh, git or ssh, for a daemon whose service PATH lacks one (issue #551).
+    if (!name) throw new Error('machine binary needs a program, as `bellwether machine binary gh --path /path/to/gh` or `--clear`');
+    const program = str(flags, 'path');
+    if (Boolean(program) === (flags['clear'] === true)) throw new Error('machine binary needs one of --path PATH or --clear');
+    const file = setMachineBinary(name, program ? path.resolve(program) : undefined);
+    console.log(program ? `${file} names ${name} as ${path.resolve(program)}; this machine's daemon runs it from its next call` : `${file} no longer names ${name}; this machine's daemon looks for it on its PATH at its next start`);
+    return 0;
+  }
+  if (verb !== 'herdr') throw new Error(`unknown machine command ${verb ?? '(none)'}; expected \`bellwether machine herdr --session NAME\`, \`--socket PATH\` or \`bellwether machine binary NAME --path PATH\``);
   // A parent's daemon on another machine asks which session to bridge to: the one this file records, or none.
   if (flags['print'] === true) {
     console.log(JSON.stringify(machineHerdrSession() ?? {}));
@@ -894,6 +906,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
   { verb: 'machine', text: '  machine herdr --session NAME | --socket PATH  name the herdr session this machine\'s daemon watches, in ~/.config/bellwether/machine.json' },
   { verb: 'machine', text: '  machine herdr --print                        print that session as JSON, which a parent on another machine bridges to' },
+  { verb: 'machine', text: '  machine binary gh|git|ssh --path PATH | --clear  name where this machine\'s daemon runs gh, git or ssh, in the same file' },
   { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
   { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
   { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },
@@ -1066,7 +1079,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
-  if (command === 'machine') return machineCommand(positional[0], flags);
+  if (command === 'machine') return machineCommand(positional[0], flags, positional[1]);
   if (command === 'channels') return await channelsCommand(positional[0], positional.slice(1), bellwetherHome());
   if (command === 'report') return report(rest);
   if (command === 'adopt') return adoptCommand(rest);

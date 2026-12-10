@@ -23,7 +23,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { withConfigLock, writeConfigDocument } from './config-lock.ts';
 import { configHome, defaultSocket, HerdrClient, sessionSocket, socketOfMachineHerdr } from './herdr-client.ts';
-import { machineConfigPath, readMachineConfig, readMachineDocument, type MachineHerdr, type SeededFrom } from './machine-file.ts';
+import { MACHINE_TOOLS, machineConfigPath, readMachineConfig, readMachineDocument, type MachineHerdr, type SeededFrom } from './machine-file.ts';
 import { bellwetherHome } from './paths.ts';
 
 /** The machine file could not be written as asked, with the reason and what to do. */
@@ -177,6 +177,39 @@ export function setMachineHerdr(herdr: { session: string } | { socket: string },
     const read = readMachineDocument(file);
     if (!read.doc) throw new MachineConfigRefused(`${read.problem}. Fix or remove it first; nothing was written.`);
     writeConfigDocument(file, { ...read.doc, herdr });
+  });
+  return file;
+}
+
+/**
+ * Name where this machine's daemon runs one of gh, git or ssh, or with no path
+ * forget it, in the file's `binaries` section (issue #551). The path must be
+ * an executable file, so a typo is refused with nothing written. Every other
+ * key stays as it was, under the lock the herdr entry takes.
+ */
+export function setMachineBinary(name: string, program: string | undefined, options: { home?: string; env?: NodeJS.ProcessEnv } = {}): string {
+  if (!(MACHINE_TOOLS as readonly string[]).includes(name)) throw new MachineConfigRefused(`the machine file names ${MACHINE_TOOLS.join(', ')} under binaries, and not ${name}; nothing was written.`);
+  if (program !== undefined) {
+    let executable = false;
+    try {
+      fs.accessSync(program, fs.constants.X_OK);
+      executable = fs.statSync(program).isFile();
+    } catch {
+      executable = false;
+    }
+    if (!executable) throw new MachineConfigRefused(`${program} is not an executable file, so it cannot be this machine's ${name}; nothing was written.`);
+  }
+  const env = options.env ?? process.env;
+  const file = machineConfigPath(env);
+  withConfigLock(options.home ?? bellwetherHome(), () => {
+    const read = readMachineDocument(file);
+    if (!read.doc) throw new MachineConfigRefused(`${read.problem}. Fix or remove it first; nothing was written.`);
+    const held = read.doc['binaries'];
+    const binaries: Record<string, unknown> = typeof held === 'object' && held !== null && !Array.isArray(held) ? { ...(held as Record<string, unknown>) } : {};
+    if (program === undefined) delete binaries[name];
+    else binaries[name] = program;
+    const { binaries: _old, ...rest } = read.doc;
+    writeConfigDocument(file, Object.keys(binaries).length ? { ...rest, binaries } : rest);
   });
   return file;
 }

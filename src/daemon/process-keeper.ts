@@ -183,12 +183,15 @@ export class MemoryWatch {
     this.stopWhenEmpty();
   }
 
+  /** Drop every kept group and the timer, as the daemon that built this watch does at its close. */
+  stop(): void {
+    this.kept.clear();
+    this.stopWhenEmpty();
+  }
+
   private stopWhenEmpty(): void {
     if (this.kept.size || !this.timer) return;
     this.clearTimer(this.timer);
     this.timer = undefined;
   }
 }
-
-/** The daemon's one memory watch, which every supervisor shares unless a test gives its own. */
-export const daemonMemoryWatch = new MemoryWatch();

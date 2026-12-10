@@ -7,11 +7,11 @@
 // nothing, and the receipt in each report makes a second delivery harmless.
 import { relayOutboxPath } from '../core/paths.ts';
 import { reportsWaiting } from '../core/relay-register.ts';
-import { listForwards, newReportReceipt, retireAnswerReceipt, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
+import { listForwards, newReportReceipt, verdictReceipt, retireAnswerReceipt, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
 import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
-import type { FarDepthRequest, ReportStatus, ReportVia } from '../core/types.ts';
+import type { FarDepthRequest, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
 import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport } from './protocol.ts';
 
 export interface RelayOutboxOptions {
@@ -183,6 +183,19 @@ export class RelayOutbox {
     if (!result) return `The report went to the parent's daemon, which has not acknowledged it yet. It is ${saved}, and it is sent again whenever that daemon reconnects, until it does. Do not report it again.`;
     if (result.refused) return `The parent's daemon refused report ${entry.receipt}: ${result.refused}. It stays in ${relayOutboxPath(entry.receipt)} and is not sent again.`;
     return `Reported ${status} to the parent on another machine, as ${record.name}.`;
+  }
+
+  /**
+   * A verdict the far judge reached about a child on this machine (issue
+   * #693), under the receipt `key` gives it. It waits on disk like a report until the parent's daemon takes it,
+   * and goes to each connected daemon of that parent now, without waiting for
+   * the acknowledgement. Its status and text read as a progress report, for a
+   * parent's daemon that predates the field.
+   */
+  verdict(record: RelayRecord, verdict: RelayVerdict, key: string): void {
+    const entry: ForwardEntry = { receipt: verdictReceipt(record.childId, key), childId: record.childId, parentId: record.parentId, status: 'progress', text: verdictText(record, verdict), at: new Date(this.now()).toISOString(), verdict };
+    this.keep(entry);
+    for (const listener of this.subscribers) if (listener.parentIds.has(entry.parentId)) listener.send(toReport(entry));
   }
 
   /**
@@ -569,7 +582,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.depthRequest ? { depthRequest: entry.depthRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.depthRequest ? { depthRequest: entry.depthRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}), ...(entry.verdict ? { verdict: entry.verdict } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */
@@ -631,4 +644,15 @@ export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, lo
     }
   }
   return sent;
+}
+
+/** The words a parent's daemon that predates verdicts shows for one, as a progress report. */
+function verdictText(record: RelayRecord, verdict: RelayVerdict): string {
+  if (verdict.event === 'stuck') return verdict.call ? `${record.name} has been inside one ${verdict.call.tool} call since ${verdict.call.since}, with no result recorded, on its own machine.` : `${record.name} has produced nothing since ${verdict.quietSince ?? 'its last activity'}, and herdr on its machine has no status for it.`;
+  if (verdict.event === 'mute') return `${record.name} cannot report: ${verdict.mute?.why ?? 'its session offers no parent_report'}.`;
+  if (verdict.event === 'heard') return `${record.name} can report again.`;
+  if (verdict.event === 'released') return `${record.name}'s machine hands judging back to its parent.`;
+  if (verdict.event === 'judging') return `${record.name} is judged on its own machine from now on, in pane ${verdict.paneId ?? 'unknown'}.`;
+  if (verdict.event === 'inactive') return `${record.name} has been quiet since ${verdict.quietSince ?? 'its last activity'} on its own machine.`;
+  return `${record.name} finished turn ${verdict.completionSeq ?? 'unnumbered'} on its own machine${verdict.turnFailed ? `, which failed: ${verdict.turnFailed.message}` : ''}.`;
 }

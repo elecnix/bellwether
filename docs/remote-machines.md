@@ -49,6 +49,25 @@ When the machine is unreachable, the reply says so and returns the child's last 
 
 A resume goes back to the machine where the child last ran. To change that machine, call `agent_move`. [moving.md](moving.md) describes it.
 
+## Events judged on the child's machine
+
+A child's own machine judges its turns, because the facts sit there: herdr's status for its pane, the events its adapter sends, and its transcript ([#693](https://github.com/elecnix/bellwether/issues/693)). Its daemon runs the rules a parent's daemon runs for a child beside it. It sends each `stuck`, `inactive` and `idle` event through the relay outbox, the way a report goes. A `stuck` event carries the open call. An `idle` event carries the turn's last message and its outcome. When the child can't report, its parent gets a `mute` event by this path too ([#552](https://github.com/elecnix/bellwether/issues/552)).
+
+The hand-over works in four steps:
+
+1. In its subscribe, the parent's daemon lists these events among what it takes. A daemon there sends them only to a parent's daemon whose subscribe lists them, so an older parent's daemon goes on judging the child itself.
+2. Once the child's adapter says hello there, that daemon sends the pane it judges the child in, with herdr's turn number at that moment.
+3. The parent's daemon writes that pane on the child's record and stops judging the child in it. It still tells every turn up to that number, so no turn goes untold across the hand-over.
+4. Some children stay with the parent's daemon, which reads their screen as before: a child whose adapter never says hello, and a child whose harness doesn't record its turns where that machine can read them.
+
+The daemon there follows the child's pane, not its adapter's connection. When the adapter's last connection closes, that daemon goes on judging the pane and reads the turn from the child's transcript. A daemon there that starts again follows each pane its relay records name, with no hello, and announces it once more under the receipt it used before. It stops when the pane ends, or when the child's next run says hello from another pane.
+
+When herdr refuses that daemon's subscription, or anything else stops it judging a pane, it hands the child back with a `released` entry. Each hand-back opens a new epoch on the relay record, and every entry records its epoch. The parent's daemon then judges the child again from its next turn. It ignores a `stuck`, `inactive` or `idle` entry from any epoch but the one the child's record names, so a judge there that missed its own hand-back can't speak twice.
+
+Each event enters the relay outbox under a receipt made from what it tells, such as the call's id or the turn's number. Only then does that daemon note it on the relay record. A daemon that stops between the two sends the same entry again, and the parent's daemon takes it once. The parent's daemon also offers an `idle` event only for a turn newer than the one its record says the parent heard, and a `stuck` event only for a call other than the one it told. [model/FarJudge.tla](https://github.com/elecnix/bellwether/blob/main/model/FarJudge.tla) checks the hand-over, the hand-back, a closed adapter connection, a dropped link and a restart of the daemon there. Its `OneJudge` invariant states that a live child always has a judge on one side, or a hand-back that the parent's daemon hasn't taken yet.
+
+The thresholds of `agent_spawn` and of the `watch` field of `agent_patch` reach that machine too: a spawn passes them to `relay-register`, and a patch of a live child sends them over the connection. When that machine can't take them, the reply says so and names the thresholds it keeps.
+
 ## Messages to a child there
 
 `agent_send` to a `claude`, `pi` or `omp` child on another machine puts the message in the child's session, as it does on this machine. Over the connection it already holds for reports, the parent's daemon sends `relay-message`. The daemon on the child's machine pushes the message to the child's own Bellwether server or extension there, and its result says whether the session took it.

@@ -52,6 +52,8 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 /** The pull request that brought the packaged slack-bot plugin and the owner in a plugin's init frame. */
 const PR_SLACK_BOT = 604;
 const PR_INBOX_SPAWNER = 621;
+/** The pull request that has a far child judged on its own machine (issue #693). Set when it opens. */
+const PR_FAR_JUDGE = 768;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
@@ -601,6 +603,18 @@ const BASE: readonly Feature[] = [
   ...brought('notice', 6, '0.1.36', {
     child_activity: "A child's adapter reports when its turn starts and ends and when a tool call starts and returns, so a call that never returns raises one stuck event with the tool and its age, and a redraw on the screen resets nothing.",
   }, [746]),
+  // The daemon on a child's machine judges that child for a parent on another
+  // machine, from the harness's own record of the turn, and sends each verdict
+  // through its relay outbox (issue #693). A parent's daemon that reads this
+  // name from that machine offers no stuck, inactive or idle event of its own
+  // for a child there. An older daemon there does not list it, and the parent
+  // judges the child as before.
+  ...brought('argument', 6, '0.1.36', {
+    'relay-report.verdict': "The machine a child runs on judges its turns, and the parent on another machine hears one stuck event per call and one idle event per turn, with the turn's outcome, from that machine alone.",
+  }, [PR_FAR_JUDGE]),
+  ...brought('request', 6, '0.1.36', {
+    'relay-thresholds': "agent_patch's watch field hands a far child's new thresholds to the machine that judges it, which uses them from its next look.",
+  }, [PR_FAR_JUDGE]),
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
   }, [689]),

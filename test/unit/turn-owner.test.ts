@@ -27,6 +27,8 @@ const NOT_MINE: Record<string, string> = {
   'src/core/classifier.ts next': "the classifier's own state for a child, which the watcher keeps in memory",
   'src/core/remote.ts registration': 'what relay-register answers about the files it wrote on its machine',
   'src/integrations/claude/transcript.ts this': 'a transcript reader keeps the file it reads',
+  'src/daemon/relay-judge.ts judged': "the far judge's own memory of a child it follows, never a child record (issue #693)",
+  'src/daemon/relay-judge.ts entry': 'a relay record, which keeps the call the far judge told so its daemon never tells it twice (issue #693)',
   'src/core/knowledge-lineage.ts kept': 'a knowledge entry, which keeps the transcript path its card names and whether the last check found that file (issue #501)',
 };
 

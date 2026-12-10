@@ -522,6 +522,18 @@ export interface ChildRecord {
    * id names one call of one run, so a later run's calls never match it.
    */
   readonly stuckCall?: string;
+  /**
+   * The pane in which the child's own machine judges its turns and sends each
+   * verdict (issue #693). While it names the child's pane, the parent's
+   * watcher offers no stuck, inactive or idle event of its own for the child.
+   */
+  readonly judgedFar?: { paneId: string; since: string; after?: number; epoch?: number };
+  /**
+   * The highest epoch the child's own machine handed judging back in (issue
+   * #693). An announcement from that epoch or an earlier one, which can cross
+   * after the hand-back, takes nothing back.
+   */
+  readonly farReleased?: number;
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */
@@ -1507,6 +1519,52 @@ export interface OutboxEntry {
 }
 
 /** One report a child wrote to its parent's spool file. */
+/**
+ * What the child's own machine concluded about a turn of a child it runs, for
+ * the parent's daemon on another machine (issue #693). That machine reads the
+ * child's turn from the harness's own record, runs the classifier, and sends
+ * the verdict through its relay outbox. The parent's watcher words the event
+ * from these fields, as it words its own.
+ */
+export interface RelayVerdict {
+  /**
+   * `judging` says that machine judges the child in `paneId` from now on, and
+   * carries no event for the parent. `released` hands judging back: that
+   * machine can no longer judge the child, and the parent judges it again
+   * from its next turn. `mute` says the child cannot report (issue #552), and
+   * `heard` that it can again.
+   */
+  event: 'judging' | 'released' | 'stuck' | 'inactive' | 'idle' | 'mute' | 'heard';
+  /**
+   * The epoch that machine judged in, which each hand-back raises. The parent
+   * takes a stuck, inactive or idle verdict only under the epoch it holds, so
+   * a judge that goes on after a hand-back it sent is never heard twice
+   * (model/FarJudge.tla, OneJudge). Absent from a daemon that predates it, which counts as 1.
+   */
+  epoch?: number;
+  /** For a mute verdict: what that machine saw, and what the child lost. */
+  mute?: ChildMute;
+  /** herdr's status for the child on its own machine when the verdict was reached. */
+  status?: string;
+  /** When the quiet that a stuck or inactive verdict speaks for began. */
+  quietSince?: string;
+  /** The call a stuck or inactive verdict names: the one the harness recorded open. */
+  call?: { id: string; tool: string; detail?: string; since: string };
+  /** For an inactive verdict: how many notices this quiet spell has sent, this one included. */
+  notices?: number;
+  /**
+   * For an idle verdict: the turn number herdr gave, and the pane that ran it.
+   * For a judging verdict: the pane, and the turn number that machine counts
+   * after, whose end and every earlier one stay the parent's to tell.
+   */
+  completionSeq?: number;
+  paneId?: string;
+  /** For an idle verdict: the provider or authentication error the turn ended on, with `firstTurn` when the pane had finished none. */
+  turnFailed?: TurnError;
+  /** For an idle verdict: the turn's last assistant message, as the transcript there holds it. */
+  lastMessage?: string;
+}
+
 export interface SpoolReport {
   parentId: string;
   parentPaneId?: string;
@@ -1537,6 +1595,12 @@ export interface SpoolReport {
    * checked the pair's token first.
    */
   peer?: { from: string; name: string; kind: string; id: string };
+  /**
+   * Set on a line that carries no report but a verdict the child's own
+   * machine reached about it (issue #693). The line keeps the receipt of the
+   * relay outbox entry that carried it, so a retried hand-over applies once.
+   */
+  verdict?: RelayVerdict;
   /**
    * Set on a line that carries no report but a give's notice to the recipient
    * (issue #600): the session that gave the child, and why. The daemon that

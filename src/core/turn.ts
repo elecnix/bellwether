@@ -49,6 +49,10 @@
 //                        transcript recorded it
 //   stuckCall            the tool call the last stuck event     stuckCallTold                  never
 //                        named (issue #693)
+//   judgedFar            the pane the child's own machine        judgedFarFrom, judgedFarEnded  never; it counts only
+//                        judges it in, with its epoch (#693)                                    while it names the pane
+//   farReleased          the highest epoch that machine          judgedFarEnded                 never
+//                        handed judging back in
 //
 // Which path calls which transition:
 //
@@ -61,7 +65,7 @@
 //   carry.ts            transcriptLeft: the file belongs to the source machine
 //   recover-crossing.ts transcriptLeft, transcriptFound
 //   watcher.ts          statusChanged, busyAt, turnNumbered, stateSeqSeen, turnTold, inactiveNoticed,
-//                       transcriptFound, stuckCallTold
+//                       transcriptFound, stuckCallTold, judgedFarFrom, judgedFarEnded
 //   tools.ts            transcriptFound
 //   free.ts             firstTurn
 import type { ToolSource } from './tool-source.ts';
@@ -69,7 +73,7 @@ import type { TurnError } from './transcript.ts';
 import type { ChildRecord } from './types.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
-export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed', 'stuckCall'] as const;
+export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed', 'stuckCall', 'judgedFar', 'farReleased'] as const;
 export type TurnField = (typeof TURN_FIELDS)[number];
 
 type Writable = { -readonly [K in TurnField]: ChildRecord[K] };
@@ -220,6 +224,26 @@ export function turnFailed(record: ChildRecord, failure: TurnError | undefined):
  */
 export function stuckCallTold(record: ChildRecord, id: string): void {
   writable(record).stuckCall = id;
+}
+
+/**
+ * The child's own machine said it judges the child in `paneId` (issue #693),
+ * counting after turn `after`. The record keeps the pane, so a child that runs in another pane later is
+ * judged here again until that machine says so for the new one.
+ */
+export function judgedFarFrom(record: ChildRecord, paneId: string, at: string, after: number | undefined, epoch: number): void {
+  writable(record).judgedFar = { paneId, since: at, ...(after === undefined ? {} : { after }), epoch };
+}
+
+/**
+ * The child's own machine handed judging back for `epoch` (issue #693): the
+ * parent judges the child again from its next turn, unless it already holds
+ * a later epoch, and an announcement from this epoch takes nothing back.
+ */
+export function judgedFarEnded(record: ChildRecord, epoch: number): void {
+  const entry = writable(record);
+  if (entry.judgedFar && (entry.judgedFar.epoch ?? 1) <= epoch) delete entry.judgedFar;
+  entry.farReleased = Math.max(entry.farReleased ?? 0, epoch);
 }
 
 /** The Bellwether tools a launch gives the child's harness, as `tool-source.ts` chose them. */

@@ -7,6 +7,7 @@
 // The child gets no address to call back on, because the parent's daemon
 // connects to it. Reading the child's last message goes over that same
 // connection, which the daemon's relay links hold.
+import { DEFAULT_INACTIVE_MS } from './inactivity.ts';
 import { heldByAdoption, reclaimsFarRecord } from './authority.ts';
 import { harnessFor } from './harnesses/index.ts';
 import type { DroppedVariable } from './relay-env.ts';
@@ -102,14 +103,19 @@ export interface RemoteOps {
   peerHosts?(): string[];
   /** Ask a running session's machine to write its side of a peer link (issue #686). Absent when the session holds no relay. */
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
+  /** Hand a child's thresholds to its machine, which judges it there (issue #693). Absent when the session holds no relay. */
+  thresholds?(host: string, ask: FarThresholds): Promise<void>;
   /** Send a depth grant to the machine a child runs on (issue #610). Absent when the session holds no relay. */
   depth?(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer>;
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
-export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<ChildRecord, 'id' | 'name' | 'kind' | 'cwd' | 'reads'>, withBrief = false, settings?: RouteSettings, channels?: FarChannelAsk): string[] {
-  // A far daemon that predates --reads or --settings refuses the flag, so each goes only with a child that needs it.
-  return ['relay-register', '--child', child.id, '--name', child.name, '--kind', child.kind, '--parent', parent.id, ...(child.cwd ? ['--cwd', child.cwd] : []), ...(child.reads?.length ? ['--reads', JSON.stringify(child.reads)] : []), ...(settings?.values.length ? ['--settings', JSON.stringify(settings)] : []), ...(channels ? channelsFlag(channels) : []), ...(withBrief ? ['--brief-stdin', 'yes'] : [])];
+export function registerFlags(parent: Pick<ParentRecord, 'id'>, child: Pick<ChildRecord, 'id' | 'name' | 'kind' | 'cwd' | 'reads' | 'stuckMs' | 'inactiveMs'>, withBrief = false, settings?: RouteSettings, channels?: FarChannelAsk, withThresholds = true): string[] {
+  // A far daemon that predates --reads, --settings or a threshold refuses the flag, so each goes only with a child that needs it.
+  // A threshold goes only when the parent set one other than the default, which the far judge uses on its own (issue #693).
+  const stuckMs = withThresholds ? child.stuckMs : undefined;
+  const inactiveMs = withThresholds && child.inactiveMs !== DEFAULT_INACTIVE_MS ? child.inactiveMs : undefined;
+  return ['relay-register', '--child', child.id, '--name', child.name, '--kind', child.kind, '--parent', parent.id, ...(child.cwd ? ['--cwd', child.cwd] : []), ...(child.reads?.length ? ['--reads', JSON.stringify(child.reads)] : []), ...(stuckMs === undefined ? [] : ['--stuck-ms', String(stuckMs)]), ...(inactiveMs === undefined ? [] : ['--inactive-ms', String(inactiveMs)]), ...(settings?.values.length ? ['--settings', JSON.stringify(settings)] : []), ...(channels ? channelsFlag(channels) : []), ...(withBrief ? ['--brief-stdin', 'yes'] : [])];
 }
 
 /**
@@ -192,6 +198,16 @@ export interface RemoteReader {
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
   /** Write a depth grant on a child's machine, over the same connection (issue #610). */
   depth?(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer>;
+  /** Hand a child's thresholds to its machine, which judges it there (issue #693). */
+  thresholds?(host: string, ask: FarThresholds): Promise<void>;
+}
+
+/** The thresholds a parent hands a child's machine with the watch field of agent_patch (issue #693). */
+export interface FarThresholds {
+  parentId: string;
+  childId: string;
+  stuckMs?: number;
+  inactiveMs?: number;
 }
 
 /** The arguments `bellwether relay-route` takes on the child's machine. */
@@ -256,6 +272,13 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
         stale = `machine ${child.host} runs a Bellwether from before 0.1.27, so it cannot say what its channel list holds, and the child loads only the channels its own launch line names beside Bellwether's own.`;
         result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief, settings), { ...options, ...(withBrief ? { input: brief } : {}) });
       }
+      // A machine from before the far judge does not know the threshold flags.
+      // It judges no child for a parent elsewhere either, so the parent's
+      // daemon judges this one by the thresholds on its own record, and the
+      // registration goes again without them (issue #693).
+      if (result.code !== 0 && /unknown argument --(stuck|inactive)-ms\b/.test(`${result.stderr}\n${result.stdout}`)) {
+        result = await runRemoteBellwether(profile.target, registerFlags(parent, child, withBrief, settings, stale ? undefined : channels, false), { ...options, ...(withBrief ? { input: brief } : {}) });
+      }
       // A refusal that machine worded about a channel leads, so the spawn
       // fails with the name it cannot load rather than with a failed command
       // that buries it (issue #574).
@@ -287,6 +310,7 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     ...(reader?.message ? { peerMessage: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => (reader.message as NonNullable<RemoteReader['message']>).call(reader, host, parentId, childId, message, { peer }) } : {}),
     ...(reader?.connectedHosts ? { peerHosts: () => (reader.connectedHosts as NonNullable<RemoteReader['connectedHosts']>).call(reader) } : {}),
     ...(reader?.peerLink ? { peerLink: (host: string, ask: RelayPeerAsk) => (reader.peerLink as NonNullable<RemoteReader['peerLink']>).call(reader, host, ask) } : {}),
+    ...(reader?.thresholds ? { thresholds: (host: string, ask: FarThresholds) => (reader.thresholds as NonNullable<RemoteReader['thresholds']>).call(reader, host, ask) } : {}),
     ...(reader?.depth ? { depth: (host: string, ask: FarDepthAsk) => (reader.depth as NonNullable<RemoteReader['depth']>).call(reader, host, ask) } : {}),
   };
 }

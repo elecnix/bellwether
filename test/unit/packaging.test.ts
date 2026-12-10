@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { BUNDLED_ENTRIES } from '../../scripts/bundle.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -118,4 +119,18 @@ test('the packed tarball carries the compiled entry points and no TypeScript', (
   const allowed = /^(package\.json|README\.md|LICENSE|dist\/.+\.js|dist\/build\.json|plugins\/[a-z0-9_-]+\/(plugin\.json|[a-z0-9_-]+\.js))$/;
   const stray = [...packed].filter((file) => !allowed.test(file));
   assert.deepEqual(stray, [], 'the tarball carries files other than the compiled code and build file in dist/, the packaged plugins, and the three top-level files');
+});
+
+test('the npm install runs the same bundled entries as the plugin: one file per entry point, with nothing to import beside it (issue #712)', () => {
+  // Packing runs the prepare script, which builds dist/ first.
+  const output = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const [pack] = JSON.parse(output) as { files: { path: string }[] }[];
+  assert.ok(pack, 'npm pack printed no tarball');
+  const shipped = pack.files.map((file) => file.path).filter((file) => file.startsWith('dist/')).sort();
+  const expected = [...BUNDLED_ENTRIES.map((entry) => `dist/${entry.out}.js`), 'dist/build.json'].sort();
+  assert.deepEqual(shipped, expected, 'dist/ carries files beside the bundled entry points, so an install loads one module at a time');
+  for (const entry of BUNDLED_ENTRIES) {
+    const text = fs.readFileSync(path.join(root, 'dist', `${entry.out}.js`), 'utf8');
+    assert.doesNotMatch(text, /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']\.\.?\//, `dist/${entry.out}.js imports a module beside it rather than carrying it`);
+  }
 });

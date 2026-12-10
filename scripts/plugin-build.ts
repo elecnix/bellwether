@@ -7,24 +7,13 @@
 // one of those files. The tree is committed: `npm run plugin:build` refreshes
 // it, and the unit tier fails while it is behind the sources.
 //
-// The bundle keeps the layout that src/core/layout.ts reads: the daemon at
-// dist/daemon/main.js, the channel at dist/integrations/claude/channel.js, and
-// the command at dist/cli.js.
-import { build } from 'esbuild';
-import fs from 'node:fs';
+// scripts/bundle.ts names the entries, and `npm run build` writes the same
+// bundles into the npm package's dist/ (issue #712).
 import path from 'node:path';
+import { bundleEntries } from './bundle.ts';
 import { runsAsScript } from './entry.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
-
-/** Each entry point the plugin starts, and where it sits in the install's layout. */
-const ENTRIES: readonly { source: string; out: string }[] = [
-  { source: 'src/cli.ts', out: 'cli' },
-  { source: 'src/daemon/main.ts', out: 'daemon/main' },
-  { source: 'src/integrations/claude/channel.ts', out: 'integrations/claude/channel' },
-  { source: 'src/integrations/claude/stand-down.ts', out: 'integrations/claude/stand-down' },
-  { source: 'src/integrations/pi/extension.ts', out: 'integrations/pi/extension' },
-];
 
 /** The directory the tree is written to: `plugin` beside the sources, unless `--out` names another. */
 function outputDirectory(argv: readonly string[]): string {
@@ -40,22 +29,7 @@ function outputDirectory(argv: readonly string[]): string {
  * server starts from a copy of the repository with nothing installed in it.
  */
 export async function buildPluginTree(out: string): Promise<void> {
-  const dist = path.join(out, 'dist');
-  fs.rmSync(dist, { recursive: true, force: true });
-  await build({
-    absWorkingDir: root,
-    entryPoints: ENTRIES.map(({ source, out: role }) => ({ in: source, out: role })),
-    outdir: dist,
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node22.18',
-    // A plugin copy is read by a person diagnosing a session, so the names survive the minifier.
-    minify: true,
-    keepNames: true,
-    legalComments: 'none',
-    logLevel: 'warning',
-  });
+  await bundleEntries(path.join(out, 'dist'));
 }
 
 if (runsAsScript(import.meta.url)) {

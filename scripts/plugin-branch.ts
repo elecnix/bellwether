@@ -7,13 +7,15 @@
 // `plugin`, as a child of the previous plugin commit, and tags it
 // `plugin-v<version>`. The marketplace entry pins that tag and its sha.
 //
-//   node scripts/plugin-branch.ts publish <version> [--remote origin]
+//   node scripts/plugin-branch.ts publish <version> [--remote origin] [--tree <dir>]
 //   node scripts/plugin-branch.ts verify <version> [--remote origin]
 //
 // `publish` runs in a checkout of the release commit. It pushes the branch and
 // the tag in one atomic push, and never forces either, so the branch only moves
 // forward and a tag never moves. When the tag already exists, a rerun checks
-// that it holds the tree for that version and pushes nothing. `verify` clones
+// that it holds the tree for that version and pushes nothing. With `--tree`,
+// `publish` takes a tree an earlier step built and builds nothing, so the step
+// that holds the push token runs no build tool. `verify` clones
 // the tag into a scratch directory, with no node_modules, checks the manifest,
 // and runs test/integration/plugin-install.test.ts against that clone. It
 // prints the tag's commit on its last line.
@@ -224,16 +226,23 @@ function runInstallTest(repo: string): (tree: string) => void {
 
 async function main(argv: string[]): Promise<number> {
   const [command, version] = argv;
-  const at = argv.indexOf('--remote');
-  const remote = at >= 0 ? argv[at + 1] : 'origin';
+  const flag = (name: string): string | undefined => {
+    const at = argv.indexOf(name);
+    return at >= 0 ? argv[at + 1] ?? '' : undefined;
+  };
+  const remote = flag('--remote') ?? 'origin';
+  const tree = flag('--tree');
   if (!version || !remote || !['publish', 'verify'].includes(command ?? '') || !/^\d+\.\d+\.\d+$/.test(version)) {
-    process.stderr.write('Usage: node scripts/plugin-branch.ts publish|verify <version> [--remote <name or url>]\n');
+    process.stderr.write('Usage: node scripts/plugin-branch.ts publish|verify <version> [--remote <name or url>] [--tree <built plugin dir>]\n');
     return 2;
   }
   try {
     const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: process.cwd(), encoding: 'utf8' }).trim();
     if (command === 'publish') {
-      const published = await publishPluginBranch({ repo, version, remote });
+      const built = tree ? path.resolve(tree) : undefined;
+      if (built && !fs.existsSync(path.join(built, 'dist'))) throw new PluginBranchError(`--tree ${built} holds no dist/. Build it with node scripts/plugin-build.ts --out ${built}.`);
+      const build = built ? async (out: string) => { fs.cpSync(built, out, { recursive: true }); } : undefined;
+      const published = await publishPluginBranch({ repo, version, remote, ...(build ? { build } : {}) });
       process.stdout.write(`${published.commit}\n`);
     } else {
       process.stdout.write(`${verifyPluginTag({ repo, version, remote })}\n`);

@@ -335,14 +335,15 @@ test('liveness row, unwatched: herdr lists the child\'s pane with no agent, and 
     assert.match(after.history.at(-1)?.evidence ?? '', /its shell holds pane w1:c-1/);
   });
 
-test('liveness row, unwatched: herdr lists the pane with no agent, and another program holds the foreground, such as a harness herdr never detected', async () => {
+test('liveness row, unwatched: herdr lists the pane with no agent, and another program holds the foreground, so the tick sends as agent_send does (issue #735)', async () => {
     const run = space({ panes: [{ paneId: 'w1:c-1', workspaceId: 'w1', agentStatus: 'unknown' } as HerdrPane], foreground: 'program' });
     const job = addJob(run.store, draft(run.owner.id), AT);
     upsertChild(run.owner.id, child('c-1'));
     run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
     const after = await tick(run, job);
-    assert.equal(after.history.at(-1)?.action, 'held', 'a program other than the shell holds');
-    assert.equal(run.spawns.length, 0);
+    assert.equal(run.sends.length, 1, 'the tick hands the message to the send path, whose herdr answer decides; test/unit/agentless-pane.test.ts plays herdr 0.9.5 refusing it');
+    assert.match(after.history.at(-1)?.evidence ?? '', /herdr lists pane w1:c-1 with no agent, and a program other than its shell holds it/);
+    assert.equal(run.spawns.length, 0, 'and nothing starts beside the program');
   });
 
 test('liveness row, unwatched: herdr lists the pane with no agent and does not say what runs in it', async () => {

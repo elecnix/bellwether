@@ -435,7 +435,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       // A notice comes first, so the session reads where it is before the
       // task it did not take; both go as one message, so nothing lands between.
       const text = options.notice === undefined ? (next?.text ?? '') : next ? `${options.notice}\n\n---\n\n${next.text}` : options.notice;
-      const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, ...(next ? { brief: next.brief } : {}), text, from: options.from ?? parent.id, inbox: options.inbox, fatal: requireHarness(kind).startupFatal, signal, ...(options.notice === undefined ? {} : { notice: true as const }) });
+      const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, ...(next ? { brief: next.brief } : {}), text, from: options.from ?? parent.id, inbox: options.inbox, fatal: requireHarness(kind).startupFatal, signal, detectWithinMs: options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, ...(options.notice === undefined ? {} : { notice: true as const }) });
       if (next) {
         briefDelivered(next.brief, handed.delivery);
         briefNote = handed.note;

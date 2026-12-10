@@ -7,6 +7,7 @@ import type { ToolSource } from '../tool-source.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { ChildRecord, ChildSession, ModelPair } from '../types.ts';
 import type { OpenCall, SessionWork, TurnError } from '../transcript.ts';
+import type { HarnessDescriptor } from './kinds.ts';
 
 /** A harness session, as herdr names it: an id, or the path of its file. */
 export interface HarnessSession {
@@ -377,20 +378,7 @@ export interface ChannelForm {
   removalLimit?: string;
 }
 
-export interface HarnessEntry {
-  /** herdr's agent kind, which agent_spawn takes. */
-  kind: string;
-  /** The name a child record and a parent's hello carry. */
-  harness: string;
-  /** The harness's name for a person. */
-  label: string;
-  /**
-   * The first release whose daemon starts this kind as this entry says. A
-   * client checks it as the argument `agent_spawn.kind=<kind>`, so an older
-   * daemon is refused by name instead of starting a child nobody hears.
-   * `prs` names the pull requests that brought it, as a feature's does.
-   */
-  since?: { protocol: number; version: string; prs?: readonly number[] };
+export interface HarnessEntry extends HarnessDescriptor {
   /**
    * Where the brief file goes, and how the harness gets it. With `launch`,
    * the launch line carries a one-line first prompt that points at the file,

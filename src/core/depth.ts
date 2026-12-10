@@ -14,12 +14,12 @@ import { readRelayRecord } from './relay-records.ts';
 import { childOfCaller, localParentOf, writeReport } from './report.ts';
 import { readParent, updateChild } from './registry.ts';
 import type { CallerIdentity, ChildRecord, DepthRequest, ParentRecord } from './types.ts';
+import { REQUEST_DEPTH_TOOL, GRANT_DEPTH_TOOL } from './tool-names.ts';
+export { REQUEST_DEPTH_TOOL, GRANT_DEPTH_TOOL };
 
 /** How deep a tree grows when nobody said otherwise. */
 export const DEFAULT_MAX_DEPTH = 2;
 
-export const REQUEST_DEPTH_TOOL = 'agent_request_depth';
-export const GRANT_DEPTH_TOOL = 'agent_grant_depth';
 
 /** The two ways forward when no grant comes: the sentence that makes a refusal useful. */
 export const ALTERNATIVES = 'Carry on at the depth you have: do the work with fewer children, or ask the person through parent_report with needs-input.';

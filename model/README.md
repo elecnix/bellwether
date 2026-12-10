@@ -809,16 +809,19 @@ The spec leaves out steps on another machine and a step's worktree, which [#717]
 
 ### A workflow that starts during its owner's departure
 
-`WorkflowDeparture.tla` came with issue [#717](https://github.com/elecnix/bellwether/issues/717). A retirement or a stop of a session that owns workflows lists them, stops each, and writes the retirement afterwards, and a call from the session can reach `workflow_start` between the list and the write. `Workflow.tla` holds one workflow that already runs, so it cannot show a workflow that did not exist at the check. The new spec holds the owner's departure in four acts and one start. `Depart` lists the workflows and takes the daemon's hold on the owner in the same step, `Sweep` stops them, `Record` writes the retirement and releases the hold, and `Refuse` ends a departure that another check refused. A start is refused while the hold stands and once the retirement is written.
+`WorkflowDeparture.tla` came with issue [#717](https://github.com/elecnix/bellwether/issues/717). A retirement or a stop of a session that owns workflows lists them, stops each, and writes the retirement afterwards, so a call from the session can reach `workflow_start` between the list and the write. `Workflow.tla` holds one workflow that already runs, so it cannot show a workflow that did not exist at the check.
+
+The new spec holds the owner's departure in four acts and one start. `Depart` lists the workflows and marks the owner in the same step, `Sweep` stops them, `Record` writes the retirement and releases the mark, and `Refuse` ends a departure that another check refused. `Release` clears the mark when the parent's stop never reached the write, and `Expire` ends it at the bound the parent sends, which is what a parent that stopped leaves. `StartLate` is the call that arrives between any two of them.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
-| `NoLateWorkflow` | Breaks in 9 states, on `Depart, Sweep, StartLate, Record`, with `NoHold` on | **Holds**, 10 states | **The hold stands from the check to the write.** A departure that takes none lets a start land after the sweep, and the retirement is written over a workflow that runs. |
-| `HoldOnlyInDeparture` | Not calibrated: it holds in both configurations, and it keeps the hold from outliving a departure | **Holds**, 10 states | **The hold ends with the write or the refusal.** |
+| `NoLateWorkflow` | Breaks in 21 states, on `Depart, Sweep, StartLate, Record`, with `NoHold` on | **Holds**, 120 distinct states | **The mark stands from the check to the write.** A departure that takes none lets a start land after the sweep, and the retirement lands over a workflow that runs. |
+| `HoldOnlyInDeparture` | No calibration: it keeps the mark from standing outside a departure | **Holds**, 120 distinct states | **The write, the refusal, the release or the lapse ends the mark.** |
+| `HoldWithinBound` | Breaks in 22 states, on `Depart, Tick, Tick, Tick`, with `NoRelease`, `NoEnd` and `NoExpire` on | **Holds**, 120 distinct states | **A mark never passes the bound its parent sends.** Without a release and without the bound, a parent that stopped leaves the owner marked for good. |
 
-`WorkflowDeparture.cfg` runs both invariants with `TypeOK`, `WorkflowDeparture-NoLateWorkflow.cfg` runs the first alone, and the calibration is `WorkflowDepartureNoHold-NoLateWorkflow.cfg`. The counts speak for `WorkflowDeparture.tla`, the commit on `feat-717-workflow-departure` that adds it.
+`WorkflowDeparture.cfg` runs all three invariants together, `WorkflowDeparture-NoLateWorkflow.cfg` runs the first alone, and the calibrations are `WorkflowDepartureNoHold-NoLateWorkflow.cfg` and `WorkflowDepartureNoRelease-HoldEnds.cfg`. The counts speak for the commit on `feat-717-workflow-departure` that adds the release and the bound.
 
-The far check of `agent_stop` is the same model with its acts on two machines. The far daemon's `relay-departure` answer is `Depart` and `Sweep`, the hold it takes at the clear answer is the hold of `Depart`, and the parent's tab close is `Record`. A stop that fails after the clear answer is `Refuse`, where the hold lapses by the clock instead of by a release, and `Refuse` covers both.
+The far check of `agent_stop` runs these acts on two machines. The far daemon's `check` marks the owner with the bound the parent sends, its `stop` lists again and stops, and the parent's `release` clears a mark whose stop never reached the write. The state rows above cover both, and `Workflow.tla` keeps the workflow that already runs.
 
 ### A depth grant across machines
 

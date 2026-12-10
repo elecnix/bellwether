@@ -81,7 +81,7 @@ import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 import { FarPredates } from '../core/pane-claims.ts';
-import { namedWorkflows, ownerIdsOfSession, type DepartureAnswer, type OwnedWorkflow, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
+import { farHoldMs, namedWorkflows, ownerIdsOfSession, type DepartureAnswer, type OwnedWorkflow, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL, WORKFLOW_TOOL_NAMES } from '../core/tool-names.ts';
 import { CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_TOOL_NAMES } from '../core/tool-names.ts';
 import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
@@ -1015,8 +1015,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const workflowRefusal = workflowDepartureRefusal(child.name, running, optionalString(args['workflows']), 'agent_stop');
     if (workflowRefusal) throw new Error(workflowRefusal);
     if (running.length && !ctx.workflows) throw new Error(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
-    // A child on another machine owns its workflows there, in that daemon's store: that daemon runs the same check and stops them, or refuses with them named.
-    const far = await farDeparture(ctx, child, optionalString(args['workflows']));
+    // A child on another machine has its workflows in that machine's store: its daemon runs the same check now, and stops them only after every local check below has passed.
+    const far = await farDepartureCheck(ctx, child, optionalString(args['workflows']));
+    if (far?.refused) throw new Error(far.refused);
     // No workflow starts for the departing owner from here until the retirement is written, or one that started in between would outlive it.
     const releaseOwners = (ctx.workflows as WorkflowToolsPort | undefined)?.depart(ownerIdsOfSession(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []));
     let disposal: string | undefined;
@@ -1028,18 +1029,23 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         freeHooks(ctx),
         ctx.log,
       ))?.text;
+      // herdr reuses a closed tab's id, so the tab about to close must hold this
+      // child's session: another session there is not this parent's to end. This
+      // check runs before any workflow stops, so a refusal here stops nothing.
+      requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
+      // Every check that can refuse the stop has passed, so the far workflows stop now, and then the local ones.
+      const farStopped = (await far?.stop()) ?? [];
       // The stop retires the child: the intent is written before the tab closes,
       // and the daemon removes the worktree after it, never the child. Issue #143.
       if (running.length) await (ctx.workflows as WorkflowToolsPort).stopOwned(running.map((workflow) => workflow.id), `its owner ${child.name} was stopped`);
-      workflowsStopped = stoppedLine(running.length ? running : far);
+      workflowsStopped = stoppedLine(running.length ? running : farStopped);
       const retireOps = ctx.retireOps ?? realRetireOps();
       leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
     } finally {
       releaseOwners?.();
+      // The far mark ends with the parent's own, whether the stop reached its write or not.
+      await far?.release().catch((error: Error) => ctx.log?.(`agent_stop: could not release ${child.name}'s far departure mark: ${error.message}`));
     }
-    // herdr reuses a closed tab's id, so the tab about to close must hold this
-    // child's session: another session there is not this parent's to end.
-    requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
     // A tab or pane herdr no longer has is already closed, as a pane herdr
     // dropped with no event reaching the watcher leaves it: the stop finishes
     // the record instead of failing on a close of nothing.
@@ -1161,25 +1167,53 @@ export interface WorkflowToolsPort {
 }
 
 /**
- * The departure check of a child on another machine (issue #717): that
- * machine's daemon refuses while the child owns running workflows and the
- * caller named no disposition, and stops them when it did. A daemon there that
- * predates the check has no workflows, so the stop goes on without it. A
- * machine that does not answer refuses the stop, since a workflow there would
- * outlive it, and nothing is written.
+ * The departure of a child on another machine (issue #717), in the phases that
+ * machine's daemon keeps apart. `check` runs its refusal and marks the owner
+ * for a bound, and stops nothing, so a later local refusal leaves its workflows
+ * running. `stop` runs once every local check that can refuse the stop has
+ * passed, and it stops what it lists again. `release` clears the mark in the
+ * same finally that releases this daemon's own.
  */
-async function farDeparture(ctx: ToolContext, child: ChildRecord, workflows: string | undefined): Promise<OwnedWorkflow[]> {
+interface FarDeparture {
+  refused?: string;
+  stop(): Promise<OwnedWorkflow[]>;
+  release(): Promise<void>;
+}
+
+/** The bound a far check's mark stands for: one relay read, and the window this stop may take after the answer. */
+const FAR_HOLD_READ_MS = 15_000;
+
+async function farDepartureCheck(ctx: ToolContext, child: ChildRecord, workflows: string | undefined): Promise<FarDeparture | undefined> {
   const host = hostOf(child);
-  if (host === LOCAL_HOST || !ctx.remote?.departure) return [];
-  let answer: DepartureAnswer;
+  const departure = ctx.remote?.departure;
+  if (host === LOCAL_HOST || !departure) return undefined;
+  const ask = (phase: 'check' | 'stop' | 'release', holdMs?: number) => ({ parentId: ctx.parentId, childId: child.id, phase, ...(holdMs === undefined ? {} : { holdMs }), ...(workflows === undefined ? {} : { workflows }) });
+  let checked: DepartureAnswer;
   try {
-    answer = await ctx.remote.departure(host, { parentId: ctx.parentId, childId: child.id, ...(workflows === undefined ? {} : { workflows }) });
+    checked = await departure(host, ask('check', farHoldMs(FAR_HOLD_READ_MS, STOP_RETIRE_WAIT_MS)));
   } catch (error) {
-    if (error instanceof FarPredates) return [];
+    if (error instanceof FarPredates) return undefined;
     throw new Error(`${child.name} runs on machine ${host}, which did not answer the check for the workflows it owns there (${(error as Error).message}), so agent_stop closed nothing. Try again once the link is back.`);
   }
-  if ('refused' in answer) throw new Error(answer.refused);
-  return answer.stopped;
+  if ('refused' in checked) return { refused: checked.refused, stop: async () => [], release: async () => undefined };
+  const call = async (phase: 'stop' | 'release'): Promise<DepartureAnswer> => {
+    try {
+      return await departure(host, ask(phase));
+    } catch (error) {
+      if (phase === 'release') throw error;
+      throw new Error(`${child.name} runs on machine ${host}, which did not answer the stop ($(error: ${(error as Error).message})), so agent_stop closed nothing. Try again once the link is back.`);
+    }
+  };
+  return {
+    async stop() {
+      const answer = await call('stop');
+      if ('refused' in answer) throw new Error(answer.refused);
+      return answer.phase === 'stop' ? answer.stopped : [];
+    },
+    async release() {
+      await call('release');
+    },
+  };
 }
 
 /** The three workflow tools, for the calling session as the owner. */

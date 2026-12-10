@@ -40,7 +40,7 @@ import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRe
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
-import type { DepartureAnswer, DepartureAsk } from '../core/workflow-departure.ts';
+import type { DepartureAnswer, DepartureAsk, OwnedWorkflow } from '../core/workflow-departure.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
 import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
@@ -728,14 +728,17 @@ export class RelayLinks {
   async departure(host: string, ask: DepartureAsk): Promise<DepartureAnswer> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine departs here');
     const text = await this.ask(host, 'relay-departure', (id) => ({ type: 'relay-departure', id, ...ask }));
-    let answer: Partial<{ clear: unknown; stopped: unknown; refused: unknown }>;
+    let answer: Partial<{ clear: unknown; phase: unknown; wouldStop: unknown; stopped: unknown; refused: unknown }>;
     try {
       answer = JSON.parse(text) as typeof answer;
     } catch {
       throw new Error(`machine ${host} answered the departure check with ${JSON.stringify(text.slice(0, 120))}`);
     }
     if (typeof answer.refused === 'string') return { refused: answer.refused };
-    if (answer.clear === true && Array.isArray(answer.stopped)) return { clear: true, stopped: answer.stopped as Extract<DepartureAnswer, { clear: true }>['stopped'] };
+    if (answer.clear === true && (answer.phase === 'check' || answer.phase === 'stop' || answer.phase === 'release')) {
+      const list = answer.phase === 'check' ? answer.wouldStop : answer.phase === 'stop' ? answer.stopped : [];
+      if (Array.isArray(list)) return answer.phase === 'check' ? { clear: true, phase: 'check', wouldStop: list as OwnedWorkflow[] } : answer.phase === 'stop' ? { clear: true, phase: 'stop', stopped: list as OwnedWorkflow[] } : { clear: true, phase: 'release' };
+    }
     throw new Error(`machine ${host} answered the departure check with ${JSON.stringify(text.slice(0, 120))}`);
   }
 

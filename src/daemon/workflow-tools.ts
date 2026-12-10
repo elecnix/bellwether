@@ -183,6 +183,16 @@ export class WorkflowTools {
     for (const id of ownerIds) this.heldUntil.set(id, Math.max(this.heldUntil.get(id) ?? 0, until));
   }
 
+  /** Whether an owner still holds a mark a departure check set. */
+  held(ownerId: string): boolean {
+    return (this.heldUntil.get(ownerId) ?? 0) > this.now();
+  }
+
+  /** Clear a mark a departure check set, once its stop is done or its parent's stop failed. */
+  release(ownerIds: readonly string[]): void {
+    for (const id of ownerIds) this.heldUntil.delete(id);
+  }
+
   /**
    * Stop a departing owner's workflows, each with its steps, before the
    * departure is recorded. The owners stay marked while the stop runs, and the

@@ -54,8 +54,9 @@ function inHome<T>(home: string, fn: () => T): T {
   }
 }
 
-function farHerdr(): (request: RecordedRequest) => { result: unknown } | undefined {
-  const agents = [{ workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0, pane_id: FAR_PANE, tab_id: 'w1:t5', terminal_id: 'term-5', name: CHILD_NAME, agent_session: { value: FAR_SESSION } }];
+function farHerdr(sessions: string[] = [FAR_SESSION]): (request: RecordedRequest) => { result: unknown } | undefined {
+  // The pane's session changes when a case says so, as when another session took the pane.
+  const agents = [{ workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0, pane_id: FAR_PANE, tab_id: 'w1:t5', terminal_id: 'term-5', name: CHILD_NAME, get agent_session() { return { value: sessions[0] }; } }];
   return (request) => {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: agents[0] } };
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents } };
@@ -120,7 +121,7 @@ function childRecord(): ChildRecord {
   return { id: CHILD_ID, name: CHILD_NAME, kind: 'claude', harness: 'claude-code', paneId: FAR_PANE, host: 'child-box', origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, maxDepth: 1, cwd: '/far/work', session: { kind: 'id', value: FAR_SESSION } };
 }
 
-async function room(t: test.TestContext, over: Partial<NonNullable<ToolContext['remote']>> = {}): Promise<Room> {
+async function room(t: test.TestContext, over: Partial<NonNullable<ToolContext['remote']>> = {}, sessions: string[] = [FAR_SESSION]): Promise<Room> {
   // The preload points os.tmpdir() inside its own short root, which also keeps a socket path under macOS's 104 bytes.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-departure-'));
   tree(t, root);
@@ -133,7 +134,7 @@ async function room(t: test.TestContext, over: Partial<NonNullable<ToolContext['
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
 
-  const farHerdrServer = await startFakeHerdr({ respond: farHerdr() });
+  const farHerdrServer = await startFakeHerdr({ respond: farHerdr(sessions) });
   const near = await startFakeHerdr();
   const farClient = new HerdrClient({
     label: 'machine:child-box',
@@ -211,8 +212,21 @@ test('agent_stop with workflows: "stop" stops the far workflow, holds its owner,
   assert.equal(farState(space, id), 'ended', 'the far daemon stopped the workflow');
   assert.match(text, new RegExp(`Its workflow stopped, with every step it started: far-nightly \\(${id}\\)`));
   assert.equal(closes(space), 1, 'the tab closed after the check');
-  // The check held the owner, so a workflow_start from the far session meets the hold until the tab is gone.
-  await assert.rejects(space.far.client.tool('workflow_start', { script: 'return 2;' }), /retiring or stopping/);
+  // The stop cleared the far mark, so the session can start a workflow again: the mark covers the check's window, not the tab's end.
+  assert.doesNotMatch(await space.far.client.tool('workflow_start', { script: 'return 2;' }), /retiring or stopping/);
+});
+
+test('a local refusal after the check leaves the far workflows running, and clears the mark', async (t) => {
+  const space = await room(t, {}, ['another-session-entirely']);
+  // A record for the far session here holds a child, so the stop must name what becomes of that child, and refuses without it.
+  const mirrored = saveParent(emptyParent('claude-code', FAR_SESSION, '/far/work', { depth: 1, childId: CHILD_ID }));
+  upsertChild(mirrored.id, { ...childRecord(), id: `grandchild-${process.pid}`, name: 'grandchild', host: 'child-box' });
+  const id = farWorkflow(space);
+  await assert.rejects(space.parent.client.tool('agent_stop', { child: CHILD_NAME, force: true, workflows: 'stop' }), /holds 1 child .*Nothing was written/);
+  assert.equal(farState(space, id), 'running', 'the workflow still runs');
+  assert.equal(closes(space), 0, 'no tab was closed');
+  // The mark the check set is cleared, so the far session can start a workflow.
+  assert.doesNotMatch(await space.far.client.tool('workflow_start', { script: 'return 3;' }), /retiring or stopping/);
 });
 
 test('a far child that owns no workflow is stopped as before, and its owner is held for the stop', async (t) => {

@@ -928,6 +928,10 @@ export interface RelayDepartureRequest {
   childId: string;
   /** The caller's `workflows` argument to agent_stop. */
   workflows?: string;
+  /** check runs the refusal and marks the owner; stop stops what it lists again; release clears the mark. */
+  phase: 'check' | 'stop' | 'release';
+  /** On check, how long the mark stands. */
+  holdMs?: number;
 }
 
 /**
@@ -2341,9 +2345,12 @@ export function parseRequest(line: string): DaemonRequest {
       const id = text(value['id']);
       const parentId = text(value['parentId']);
       const childId = text(value['childId']);
-      if (!id || !parentId || !childId) throw new ProtocolError('invalid_relay_departure', 'a relay-departure request needs an id, a parentId and a childId');
+      const phase = text(value['phase']);
+      const holdMs = value['holdMs'];
+      if (!id || !parentId || !childId || (phase !== 'check' && phase !== 'stop' && phase !== 'release')) throw new ProtocolError('invalid_relay_departure', 'a relay-departure request needs an id, a parentId, a childId and a phase of check, stop or release');
+      if (phase === 'check' && (typeof holdMs !== 'number' || !Number.isInteger(holdMs) || holdMs < 1)) throw new ProtocolError('invalid_relay_departure', 'a relay-departure check needs holdMs, the whole number of milliseconds its mark stands');
       const workflows = text(value['workflows']);
-      return { type: 'relay-departure', id, parentId, childId, ...(workflows ? { workflows } : {}) };
+      return { type: 'relay-departure', id, parentId, childId, phase, ...(phase === 'check' ? { holdMs: holdMs as number } : {}), ...(workflows ? { workflows } : {}) };
     }
     case 'relay-watch': {
       const id = text(value['id']);

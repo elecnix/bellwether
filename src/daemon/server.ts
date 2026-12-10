@@ -2851,8 +2851,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-departure') {
         // A parent's agent_stop of a child here asks first whether the workflows it owns allow the stop (issue #717).
-        const answer = await answerDeparture({ store: homeStore(), relayRecord: readRelayRecord, stopOwned: (ids, why) => workflowTools.stopOwned(ids, why), hold: (owners, ms) => workflowTools.hold(owners, ms) }, { parentId: request.parentId, childId: request.childId, ...(request.workflows ? { workflows: request.workflows } : {}) });
-        log(`relay-departure for child ${request.childId} of ${request.parentId}: ${'refused' in answer ? 'refused' : `clear, ${answer.stopped.length} workflows stopped`}`);
+        const answer = await answerDeparture({ store: homeStore(), relayRecord: readRelayRecord, stopOwned: (ids, why) => workflowTools.stopOwned(ids, why), hold: (owners, ms) => workflowTools.hold(owners, ms), held: (owner) => workflowTools.held(owner), release: (owners) => workflowTools.release(owners) }, { parentId: request.parentId, childId: request.childId, phase: request.phase, ...(request.holdMs === undefined ? {} : { holdMs: request.holdMs }), ...(request.workflows ? { workflows: request.workflows } : {}) });
+        log(`relay-departure ${request.phase} for child ${request.childId} of ${request.parentId}: ${'refused' in answer ? 'refused' : 'clear'}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }

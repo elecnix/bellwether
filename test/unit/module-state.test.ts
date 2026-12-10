@@ -21,6 +21,7 @@ const EXPORTED_INSTANCE = /^export\s+(?:const|let|var)\s+(\w+)\s*(?::\s*([^=]+?)
  */
 const ALLOWED: Record<string, string> = {
   machineNames: "herdr's saved machines and their names, which are the machine's own and the same for every daemon on it",
+  daemonMemoryWatch: "the resident size of each plugin's process group, keyed by its process group id, which is unique on the machine whichever daemon started it (issue #753)",
 };
 
 function sources(dir: string): string[] {

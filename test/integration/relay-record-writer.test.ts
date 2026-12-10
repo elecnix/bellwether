@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -43,7 +44,7 @@ function stubService(): ParentService {
 /** The child's machine: a home, and its daemon in this process. */
 async function childMachine(t: test.TestContext): Promise<Machine> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-relay-writer-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-relay-writer-'));
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const home = path.join(root, 'child', '.bellwether');
@@ -177,7 +178,7 @@ test('a resume\'s relay-register keeps the daemon\'s fields, counts the waiting 
 // unknown_type, and the verb refuses by name rather than write the record
 // beside it.
 test('relay-register and relay-cleanup refuse by name against a daemon that predates them, and write nothing', async (t) => {
-  const root = fs.mkdtempSync('/tmp/bw-relay-writer-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-relay-writer-'));
   tree(t, root);
   const home = path.join(root, '.bellwether');
   fs.mkdirSync(home, { recursive: true });

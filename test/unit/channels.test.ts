@@ -131,7 +131,7 @@ test('a change names one entry once, and a list that is not a list is refused', 
 });
 
 test('a far launch checks each entry it names on the machine that would load it, and a local one does not (issue #574)', () => {
-  const scratch = fs.mkdtempSync('/tmp/bw-channels-unit-');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-channels-unit-'));
   const missing = path.join(scratch, 'example-review.ts');
   const far = (): ReturnType<typeof launchChannels> => launchChannels({ kind: 'pi', machine: 'child-box', list: [], change: { add: [`extension:${missing}`] } });
   assert.throws(far, (error: Error) => error instanceof ChannelRefused && /does not exist on machine child-box/.test(error.message), 'that machine cannot load a path its disk lacks');
@@ -143,7 +143,7 @@ test('a far launch checks each entry it names on the machine that would load it,
 });
 
 test('a Claude Code entry must be one that machine defines or has installed, and a scope it cannot read refuses nothing', () => {
-  const scratch = fs.mkdtempSync('/tmp/bw-channels-claude-');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-channels-claude-'));
   const env = { ...process.env, CLAUDE_CONFIG_DIR: path.join(scratch, '.claude') };
   const previous = { config: process.env['CLAUDE_CONFIG_DIR'] };
   fs.mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true });

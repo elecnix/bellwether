@@ -7,6 +7,7 @@
 // crash on either side does not block, and doctor's verdict at each step.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -42,7 +43,7 @@ interface Space {
  * uses, so the case can seed and read the records the daemons keep.
  */
 function space(t: { after: (fn: () => Promise<void>) => void }): Space {
-  const root = fs.mkdtempSync('/tmp/bw-ho-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-ho-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   const home = path.join(root, 'home');

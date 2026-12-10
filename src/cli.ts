@@ -45,7 +45,7 @@ import { quietParentNote } from './core/quiet-parent.ts';
 import { daemonEntry, drainPath } from './core/daemon-record.ts';
 import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
-import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
+import { attemptClause, machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
 import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
@@ -1696,7 +1696,8 @@ export function describeRelayHost(state: RelayHostState): { ok: boolean; label: 
   const children = `${state.children.length} child(ren) there`;
   if (state.status === 'connected') return { ok: true, stopped: false, label, detail: `connected since ${state.since}${as}, running ${runsOn({ version: state.farVersion, build: state.farBuild }).replace(/^bellwether /, '')}${drain}, ${children}${farPairing(state)}` };
   const next = state.nextAttemptAt ? `, next attempt ${state.nextAttemptAt}` : '';
-  const heard = state.lastConnectedAt ? `last connected ${state.lastConnectedAt}` : 'never connected';
+  // When the relay last tried comes from this daemon's link, and never from a record an earlier daemon wrote (issue #514).
+  const heard = `${state.lastConnectedAt ? `last connected ${state.lastConnectedAt}` : 'never connected'}, ${attemptClause(state.lastAttemptAt)}`;
   // A close that was meant reads as a stop with its time, and `last error` stays for the field that means error (issue #432).
   const ending = endingOf(state);
   const why = ending ? (ending.stopped ? ending.text : `not hearing from them: ${ending.text}`) : 'not hearing from them: no attempt has finished yet';
@@ -1736,8 +1737,9 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
           // The ending this line judged, not the record read again: a retry can write the record while doctor runs, and the
           // line must quote the error it decided on (issues #550, #568). The last-seen time has no live source, so it stays there.
           const why = endingOf(state)?.text;
-          const seen = state.lastConnectedAt ?? (known[state.host] ?? known[state.target ?? ''])?.lastConnectedAt;
-          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error')}${relayProgress(state)}`;
+          const record = known[state.host] ?? known[state.target ?? ''];
+          const seen = state.lastConnectedAt ?? record?.lastConnectedAt;
+          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error', { at: state.lastAttemptAt })}${relayProgress(state)}`;
           if (unreachable === 'fail') {
             bad(line.label, detail);
             failures += 1;

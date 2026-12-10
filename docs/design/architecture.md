@@ -26,7 +26,7 @@ A table below lists what the code stores today.
 | Part | What it holds | Owner |
 | --- | --- | --- |
 | Registry | One record per parent session, with its children inside | `registry.ts`, and the family owners `incarnation.ts`, `delivery.ts`, `authority.ts`, `requests.ts`, `retire.ts`, `placement.ts`, `turn.ts` |
-| Events | herdr states turned into `idle`, `blocked`, `stuck`, `inactive` and `exited` | `watcher.ts`, `classifier.ts`, `outbox.ts` |
+| Events | herdr states turned into `idle`, `blocked`, `stuck`, `inactive` and `exited`, with each turn's activity read from the harness's own events and transcript | `watcher.ts`, `classifier.ts`, `turn-clock.ts`, `transcript-cursor.ts`, `outbox.ts` |
 | Reports | A child's `parent_report`, appended to its parent's spool | `report.ts` |
 | Life cycle | Spawn, resume, restart, stop, retirement, disposition of children | `spawn.ts`, `resume.ts`, `restart.ts`, `retire.ts`, `disposition.ts` |
 | Relations | Adoption, freeing, giving, peer links, depth | `adopt.ts`, `free.ts`, `give.ts`, `peer-link.ts`, `peers.ts`, `pane-claims.ts`, `depth.ts` |
@@ -47,6 +47,8 @@ At seven places, the code stores one idea in several forms. Most open defects tr
 2. **A relation has five stores.** The `children` list, the `freed` list, the peer books, the adoption claims and the relay records each say who relates to whom. A change must update each of them on two machines. Missing one store leaves a pane nobody can adopt ([#483](https://github.com/elecnix/bellwether/issues/483)).
 3. **A session has five queues.** The outbox stores events for a parent, and the spool stores reports. The child record stores messages to a child. A watch has an inbox, and the relay has an outbox on the far machine. Each has its own cursor, its own receipt and its own failure ([#485](https://github.com/elecnix/bellwether/issues/485), [#486](https://github.com/elecnix/bellwether/issues/486)).
 4. **Activity comes from the screen.** The classifier decides `stuck` and `inactive` from what a pane redraws, so a spinner counts as work and a watch that waits counts as a stall ([#512](https://github.com/elecnix/bellwether/issues/512), [#526](https://github.com/elecnix/bellwether/issues/526), [#584](https://github.com/elecnix/bellwether/issues/584)).
+
+   For a child on the parent's machine, the classifier now reads the turn's own record ([#693](https://github.com/elecnix/bellwether/issues/693)). A child on another machine still reads its screen until its own machine judges it.
 5. **A daemon takes after whoever started it.** Its herdr session, its `PATH` and its SSH agent come from the environment of the first client, so one machine behaves in two ways ([#504](https://github.com/elecnix/bellwether/issues/504), [#551](https://github.com/elecnix/bellwether/issues/551)).
 6. **The tool list grew by one verb per attribute.** Depth, watch thresholds and the knowledge paragraph each have a tool. The tool list has two verbs that move a session to another machine, and two tools that search.
 7. **The code copies a fact and never reconciles it.** A relay link follows a record that nothing removes, and a view reads files the daemon already keeps ([#446](https://github.com/elecnix/bellwether/issues/446)).

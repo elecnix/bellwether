@@ -36,7 +36,7 @@ function ownerId(): string {
   return `claude-code-owner-${process.pid}-${owners}`;
 }
 
-function rig(shared?: Pick<Rig, 'spawns' | 'stopped' | 'notices'>): Rig {
+function rig(shared?: Pick<Rig, 'spawns' | 'stopped' | 'notices'>, far?: { host: string; paneHerdr: string }): Rig {
   const listeners = new Map<string, (entries: OutboxEntry[]) => void>();
   const out: Rig = {
     spawns: shared?.spawns ?? [],
@@ -63,7 +63,7 @@ function rig(shared?: Pick<Rig, 'spawns' | 'stopped' | 'notices'>): Rig {
       isRunning: (id) => out.running.has(id),
     },
     spawnStep: async (holder: ParentRecord, call, beforeRecord) => {
-      const child = childRecord({ id: `step-${call.name}`, name: call.name, paneId: `w9:${call.name}` });
+      const child = childRecord({ id: `step-${call.name}`, name: call.name, paneId: `w9:${call.name}`, ...(far ? { host: far.host, paneHerdr: far.paneHerdr } : {}) });
       beforeRecord(child);
       upsertChild(holder.id, child);
       out.spawns.push(call.name);
@@ -155,6 +155,27 @@ test('a runner crash replays the script: the settled step answers from the journ
   r.event(stepOf(r, record.id, 1).id, 'report', 'two');
   const settled = await again1;
   assert.equal(settled.ok && settled.value, 'two');
+});
+
+test("a step on another machine is reattached from the workflow's record, and no second tab opens", async () => {
+  // The step's record is here, under the workflow, while its pane is on child-box: a replay finds it and waits on it.
+  const r = rig(undefined, { host: 'child-box', paneHerdr: 'machine:child-box' });
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  void call(r, record.id, 0, 'far').catch(() => undefined);
+  await tick();
+  assert.equal(r.spawns.length, 1);
+  const step = stepOf(r, record.id, 0);
+  assert.equal(step.host, 'child-box');
+  // The runner crashes while the far tab is not yet confirmed, and the replay asks for the same place.
+  r.running.delete(record.id);
+  r.engine.handlers.onCrash(record.id, 'loop', 'no frame for 10 s');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const again = call(r, record.id, 0, 'far');
+  await tick();
+  assert.equal(r.spawns.length, 1, 'the far step is reattached, not started again');
+  r.event(step.id, 'report', 'step-far reported done:\nfrom child-box');
+  const settled = await again;
+  assert.equal(settled.ok && settled.value, 'from child-box');
 });
 
 test('a daemon restart resumes the workflow in a new runner, and a step that settled before it never starts again', async () => {

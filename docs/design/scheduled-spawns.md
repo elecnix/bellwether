@@ -24,7 +24,7 @@ That request joins two things that live apart today: a clock, and the part of Be
 
 2. **Each job is one JSON file.** Writes go through the store interface to one JSON file per job under `~/.bellwether/schedules/`, mode 0600. Each record keeps the child id returned by its spawn. A job never finds its agent by name, so two jobs never share an agent. The child id is the only handle a job has on its agent.
 
-3. **A tick spawns only with proof that the current agent ended.** Every tick needs that proof before it spawns, because a spawn beside a live agent costs more than a missed one. A recorded exit or a retirement is such proof. So is a herdr reply that finds the session in no pane, while no adapter of that session connects to the daemon. An answer of "cannot know" holds the tick, and the tick doesn't spawn.
+3. **A tick spawns only with proof that the current agent ended.** Every tick needs that proof before it spawns, because a spawn beside a live agent costs more than a missed one. A recorded exit or a retirement is such proof. So is a herdr reply that no longer lists the child's pane, or shows its shell in the foreground there, while no pane holds the session and no adapter of that session connects to the daemon. An answer of "cannot know" holds the tick, and the tick doesn't spawn.
 
 4. **A tick message gives its due time and the job's tick text, and a job keeps at most one unread tick.** A per-job lock and a `pending` mark written before each spawn stop two ticks from starting two agents.
 
@@ -118,7 +118,7 @@ A tick runs in five steps, inside the job's lock.
 
 1. **Lock.** The daemon takes `withChildLock` from `src/core/child-lock.ts` under the key `schedule:<job id>`. A second tick for the same job, from a slow previous tick or from a second daemon during a hand-over, fails the lock at once, and the daemon records it as `coalesced`. The daemon takes over the lock only when its holder's process has exited or the lock is older than five minutes, as for a resume.
 
-2. **Pending spawn.** If `pending` has a value, an earlier spawn started and never recorded its result. The tick looks for a child of the owner whose spawn time falls after `pending.startedAt` and whose name is `<name>-<pending.tick>`. If it finds one, it adopts that id as `current` and clears `pending`. If it finds none after five minutes, it clears `pending` and continues.
+2. **Pending spawn.** If `pending` has a value, an earlier spawn started and never recorded its result. The tick looks for a child of the owner whose spawn time falls after `pending.startedAt` and whose name is `<name>-<pending.tick>`. If it finds one, it adopts that id as `current` and clears `pending`, in one write. If it finds none after five minutes, it clears `pending` and continues. Until those five minutes pass, the mark belongs to a spawn that may still be writing its record, so the tick holds.
 
 3. **Liveness.** The tick reads the current agent's liveness, described below.
 
@@ -126,7 +126,7 @@ A tick runs in five steps, inside the job's lock.
 
 5. **Record.** Append to `history`, compute `nextDueAt`, release the lock.
 
-Writing `pending` before the spawn stops two agents from starting in the same second. The lock serializes ticks within one daemon, and across a hand-over too. If the daemon crashes after the spawn but before it writes `current`, `pending` stays set. Step 2 of the next tick then finds the orphaned child and adopts it instead of spawning a copy.
+Writing `pending` before the spawn stops two agents from starting in the same second. The lock serializes ticks within one daemon, and across a hand-over too. If the daemon crashes after the spawn but before it writes `current`, `pending` stays set. Step 2 of the next tick then finds the orphaned child and adopts it instead of spawning a copy. A spawn that fails leaves its mark where it stands, so the same step finds a start that closed its tab and lost its record, and the tick doesn't start a second child.
 
 ### Liveness, made exact
 
@@ -143,11 +143,14 @@ The `bellwether agent ancestry` command already reports this. `ancestry()` in `s
 
 A child record alone doesn't prove the agent runs. Issue [#552](https://github.com/elecnix/bellwether/issues/552) shows a child whose `parent_report` vanished after a daemon upgrade while its session still ran, and a record with no exit is what such a child looks like. A pane alone doesn't prove it either: panes vanish with a herdr restart, and a pane can keep a shell running after its harness exits. Each one needs the other before the tick can decide.
 
-For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`. It decides as follows:
+For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`, and it looks at the record's own pane before it relies on a session. herdr leaves the session out for a harness that keeps its own store, such as Codex, OpenCode, Kilo or Cline. A Claude Code or pi child also takes a new session after `/clear` or `/new`. So a session found in no pane never proves on its own that the child ended. The tick decides as follows:
 
 - herdr answers and a pane holds the child's session: alive. Deliver.
-- herdr answers, no pane holds the session, and no adapter of that session connects to the daemon: ended. Spawn.
-- herdr does not answer, or the machine is not reachable: hold.
+- herdr answers, and an agent of another kind than the record's runs in the child's pane: hold. herdr names the kind it detected, and a Codex child's pane that now runs Claude Code holds another agent.
+- herdr answers, and an agent of the record's kind runs in the child's pane without a reported session: alive. Deliver.
+- herdr answers, and an agent runs in the child's pane under another session: hold. A `/clear` in place and another agent in a reused pane id give herdr the same answer. The hold notice tells the owner, and a later change that carries the new session to the record through the adapter's hello lifts this hold.
+- herdr answers, no pane holds the session, and herdr no longer lists the child's pane or `pane.process_info` shows its shell in the foreground there: ended. Spawn.
+- herdr does not answer, the machine is not reachable, or `pane.process_info` puts a program other than the shell in front of a pane without an agent: hold.
 
 A held tick waits. The daemon records it with its evidence, and the next tick asks again.
 
@@ -169,7 +172,7 @@ The message includes the due time, the send time and the job's `tickText`. It al
 
 When the word is `sending`, `held`, `pushed`, `in doubt` or `typed`, the earlier tick is still unread by the model. The new tick isn't sent. Instead, the job counts it in `coalesced`, and the next tick that sends says how many ticks it stands for. When the word is `read` or `undelivered`, the tick sends.
 
-Bellwether counts `typed` as unread, because it cannot tell when the model reads a typed line. A second typed tick would appear in the same input box.
+Bellwether counts `typed` as unread, because it cannot tell when the model reads a typed line, and a second typed tick would appear in the same input box. One turn since the line went shows the model was there, because the child's status carries the moment it last worked. With no such turn the tick reads the message as unread, which misses a tick rather than doubling one. A message the daemon never answered for, still in `sending` past five minutes, counts as never sent. A daemon that stopped between the push and its answer leaves that word behind with no later change to it, so the next tick sends instead of coalescing behind it.
 
 A tick that finds the agent working still sends. The adapter queues the message at the next tool-call boundary, as it queues every message to a child.
 
@@ -199,7 +202,7 @@ On 2026-12-04, three agents of one burst could not retire, because their spawner
 
 - **Jobs end on a set date.** The job needs an `until`, at most 30 days ahead. `cron_add` refuses a job without one. When `until` passes, the job's state changes to `ended`. The current agent gets one last message saying so, and an hour later the daemon calls `agent_stop` on it if it still runs. The owner extends a job by calling `cron_add` again with the same name and a later `until`. That call needs a live session.
 - **The owner's retirement ends its jobs.** Retiring the owner removes its watches today, and it ends its jobs the same way, with the same last message and stop. An owner that only exits, without retiring, keeps its jobs.
-- **A crash loop pauses the job.** `spawnsWithoutReport` counts spawns in a row whose child ended without one `parent_report`. At three the job's state becomes `paused`, the owner gets one event with the job name and the three children, and ticks stop spawning until the owner calls `cron_add` again or a person runs `bellwether cron resume <name>`. This is the same three-strikes rule a parent applies to an executor.
+- **A crash loop pauses the job.** `spawnsWithoutReport` counts spawns in a row whose child ended without one `parent_report`. The tick adds to that count in the write that gives the next child its id, so a tick that stops between the two counts it once. At three the tick pauses the job in the write that records it, the owner gets one event with the job name and the count, and ticks stop spawning until the owner calls `cron_add` again or a person runs `bellwether cron resume <name>`. This is the same three-strikes rule a parent applies to an executor.
 - **An agent that never retires** keeps receiving ticks, and that is the intended behaviour: the job has one agent at a time. It costs one pane and one idle session until `until`, and never more than one, because a tick never spawns beside a live agent. `cron_list` shows how long the current agent has run and when it last reported, so an owner sees an agent that stopped doing anything useful.
 
 ## The tools

@@ -7,33 +7,31 @@
 // Each tick holds the job's lock from src/core/child-lock.ts under
 // `schedule:<job id>`, so a slow tick and a second daemon during a hand-over
 // take one tick between them and the loser records `coalesced`. What the tick
-// does inside the lock is issue #629's decision between a message and a spawn:
-// here it is a stub that records a `noop`, and the record's transitions hold
-// the rest.
+// does inside the lock is src/core/schedule-tick.ts: it messages the agent the
+// last tick started, starts one only with proof that it ended, or holds. The
+// clock records what that decision left, with the next due time.
 import { ChildBusyError, withChildLock } from '../core/child-lock.ts';
 import { activeJobs, coalesceTick, dueWindow, parseForJob, recordTick, rearmJob } from '../core/schedules.ts';
+import type { TickOutcome } from '../core/schedule-tick.ts';
 import { nextDue } from '../core/schedule-time.ts';
-import type { JobRecord } from '../core/schedule-types.ts';
+import type { JobAction, JobRecord, TickWindow } from '../core/schedule-types.ts';
 import type { Store } from '../core/store/interface.ts';
+
+export type { TickWindow } from '../core/schedule-types.ts';
+
 
 /** A wait never runs past this, so a machine that was asleep catches up within a minute of its clock moving. */
 export const TIMER_MAX_SLEEP_MS = 60_000;
 /** A pass that found a tick it could not take waits at least this long before it tries again, and a job that fails its pass waits this long first. */
 export const TIMER_MIN_SLEEP_MS = 1_000;
 
-/** What a tick stands for, which the action it takes and its message both read. */
-export interface TickWindow {
-  dueAt: number;
-  covers: number;
-}
-
-/** What a tick did once it held the lock. */
-export type TickAct = (job: JobRecord, window: TickWindow) => Promise<'spawned' | 'delivered' | 'held' | 'noop' | void>;
+/** What a tick did once it held the lock: the action alone, or what it left on the record. */
+export type TickAct = (job: JobRecord, window: TickWindow) => Promise<TickOutcome | JobAction | void>;
 
 export interface ScheduleClockOptions {
   store: Store;
   log?: (line: string) => void;
-  /** The tick itself, which issue #629 fills in. Without one the tick records a `noop`. */
+  /** The tick itself. Without one the tick records a `noop`, which is what a caller that only drives the clock wants. */
   act?: TickAct;
   now?: () => number;
   /** The wait between passes, which a test answers at once. Default: a timer that `wake()` cuts short. */
@@ -196,7 +194,7 @@ export class ScheduleClock {
           const window = dueWindow(current, this.now());
           if (window.covers === 0) return;
           const acted = await this.act(current, window);
-          recordTick(this.store, job.id, { action: acted ?? 'noop', now: this.now() });
+          recordTick(this.store, job.id, { ...(typeof acted === 'string' ? { action: acted } : (acted ?? { action: 'noop' })), now: this.now() });
         },
         this.now,
         undefined,

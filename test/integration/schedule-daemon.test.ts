@@ -1,7 +1,9 @@
 // Tier 2: the daemon runs the clock over the scheduled jobs
-// (docs/design/scheduled-spawns.md, "Options for the clock"). A daemon start
-// runs one catch-up tick per overdue job, and a daemon that holds an active
-// job does not exit for lack of a connected session.
+// (docs/design/scheduled-spawns.md, "Options for the clock" and "Each tick").
+// A daemon start runs one catch-up tick per overdue job, and a daemon that
+// holds an active job does not exit for lack of a connected session. A tick
+// whose owner has no registry here holds, because a child it started would
+// have nobody to report to (issue #629).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,7 +70,8 @@ test('a daemon start catches up an overdue job in one tick that says how many du
   try {
     await until(() => (store.job(job.id)?.history.length ?? 0) === 1);
     const after = store.job(job.id);
-    assert.equal(after?.history[0]?.action, 'noop', 'the tick records its stub action');
+    assert.equal(after?.history[0]?.action, 'held', 'the tick holds, since this machine holds no record of the owner session');
+    assert.match(after?.history[0]?.evidence ?? '', /holds no record of the owner session, so nothing can start or be sent/);
     assert.equal(after?.history[0]?.covers, 3, 'the due times from the one the record held through the one at its start');
     assert.equal(after?.coalesced, 2);
     assert.ok(Date.parse(after?.nextDueAt ?? '') > Date.now(), 'the next due time comes from now');

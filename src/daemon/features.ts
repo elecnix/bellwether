@@ -57,6 +57,9 @@ const PR_INBOX_SPAWNER = 621;
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
+/** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
+const PR_SCHEDULE_TICK = 649;
+
 /** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
 const PR_KNOWLEDGE_WRITE = 525;
 
@@ -442,6 +445,11 @@ const BASE: readonly Feature[] = [
     'agent_spawn.add_channels': "A spawn adds channel entries to a child's launch line, and the machine that runs the child resolves each one against its own settings before the tab opens.",
     'relay-restart.channel-change': 'A restart of a child on another machine sends a channel change from its caller, and that machine resolves the entries against its own list and its own installs.',
   }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
+  // A job's notice to its owner is an outbox event that names the job, which a
+  // daemon from before it never writes (issue #629).
+  ...brought('argument', 6, '0.1.36', {
+    'outbox.event=schedule': 'A scheduled job that holds, or that pauses after three spawns without a report, tells the session that owns it once, in an event that gives the job rather than a child.',
+  }, [PR_SCHEDULE_TICK]),
   // A give moves a child to another session in one step (issue #600). A daemon
   // that predates the tools does not list them, so no session is offered one.
   // A child on another machine needs that machine to move its relay record, and

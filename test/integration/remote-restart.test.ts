@@ -386,7 +386,8 @@ test('a far daemon that predates the restart request is refused by name, with th
 test('a child machine with no herdr is refused by name, and nothing changes', async (t) => {
   const space = await room(t, { farHerdrSocket: '/tmp/bw-no-herdr-here/herdr.sock' });
   const before = child();
-  await assert.rejects(space.parent.tool('agent_restart', { target: NAME }), /first-mate runs on machine child-box, and it was not restarted: no herdr answers on that machine at \/tmp\/bw-no-herdr-here\/herdr\.sock/);
+  // The daemon there found no herdr to watch, so its machine file records none, and the refusal gives the command that names one (issue #504).
+  await assert.rejects(space.parent.tool('agent_restart', { target: NAME }), /first-mate runs on machine child-box, and it was not restarted: .*this machine's daemon watches no herdr session: .*bellwether machine herdr --session NAME/);
   unchanged(space, before);
 });
 

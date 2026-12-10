@@ -19,7 +19,8 @@ import { onStoreChanged } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
+import { machineHerdrResolver, startMachineHerdr } from '../core/machine-config.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
@@ -27,7 +28,7 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
-import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
+import { acquire, isAlive, readLock, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -133,6 +134,13 @@ export interface DaemonOptions {
   foreground?: boolean;
   /** The process that started this daemon, which the lock records so doctor can name the session behind it (issue #131). */
   starter?: DaemonStarter;
+  /**
+   * Resolve this machine's herdr session once the lock is taken, seeding the
+   * machine file when it names none, and send every herdr read of this process
+   * that names no socket there (issue #504). The two entries that run a real
+   * daemon set it, and a test's in-process daemon does not.
+   */
+  machineHerdr?: boolean;
   /** The watch supervisor, which a test builds with its own plugin directories and waits. Default: one over this home's plugins. */
   watchSupervisor?: (onEvent: (event: WatchEvent) => void) => WatchSupervisor;
   /** How long a drain waits for calls in flight before it closes anyway. Default 60 s. */
@@ -273,6 +281,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (await canConnect(options.socketPath)) throw new DaemonRunning(options.socketPath, home, readLock(home));
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
+
+  // Only the daemon that holds the lock may seed the machine file, so a start
+  // that finds another daemon serving never writes it (issue #504).
+  if (options.machineHerdr) {
+    const machine = await startMachineHerdr({ home, log });
+    useMachineHerdr(machineHerdrResolver(machine));
+    recordLockHerdr(home, machine.socket ?? '', pid);
+  }
 
   // The machine's channel list moved from a text file to the JSON config with
   // 0.1.26 (issue #572). A daemon from this release is the first process that

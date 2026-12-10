@@ -459,7 +459,7 @@ export function addChannel(kind: string, raw: string, options: { home?: string }
       config.doc['unattributed'] = unattributed.filter((line) => line !== entry);
       changed = true;
     }
-    if (changed) writeDocument(config.file, config.doc);
+    if (changed) writeConfigDocument(config.file, config.doc);
     return { file: config.file, entries: channels, changed };
   });
 }
@@ -475,7 +475,7 @@ export function removeChannel(kind: string, raw: string, options: { home?: strin
     if (!channels.includes(entry)) throw new ChannelRefused(`harnesses.${harness.kind}.channels in ${config.file} lists no ${entry}. Run \`bellwether channels list ${harness.kind}\` to read what it holds.`);
     const entries = channels.filter((held) => held !== entry);
     sectionOf(config.doc, harness.kind)['channels'] = entries;
-    writeDocument(config.file, config.doc);
+    writeConfigDocument(config.file, config.doc);
     return { file: config.file, entries, changed: true };
   });
 }
@@ -523,8 +523,8 @@ function sectionChannels(doc: Record<string, unknown>, kind: string): string[] {
   return existing as string[];
 }
 
-/** Write the document: a temporary file beside it, then a rename, so a reader sees the old document or the new one. */
-function writeDocument(file: string, doc: Record<string, unknown>): void {
+/** Write a config document: a temporary file beside it, then a rename, so a reader sees the old document or the new one. */
+export function writeConfigDocument(file: string, doc: Record<string, unknown>): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`);
@@ -655,7 +655,7 @@ export function migrateLegacyChannels(options: { home?: string } = {}): Migratio
     } catch (error) {
       return { status: 'refused' as const, file: config.file, legacy, reason: `${(error as Error).message} ${legacy} stays until it does.` };
     }
-    if (added) writeDocument(config.file, doc);
+    if (added) writeConfigDocument(config.file, doc);
     // Read the document back before deleting anything: the file that holds the
     // lines is the one that stays, and a second pass finds them all.
     const back = readChannelConfig({ home });

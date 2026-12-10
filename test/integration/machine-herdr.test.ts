@@ -1,0 +1,161 @@
+// Tier 2: the herdr session a machine's daemon watches, against real daemon
+// processes and two fake herdr sessions under one config root (issue #504).
+// Before this, each daemon took the session its starter's environment named,
+// so two starters gave two daemons that watched two different servers.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { daemonResume, drainAndStart } from '../../src/daemon/client.ts';
+import { DAEMON_ENTRY, readLock } from '../../src/daemon/lock.ts';
+import { canConnect } from '../../src/daemon/server.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { tree } from '../fixtures/tree.ts';
+
+const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
+
+interface Machine {
+  root: string;
+  home: string;
+  socket: string;
+  file: string;
+  /** The environment every process of this machine starts with, before any herdr variable. */
+  env: NodeJS.ProcessEnv;
+  herdr: Record<'default' | 'hosttest', FakeHerdr>;
+}
+
+/** A pane as herdr lists it. */
+function pane(id: string): Record<string, unknown> {
+  return { pane_id: id, workspace_id: 'w1', tab_id: 'w1:t1', terminal_id: `term-${id}`, agent_status: 'idle' };
+}
+
+/** A scratch machine whose herdr runs two sessions: an empty default, and hosttest with every pane. */
+async function machine(t: { after: (fn: () => Promise<void>) => void }): Promise<Machine> {
+  // Under /tmp, because a Unix socket path has a length limit.
+  const root = fs.mkdtempSync('/tmp/bw-mh-');
+  tree(t, root);
+  const home = path.join(root, '.bellwether');
+  const config = path.join(root, 'config');
+  fs.mkdirSync(home, { recursive: true });
+  const hosttest = await startFakeHerdr({ socketPath: path.join(config, 'herdr', 'sessions', 'hosttest', 'herdr.sock'), respond: (request) => (request.method === 'pane.list' ? { result: { type: 'pane_list', panes: [pane('w1:p1'), pane('w1:p2')] } } : undefined) });
+  const empty = await startFakeHerdr({ socketPath: path.join(config, 'herdr', 'herdr.sock') });
+  const env: NodeJS.ProcessEnv = { ...process.env, BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: path.join(home, 'daemon.sock'), BELLWETHER_CONFIG: path.join(config, 'bellwether', 'config.json'), XDG_CONFIG_HOME: config };
+  delete env['HERDR_SOCKET_PATH'];
+  delete env['HERDR_SESSION'];
+  t.after(async () => {
+    await stopDaemonsUnder(root, home);
+    await hosttest.stop();
+    await empty.stop();
+  });
+  return { root, home, socket: path.join(home, 'daemon.sock'), file: path.join(config, 'bellwether', 'machine.json'), env, herdr: { default: empty, hosttest } };
+}
+
+/** Start a daemon process the way a client or a unit does, with the environment it gives. */
+async function startDaemon(space: Machine, extra: NodeJS.ProcessEnv = {}): Promise<void> {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', DAEMON_ENTRY, '--socket', space.socket], { detached: true, stdio: 'ignore', cwd: space.home, env: { ...space.env, ...extra } });
+  child.unref();
+  const deadline = Date.now() + 20_000;
+  while (!(await canConnect(space.socket))) {
+    if (Date.now() > deadline) throw new Error(`no daemon listened on ${space.socket}`);
+    await delay(50);
+  }
+}
+
+async function stopDaemon(space: Machine): Promise<void> {
+  await stopDaemonsUnder(space.root, space.home);
+}
+
+function machineFile(space: Machine): { herdr?: { session?: string; socket?: string; seeded?: { from: string } } } {
+  return JSON.parse(fs.readFileSync(space.file, 'utf8')) as { herdr?: { session?: string; seeded?: { from: string } } };
+}
+
+/** Run the bellwether command in a process of its own, on this machine. */
+function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+/** Point this process's own reads at the machine, for a call made from the test itself. */
+function asMachine(t: { after: (fn: () => void) => void }, space: Machine): void {
+  const names = ['BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET', 'BELLWETHER_CONFIG', 'XDG_CONFIG_HOME', 'HERDR_SOCKET_PATH', 'HERDR_SESSION'];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  t.after(() => {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  for (const name of names) {
+    if (space.env[name] === undefined) delete process.env[name];
+    else process.env[name] = space.env[name];
+  }
+}
+
+test('two starters with different HERDR_SOCKET_PATH values give daemons that watch the same session', async (t) => {
+  const space = await machine(t);
+  // A session in hosttest starts the first daemon, and seeds the file.
+  await startDaemon(space, { HERDR_SOCKET_PATH: space.herdr.hosttest.socketPath });
+  assert.equal(readLock(space.home)?.herdr, space.herdr.hosttest.socketPath);
+  assert.equal(machineFile(space).herdr?.session, 'hosttest');
+  assert.equal(machineFile(space).herdr?.seeded?.from, 'starter');
+  await stopDaemon(space);
+  // A unit or a shell whose environment names the empty default starts the next one.
+  await startDaemon(space, { HERDR_SOCKET_PATH: space.herdr.default.socketPath });
+  assert.equal(readLock(space.home)?.herdr, space.herdr.hosttest.socketPath, 'the second daemon watches what the file names, not what its starter named');
+  assert.equal(machineFile(space).herdr?.seeded?.from, 'starter', 'the second start left the file as it was');
+});
+
+test('a hand-over seeds the file with the session the running daemon watched', async (t) => {
+  const space = await machine(t);
+  await startDaemon(space, { HERDR_SESSION: 'hosttest' });
+  // A machine whose file is gone: the daemon still watches hosttest, and nothing on disk says so.
+  fs.rmSync(space.file);
+  // The drain runs from a shell with no herdr variable, where both sessions answer and neither would seed.
+  asMachine(t, space);
+  await drainAndStart(space.home, space.socket);
+  assert.equal(machineFile(space).herdr?.session, 'hosttest');
+  assert.equal(machineFile(space).herdr?.seeded?.from, 'running-daemon');
+  assert.equal(readLock(space.home)?.herdr, space.herdr.hosttest.socketPath);
+});
+
+test('a fresh machine with two sessions and nothing to seed from refuses herdr calls by name, then watches once the command names one, without a restart', async (t) => {
+  const space = await machine(t);
+  await startDaemon(space);
+  const pid = readLock(space.home)?.pid;
+  assert.equal(readLock(space.home)?.herdr, '', 'the daemon started, with no herdr');
+  assert.equal(fs.existsSync(space.file), false, 'nothing was guessed into the file');
+  asMachine(t, space);
+  await assert.rejects(daemonResume({ target: 'some-session' }), (error: Error) => {
+    assert.match(error.message, /watches no herdr session/);
+    assert.match(error.message, /bellwether machine herdr --session NAME/);
+    assert.match(error.message, /default \(0 panes\)/);
+    assert.match(error.message, /hosttest \(2 panes\)/);
+    return true;
+  });
+  const doctorBefore = await run(['doctor'], space.env);
+  assert.match(doctorBefore.stdout, /fail {2}herdr session: this machine's daemon watches no herdr session/);
+  const named = await run(['machine', 'herdr', '--session', 'hosttest'], space.env);
+  assert.equal(named.status, 0, named.stderr);
+  // The same daemon takes the session at its next call: the refusal is gone, and the resume reaches the registry.
+  await assert.rejects(daemonResume({ target: 'some-session' }), /No Bellwether record names "some-session"/);
+  assert.equal(readLock(space.home)?.pid, pid, 'the daemon did not restart');
+  const doctorAfter = await run(['doctor'], space.env);
+  assert.match(doctorAfter.stdout, /ok {4}herdr session: hosttest, from .*machine\.json \(named by a person\)/);
+});
+
+test('doctor names the seeded session and where it came from, and says when it holds no pane while another session does', async (t) => {
+  const space = await machine(t);
+  await startDaemon(space, { HERDR_SESSION: 'default' });
+  const report = await run(['doctor'], space.env);
+  assert.match(report.stdout, /ok {4}herdr session: default, from .*machine\.json \(seeded on .*, because the environment of the process that started the daemon named it, and it answered\)/);
+  assert.match(report.stdout, /warn {2}herdr session default holds no pane, while hosttest \(2 panes\) on this machine does/);
+});

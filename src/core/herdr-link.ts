@@ -12,12 +12,27 @@
 //   3. With no hello here either, M's machine file: H has no pane on M.
 // A far machine's file decides the session there in step 3 (machine.ts,
 // FarSession), and a far child's record keeps it as its link.
+//
+// It answers a second question too: which herdr a session's own pane is in.
+// That is the herdr the session's own hello named, and the modules that
+// follow that pane, a claim's judge and the far judge, take it from
+// ownPaneHerdr rather than read the hello themselves (issue #693).
 import net from 'node:net';
 import { HerdrClient, socketOfMachineHerdr } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { readMachineConfig } from './machine-file.ts';
 import { readParent } from './registry.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
+
+/**
+ * The herdr a session's own pane is in, as its hello named it. The session's
+ * adapter runs in that pane and reports the herdr it runs under, so no rule
+ * about where children go applies: a claim on the pane and the far judge
+ * that follows it read that herdr and no other.
+ */
+export function ownPaneHerdr(hello: { herdrSocket?: string }): string | undefined {
+  return hello.herdrSocket;
+}
 
 /** Why the herdr was chosen, which a spawn's reply and doctor say when it differs from the hello's. */
 export type LinkSource = 'children' | 'hello' | 'machine-file';

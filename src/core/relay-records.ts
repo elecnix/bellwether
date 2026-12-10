@@ -137,7 +137,7 @@ export interface RelayRecord {
    * machine began to judge it, so a daemon here that starts again follows the
    * pane with no hello (issue #693).
    */
-  judgedIn?: { session?: string; herdrSocket: string };
+  judgedIn?: { session?: string; herdr: string };
   /** The epoch this machine judges in, which each hand-back raises; 1 when absent. */
   judgeEpoch?: number;
   /**

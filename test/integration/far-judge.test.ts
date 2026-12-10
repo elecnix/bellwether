@@ -323,7 +323,7 @@ test('#693: a far daemon that starts again tells neither the open call nor the p
   const judgeOnce = (): RelayJudge => {
     const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict, key) => void (sent.push(verdict), keys.push(key)) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
     w.closers.push(() => judge.stop());
-    judge.follow({}, 'c-again', 'w1:p5', { session: 'session-c-again', herdrSocket: herdr.socketPath });
+    judge.follow({}, 'c-again', 'w1:p5', { session: 'session-c-again', herdr: herdr.socketPath });
     return judge;
   };
   book.note('c-again', 'w1:p5', [{ kind: 'turn-start', at: clock }, { kind: 'tool-start', id: 'call_once', tool: 'bash', detail: 'sleep 999', at: clock }]);
@@ -360,7 +360,7 @@ test('#693: a far daemon sends no verdict to a parent whose daemon never said it
   const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict) => void sent.push(verdict) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
   w.closers.push(() => judge.stop());
   book.note('c-older', 'w1:p5', [{ kind: 'tool-start', id: 'call_old', tool: 'bash', at: clock }]);
-  judge.follow({}, 'c-older', 'w1:p5', { session: 'session-c-older', herdrSocket: herdr.socketPath });
+  judge.follow({}, 'c-older', 'w1:p5', { session: 'session-c-older', herdr: herdr.socketPath });
   await herdr.waitFor('agent.list');
   await delay(100);
   clock += 5_000;
@@ -450,7 +450,7 @@ test("#693: a far child whose adapter's last connection closes is still judged o
   let clock = Date.now();
   const judge = judgeHere(w, new ActivityBook(), sent, () => clock);
   const connection = {};
-  judge.follow(connection, 'c-left', 'w1:p5', { session: 'session-c-left', herdrSocket: herdr.socketPath });
+  judge.follow(connection, 'c-left', 'w1:p5', { session: 'session-c-left', herdr: herdr.socketPath });
   await herdr.waitFor('agent.list');
   await passUntil(judge, () => sent.some((verdict) => verdict.event === 'judging'));
   judge.leave(connection);
@@ -464,7 +464,7 @@ test("#693: a far child whose adapter's last connection closes is still judged o
 test('#693: a far daemon that starts again follows the pane its relay record judges, with no hello, and announces it under the same receipt', async (t) => {
   const w = world(t, 'child');
   const { herdr } = await farHerdr(t);
-  saveRelayRecord({ ...relayRecord('c-back'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-back', herdrSocket: herdr.socketPath }, turnTold: { seq: 0, paneId: 'w1:p5' } } as RelayRecord);
+  saveRelayRecord({ ...relayRecord('c-back'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-back', herdr: herdr.socketPath }, turnTold: { seq: 0, paneId: 'w1:p5' } } as RelayRecord);
   saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-back'], at: new Date().toISOString(), verdicts: true });
   const sent: { verdict: RelayVerdict; key: string }[] = [];
   let clock = Date.now();
@@ -489,7 +489,7 @@ test('#693: a far judge that herdr refuses hands judging back to the parent, and
     },
   });
   t.after(() => herdr.stop());
-  saveRelayRecord({ ...relayRecord('c-refused'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-refused', herdrSocket: herdr.socketPath }, turnTold: { seq: 2, paneId: 'w1:p5' } } as RelayRecord);
+  saveRelayRecord({ ...relayRecord('c-refused'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-refused', herdr: herdr.socketPath }, turnTold: { seq: 2, paneId: 'w1:p5' } } as RelayRecord);
   saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-refused'], at: new Date().toISOString(), verdicts: true });
   const sent: { verdict: RelayVerdict; key: string }[] = [];
   const judge = new RelayJudge({ activity: new ActivityBook(), sink: { verdict: (_record, verdict, key) => void sent.push({ verdict, key }) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), tickMs: 3_600_000 });
@@ -541,7 +541,7 @@ test('#693: a far judge whose herdr goes away hands judging back, and nothing it
   t.after(() => void process.off('unhandledRejection', onRejection));
   const sent: RelayVerdict[] = [];
   const judge = judgeHere(w, new ActivityBook(), sent, () => Date.now());
-  judge.follow({}, 'c-gone', 'w1:p5', { session: 'session-c-gone', herdrSocket: herdr.socketPath });
+  judge.follow({}, 'c-gone', 'w1:p5', { session: 'session-c-gone', herdr: herdr.socketPath });
   await herdr.waitFor('agent.list');
   await passUntil(judge, () => sent.some((verdict) => verdict.event === 'judging'));
   await herdr.stop();

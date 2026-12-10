@@ -40,7 +40,8 @@ interface StartedHello {
   childId: string;
   paneId: string;
   session?: string;
-  herdrSocket?: string;
+  /** The herdr the session's own pane is in, from ownPaneHerdr. */
+  herdr?: string;
 }
 
 /**
@@ -54,8 +55,8 @@ interface StartedHello {
 const startedLeft = new Map<string, StartedHello & { at: string }>();
 
 /** A child's adapter said hello from a pane, with the child id its start gave it. */
-export function childSaidHello(connection: object, childId: string, paneId: string, ran: { session?: string; herdrSocket?: string } = {}): void {
-  startedPanes.set(connection, { childId, paneId, ...(ran.session ? { session: ran.session } : {}), ...(ran.herdrSocket ? { herdrSocket: ran.herdrSocket } : {}) });
+export function childSaidHello(connection: object, childId: string, paneId: string, ran: { session?: string; herdr?: string } = {}): void {
+  startedPanes.set(connection, { childId, paneId, ...(ran.session ? { session: ran.session } : {}), ...(ran.herdr ? { herdr: ran.herdr } : {}) });
   startedLeft.delete(childId);
 }
 
@@ -86,7 +87,7 @@ export interface StartedAsk {
 export type StartedHold = { state: 'running' } | { state: 'held' | 'ended' | 'unheld' | 'absent'; reason: string };
 
 /** The session herdr reports in a pane, or `gone` when the pane has no agent. */
-export type PaneSessionReader = (herdrSocket: string, paneId: string) => Promise<{ session?: string } | 'gone'>;
+export type PaneSessionReader = (herdr: string, paneId: string) => Promise<{ session?: string } | 'gone'>;
 
 /** Answer a parent on another machine that asks whether the child it started here still holds its pane. */
 export async function startedHold(ask: StartedAsk, readPane: PaneSessionReader): Promise<StartedHold> {
@@ -107,10 +108,10 @@ export async function startedHold(ask: StartedAsk, readPane: PaneSessionReader):
   if (holder?.where === 'here') return { state: 'held', reason: `${pane} is a child of ${holder.parentId}, a parent on that machine, as ${holder.name}` };
   if (holder) return { state: 'held', reason: `${pane} is a child of ${holder.record.parentId}, a parent on another machine, as ${holder.record.name}` };
   const left = startedLeft.get(ask.childId);
-  if (!left || left.paneId !== ask.paneId || !left.herdrSocket) return { state: 'absent', reason: `its adapter is not connected from ${pane}, and this machine's daemon has not seen it there since that daemon started` };
+  if (!left || left.paneId !== ask.paneId || !left.herdr) return { state: 'absent', reason: `its adapter is not connected from ${pane}, and this machine's daemon has not seen it there since that daemon started` };
   let seen: { session?: string } | 'gone';
   try {
-    seen = await readPane(left.herdrSocket, ask.paneId);
+    seen = await readPane(left.herdr, ask.paneId);
   } catch (error) {
     return { state: 'absent', reason: `its adapter left ${pane} at ${left.at}, and herdr could not report the pane: ${(error as Error).message.replace(/\.$/, '')}` };
   }

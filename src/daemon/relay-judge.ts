@@ -61,7 +61,8 @@ interface Judged {
   childId: string;
   paneId: string;
   session?: string;
-  herdrSocket: string;
+  /** The herdr the child's own pane is in, from ownPaneHerdr. */
+  herdr: string;
   /** The relay record as the judge last read it, so a hand-back still names the parent once the record is gone. */
   last: RelayRecord;
   /** Whether this process announced the pane, which a daemon that starts again does once more under the same receipt. */
@@ -108,9 +109,9 @@ export class RelayJudge {
    * when this machine holds a relay record for it, which says its parent runs
    * on another machine.
    */
-  follow(connection: object, childId: string, paneId: string, ran: { session?: string; herdrSocket?: string }): void {
+  follow(connection: object, childId: string, paneId: string, ran: { session?: string; herdr?: string }): void {
     this.connections.set(connection, childId);
-    if (ran.herdrSocket) this.start(childId, paneId, { ...(ran.session ? { session: ran.session } : {}), herdrSocket: ran.herdrSocket });
+    if (ran.herdr) this.start(childId, paneId, { ...(ran.session ? { session: ran.session } : {}), herdr: ran.herdr });
   }
 
   /**
@@ -124,7 +125,7 @@ export class RelayJudge {
     }
   }
 
-  private start(childId: string, paneId: string, ran: { session?: string; herdrSocket: string }): void {
+  private start(childId: string, paneId: string, ran: { session?: string; herdr: string }): void {
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt || record.freed) return;
     // A harness whose turn this machine cannot read, from its adapter's events
@@ -134,7 +135,7 @@ export class RelayJudge {
     const held = this.judged.get(childId);
     if (held && held.paneId === paneId) return;
     if (held) this.drop(childId);
-    const judged: Judged = { childId, paneId, ...(ran.session ? { session: ran.session } : {}), herdrSocket: ran.herdrSocket, last: record, reopened: 0, client: this.herdrFor(ran.herdrSocket), status: 'unknown', abort: new AbortController() };
+    const judged: Judged = { childId, paneId, ...(ran.session ? { session: ran.session } : {}), herdr: ran.herdr, last: record, reopened: 0, client: this.herdrFor(ran.herdr), status: 'unknown', abort: new AbortController() };
     this.judged.set(childId, judged);
     void this.subscribe(judged);
   }
@@ -286,7 +287,7 @@ export class RelayJudge {
       const after = fresh ? judged.completionSeq : record.turnTold?.paneId === judged.paneId ? record.turnTold.seq : undefined;
       updateRelayRecord(record.childId, (entry) => {
         entry.judging = judged.paneId;
-        entry.judgedIn = { ...(judged.session ? { session: judged.session } : {}), herdrSocket: judged.herdrSocket };
+        entry.judgedIn = { ...(judged.session ? { session: judged.session } : {}), herdr: judged.herdr };
         if (!fresh) return;
         if (after === undefined) delete entry.turnTold;
         else entry.turnTold = { seq: after, paneId: judged.paneId };

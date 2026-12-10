@@ -3,7 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
-import { splitNotice } from '../core/herdr-link.ts';
+import { splitNotice, ownPaneHerdr } from '../core/herdr-link.ts';
 import { sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
@@ -2878,9 +2878,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // The hello's pane is where the adapter started, not necessarily where herdr reports the session now.
         void session.service.followPane?.();
         // A child a parent on another machine started holds the pane it says hello from while it stays connected (issue #244).
-        if (hello.childId && hello.paneId) childSaidHello(socket, hello.childId, hello.paneId, { session: hello.session, herdrSocket: hello.herdrSocket });
+        if (hello.childId && hello.paneId) childSaidHello(socket, hello.childId, hello.paneId, { session: hello.session, herdr: ownPaneHerdr(hello) });
         // The same child is judged here, where its turn is, when its parent runs on another machine (issue #693).
-        if (hello.childId && hello.paneId) judge.follow(socket, hello.childId, hello.paneId, { session: hello.session, herdrSocket: hello.herdrSocket });
+        if (hello.childId && hello.paneId) judge.follow(socket, hello.childId, hello.paneId, { session: hello.session, herdr: ownPaneHerdr(hello) });
         // A brew upgrade with no hand-over leaves the daemon running, so each child's hello checks its own files again.
         if (hello.childId) repairTools(hello.childId);
         // A session this machine serves keeps the address a freeing gave it, even when the record its daemon holds was written again since: its peer book names it, so its own daemon serves its connection by that address (issue #347).

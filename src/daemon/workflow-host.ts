@@ -102,6 +102,7 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
       if (!holder) return () => undefined;
       const service = options.holderService(holder);
       service.onEvents((entries: OutboxEntry[]) => {
+        options.log(`workflow ${holder.workflowId}: step events ${entries.map((entry) => `${entry.name} ${entry.event}`).join(', ')}`);
         onEntries(entries);
         // The workflow is the one reader of its steps' events, and it has read them.
         service.markRead(entries.map((entry) => entry.receipt));
@@ -109,6 +110,7 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
       // Events a daemon held for the record before it stopped reach the workflow now.
       const waiting = service.pending();
       if (waiting.length) queueMicrotask(() => {
+        options.log(`workflow ${holder.workflowId}: step events held for it ${waiting.map((entry) => `${entry.name} ${entry.event}`).join(', ')}`);
         onEntries(waiting);
         service.markRead(waiting.map((entry) => entry.receipt));
       });

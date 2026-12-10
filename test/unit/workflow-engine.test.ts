@@ -4,7 +4,7 @@
 // script, and no settled step starts again.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readParent, upsertChild } from '../../src/core/registry.ts';
+import { readParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { store } from '../../src/core/store/index.ts';
 import { replayOf } from '../../src/core/workflows.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
@@ -255,4 +255,46 @@ test('a daemon that finds an end without its notice writes the notice once, unde
   after.engine.resumeAll();
   assert.equal(shared.notices.length, 1);
   assert.equal(shared.notices[0]?.receipt, `workflow-end-${record.id}`);
+});
+
+// A spawn returns once its brief is read and a turn began, so a fast step can
+// report before the journal names it as the call's step: the event then finds
+// no place, and the report lives on the child's record. The idle event that
+// follows must not take its place.
+test('a step that reports before its spawn returns answers with its report, not with the idle event after it', async () => {
+  const r = rig();
+  const spawn = r.deps.spawnStep;
+  r.deps.spawnStep = async (holder, step, beforeRecord) => {
+    const child = await spawn(holder, step, beforeRecord);
+    updateChild(holder.id, child.id, (entry) => {
+      entry.lastReport = { status: 'done', text: 'the early result', at: new Date().toISOString(), seq: 1 };
+    });
+    r.event(child.id, 'report', `${child.name} reported done:\nthe early result`);
+    return child;
+  };
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  const answer = call(r, record.id, 0, 'fast');
+  await tick();
+  r.event(stepOf(r, record.id, 0).id, 'idle', 'step went idle after 2s:\nreported');
+  const result = await answer;
+  assert.equal(result.ok, true);
+  assert.equal(result.ok ? result.value : undefined, 'the early result');
+});
+
+test('a step reattached after a crash, whose report the engine missed, answers with that report', async () => {
+  const r = rig();
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  void call(r, record.id, 0, 'first').catch(() => undefined);
+  await tick();
+  const step = stepOf(r, record.id, 0);
+  // The report reached the record while no engine read its event.
+  updateChild(record.holderId, step.id, (entry) => {
+    entry.lastReport = { status: 'done', text: 'found while away', at: new Date().toISOString(), seq: 1 };
+  });
+  r.running.delete(record.id);
+  r.engine.handlers.onCrash(record.id, 'loop', 'no frame for 10 s');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const again = await call(r, record.id, 0, 'first');
+  assert.equal(again.ok ? again.value : undefined, 'found while away');
+  assert.equal(r.spawns.length, 1, 'nothing spawns again');
 });

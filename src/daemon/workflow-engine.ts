@@ -187,7 +187,10 @@ export class WorkflowEngine {
       const child = this.stepOf(holder, record, latest);
       if (child && !child.exitedAt) {
         if (!latest.childId) recordSpawned(this.deps.store, id, latest.place, child.id, this.deps.now());
-        return this.wait(live, latest.place, frame.request, reply);
+        this.wait(live, latest.place, frame.request, reply);
+        // A report that reached the step's record while no engine heard its event settles the call now.
+        this.settleFromRecord(id, latest.place, child.id);
+        return;
       }
       if (!child && !latest.childId) {
         // The mark landed and the daemon stopped before the step's record: the same dispatch starts it now.
@@ -251,12 +254,31 @@ export class WorkflowEngine {
     try {
       const child = await this.deps.spawnStep(holder, { ...frame.args, name: stepName(record, place), cwd: frame.args.cwd ?? record.cwd }, beforeRecord);
       recordSpawned(this.deps.store, id, place, child.id, this.deps.now());
+      // The spawn returns once the brief is read and a turn began, so a fast
+      // step may have reported already: its event found no place, and the
+      // report waits on its record.
+      this.settleFromRecord(id, place, child.id);
     } catch (error) {
       // A refused or failed start settles the place, so a replay gives the script the same answer.
       this.settle(id, place, { ok: false, error: error instanceof StepRefused ? error.message : `the step did not start: ${(error as Error).message}` });
     } finally {
       this.startingCount.set(id, Math.max(0, (this.startingCount.get(id) ?? 1) - 1));
     }
+  }
+
+  /**
+   * Settle a place from the report its step's record holds, when the journal
+   * has not settled it: a report whose event came before the journal named
+   * the step, or while no engine ran. A progress note settles nothing.
+   */
+  private settleFromRecord(id: string, place: StepPlace, childId: string): void {
+    const record = this.deps.store.workflow(id);
+    const holder = record ? this.holder(record) : undefined;
+    const child = holder?.children.find((candidate) => candidate.id === childId);
+    const report = child?.lastReport;
+    if (!holder || !child || !report || report.status === 'progress') return;
+    if (replayOf(this.deps.store.journal(id)).get(placeKey(place))?.settled) return;
+    this.settle(id, place, { ok: true, value: report.text }, { holder, child });
   }
 
   private wait(live: Live, place: StepPlace, request: string, reply: Reply): void {

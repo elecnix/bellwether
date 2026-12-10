@@ -1,16 +1,21 @@
-// Tier 1, issue #606: the plugin's compiled tree is committed, because a
-// marketplace install copies the repository and builds nothing. The unit tier
-// fails when that tree falls behind the sources it is built from, so a change
-// to src cannot merge while the plugin still runs the code from before it.
+// Tier 1, issues #606 and #734: a marketplace install copies a ref of the
+// repository and builds nothing, so a release publishes the built tree to the
+// plugin branch. Main does not track that tree. This builds it from these
+// sources into a scratch directory and checks that the build is complete: it
+// writes exactly the files the plugin starts, each bundle carries its
+// dependencies, and the command runs from the tree.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { PLUGIN_FILES } from '../../scripts/plugin-build.ts';
 
 const repository = path.resolve(import.meta.dirname, '../..');
-const shipped = path.join(repository, 'plugin');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-plugin-tree-'));
+const shipped = path.join(scratch, 'plugin');
+test.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 /** Every file under `root`, sorted, as paths relative to it. */
 function filesUnder(root: string): string[] {
@@ -26,27 +31,15 @@ function filesUnder(root: string): string[] {
   return found;
 }
 
-test('the committed plugin tree lists exactly what a build of these sources writes, and matches it', (t) => {
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-plugin-tree-'));
-  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
-  const built = path.join(out, 'plugin');
-  execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(repository, 'scripts', 'plugin-build.ts'), '--out', built], {
+test('a build writes exactly the files the plugin starts', () => {
+  // The command reads its version from the package manifest above the tree, as in an install.
+  fs.copyFileSync(path.join(repository, 'package.json'), path.join(scratch, 'package.json'));
+  execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(repository, 'scripts', 'plugin-build.ts'), '--out', shipped], {
     cwd: repository,
     stdio: 'pipe',
     timeout: 120_000,
   });
-
-  const fresh = filesUnder(built);
-  assert.deepEqual(filesUnder(shipped), fresh, 'the plugin tree lists the files a build writes. Run npm run plugin:build');
-  for (const file of fresh) {
-    // Compared byte for byte with a message that names the file, never through
-    // deepEqual: its failure prints both bundles' contents, and two differ
-    // megabytes made an assertion whose error ran to gigabytes, which the OOM
-    // killer ended on CI with a SIGKILL that named no test at all.
-    const want = fs.readFileSync(path.join(built, file));
-    const have = fs.readFileSync(path.join(shipped, file));
-    assert.ok(have.length === want.length && have.equals(want), `${file} is stale. Run npm run plugin:build`);
-  }
+  assert.deepEqual(filesUnder(path.join(shipped, 'dist')).sort((a, b) => a.localeCompare(b)), [...PLUGIN_FILES].sort((a, b) => a.localeCompare(b)), 'the build writes one bundle for each entry point');
 });
 
 test('the shipped bundles carry their dependencies, so no import goes missing at load time', () => {

@@ -8,7 +8,7 @@ import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts'
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
-import { describeRoutes, readRoutes, resolveRouteHere, routeSettingsFrom } from './core/routes.ts';
+import { describeRoutes, readRoutes, resolveRouteHere, routedFirstTurnLines, routeSettingsFrom } from './core/routes.ts';
 import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { addChannel, describeChannelConfig, listChannelConfig, migrateLegacyChannels, oneArgumentRefusal, removeChannel } from './core/channel-config.ts';
@@ -34,10 +34,9 @@ import { goneSessionLines, herdrView } from './core/pane-fate.ts';
 import { PROMPT_NOTICE, isReportStatus } from './core/report.ts';
 import { HOOK_COMMAND, dialogFromHook } from './core/claude-hooks.ts';
 import { farChildFiles, hostName } from './core/spawn.ts';
-import { RELAY_SCHEMA, freeWaitLines, listForwards, readRelayRecord, removeRelayRecord, retireWaitLines, saveRelayRecord, teleportWaitLines, updateRelayRecord } from './core/relay-records.ts';
+import { freeWaitLines, listForwards, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
 import { relayChildPath, relayOutboxDir } from './core/paths.ts';
-import { removeBriefAt, writeBrief, writeBriefIn } from './core/brief.ts';
-import { removeChildFiles } from './core/mcp-config.ts';
+import { writeBrief, writeBriefIn } from './core/brief.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
 import { daemonHerdrLine, describeUpgrade, farPairing, gatherUpgrade, herdrConnectionLines } from './daemon/upgrade-status.ts';
 import { describeState } from './core/hygiene.ts';
@@ -48,7 +47,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonWatchRemove, ensureDaemon, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -431,6 +430,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   failures += authority.filter((line) => line.startsWith('fail')).length;
   // Each child whose machine holds no record of it while this registry does (issue #219).
   for (const line of farRecordLines(listParents())) console.log(`  ${line}`);
+  // Each child on a route whose first turn failed on its provider, with the restart that has fixed one (issue #681).
+  for (const line of routedFirstTurnLines(listParents())) console.log(`  ${line}`);
   // Each adopted child whose machine could not confirm its claim once the relay came back (issue #257).
   for (const line of claimUnconfirmedLines(listParents())) console.log(`  ${line}`);
   // Each child a session here freed, and each freed agent whose record is here (issue #262).
@@ -1374,9 +1375,9 @@ async function claudeHook(argv: string[]): Promise<number> {
  * standard error as one line, which the parent quotes, rather than as a stack
  * whose last lines say nothing about what went wrong.
  */
-function farEnd(command: string, run: () => number): number {
+async function farEnd(command: string, run: () => number | Promise<number>): Promise<number> {
   try {
-    return run();
+    return await run();
   } catch (error) {
     console.error(`bellwether ${command}: ${(error as Error).message}`);
     return 1;
@@ -1399,7 +1400,7 @@ function farEnd(command: string, run: () => number): number {
  * the harness entry gives the child's tab here, less any that belong to one
  * machine, which it names in `envDropped`. The record holds none of them.
  */
-function relayRegister(argv: string[]): number {
+async function relayRegister(argv: string[]): Promise<number> {
   const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'settings', 'channels', 'brief-stdin']);
   const childId = values['child'];
   const parentId = values['parent'];
@@ -1426,13 +1427,17 @@ function relayRegister(argv: string[]): number {
   const reads = values['reads'] === undefined ? undefined : checkReads(JSON.parse(values['reads']));
   // The settings documents the child's route hands its harness, read here, on the machine whose files they name.
   const settings = values['settings'] === undefined ? undefined : routeSettingsFrom(JSON.parse(values['settings']));
+  // The daemon writes the record, so a daemon that cannot is refused before any file is written here (issue #486).
+  const log = (message: string): void => console.error('[bellwether]', message);
+  await requireDaemonFeature('relay-register', { log });
   const { env, dropped, ...tools } = farChildFiles({ id: childId, kind: values['kind'] ?? 'other', ...(cwd ? { cwd } : {}), ...(reads ? { reads } : {}) }, settings);
   let brief: string | undefined;
   if (values['brief-stdin'] === 'yes') {
     const text = fs.readFileSync(0, 'utf8');
     brief = cwd ? writeBriefIn(cwd, childId, text) : writeBrief(childId, text);
   }
-  saveRelayRecord({ schema: RELAY_SCHEMA, childId, name: values['name'] ?? childId, kind: values['kind'] ?? 'other', parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt: new Date().toISOString() });
+  // The record goes through this machine's daemon, its only writer, which keeps what it holds for an earlier run of the same child (issue #486).
+  await daemonRelayRegister({ childId, name: values['name'] ?? childId, kind: values['kind'] ?? 'other', parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt: new Date().toISOString() }, { log });
   console.log(JSON.stringify({ record: relayChildPath(childId), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, ...(brief ? { brief } : {}), ...(tools?.mcpConfigFile ? { mcpConfig: tools.mcpConfigFile, ...(tools.claudeSettingsFile ? { claudeSettings: tools.claudeSettingsFile } : {}), toolSource: tools.toolSource } : {}), ...(tools.piExtension ? { piExtension: tools.piExtension } : {}), ...(channels ? { channels } : {}), env, ...(dropped.length ? { envDropped: dropped } : {}) }));
   return 0;
 }
@@ -1478,19 +1483,13 @@ function relayRoute(argv: string[]): number {
  * reports still wait for the parent's daemon stays, marked retired, and goes
  * with the last of them.
  */
-function relayCleanup(argv: string[]): number {
+async function relayCleanup(argv: string[]): Promise<number> {
   const values = exactFlags(argv, ['child']);
   const childId = values['child'];
   if (!childId) throw new Error('relay-cleanup needs --child');
-  const record = readRelayRecord(childId);
-  if (record?.brief) removeBriefAt(record.brief);
-  removeChildFiles(childId);
-  const waiting = listForwards().filter((entry) => entry.childId === childId && !entry.refused).length;
-  if (waiting) updateRelayRecord(childId, (entry) => {
-    entry.retiredAt = new Date().toISOString();
-  });
-  else removeRelayRecord(childId);
-  console.log(JSON.stringify({ removed: childId, ...(waiting ? { recordKept: `${waiting} report(s) still wait for the parent's daemon` } : {}) }));
+  // This machine's daemon removes the files and settles the record in one step, so no acknowledgement it takes lands between the count and the write (issue #486).
+  const answer = await daemonRelayCleanup(childId, { log: (message) => console.error('[bellwether]', message) });
+  console.log(JSON.stringify({ removed: answer.removed, ...(answer.waiting ? { recordKept: `${answer.waiting} report(s) still wait for the parent's daemon` } : {}) }));
   return 0;
 }
 

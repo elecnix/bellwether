@@ -115,6 +115,7 @@ export function jobRecord(id: string, extra: Partial<JobRecord> = {}): JobRecord
     pending: null,
     nextDueAt: '2026-01-01T01:00:00.000Z',
     unreadTick: null,
+    hold: null,
     coalesced: 0,
     spawnsWithoutReport: 0,
     state: 'active',
@@ -626,9 +627,10 @@ export const CONFORMANCE: StoreCase[] = [
       store.putJob(jobRecord('j2', { owner: 'pi-session-other', createdAt: '2026-01-02T00:00:00.000Z' }));
       assert.deepEqual(store.job('j1'), jobRecord('j1'));
       assert.deepEqual(store.jobs().map((job) => job.id), ['j1', 'j2'], 'every job on the machine, oldest first');
-      harness.second().updateJob('j1', (job) => ({ ...job, coalesced: 2 }));
+      harness.second().updateJob('j1', (job) => ({ ...job, coalesced: 2, hold: { ticks: 3, since: '2026-01-01T00:00:00.000Z', told: true } }));
       const changed = store.updateJob('j1', (job) => ({ ...job, nextDueAt: '2026-01-01T02:00:00.000Z' }));
       assert.equal(changed?.coalesced, 2, 'the change ran against the record a second writer left');
+      assert.deepEqual(harness.reopen().job('j1')?.hold, { ticks: 3, since: '2026-01-01T00:00:00.000Z', told: true }, 'and a hold survives the round trip');
       assert.equal(store.updateJob('missing', (job) => job), undefined);
       assert.equal(store.removeJob('j1'), true);
       assert.equal(store.removeJob('j1'), false, 'a second removal finds nothing');

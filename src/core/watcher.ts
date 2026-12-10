@@ -20,7 +20,7 @@ import { endConsultation, learnChild, learnTranscript, learnWorkedTurn } from '.
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
-import { routeServingModel } from './routes.ts';
+import { routedFirstTurn, routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
 import { agentNameOf, lastAssistantMessage, openCallIn, sessionFrom, type OpenCall, type TurnError } from './transcript.ts';
 import { keepsBriefs } from './brief-history.ts';
@@ -1392,7 +1392,9 @@ export class Watcher {
       // record as a failure before the parent hears of the turn, so neither
       // agent_list nor the idle event calls such a child healthy (#401).
       const failure = event === 'idle' ? this.turnError(child) : undefined;
-      const fresh = failure && failure.at !== child.turnFailed?.at ? failure : undefined;
+      // The parent has heard of no turn in this pane yet, so this one was the first there.
+      const first = child.turnNotified?.paneId !== child.paneId;
+      const fresh = failure && failure.at !== child.turnFailed?.at ? { ...failure, ...(first ? { firstTurn: true as const } : {}) } : undefined;
       if (fresh) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, fresh));
       // A turn that finished clears the failure, so the record always speaks
       // of the newest turn rather than of the last one that went wrong.
@@ -1756,7 +1758,8 @@ export class Watcher {
     const why = failure.auth
       ? `${provider}${model} did not accept its credential, so every turn it takes fails until the credential changes. ${fix}`
       : `${provider}${model} answered with an error, so the turn did not finish. It can try again on its next turn, and agent_restart starts it on the same session if the provider keeps failing.`;
-    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
+    const routed = routedFirstTurn(child, failure);
+    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}${routed ? ` ${routed}` : ''}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
   }
 
   /**
@@ -1899,6 +1902,7 @@ export class Watcher {
     if (report.peer) return this.acceptPeer(report, report.peer);
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
+    if (report.schedule) return this.acceptSchedule(report, report.schedule);
     const record = readParent(this.parentId);
     // The child id decides. A name can belong to a stopped child and to the
     // live one spawned after it under the same name, so a name alone finds
@@ -1951,6 +1955,19 @@ export class Watcher {
     const child = readParent(this.parentId)?.children.find((entry) => entry.id === resumed.childId);
     if (!child) return;
     this.offer(child, 'resumed', report.text);
+    this.publish();
+  }
+
+  /**
+   * A scheduled job's notice to the session that owns it (issue #629): the job
+   * held because it cannot tell whether its agent runs, or it paused after three
+   * spawns that ended without a word. No child record changes, since the job is
+   * no child, and the entry keeps its text so a later state never supersedes it.
+   */
+  private acceptSchedule(report: SpoolReport, schedule: NonNullable<SpoolReport['schedule']>): void {
+    this.outbox.offer({ childId: `job:${schedule.job}`, name: `job ${schedule.name}`, kind: 'schedule', paneId: '', event: 'schedule', text: report.text, at: report.at });
+    this.outbox.prune();
+    this.outbox.save(this.parentId);
     this.publish();
   }
 

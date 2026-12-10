@@ -81,6 +81,9 @@ import { DAEMON_OWNER, pruneWatches } from '../core/watches.ts';
 import type { WatchEvent } from '../core/watch-types.ts';
 import { store as homeStore } from '../core/store/index.ts';
 import { ScheduleClock } from './schedule-clock.ts';
+import { scheduleDeps } from './schedule-act.ts';
+import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
+import { archivedRecord } from '../core/exited.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
 import { WatchService, machinesWithChildren, ownedBy, type OwnerConnection } from './watch-service.ts';
 import { PluginBus, type PluginConnection, type SessionKey } from './plugin-bus.ts';
@@ -89,6 +92,7 @@ import { pluginToolName } from '../core/plugin-tools.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from './resume-service.ts';
 import { readPresets } from '../core/watch-plugins.ts';
 import { visibleTo } from '../core/plugins.ts';
+import { cleanupRelayChild, registerRelayChild } from '../core/relay-register.ts';
 
 /**
  * The roster for entries about to reach a parent, when one is due. Only an
@@ -342,7 +346,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
   const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
   /** The clock over the scheduled jobs, which keeps the daemon up while a job ticks (docs/design/scheduled-spawns.md). */
-  const scheduleClock = options.scheduleClock ?? new ScheduleClock({ store: homeStore(), log, now });
+  const scheduleClock =
+    options.scheduleClock ??
+    new ScheduleClock({
+      store: homeStore(),
+      log,
+      now,
+      // A tick reads the registry, the sessions connected here and the owner's spool, which only the daemon holds (issue #629).
+      act: (job, window) => runJobTick(scheduleTickDeps(), job, window),
+    });
   /** A connection as the watch service sees it. */
   const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
     push: (frame) => {
@@ -730,6 +742,30 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * that session took it. A far daemon that predates relay-message, or a
    * machine out of reach, gives the reason the caller records for typing.
    */
+  /**
+   * What a scheduled tick needs of this daemon: the registry, the sessions
+   * connected here, the herdr of the machine a child runs on, the spawn and
+   * message paths, and the owner's spool (issue #629).
+   */
+  let scheduleClients: ReturnType<typeof machineClients> | undefined;
+  function scheduleTickDeps(): TickDeps {
+    // One client per host for every tick, so a job on another machine dials through the same map each time.
+    scheduleClients ??= machineClients(herdrOfThisMachine());
+    return scheduleDeps({
+      store: homeStore(),
+      log,
+      now,
+      clientFor: scheduleClients,
+      inbox,
+      remote,
+      liveness: () => ({
+        connected: [...attached.values()].map((entry) => ({ parentId: entry.parentId, connectedAt: entry.connectedAt, ...(entry.parent.childId ? { childId: entry.parent.childId } : {}) })),
+        watched: [...services.keys()],
+      }),
+      archived: (owner, childId) => archivedRecord(owner, childId),
+      adopted: (owner, childId) => services.get(owner)?.adopted?.(childId),
+    });
+  }
   const inbox: Inbox = async (parentId, child, message, options = {}) => {
     const host = hostOf(child);
     if (host === LOCAL_HOST) return sessionInbox(child, message, options.awaitSession ? sessionWaitMs : 0, options.hold === true);
@@ -2012,6 +2048,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A query over the registry this daemon writes, the sessions connected now and the parents it watches.
         const connected = [...attached.values()].map((entry) => ({ parentId: entry.parentId, connectedAt: entry.connectedAt, ...(entry.parent.childId ? { childId: entry.parent.childId } : {}) }));
         reply({ type: 'ancestry', id: request.id, answer: ancestry(request.agent, listParents(), { connected, watched: [...services.keys()] }) });
+        return;
+      }
+      if (request.type === 'relay-register') {
+        // `bellwether relay-register`, run here by a parent's daemon over SSH: the record, written by its one writer (issue #486).
+        const { type: _type, id, ...run } = request;
+        const record = registerRelayChild(run);
+        log(`relay: registered child ${record.childId} of parent ${record.parentId}${record.unforwarded ? `, with ${record.unforwarded} report(s) of an earlier run still waiting` : ''}`);
+        reply({ type: 'result', id, text: JSON.stringify(record) });
+        return;
+      }
+      if (request.type === 'relay-cleanup') {
+        // `bellwether relay-cleanup`: the count of waiting entries and the record's write in one step, so no acknowledgement lands between them (issue #486).
+        const answer = cleanupRelayChild(request.childId);
+        log(`relay: cleaned up child ${request.childId}${answer.waiting ? `, whose record stays retired while ${answer.waiting} entr${answer.waiting === 1 ? 'y waits' : 'ies wait'}` : ''}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
       if (request.type === 'watch-remove') {

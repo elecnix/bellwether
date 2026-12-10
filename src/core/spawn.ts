@@ -31,8 +31,8 @@ import { detectRefused, StartupDialogRefused, watchStartup, type StartupDialog, 
 import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
-import { FarChannelRefused, type FarChannelAsk } from './far-channels.ts';
-import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
+import { FarChannelRefused, undecidedFlagsNote, type FarChannelAsk } from './far-channels.ts';
+import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routedArgsRefusal, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree } from './retire.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
@@ -160,7 +160,7 @@ export const STARTUP_TIMEOUT_MS = 30_000;
  * gets one line that points at the brief file; any other gets no brief on its
  * launch line, and the start sends the brief as a message once it runs.
  */
-export function childArgs(kind: string, options: Pick<SpawnOptions, 'model' | 'provider' | 'args'>, files: ChildFiles = {}, extra: { session?: ChildRecord['session']; resume?: string[]; origin?: ChildRecord['origin']; channels?: readonly string[] } = {}): string[] {
+export function childArgs(kind: string, options: Pick<SpawnOptions, 'model' | 'provider' | 'args'>, files: ChildFiles = {}, extra: { session?: ChildRecord['session']; resume?: string[]; origin?: ChildRecord['origin']; channels?: readonly string[]; admitted?: readonly string[] } = {}): string[] {
   const entry = requireHarness(kind);
   const { briefFile: _brief, ...withoutBrief } = files;
   return entry.launchArgs({ model: options.model, provider: options.provider, extra: options.args, files: entry.brief.launch ? files : withoutBrief, ...extra });
@@ -287,6 +287,13 @@ export interface ChildStartFiles extends ChildFiles {
   channelNote?: string;
   /** Every entry that machine's launch line names, which is what the child loads. */
   launchChannels?: string[];
+  /**
+   * The entries that machine loads without a dialog, decided there from its
+   * own policy (issue #714). Undefined for a child on this machine, and for a
+   * machine that did not say, whose launch then loads each entry on the
+   * development flag.
+   */
+  admitted?: string[];
 }
 
 /**
@@ -367,6 +374,7 @@ export async function childStartFiles(parent: ParentRecord, child: ChildRecord, 
     ...(registration.envDropped?.length ? { envDropped: registration.envDropped } : {}),
     ...(registration.channelPlan ? { channelPlan: registration.channelPlan } : {}),
     ...(registration.launchChannels ? { launchChannels: registration.launchChannels } : {}),
+    ...(registration.admitted ? { admitted: registration.admitted } : {}),
     ...(registration.channelNote ? { channelNote: registration.channelNote } : {}),
     registered: true,
   };
@@ -437,6 +445,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     if (!inherited) throw error;
     throw new Error(`${options.name} was not started: it would have inherited route ${routeLabel(inherited)} from this session, and ${(error as Error).message.replace(`${options.name} was not started: `, '')} Pass via, or pass via ${BARE} with a provider and model of its own, to start it another way.`);
   }
+  const argsRefused = resolved.route ? routedArgsRefusal(`${options.name} was not started:`, resolved.route.name, options.kind, options.args) : undefined;
+  if (argsRefused) throw new Error(argsRefused);
   if (resolved.route && options.provider) throw new Error(`${options.name} was not started: provider applies to a bare pi start, and on route ${resolved.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
   // On a route the tier goes to the launcher, so the harness gets no model of its own.
   const harnessOptions: SpawnOptions = { ...options, model: resolved.harnessModel };
@@ -528,6 +538,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
   let farChannelNote: string | undefined;
+  // The entries a far child's machine loads without a dialog, as that machine decided (issue #714).
+  let admitted: string[] | undefined;
   try {
     const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, prompt, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind), 1, channelChange ? { change: channelChange } : {});
     const { briefFile } = files;
@@ -541,7 +553,11 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
       // says that machine could not confirm it (issue #635).
       const named = files.launchChannels ? undefined : fallbackChannels(options.kind, { ...(options.cwd ? { cwd: options.cwd } : {}) });
       channels = files.launchChannels ?? named ?? [];
-      farChannelNote = [files.channelNote, named?.length ? `The launch names ${named.join(', ')} beside Bellwether's own, which machine ${host} could not confirm it can load.` : undefined].filter(Boolean).join(' ') || undefined;
+      // That machine's policy decides each entry's flag, and one that did not
+      // say gets the flag that loads under any policy (issue #714).
+      admitted = files.admitted ?? [];
+      const flags = files.admitted ? undefined : undecidedFlagsNote(options.kind, host, channels);
+      farChannelNote = [files.channelNote, named?.length ? `The launch names ${named.join(', ')} beside Bellwether's own, which machine ${host} could not confirm it can load.` : undefined, flags].filter(Boolean).join(' ') || undefined;
       updateChild(parent.id, child.id, (entry) => {
         if (files.channelPlan && Object.keys(files.channelPlan).length) entry.channelPlan = files.channelPlan;
         else delete entry.channelPlan;
@@ -581,8 +597,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     // 3. Start the harness in the tab's root pane. A tab answers tab.create
     // before its shell is at a prompt, so herdr refuses the start with
     // agent_pane_busy until the shell is ready.
-    const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}) });
-    started = await startHarness(client, { name: child.name, kind: options.kind, paneId: tab.paneId, args, ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args) } : {}) }, signal);
+    const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}), ...(admitted ? { admitted } : {}) });
+    started = await startHarness(client, { name: child.name, kind: options.kind, paneId: tab.paneId, args, ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args), start: tabStart(child.cwd, env) } : {}) }, signal);
 
     // The harness's store is the only proof the brief arrived when herdr
     // reports no session for it. A harness that takes a session id was given
@@ -819,6 +835,15 @@ export function staleEnvNames(env: Record<string, string>): string[] {
   return CHILD_ENV_NAMES.filter((name) => env[name] === undefined);
 }
 
+/**
+ * Where a child starts and what it starts with: its directory, the variables
+ * its tab carries, and the ones it clears. A start in a new tab and one in a
+ * kept pane both name it on a routed line, so the two lines match.
+ */
+export function tabStart(cwd: string | undefined, env: Record<string, string>): InPlaceStart {
+  return { ...(cwd ? { cwd } : {}), env, unset: staleEnvNames(env) };
+}
+
 /** How a resumed or restarted child starts. */
 export interface NextLaunch {
   /** The route it starts on, or undefined for a bare start. */
@@ -975,6 +1000,13 @@ export interface HarnessStart {
    * typed line, since there is no tab to carry them (issue #420).
    */
   inPlace?: InPlaceStart;
+  /**
+   * For a routed start in a tab it opened, the directory and variables that
+   * tab carries. A routed line names them as a start in a kept pane does, so
+   * every routed start, in a new tab or a kept pane, on this machine or
+   * another, types one line for one record (issue #681).
+   */
+  start?: InPlaceStart;
 }
 
 /**
@@ -986,8 +1018,15 @@ export interface HarnessStart {
 export async function startHarness(client: HerdrClient, params: HarnessStart, signal?: AbortSignal): Promise<StartOutcome> {
   const launch = params.launch ?? bareLaunch(params.kind, params.args);
   // An in-place start runs the program through `env`, which takes it from the
-  // path: the shell's own function of that name must not take the start.
-  const line = params.inPlace ? inPlaceLine(params.launch ?? { envFromFile: {}, argv: [params.kind, ...params.args] }, params.inPlace) : launchLine(launch);
+  // path: the shell's own function of that name must not take the start. A
+  // routed start always does, in a new tab too, so a spawn, a resume and a
+  // restart type the same line and nothing in the shell stands between the
+  // launcher and the harness it starts (issue #681).
+  const line = params.launch
+    ? inPlaceLine(params.launch, params.inPlace ?? params.start ?? { env: {}, unset: [] })
+    : params.inPlace
+      ? inPlaceLine({ envFromFile: {}, argv: [params.kind, ...params.args] }, params.inPlace)
+      : launchLine(launch);
   const through = params.launch ? `through ${launch.argv[0]}` : `as \`command ${params.kind}\``;
   const timeoutMs = params.timeoutMs ?? ROUTED_START_MS;
   const controller = new AbortController();

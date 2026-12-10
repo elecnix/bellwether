@@ -57,6 +57,9 @@ const PR_INBOX_SPAWNER = 621;
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
+/** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
+const PR_SCHEDULE_TICK = 649;
+
 /** The pull request that brought the knowledge write, its rule set and the lineage stages (issue #501). */
 const PR_KNOWLEDGE_WRITE = 525;
 
@@ -75,6 +78,9 @@ const PR_ADOPT_SHELL = 578;
 
 /** The pull request that made a channel resolve on the machine that runs the child (issue #574). */
 const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
+
+/** The pull request that made the daemon the only writer of a relay record (issue #486). */
+const PR_RELAY_RECORD_WRITER = 725;
 
 /** The pull request that brought a give, which moves a child to another session in one call (issue #600). */
 const PR_GIVE = 611;
@@ -442,6 +448,11 @@ const BASE: readonly Feature[] = [
     'agent_spawn.add_channels': "A spawn adds channel entries to a child's launch line, and the machine that runs the child resolves each one against its own settings before the tab opens.",
     'relay-restart.channel-change': 'A restart of a child on another machine sends a channel change from its caller, and that machine resolves the entries against its own list and its own installs.',
   }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
+  // A job's notice to its owner is an outbox event that names the job, which a
+  // daemon from before it never writes (issue #629).
+  ...brought('argument', 6, '0.1.36', {
+    'outbox.event=schedule': 'A scheduled job that holds, or that pauses after three spawns without a report, tells the session that owns it once, in an event that gives the job rather than a child.',
+  }, [PR_SCHEDULE_TICK]),
   // A give moves a child to another session in one step (issue #600). A daemon
   // that predates the tools does not list them, so no session is offered one.
   // A child on another machine needs that machine to move its relay record, and
@@ -587,6 +598,15 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
   }, [689]),
+  // The daemon becomes the only writer of a relay record (issue #486, decision
+  // 2 of docs/storage.md). `bellwether relay-register` and `relay-cleanup` start
+  // this machine's daemon, which hands over an older one, and send it the
+  // record. A daemon that still predates the request answers unknown_type, and
+  // the verb refuses by name rather than write the record beside it.
+  ...brought('request', 6, '0.1.36', {
+    'relay-register': "`bellwether relay-register` hands a far child's relay record to its machine's daemon, which keeps what it held for an earlier run of the same child.",
+    'relay-cleanup': "`bellwether relay-cleanup` asks its machine's daemon to remove a gone child's files and settle its relay record, so the daemon keeps an acknowledgement that arrives meanwhile.",
+  }, [PR_RELAY_RECORD_WRITER]),
 ];
 
 /**

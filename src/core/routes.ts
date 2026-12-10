@@ -482,6 +482,64 @@ export function routeLaunch(config: RouteConfig, route: ChildRoute, kind: string
 }
 
 /**
+ * The flags a route's launcher decides, which a caller's `args` must not hand
+ * the harness behind it: the model, which the tier names, and the provider
+ * and its address, which the launcher supplies. A harness takes its own
+ * arguments after the launcher's, so `--model <tier>` there reaches the
+ * harness as a model name it does not know (issue #681).
+ */
+const ROUTE_DECIDES: readonly { flag: string; what: 'model' | 'provider' }[] = [
+  { flag: '--model', what: 'model' },
+  { flag: '-m', what: 'model' },
+  { flag: '--provider', what: 'provider' },
+  { flag: '--base-url', what: 'provider' },
+];
+
+/**
+ * Why a start on a route refuses the harness arguments it was given, or
+ * undefined when none of them is the launcher's to decide. Arguments after
+ * `--` are positional and never refused.
+ */
+export function routedArgsRefusal(lead: string, route: string, kind: string, args: readonly string[] | undefined): string | undefined {
+  for (const arg of args ?? []) {
+    if (arg === '--') return undefined;
+    const said = ROUTE_DECIDES.find(({ flag }) => arg === flag || (flag.startsWith('--') && arg.startsWith(`${flag}=`)));
+    if (!said) continue;
+    const at = (args ?? []).indexOf(arg);
+    const words = arg.includes('=') ? arg : [arg, (args ?? [])[at + 1]].filter((word) => word !== undefined).join(' ');
+    return said.what === 'model'
+      ? `${lead} on route ${route} the tier picks the model, and args names one for ${kind} itself (\`${words}\`), which would reach ${kind} behind the launcher as a model name the route does not serve. Pass the tier as model, and drop it from args.`
+      : `${lead} on route ${route} the launcher supplies the provider and its address, and args names one for ${kind} itself (\`${words}\`), which would send the child's requests past the route. Drop it from args, or pass via ${BARE}.`;
+  }
+  return undefined;
+}
+
+/**
+ * What a parent and doctor read about a child on a route whose first turn
+ * failed on its provider, or undefined for any other failure. Such a child has
+ * been one whose harness ran without the launcher's environment, and a restart
+ * on the same route brought it back on the same session (issue #681).
+ */
+export function routedFirstTurn(child: { route?: ChildRoute }, failure: { firstTurn?: true } | undefined): string | undefined {
+  if (!child.route || !failure?.firstTurn) return undefined;
+  const route = routeLabel(child.route);
+  return `It runs on route ${route}, and this was its first turn. A routed child whose first turn fails this way may have started without the environment its route's launcher sets, and agent_restart on route ${child.route.name} starts it again on the same session behind that launcher, which has fixed such a child before.`;
+}
+
+/** The doctor lines for each live child on a route whose first turn failed on its provider (issue #681). */
+export function routedFirstTurnLines(parents: readonly { id: string; children: readonly { id: string; name: string; route?: ChildRoute; exitedAt?: string; turnFailed?: { firstTurn?: true; message: string } }[] }[]): string[] {
+  const lines: string[] = [];
+  for (const parent of parents) {
+    for (const child of parent.children) {
+      if (child.exitedAt) continue;
+      const routed = routedFirstTurn(child, child.turnFailed);
+      if (routed) lines.push(`warn  routed first turn: ${child.name} (child ${child.id} of ${parent.id}) failed on its provider: ${child.turnFailed?.message}. ${routed}`);
+    }
+  }
+  return lines;
+}
+
+/**
  * The launch for a bare child: the harness's own executable, behind the
  * shell's `command` builtin. The pane's shell resolves the name on its PATH
  * and skips a function or alias of the same name, which an operator's startup

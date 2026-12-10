@@ -34,6 +34,13 @@ export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOO
 /** The call a child's adapter makes when its harness opens or closes a dialog. */
 export const PROMPT_NOTICE = 'child_prompt';
 /**
+ * The call a child's adapter makes for each event of its turn (issue #693). No
+ * model sees it. The daemon folds the event into the clock of the caller's
+ * child id and pane, as its hello named them, with no registry read, because
+ * it comes once per tool call.
+ */
+export const ACTIVITY_NOTICE = 'child_activity';
+/**
  * The call a session's own adapter makes when its harness names the session
  * after its hello, because pi runs the extension loaded with `-e` before the
  * extension that mints the name. It is not a tool any model sees, and a daemon

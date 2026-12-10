@@ -20,12 +20,9 @@ import { pluginToolName } from '../core/plugin-tools.ts';
 import type { WatchSupervisor } from './watch-supervisor.ts';
 import { LOCAL_HOST, hostOf } from '../core/machine.ts';
 import type { ParentRecord } from '../core/types.ts';
+import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES } from '../core/tool-names.ts';
+export { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES };
 
-export const WATCH_ADD_TOOL = 'watch_add';
-export const WATCH_LIST_TOOL = 'watch_list';
-export const WATCH_READ_TOOL = 'watch_read';
-export const WATCH_REMOVE_TOOL = 'watch_remove';
-export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL] as const;
 
 /** How many events `watch_read` returns at most, and by default. */
 const READ_MAX = 100;

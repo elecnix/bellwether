@@ -13,7 +13,8 @@ import { compareVersions } from '../daemon/handover.ts';
 import type { KnowledgeParts } from './knowledge.ts';
 import { knowledgeParts } from './knowledge-write.ts';
 
-export const AGENT_PATCH_TOOL = 'agent_patch';
+import { AGENT_PATCH_TOOL } from './tool-names.ts';
+export { AGENT_PATCH_TOOL };
 
 /** The release that brought agent_patch and took the three names out of the tool list. */
 export const AGENT_PATCH_SINCE = '0.1.36';

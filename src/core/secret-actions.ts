@@ -23,15 +23,9 @@ import {
   type SecretDelivery, type SecretRequest, type SecretTransport,
 } from './secrets.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
+import { SECRET_REQUEST_TOOL, SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REVOKE_TOOL } from './tool-names.ts';
+export { SECRET_REQUEST_TOOL, SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REVOKE_TOOL };
 
-/** The tool a child calls to ask for a value. */
-export const SECRET_REQUEST_TOOL = 'secret_request';
-/** The tool a parent calls to have a value sealed to a child, from its own environment or a ciphertext it already holds. */
-export const SECRET_GRANT_TOOL = 'secret_grant';
-/** The tool a parent calls to get the public key of a child's open request, for a card. */
-export const SECRET_RECIPIENT_TOOL = 'secret_recipient';
-/** The tool a parent calls to revoke one grant. */
-export const SECRET_REVOKE_TOOL = 'secret_revoke';
 /** The call a child's adapter makes to answer a daemon's key request. */
 export const SECRET_KEY_NOTICE = 'secret_key';
 /** The call a child's adapter makes once it opened a grant, or could not. */

@@ -12,9 +12,10 @@
 import { MAX_INACTIVE_MS, MIN_INACTIVE_MS, inactiveMsOf, resolveInactiveMs } from './inactivity.ts';
 import { updateChild } from './registry.ts';
 import type { ChildRecord } from './types.ts';
+import { AGENT_PATCH_TOOL } from './tool-names.ts';
 
 /** The tool, and its field, a parent calls to change a live child's thresholds. */
-export const WATCH_FIELD = 'agent_patch watch';
+export const WATCH_FIELD = `${AGENT_PATCH_TOOL} watch`;
 
 /** How long a working child may be quiet before it counts as stuck, when nothing set a threshold. */
 export const DEFAULT_STUCK_MS = 10 * 60_000;

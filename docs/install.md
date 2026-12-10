@@ -128,8 +128,8 @@ The file records which of the three steps wrote it, and doctor prints that recor
 
 The daemon takes a herdr from one of these, by the work at hand:
 
-- A session's children open in the herdr that session's own pane runs in, because a child's tab belongs beside its parent.
-- The machine file specifies the herdr for work that no local session's pane carries: a child whose parent runs on another machine, a relay command over SSH, `bellwether resume` with no flags, doctor, and a scheduled spawn whose owner has no connection.
+- A session's children open in the herdr that session's own pane runs in, because a child's tab belongs beside its parent. The session's record keeps that herdr from its last hello, so a scheduled spawn whose owner has gone away opens beside it too, and a job waits for its owner to connect when the owner's record doesn't specify a herdr.
+- The machine file specifies the herdr for a holder with no pane on this machine at all: a child whose parent runs on another machine, a relay command over SSH, `bellwether resume` with no flags, and doctor.
 
 Each source covers only its own scope, and the environment of the process that started the daemon has no say in either. So when a session runs in herdr session A and the file specifies B, that session's children open in A. A child that a parent on another machine starts here opens in the session that parent's saved machine profile specifies, and in `default` when the profile specifies none.
 

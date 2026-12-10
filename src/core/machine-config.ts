@@ -332,7 +332,7 @@ export async function machineHerdrReport(options: { daemonLive: boolean; daemonH
   // local pane carries. Both are by design, so a difference is information, never a warning.
   for (const connected of options.sessions ?? []) {
     if (!connected.herdrSocket || path.resolve(connected.herdrSocket) === path.resolve(socket)) continue;
-    lines.push(`info  herdr session: session ${connected.session} (${connected.harness}) runs in herdr ${sessionOf(connected.herdrSocket)} (${connected.herdrSocket}), so its children open there. The machine's session, ${sessionOf(socket)} (${socket}), serves work without a local session's pane: a far parent's child, a relay command, a resume with no flags and doctor`);
+    lines.push(`info  herdr session: session ${connected.session} (${connected.harness}) runs in herdr ${sessionOf(connected.herdrSocket)} (${connected.herdrSocket}), so its children open there. The machine's session, ${sessionOf(socket)} (${socket}), serves a holder with no pane here: a far parent's child, a relay command, a resume with no flags and doctor`);
   }
   const watched = sessions.find((entry) => path.resolve(entry.socket) === path.resolve(socket));
   const fuller = sessions.filter((entry) => entry !== watched && (entry.panes ?? 0) > 0);

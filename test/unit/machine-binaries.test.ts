@@ -25,7 +25,7 @@ function room(t: test.TestContext): Room {
   fs.mkdirSync(unitBin, { recursive: true });
   // A login shell whose profile adds loginBin, as a shell profile adds ~/.local/bin or Homebrew.
   const shell = path.join(root, 'login-shell');
-  fs.writeFileSync(shell, `#!/bin/sh\nPATH="${loginBin}:$PATH"\nexport PATH\nshift\nexec /bin/sh -c "$1"\n`, { mode: 0o755 });
+  fs.writeFileSync(shell, `#!/bin/sh\nPATH="${loginBin}:$PATH"\nexport PATH\nshift 2\nexec /bin/sh -c "$1"\n`, { mode: 0o755 });
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: unitBin, SHELL: shell, BELLWETHER_HARNESS_DIRS: '' };
   t.after(() => forgetMachineBinaries());
   return { root, env, loginBin };

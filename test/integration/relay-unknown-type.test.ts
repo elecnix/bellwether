@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
@@ -103,7 +104,7 @@ interface Room {
 /** A parent whose registry holds children on a machine that runs an older daemon. */
 async function room(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<FarDaemon>; serves?: Record<string, (request: Record<string, unknown>) => unknown>; refusesSubscribe?: boolean } = {}): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-unknown-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-unknown-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const childHome = path.join(root, 'child', '.bellwether');
   const userHome = path.dirname(childHome);
@@ -190,7 +191,7 @@ function quietService(): ParentService {
 }
 
 test('a daemon answers a request type it does not know by name, keeps the socket, and takes the next request', async (t) => {
-  const socketPath = path.join(fs.mkdtempSync('/tmp/bw-unknown-daemon-'), 'daemon.sock');
+  const socketPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bw-unknown-daemon-')), 'daemon.sock');
   const daemon = await startDaemon({ socketPath, home: path.dirname(socketPath), factory: quietService, pruneEveryMs: false });
   const replies: Record<string, unknown>[] = [];
   const socket = net.createConnection(socketPath);

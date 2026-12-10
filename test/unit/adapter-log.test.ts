@@ -83,3 +83,13 @@ test('the debug variable mirrors each line to standard error, and only then', (t
     'the file keeps both lines, whatever the mirror does',
   );
 });
+
+test('the first line makes the home, and a home removed after a line landed stays removed (issue #728)', (t) => {
+  const home = scratch(t);
+  const log = adapterLog({ adapter: 'pi', home });
+  log('first');
+  assert.deepEqual(linesIn(home).map((line) => line.message), ['first'], 'a session may log before any daemon made the home');
+  fs.rmSync(home, { recursive: true, force: true });
+  assert.doesNotThrow(() => log('the daemon connection closed'));
+  assert.equal(fs.existsSync(home), false, 'only a daemon makes a home again');
+});

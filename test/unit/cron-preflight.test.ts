@@ -62,9 +62,9 @@ test('cron_add takes agent_spawn\'s own schema for every spawn argument a job ke
 });
 
 test('the options the tick spawns with are the job\'s spawn, mapped once', () => {
-  const spec = jobSpawnFrom({ kind: 'pi', cwd: '/work/main', machine: 'local', via: 'example-router', model: 'fast', key_file: '/keys/a', workspace: 'new', workspace_label: 'triage' });
-  assert.deepEqual(spec, { kind: 'pi', cwd: '/work/main', via: 'example-router', model: 'fast', keyFile: '/keys/a', workspace: 'new', workspaceLabel: 'triage' }, 'this machine is the default, so the record names none');
-  assert.deepEqual(jobSpawnOptions(spec, 'nightly-triage-4'), { kind: 'pi', name: 'nightly-triage-4', cwd: '/work/main', host: 'local', ownsWorktree: false, via: 'example-router', model: 'fast', keyFile: '/keys/a', workspace: 'new', workspaceLabel: 'triage' });
+  const spec = jobSpawnFrom({ kind: 'pi', cwd: '/work/main', machine: 'local', via: 'example-router', model: 'example-fast', key_file: '/keys/a', workspace: 'new', workspace_label: 'triage' });
+  assert.deepEqual(spec, { kind: 'pi', cwd: '/work/main', via: 'example-router', model: 'example-fast', keyFile: '/keys/a', workspace: 'new', workspaceLabel: 'triage' }, 'this machine is the default, so the record names none');
+  assert.deepEqual(jobSpawnOptions(spec, 'nightly-triage-4'), { kind: 'pi', name: 'nightly-triage-4', cwd: '/work/main', host: 'local', ownsWorktree: false, via: 'example-router', model: 'example-fast', keyFile: '/keys/a', workspace: 'new', workspaceLabel: 'triage' });
   assert.throws(() => jobSpawnFrom({ kind: 'pi', cwd: 'relative/dir' }), /absolute path/);
   assert.deepEqual(jobScheduleFrom({ cron: '0 7 * * 1-5' }), { cron: '0 7 * * 1-5', zone: 'UTC' });
   assert.throws(() => jobScheduleFrom({ cron: '0 7 * * *', every: '1h' }), /not both/);

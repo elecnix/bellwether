@@ -13,6 +13,7 @@ import type { OutboxEntry, ParentRecord, WorkflowNotice } from '../core/types.ts
 import type { WorkflowRecord } from '../core/workflow-types.ts';
 import { parseWorkspaces } from '../core/workspace.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
+import { localChildrenHerdr } from '../core/herdr-link.ts';
 import type { EngineDeps } from './workflow-engine.ts';
 import type { ParentService } from './service.ts';
 
@@ -50,15 +51,16 @@ export function ownerRefusal(ownerId: string): string | undefined {
 }
 
 /**
- * The herdr a step opens in: the one the workflow's record names, which is its
- * owner's. This machine's default socket can reach another session's server,
- * so a record without a socket gets a refusal rather than that default. When
- * src/core/herdr-link.ts (#764) chooses where a child goes, this is the one
- * function that changes.
+ * The herdr a step opens in, which src/core/herdr-link.ts chooses with the
+ * workflow's record as the holder: its live steps' herdr, else the herdr the
+ * record kept from its owner at the start, else the machine file. This
+ * machine's default socket can reach another session's server, so a record
+ * with none of the three gets a refusal rather than that default.
  */
 function stepHerdrOf(options: WorkflowHostOptions, holder: ParentRecord): HerdrClient {
-  if (!holder.herdrSocket) throw new Error(`the workflow's record ${holder.id} names no herdr socket, so a step has no herdr to open in`);
-  return options.herdrAt(holder.herdrSocket);
+  const chosen = localChildrenHerdr(holder);
+  if ('none' in chosen) throw new Error(`the workflow's record ${holder.id} has no herdr for a step: ${chosen.none}`);
+  return options.herdrAt(chosen.socket);
 }
 
 export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'runner' | 'restartDelay' | 'takeHints'> {
@@ -125,7 +127,9 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
     ownerPlace: (ownerId) => {
       const owner = readParent(ownerId);
       if (!owner) return undefined;
-      return { host: owner.host ?? LOCAL_HOST, depth: owner.depth ?? 0, ...(owner.herdrSocket ? { herdrSocket: owner.herdrSocket } : {}) };
+      // The steps start beside the owner's children here, wherever herdr-link.ts puts those.
+      const seat = localChildrenHerdr(owner);
+      return { host: owner.host ?? LOCAL_HOST, depth: owner.depth ?? 0, ...('socket' in seat ? { herdr: seat.socket } : {}) };
     },
   };
 }

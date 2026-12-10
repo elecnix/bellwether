@@ -14,7 +14,7 @@
 //
 // When none holds herdr, the result is an error that names each place it
 // looked, and `bellwether doctor` prints it for the daemon (`daemonHerdrLine`).
-import { execFile } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,15 +38,53 @@ function isExecutableFile(file: string): boolean {
   }
 }
 
-/** The PATH the login shell sets up, or why there is none. A profile may print text, so the PATH is read from a marked line. */
+/**
+ * The PATH the login shell sets up, or why there is none. A profile may print
+ * text, so the PATH is read from a marked line. The shell reads an empty input,
+ * because a profile that reads its input would otherwise wait for the whole
+ * timeout. It runs in a process group of its own, and the timeout ends the
+ * group, so a process the profile started does not outlive the lookup.
+ */
 function loginShellPath(shell: string, env: NodeJS.ProcessEnv): Promise<{ path: string } | { error: string }> {
   return new Promise((resolve) => {
-    execFile(shell, ['-l', '-c', `printf '\\n${MARKER}%s\\n' "$PATH"`], { env, timeout: LOGIN_SHELL_MS, encoding: 'utf8' }, (error, stdout) => {
-      const line = String(stdout).split('\n').find((entry) => entry.startsWith(MARKER));
+    let child: ChildProcess;
+    try {
+      child = spawn(shell, ['-l', '-c', `printf '\\n${MARKER}%s\\n' "$PATH"`], { env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (error) {
+      resolve({ error: (error as Error).message });
+      return;
+    }
+    let stdout = '';
+    let timedOut = false;
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => (stdout += chunk));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      endGroup(child.pid);
+    }, LOGIN_SHELL_MS);
+    const settle = (error: string | undefined): void => {
+      clearTimeout(timer);
+      const line = stdout.split('\n').find((entry) => entry.startsWith(MARKER));
       if (line !== undefined) return resolve({ path: line.slice(MARKER.length) });
-      resolve({ error: error ? error.message : 'it printed no PATH' });
-    });
+      resolve({ error: timedOut ? `it did not finish within ${LOGIN_SHELL_MS} ms` : (error ?? 'it printed no PATH') });
+    };
+    child.once('error', (error) => settle(error.message));
+    child.once('close', (code, signal) => settle(code === 0 || timedOut ? undefined : `it exited with ${signal ?? `status ${code}`}`));
   });
+}
+
+/** End a process group, and the group's leader alone when the group cannot be signalled. */
+function endGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It has already gone.
+    }
+  }
 }
 
 const found = new Map<string, HerdrLocation & { path: string }>();

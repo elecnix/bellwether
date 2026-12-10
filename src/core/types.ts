@@ -1591,7 +1591,8 @@ export interface ScheduleNotice {
   /** The job's id, which is no child's id, so the notice names it under `job:<id>`. */
   job: string;
   name: string;
-  kind: 'held' | 'paused';
+  /** Held or paused by its ticks, or ended or resumed by a person at the shell (issue #630). */
+  kind: 'held' | 'paused' | 'ended' | 'resumed';
 }
 
 /** What a resume on request tells the session that holds the child now (issue #596). */

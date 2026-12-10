@@ -3,6 +3,8 @@
 // machine a child runs on, the spawn path, the message path and the owner's
 // spool. src/core/schedule-tick.ts decides; this file gives it what the daemon
 // holds, so a test can hand the decision its own.
+import { resolveRouteOn } from '../core/routes.ts';
+import type { JobRecord } from '../core/schedule-types.ts';
 import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
 import { HerdrClient } from '../core/herdr-client.ts';
 import { hostOf, LOCAL_HOST } from '../core/machine.ts';
@@ -13,7 +15,8 @@ import { childById, listParents } from '../core/registry.ts';
 import { archivedRecord } from '../core/exited.ts';
 import { parseWorkspaces } from '../core/workspace.ts';
 import { messageChild, type Inbox } from '../core/send.ts';
-import { spawnChild, type SpawnOptions } from '../core/spawn.ts';
+import { spawnChild } from '../core/spawn.ts';
+import { jobSpawnOptions } from '../core/cron-preflight.ts';
 import { wordOf } from '../core/delivery.ts';
 import { writeReport } from '../core/report.ts';
 import type { ChildRecord, ParentRecord } from '../core/types.ts';
@@ -53,6 +56,7 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
     clientFor: (host, owner) => ownerClient(options, host, owner),
     archived: options.archived ?? ((owner, childId) => archivedRecord(owner, childId)),
     spawn: (request) => startScheduled(options, request),
+    routeRefusal: (job, name) => routeRefusal(options, job, name),
     send: (request) => pushTick(options, request),
     notify: (notice) => notifyOwner(options, notice),
   };
@@ -81,31 +85,33 @@ function ownerRecord(owner: string): ParentRecord | undefined {
   return listParents().find((record) => record.id === owner);
 }
 
+/**
+ * Whether the job's route still resolves where its agent runs: this machine's
+ * routes file, or the far machine's through the relay. A job that names no
+ * route starts bare, which no file can take away.
+ */
+async function routeRefusal(options: ScheduleActOptions, job: JobRecord, name: string): Promise<string | undefined> {
+  const { spawn } = job;
+  if (!spawn.via) return undefined;
+  const host = spawn.machine ?? LOCAL_HOST;
+  const far = options.remote ? (where: string, ask: Parameters<NonNullable<RemoteOps['route']>>[1]) => options.remote!.route(where, ask) : undefined;
+  try {
+    await resolveRouteOn(host, { name, kind: spawn.kind, via: spawn.via, ...(spawn.model ? { model: spawn.model } : {}), ...(spawn.keyFile ? { keyFile: spawn.keyFile } : {}) }, far);
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
 /** Step 4, ended: the spawn path, on the owner's behalf. */
 async function startScheduled(options: ScheduleActOptions, request: SpawnRequest): Promise<{ childId: string; session?: string }> {
   const { job, owner, tick, name } = request;
   const record = ownerRecord(owner.id);
   if (!record) throw new Error(`this machine holds no registry for ${owner.id}, so its job's child has no parent to report to`);
   const depth = childCeiling(record, undefined);
-  const spec = job.spawn;
-  const host = spec.machine ?? LOCAL_HOST;
-  const spawnOptions: SpawnOptions = {
-    kind: spec.kind,
-    name,
-    cwd: spec.cwd,
-    prompt: jobBrief(job, tick),
-    host,
-    maxDepth: depth.ceiling,
-    spawnerCeiling: depth.spawnerCeiling,
-    // The directory existed before the job did, so retirement leaves it alone: the child names a worktree it makes itself.
-    ownsWorktree: false,
-    ...(spec.via === undefined ? {} : { via: spec.via }),
-    ...(spec.model === undefined || spec.model === null ? {} : { model: spec.model }),
-    ...(spec.provider === undefined ? {} : { provider: spec.provider }),
-    ...(spec.keyFile === undefined ? {} : { keyFile: spec.keyFile }),
-    ...(spec.workspace === undefined ? {} : { workspace: spec.workspace }),
-    ...(spec.workspaceLabel === undefined ? {} : { workspaceLabel: spec.workspaceLabel }),
-  };
+  const host = job.spawn.machine ?? LOCAL_HOST;
+  // The one mapping cron_add's preflight checks, so the tick starts the spawn that was checked.
+  const spawnOptions = jobSpawnOptions(job.spawn, name, { prompt: jobBrief(job, tick), maxDepth: depth.ceiling, spawnerCeiling: depth.spawnerCeiling });
   const client = await ownerClient(options, host, record);
   const { child } = await spawnChild(client, record, spawnOptions, undefined, {
     ...(options.remote

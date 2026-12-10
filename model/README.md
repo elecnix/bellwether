@@ -623,6 +623,19 @@ Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and 
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
 
+### The turn notice, at 228c3d7
+
+`TurnNotice.tla` came with the fix that makes one watcher function the record's status writer (issue [#481](https://github.com/elecnix/bellwether/issues/481)). A watcher that starts, or subscribes again, doesn't have a classifier state for a child yet, and seeds one from the record. Before the fix, the event handler and the snapshot reconcile wrote the status first, so a turn that ended in that window seeded a state that already read idle.
+
+Its steps are the turn that ends and the one that starts, herdr's event to a subscribed watcher, the drop that loses the watcher's memory, the subscription with its snapshot, the write of an observed status, and the classifier pass. `Numbered` gives each turn a number, as herdr does for most panes, and `WriteFirst` restores main's order.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoLostTurn` | Breaks on `EndTurn, Subscribe, Observe, Evaluate` with `WriteFirst` on and `Numbered` off | **Holds**, 167 distinct states, and 222 with `Numbered` on | **The parent hears of each turn end the record learns.** The watcher seeds the state from the record before it writes the status, so the pass sees the change from working. With `Numbered` on, `WriteFirst` holds as well, 229 states: a turn number the parent has not heard of tells it whatever the seed read. |
+| `NoDoubleTell` | Holds on the spec as written | **Holds**, 167 states, and 222 with `Numbered` on | **The parent hears of one turn end once,** across a drop and a new subscription that reads the same turn again. |
+
+`TurnNotice.cfg` runs `TypeOK` and both invariants together. Each `TurnNotice-<Invariant>.cfg` and `TurnNoticeNumbered-<Invariant>.cfg` runs one, and the calibrations are `TurnNoticeWriteFirst-NoLostTurn.cfg` and `TurnNoticeWriteFirstNumbered-NoLostTurn.cfg`. The spec leaves out a daemon that stops between the write and the pass, so `Drop` waits for the pass: telling such a turn after a crash would need a mark on the record, which neither version keeps. `test/integration/event-noise.test.ts` covers the two windows with a real watcher.
+
 ### A peer link, at PEERLINK_COMMIT
 
 `PeerLink.tla` came with `agent_peer`, which links two running sessions as peers with no parent or child step between (issue [#686](https://github.com/elecnix/bellwether/issues/686)). A link writes two peer books, the target's on the machine that runs it and then the caller's own, and each machine writes its book under a lock. Nothing orders two links of one pair that start at its two ends at once, one on each machine, and a message passes only when the target's book keeps the sender's token.

@@ -91,7 +91,7 @@ export const LIFETIMES = {
   ownsWorkspace: 'child',
   ownsWorktree: 'child',
   host: 'start',
-  herdrSession: 'start',
+  paneHerdr: 'start',
   origin: 'child',
   resumedAt: 'start',
   launchedAt: 'start',
@@ -226,12 +226,12 @@ function place(record: ChildRecord, where: Place): void {
 }
 
 /** The incarnation of a record that has never run: a spawn, an adoption, a resume of a session no child ran. */
-export function firstRun(start: { paneId: string; tabId?: string | undefined; host: string; herdrSession?: string | undefined; cwd?: string | undefined; session?: ChildSession | undefined; status?: AgentStatus }): Pick<ChildRecord, 'paneId' | 'tabId' | 'host' | 'herdrSession' | 'cwd' | 'session' | 'lastStatus'> {
+export function firstRun(start: { paneId: string; tabId?: string | undefined; host: string; paneHerdr?: string | undefined; cwd?: string | undefined; session?: ChildSession | undefined; status?: AgentStatus }): Pick<ChildRecord, 'paneId' | 'tabId' | 'host' | 'paneHerdr' | 'cwd' | 'session' | 'lastStatus'> {
   return {
     paneId: start.paneId,
     ...(start.tabId === undefined ? {} : { tabId: start.tabId }),
     host: start.host,
-    ...(start.herdrSession === undefined || start.host === LOCAL_HOST ? {} : { herdrSession: start.herdrSession }),
+    ...(start.paneHerdr === undefined ? {} : { paneHerdr: start.paneHerdr }),
     ...(start.cwd === undefined ? {} : { cwd: start.cwd }),
     ...(start.session === undefined ? {} : { session: start.session }),
     lastStatus: start.status ?? 'unknown',
@@ -389,7 +389,7 @@ export function restoreRun(record: ChildRecord, snapshot: RunSnapshot): void {
 export function relocated(record: ChildRecord, to: { host: string } & Place): void {
   writable(record).host = to.host;
   // The session the old machine's file chose says nothing about the new one, which the next read asks.
-  if (record.herdrSession !== undefined) delete writable(record).herdrSession;
+  if (record.paneHerdr !== undefined) delete writable(record).paneHerdr;
   place(record, to);
 }
 

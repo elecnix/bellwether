@@ -544,12 +544,12 @@ export interface ChildRecord {
    */
   readonly host: string;
   /**
-   * The herdr session the child's pane lives in on a far machine, as the far
-   * machine's file decided it at the start (issue #504). Every later read of
-   * the pane dials this session and never asks that machine again. Absent for
-   * a child on this machine, and for a record from before 0.1.36.
+   * The herdr the child's pane lives in, recorded at its start and never
+   * resolved again (issue #504): the socket on this machine, the session name
+   * on a far one. A holder's live children on one machine all name the same
+   * one (src/core/herdr-link.ts). A record from before 0.1.36 has none.
    */
-  readonly herdrSession?: string;
+  readonly paneHerdr?: string;
   /**
    * How the child first came under this parent. An older record means spawn.
    * It stays as provenance: how the parent holds the child now is

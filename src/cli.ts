@@ -53,7 +53,7 @@ import { addObserver, listObservers, observerDoctorLines, removeObserver } from 
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
 import { readMemory, runsOn } from './daemon/relay-links.ts';
-import { endingOf } from './core/link-ending.ts';
+import { describeClosedLink, endingOf } from './core/link-ending.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
 import { describePiTools, guardlessPiCopies } from './core/pi-extension.ts';
 import { describeClaudeTools, describeToolSource, findAmbientServers } from './core/tool-source.ts';
@@ -1716,7 +1716,12 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
   const known = readMemory();
   if (daemonLive) {
     try {
-      for (const state of await relayStatus(daemonSocket)) {
+      for (const state of await relayStatus(daemonSocket, undefined, { closed: true })) {
+        // A link the daemon closed for no live work is no fault: it says when and why, and a spawn there opens it again (issue #699).
+        if (state.status === 'closed') {
+          console.log(`  info  relay ${state.host}: ${describeClosedLink(state)}`);
+          continue;
+        }
         const line = describeRelayHost(state);
         if (line.ok) ok(line.label, line.detail);
         // A machine whose connection stopped is one that works: it answers again on its own, so this is no failure to fix (issue #432).

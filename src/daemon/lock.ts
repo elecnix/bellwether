@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { daemonEntry, stableEntry } from '../core/daemon-record.ts';
-import { hasAgent } from '../core/ssh-agent.ts';
+import { hasAgent } from '../core/has-agent.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { DAEMON_PROTOCOL } from './protocol.ts';
 

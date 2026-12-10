@@ -51,6 +51,7 @@ import type { ChildRecord } from '../types.ts';
 import { briefSentence, modelFlag, noTranscript } from './shared.ts';
 import type { HarnessEntry } from './types.ts';
 import { nodeCommand, stablePath } from '../stable-path.ts';
+import { CLINE } from './kinds.ts';
 
 /** The Cline release these facts were checked against. */
 export const CLINE_CHECKED_AGAINST = '3.0.76';
@@ -335,11 +336,7 @@ function storedSession(child: ChildRecord, store: string = child.store ?? clineD
 }
 
 export const cline: HarnessEntry = {
-  kind: 'cline',
-  harness: 'cline',
-  label: 'Cline',
-  // An older daemon refuses cline without -y, or starts it without a sandbox.
-  since: { protocol: 4, version: '0.1.5' },
+  ...CLINE,
   // Cline's read_files reads a file outside the working directory without a question.
   brief: { where: 'prompts', launch: briefSentence },
   chosenBy: 'flag',

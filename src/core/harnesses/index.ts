@@ -13,6 +13,7 @@ import { opencode } from './opencode.ts';
 import { pi } from './pi.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { HarnessEntry } from './types.ts';
+import { agentKinds, registerDescriptor } from './kinds.ts';
 
 export type { HarnessEntry, HarnessHooks, HerdrRequester, HarnessSession, ChildFiles, LaunchInput, LocalContext, RouteSettings, VersionProbe } from './types.ts';
 
@@ -24,10 +25,7 @@ export function harnesses(): readonly HarnessEntry[] {
   return HARNESSES;
 }
 
-/** The kinds agent_spawn and agent_adopt accept. */
-export function agentKinds(): string[] {
-  return HARNESSES.map((entry) => entry.kind);
-}
+export { agentKinds, descriptors, type HarnessDescriptor } from './kinds.ts';
 
 /** The entry for a herdr kind, or undefined for a kind Bellwether does not know. */
 export function harnessFor(kind: string | undefined): HarnessEntry | undefined {
@@ -96,8 +94,10 @@ export function spawnRefusal(entry: HarnessEntry, name: string): string | undefi
 export function registerHarness(entry: HarnessEntry): () => void {
   if (harnessFor(entry.kind)) throw new Error(`a ${entry.kind} harness is already registered`);
   HARNESSES.push(entry);
+  const forget = registerDescriptor(entry);
   return () => {
     const index = HARNESSES.indexOf(entry);
     if (index >= 0) HARNESSES.splice(index, 1);
+    forget();
   };
 }

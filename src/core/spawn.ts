@@ -4,7 +4,6 @@
 import { briefDelivered, briefOnLaunch, firstBriefs } from './delivery.ts';
 import { launchEnvRefusalIn, refuseLaunchEnv } from './channel-env.ts';
 import { acquired } from './authority.ts';
-import os from 'node:os';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
 import { BLANK_SCREEN } from './screen.ts';
 import { LOCAL_HOST } from './machine.ts';
@@ -1202,6 +1201,4 @@ export function herdrLink(kind: 'pane' | 'tab' | 'workspace' | 'agent', id: stri
   return `https://herdr.invalid/v1/${fingerprint}${kind}/${id}`;
 }
 
-export function hostName(): string {
-  return os.hostname();
-}
+export { hostName } from './host-name.ts';

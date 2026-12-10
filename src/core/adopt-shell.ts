@@ -26,15 +26,15 @@ import type { ChildRecord, Harness, ParentRecord } from './types.ts';
 import type { SessionReach } from './adopted-session.ts';
 import type { PaneClaim } from './pane-claims.ts';
 import type { NextStart } from './next-start.ts';
+import { ownPaneFields, type OwnPane } from './herdr-link.ts';
 
 /** What a shell tells the daemon about the session that ran it. */
-export interface AdoptingShell {
+export interface AdoptingShell extends OwnPane {
   /** The child id the session reports under. */
   childId: string;
   /** The herdr pane this shell runs in, which a child id of another session's does not match. */
   paneId?: string;
   workspaceId?: string;
-  herdrSocket?: string;
 }
 
 /** The session a shell stands for, and the registry its new child goes into. */
@@ -87,7 +87,7 @@ export function adoptingSession(shell: AdoptingShell, seen: { sessionInPane?: st
         ...(child.maxDepth === undefined ? {} : { maxDepth: child.maxDepth }),
         ...(child.paneId ? { paneId: child.paneId } : {}),
         ...(shell.workspaceId ? { workspaceId: shell.workspaceId } : {}),
-        ...(shell.herdrSocket ? { herdrSocket: shell.herdrSocket } : {}),
+        ...ownPaneFields(shell),
       }),
     );
   return { registry, created: !existing, child, ...(child.paneId ? { paneId: child.paneId } : {}) };

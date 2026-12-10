@@ -25,9 +25,9 @@ import { store } from './store/index.ts';
 import { localMachineId } from './machine-identity.ts';
 import os from 'node:os';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
+import { KNOWLEDGE_WRITE_TOOL } from './tool-names.ts';
+export { KNOWLEDGE_WRITE_TOOL };
 
-/** The tool a session calls to write its own entry, or its child's. */
-export const KNOWLEDGE_WRITE_TOOL = 'knowledge_write';
 
 /** The four parts, read from a tool call or a command line, in the names a caller uses. */
 export function knowledgeParts(input: { worked_on?: unknown; can_answer?: unknown; would_reread?: unknown; do_not_resume?: unknown }): KnowledgeParts {

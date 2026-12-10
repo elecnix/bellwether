@@ -13,6 +13,7 @@ import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, ReportVia
 import { harnessNamed } from './harnesses/index.ts';
 import { freedRefusal } from './peers.ts';
 import { freeNow } from './free.ts';
+import { PROMPT_NOTICE } from './tool-names.ts';
 
 export function harnessForEnv(): string {
   if (process.env['BELLWETHER_HARNESS']) return process.env['BELLWETHER_HARNESS'];
@@ -24,11 +25,7 @@ export function childFromEnv(): string | undefined {
   return process.env['BELLWETHER_CHILD'];
 }
 
-/** The ceiling the spawn put in this session's environment, when it put one. */
-export function maxDepthFromEnv(): number | undefined {
-  const value = Number.parseInt(process.env['BELLWETHER_MAX_DEPTH'] ?? '', 10);
-  return Number.isFinite(value) ? value : undefined;
-}
+export { maxDepthFromEnv } from './depth-env.ts';
 
 export function depthFromEnv(): number {
   const value = Number.parseInt(process.env['BELLWETHER_DEPTH'] ?? '0', 10);
@@ -207,7 +204,7 @@ export function isReportStatus(value: unknown): value is ReportStatus {
  * identity like parent_report, and the parent's watcher reads the prompt from
  * the record.
  */
-export const PROMPT_NOTICE = 'child_prompt';
+export { PROMPT_NOTICE };
 
 /** Record or clear the dialog the calling child waits on. */
 export function notePromptForCaller(caller: CallerIdentity, notice: { open: boolean; title?: string; kind?: string; source?: string }): string {

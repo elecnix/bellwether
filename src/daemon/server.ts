@@ -284,9 +284,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   // Only the daemon that holds the lock may seed the machine file, so a start
   // that finds another daemon serving never writes it (issue #504).
+  /** The resolver this daemon put on the process, which its close takes away again. */
+  let machineResolver: (() => string) | undefined;
   if (options.machineHerdr) {
     const machine = await startMachineHerdr({ home, log });
-    useMachineHerdr(machineHerdrResolver(machine));
+    machineResolver = machineHerdrResolver(machine);
+    useMachineHerdr(machineResolver);
     recordLockHerdr(home, machine.socket ?? '', pid);
   }
 
@@ -433,9 +436,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       try {
         do {
           quietAgain = false;
-          const client = herdrOfThisMachine();
           const exits = await reconcileQuietParents({
-            client,
+            clientAt: (socket) => (options.herdr ? options.herdr() : new HerdrClient({ socketPath: socket })),
             // Once this daemon closes, every session counts as connected, so a pass in flight writes no exit.
             connected: (parentId) => closed || services.has(parentId),
             log,
@@ -443,12 +445,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             retireOps,
             retireFar: (host, ask) => links.retire(host, ask),
           });
-          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: this machine's herdr no longer lists pane ${exit.paneId}`);
+          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: the herdr of that session's last hello no longer lists pane ${exit.paneId}`);
           // The relay records: a parent's daemon said what its registry holds,
           // so a record for a child that parent dropped can go (issue #428).
           let agents: Awaited<ReturnType<HerdrClient['agentList']>> | undefined;
           try {
-            agents = await client.agentList();
+            // A far parent's children live in the session the machine file records, which this daemon's own reads dial.
+            agents = await herdrOfThisMachine().agentList();
           } catch {
             // Not being able to ask is no proof that a child stopped, so the loose match keeps its record.
           }
@@ -1301,6 +1304,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const close = async (): Promise<void> => {
     if (closing) return closing;
     closed = true;
+    // A process that runs a daemon again, as a test does, must not read this one's machine file through a hook it left.
+    if (machineResolver) useMachineHerdr(undefined);
     if (drainTimer) clearInterval(drainTimer);
     // Each plugin gets stop and finishes its frame in flight, and what it commits meanwhile is on disk
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never

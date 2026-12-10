@@ -42,8 +42,12 @@ export interface TickDeps {
   parents: () => readonly ParentRecord[];
   /** The sessions connected to the daemon and the parents whose watcher runs, as `ancestry` takes them. */
   liveness: () => Liveness;
-  /** The herdr on a machine, for the one look the ambiguous case takes. */
-  clientFor: (host: string) => Promise<HerdrClient>;
+  /**
+   * The herdr that holds the owner's children on a machine, for the one look
+   * the ambiguous case takes: on this machine, the herdr of the owner's last
+   * hello, so one owner's children never sit in two sessions here.
+   */
+  clientFor: (host: string, owner: ParentRecord) => Promise<HerdrClient>;
   /** A child the prune moved out of a parent's record, which counts as exited. */
   archived: (owner: string, childId: string) => ChildRecord | undefined;
   /** Start the child a tick chose, and answer its id and session. Throws with the reason the start failed. */
@@ -136,7 +140,7 @@ export async function readLiveness(deps: TickDeps, owner: ParentRecord, job: Job
   if (level.evidence === 'exited') return { act: 'spawn', evidence: `exited at ${child.exitedAt ?? level.since ?? 'unknown'}`, ...ended };
   if (level.evidence === 'stale') return { act: 'hold', evidence: answer.staleReason ?? 'the daemon did not answer', child };
   // `unwatched`, `disconnected` and anything else: ask herdr once, on the child's machine.
-  return askHerdr(deps, child, ended);
+  return askHerdr(deps, owner, child, ended);
 }
 
 function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
@@ -160,7 +164,7 @@ function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
  *   and no pane holds the session: ended, spawn.
  * - Anything else, a herdr that does not answer included: hold.
  */
-async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: ChildRecord; reported: boolean }): Promise<Verdict> {
+async function askHerdr(deps: TickDeps, owner: ParentRecord, child: ChildRecord, ended: { child: ChildRecord; reported: boolean }): Promise<Verdict> {
   const session = child.session?.value;
   const where = hostOf(child) === LOCAL_HOST ? 'this machine' : hostOf(child);
   const held = (evidence: string): Verdict => ({ act: 'hold', evidence, child: ended.child });
@@ -168,7 +172,7 @@ async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: Chil
   let client: HerdrClient;
   let view: HerdrView | undefined;
   try {
-    client = await deps.clientFor(hostOf(child));
+    client = await deps.clientFor(hostOf(child), owner);
     view = await herdrView(client);
   } catch (error) {
     return held(`herdr on ${where} could not be asked: ${(error as Error).message}`);

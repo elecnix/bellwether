@@ -14,13 +14,16 @@ import os from 'node:os';
 import { DaemonClient, daemonResume, drainAndStart } from '../../src/daemon/client.ts';
 import { resolveSocketPath } from '../../src/core/herdr-client.ts';
 import { machineHerdrReport, setMachineHerdr } from '../../src/core/machine-config.ts';
-import { emptyParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { childRecord } from '../fixtures/two-machines.ts';
 import { DAEMON_ENTRY, readLock } from '../../src/daemon/lock.ts';
 import { canConnect, startDaemon as startInProcess } from '../../src/daemon/server.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
+import { openStore } from '../../src/core/store/index.ts';
+import { addJob } from '../../src/core/schedules.ts';
 import { tree } from '../fixtures/tree.ts';
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
@@ -199,4 +202,80 @@ test('a session in herdr A whose machine file records B spawns its child in A, w
   const report = await machineHerdrReport({ daemonLive: true, daemonHerdr: fakeB.socketPath, sessions: [{ session, harness: 'claude-code', herdrSocket: fakeA.socketPath }], fallback: () => fakeB.socketPath });
   assert.ok(report.lines.some((line) => line.startsWith(`info  herdr session: session ${session} (claude-code) runs in herdr `) && line.includes(fakeA.socketPath) && line.includes(fakeB.socketPath)), report.lines.join('\n'));
   assert.equal(report.failures, 0);
+});
+
+async function waitFor(check: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('the condition never became true');
+    await delay(20);
+  }
+}
+
+// A scheduled spawn whose owner is away still puts the child beside its owner: in the herdr the owner's record
+// holds from its last hello, never in the session the machine file records (bw-design, on #751).
+async function scheduledRoom(t: test.TestContext, ownerSocket: (a: string) => string | undefined): Promise<{ fakeA: FakeHerdr; fakeB: FakeHerdr; store: ReturnType<typeof openStore>; jobId: string; home: string; socketPath: string }> {
+  const { root, home } = isolate(t, 'bellwether-machine-schedule-');
+  const worldA = fakeWorld('w1');
+  const fakeA = await startFakeHerdr({ socketPath: path.join(root, 'a.sock'), respond: (request) => worldA.respond(request) });
+  worldA.emit = (frame) => fakeA.send(frame);
+  const worldB = fakeWorld('w1');
+  const fakeB = await startFakeHerdr({ socketPath: path.join(root, 'b.sock'), respond: (request) => worldB.respond(request) });
+  worldB.emit = (frame) => fakeB.send(frame);
+  t.after(async () => {
+    await fakeA.stop();
+    await fakeB.stop();
+  });
+  setMachineHerdr({ socket: fakeB.socketPath });
+  const socket = ownerSocket(fakeA.socketPath);
+  const owner = saveParent(emptyParent('claude-code', `owner-${path.basename(root)}`, root, { paneId: 'w1:p0', workspaceId: 'w1', ...(socket ? { herdrSocket: socket } : {}) }));
+  const store = openStore(home);
+  const created = Date.now() - 2 * 3_600_000;
+  const job = addJob(store, { name: 'nightly', owner: owner.id, schedule: { every: '1h' }, until: new Date(Date.now() + 86_400_000).toISOString(), spawn: { kind: FAKE_KIND, cwd: root }, brief: 'Triage.', retireWhen: 'nothing is left', tickText: 'Triage.' }, created);
+  store.updateJob(job.id, (record) => ({ ...record, nextDueAt: new Date(created + 3_600_000).toISOString() }));
+  return { fakeA, fakeB, store, jobId: job.id, home, socketPath: path.join(home, 'daemon.sock') };
+}
+
+test('a scheduled spawn whose owner is away opens its child in the herdr of the owner\'s last hello, not the machine file\'s', async (t) => {
+  const space = await scheduledRoom(t, (a) => a);
+  const daemon = await startInProcess({ socketPath: space.socketPath, home: space.home, pruneEveryMs: false, sessionWaitMs: 300, idleMs: 60_000, machineHerdr: true });
+  t.after(() => daemon.close());
+  await waitFor(() => (space.store.job(space.jobId)?.history.length ?? 0) >= 1, 15_000);
+  assert.ok(space.fakeA.requests.some((request) => request.method === 'tab.create'), `the owner's herdr opened no tab; the machine file's opened ${space.fakeB.requests.filter((request) => request.method === 'tab.create').length}: ${JSON.stringify(space.store.job(space.jobId)?.history)}`);
+  assert.ok(!space.fakeB.requests.some((request) => request.method === 'tab.create'), 'the machine file\'s session opened a tab');
+});
+
+test('a scheduled spawn whose owner never said which herdr it runs in holds, and says it waits for the owner to connect', async (t) => {
+  const space = await scheduledRoom(t, () => undefined);
+  const daemon = await startInProcess({ socketPath: space.socketPath, home: space.home, pruneEveryMs: false, sessionWaitMs: 300, idleMs: 60_000, machineHerdr: true });
+  t.after(() => daemon.close());
+  await waitFor(() => (space.store.job(space.jobId)?.history.length ?? 0) >= 1, 15_000);
+  const tick = space.store.job(space.jobId)?.history[0];
+  assert.notEqual(tick?.action, 'spawned', JSON.stringify(tick));
+  assert.match(tick?.evidence ?? '', /names no herdr .* until .* connects/, JSON.stringify(tick));
+  assert.ok(![space.fakeA, space.fakeB].some((fake) => fake.requests.some((request) => request.method === 'tab.create')), 'a tab opened');
+});
+
+test('a daemon start judges an away parent\'s children against the herdr of its last hello, never the machine file\'s', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-machine-quiet-');
+  const worldA = fakeWorld('w1');
+  worldA.add({ pane_id: 'w1:p3', agent: 'claude', agent_status: 'idle' });
+  const fakeA = await startFakeHerdr({ socketPath: path.join(root, 'a.sock'), respond: (request) => worldA.respond(request) });
+  const worldB = fakeWorld('w1');
+  const fakeB = await startFakeHerdr({ socketPath: path.join(root, 'b.sock'), respond: (request) => worldB.respond(request) });
+  t.after(async () => {
+    await fakeA.stop();
+    await fakeB.stop();
+  });
+  setMachineHerdr({ socket: fakeB.socketPath });
+  const parent = emptyParent('claude-code', `away-${path.basename(root)}`, root, { paneId: 'w1:p0', workspaceId: 'w1', herdrSocket: fakeA.socketPath });
+  parent.children.push(childRecord({ id: 'child-beside', paneId: 'w1:p3' }));
+  saveParent(parent);
+  const daemon = await startInProcess({ socketPath: path.join(home, 'daemon.sock'), home, pruneEveryMs: false, idleMs: 60_000, machineHerdr: true });
+  t.after(() => daemon.close());
+  await waitFor(() => fakeA.requests.some((request) => request.method === 'pane.list') || fakeB.requests.some((request) => request.method === 'pane.list'), 10_000);
+  await delay(300);
+  const child = readParent(parent.id)?.children.find((entry) => entry.id === 'child-beside');
+  assert.equal(child?.exitedAt, undefined, 'a child alive in its parent\'s herdr was recorded as exited');
+  assert.ok(!fakeB.requests.some((request) => request.method === 'pane.list'), 'the quiet pass read the machine file\'s session');
 });

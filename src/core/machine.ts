@@ -6,7 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { herdrBinary } from './herdr-bin.ts';
 import { HerdrClient, type HerdrConnection, type HerdrDialer } from './herdr-client.ts';
-import { shellQuote } from './ssh.ts';
+import { runRemoteBellwether, shellQuote } from './ssh.ts';
 
 /** The host a child runs on when no machine was named: this machine's herdr. */
 export const LOCAL_HOST = 'local';
@@ -17,6 +17,8 @@ export interface MachineProfile {
   label: string;
   target: string;
   session: string;
+  /** Whether herdr's saved profile names its session, rather than leaving herdr's default. */
+  sessionNamed?: boolean;
   enabled: boolean;
 }
 
@@ -92,7 +94,8 @@ export function parseMachineList(text: string): MachineProfile[] {
   return value.filter(isRecord).flatMap((entry) => {
     const { id, label, target, session, enabled } = entry;
     if (typeof id !== 'string' || typeof label !== 'string' || typeof target !== 'string') return [];
-    return [{ id, label, target, session: typeof session === 'string' && session ? session : 'default', enabled: enabled !== false }];
+    const named = typeof session === 'string' && session !== '';
+    return [{ id, label, target, session: named ? session : 'default', sessionNamed: named, enabled: enabled !== false }];
   });
 }
 
@@ -227,29 +230,108 @@ export async function knownHosts(list: MachineLister = listMachines): Promise<st
   return [LOCAL_HOST, ...profiles.filter((profile) => profile.enabled).map((profile) => profile.label)];
 }
 
-/** Hand out one herdr client per host, the local one for LOCAL_HOST. */
-export type ClientFor = ((host: string) => Promise<HerdrClient>) & {
+/**
+ * The herdr session a far machine's client bridges to, and why (issue #504).
+ * The far machine's own machine file wins. The saved profile's session counts
+ * only when that file records none or that machine's Bellwether predates
+ * `machine herdr --print`, and herdr's default only when neither names one.
+ * `overrode` is the session the profile named and the far file overruled, so
+ * the parent tells a person rather than overruling them without a word.
+ */
+export interface FarSession {
+  session: string;
+  from: 'far-file' | 'profile' | 'default' | 'record';
+  overrode?: string;
+}
+
+/** Ask a far machine which herdr session its machine file records. */
+export type FarSessionProbe = (profile: Pick<MachineProfile, 'target' | 'session' | 'sessionNamed' | 'label'>) => Promise<FarSession>;
+
+/** The probe over SSH, through the far machine's own `bellwether machine herdr --print`. */
+export function sshFarSessionProbe(ssh?: string): FarSessionProbe {
+  return async (profile) => {
+    const answer = await runRemoteBellwether(profile.target, ['machine', 'herdr', '--print'], { ...(ssh ? { ssh } : {}), timeoutMs: 15_000 });
+    let recorded: string | undefined;
+    if (answer.code === 0) {
+      try {
+        const parsed = JSON.parse(answer.stdout.trim().split('\n').pop() ?? '{}') as { session?: unknown };
+        if (typeof parsed.session === 'string' && parsed.session) recorded = parsed.session;
+      } catch {
+        recorded = undefined;
+      }
+    }
+    return farSession(profile, recorded);
+  };
+}
+
+/** Decide the session from what the far file records and what the profile names. */
+export function farSession(profile: Pick<MachineProfile, 'session' | 'sessionNamed'>, recorded: string | undefined): FarSession {
+  if (recorded) return { session: recorded, from: 'far-file', ...(profile.sessionNamed && profile.session !== recorded ? { overrode: profile.session } : {}) };
+  return profile.sessionNamed ? { session: profile.session, from: 'profile' } : { session: 'default', from: 'default' };
+}
+
+/** The sentence a spawn's reply and doctor give when the far file overruled the session a profile named. */
+export function overruledLine(host: string, far: FarSession): string | undefined {
+  if (!far.overrode) return undefined;
+  return `Machine ${host}'s saved herdr profile names session ${far.overrode}, and that machine's ~/.config/bellwether/machine.json records session ${far.session}, which wins, so the child runs in ${far.session}. To use ${far.overrode} there, run \`bellwether machine herdr --session ${far.overrode}\` on ${host}.`;
+}
+
+const farSessions = new WeakMap<HerdrClient, FarSession>();
+
+/** The session a far machine's client bridges to, or undefined for this machine's client. */
+export function farSessionOf(client: HerdrClient): FarSession | undefined {
+  return farSessions.get(client);
+}
+
+/**
+ * Hand out one herdr client per host, the local one for LOCAL_HOST. A second
+ * argument pins the far session a child's record keeps, so every later read of
+ * its pane dials the session it started in and never asks the far machine again.
+ */
+export type ClientFor = ((host: string, session?: string) => Promise<HerdrClient>) & {
   /** The connections every client this function made holds open now, for doctor (issue #407). */
   openConnections?(): number;
 };
 
-export function machineClients(local: HerdrClient, resolve: MachineResolver = resolveMachine): ClientFor {
+export function machineClients(local: HerdrClient, resolve: MachineResolver = resolveMachine, options: { ssh?: string; probe?: FarSessionProbe } = {}): ClientFor {
   const clients = new Map<string, Promise<HerdrClient>>();
   const made = new Set<HerdrClient>();
-  const forHost = (host: string): Promise<HerdrClient> => {
-    if (host === LOCAL_HOST) return Promise.resolve(local);
-    let client = clients.get(host);
-    if (!client) {
-      client = resolve(host).then((profile) => {
-        const opened = new HerdrClient({ dial: bridgeDialer(profile), label: `machine:${profile.label}` });
-        made.add(opened);
-        return opened;
-      });
+  const probe = options.probe ?? sshFarSessionProbe(options.ssh);
+  const profiles = new Map<string, Promise<MachineProfile>>();
+  const profileOf = (host: string): Promise<MachineProfile> => {
+    let profile = profiles.get(host);
+    if (!profile) {
+      profile = resolve(host);
       // A failed lookup is not cached, so a machine saved later still works.
-      client.catch(() => clients.delete(host));
-      clients.set(host, client);
+      profile.catch(() => profiles.delete(host));
+      profiles.set(host, profile);
     }
-    return client;
+    return profile;
+  };
+  const opened = (host: string, far: FarSession): Promise<HerdrClient> => {
+    const key = `${host}\0${far.session}`;
+    let client = clients.get(key);
+    if (!client) {
+      client = profileOf(host).then((profile) => {
+        const fresh = new HerdrClient({ dial: bridgeDialer({ ...profile, session: far.session }, options.ssh), label: `machine:${profile.label}` });
+        made.add(fresh);
+        return fresh;
+      });
+      client.catch(() => clients.delete(key));
+      clients.set(key, client);
+    }
+    return client.then((ready) => {
+      // A pinned call names the record, which says nothing new about what the far file records.
+      if (far.from !== 'record' || !farSessions.has(ready)) farSessions.set(ready, far);
+      return ready;
+    });
+  };
+  // A call that pins no session asks the far machine each time, so the one command there takes effect at the
+  // next spawn. A pinned call dials the session the child's record keeps, and asks nothing.
+  const forHost = async (host: string, pinned?: string): Promise<HerdrClient> => {
+    if (host === LOCAL_HOST) return local;
+    if (pinned !== undefined) return opened(host, { session: pinned, from: 'record' });
+    return opened(host, await probe(await profileOf(host)));
   };
   forHost.openConnections = () => [...made].reduce((sum, client) => sum + client.openConnections(), 0);
   return forHost;

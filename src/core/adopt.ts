@@ -9,7 +9,7 @@
 // That daemon knows both its own parents and the claims of parents on other
 // machines, so it decides whether someone already watches the pane.
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
-import { LOCAL_HOST, machineNames } from './machine.ts';
+import { LOCAL_HOST, farSessionOf, machineNames } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, resumesAdoption } from './authority.ts';
 import { nextStart, shellAdoptLine, shellReportLine, type NextStart } from './next-start.ts';
@@ -440,7 +440,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     name,
     kind,
     harness,
-    ...firstRun({ paneId: pane.paneId, tabId: pane.tabId, host, cwd: pane.cwd, session: pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? 'path' : 'id', value: pane.agentSessionId } : undefined, status: pane.agentStatus }),
+    ...firstRun({ paneId: pane.paneId, tabId: pane.tabId, host, herdrSession: farSessionOf(client)?.session, cwd: pane.cwd, session: pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? 'path' : 'id', value: pane.agentSessionId } : undefined, status: pane.agentStatus }),
     // Bellwether did not make the pane's workspace, so the child never owns it.
     ...firstPlacement({ at: now, workspaceId: pane.workspaceId }),
     ...acquired('adopt', doubt),

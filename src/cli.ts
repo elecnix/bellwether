@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
-import { machineHerdrReport, setMachineHerdr } from './core/machine-config.ts';
+import { machineHerdrReport, machineHerdrSession, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
@@ -725,6 +725,11 @@ async function watchCommand(verb: 'list' | 'remove', target: string | undefined)
  */
 function machineCommand(verb: string | undefined, flags: Flags): number {
   if (verb !== 'herdr') throw new Error(`unknown machine command ${verb ?? '(none)'}; expected \`bellwether machine herdr --session NAME\` or \`--socket PATH\``);
+  // A parent's daemon on another machine asks which session to bridge to: the one this file records, or none.
+  if (flags['print'] === true) {
+    console.log(JSON.stringify(machineHerdrSession() ?? {}));
+    return 0;
+  }
   const session = str(flags, 'session');
   const socket = str(flags, 'socket');
   if (Boolean(session) === Boolean(socket)) throw new Error('machine herdr needs one of --session NAME or --socket PATH');
@@ -817,6 +822,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
   { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
   { verb: 'machine', text: '  machine herdr --session NAME | --socket PATH  name the herdr session this machine\'s daemon watches, in ~/.config/bellwether/machine.json' },
+  { verb: 'machine', text: '  machine herdr --print                        print that session as JSON, which a parent on another machine bridges to' },
   { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
   { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
   { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },

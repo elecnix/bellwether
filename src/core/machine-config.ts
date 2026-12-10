@@ -49,6 +49,19 @@ export function sessionOf(socket: string): string {
   return socket;
 }
 
+/**
+ * The herdr session the machine file records, as a session name herdr's
+ * `--session` takes: a socket under herdr's config root gives its session,
+ * and any other socket or an absent entry gives none.
+ */
+export function machineHerdrSession(env: NodeJS.ProcessEnv = process.env): { session: string } | undefined {
+  const herdr = readMachineConfig(env).herdr;
+  if (!herdr) return undefined;
+  if ('session' in herdr) return { session: herdr.session };
+  const session = sessionOf(herdr.socket);
+  return session === herdr.socket ? undefined : { session };
+}
+
 /** What a socket path should be written as: the session name when herdr's config root holds it. */
 export function herdrEntry(socket: string): MachineHerdr {
   const session = sessionOf(socket);

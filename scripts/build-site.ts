@@ -66,6 +66,7 @@ export const WITHHELD: Readonly<Record<string, string>> = {
   'docs/design/rename-propagation.md': 'the design of how a session rename reaches every surface that shows a name, read by whoever builds or changes naming rather than a page to read forward',
   'docs/design/agent-metadata.md': 'the design of one tool that patches an agent\'s depth, knowledge paragraph and watch thresholds, read by whoever builds or changes the tool surface rather than a page to read forward',
   'docs/design/scheduled-spawns.md': 'the design of jobs that spawn an agent on a schedule and reuse it while it runs, read by whoever builds or changes the daemon clock rather than a page to read forward',
+  'docs/design/workflows.md': 'the design of workflows, scripts a runner carries out with the daemon keeping the journal and the budget, read by whoever builds or changes the workflow engine rather than a page to read forward',
   'docs/daemon-swap.md':'the investigation of what a daemon restart keeps, the procedure that makes a swap safe today, and the change that takes the herdr server out of its environment',
   'docs/practice.md': 'one dated day of practice on the live fleet, kept as evidence rather than as a page to read forward',
   'docs/probes.md': 'phase 0 findings: each question with the command that answered it and the verdict',

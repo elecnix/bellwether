@@ -14,7 +14,7 @@ import { configPath } from '../../src/core/channel-config.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { defaultDaemonSocket } from '../../src/daemon/client.ts';
-import { boundsConcurrency, LIVE_HOME, LIVE_SOCKET, LiveBellwetherError } from '../fixtures/isolation.ts';
+import { boundsConcurrency, ISOLATION_ROOT, LIVE_HOME, LIVE_SOCKET, LiveBellwetherError, OperatorHomeDaemonError, underOperatorHome } from '../fixtures/isolation.ts';
 
 test('every test script loads the isolation preload', () => {
   assert.ok((globalThis as { __bellwetherIsolation?: string }).__bellwetherIsolation, 'run the tests with --import ./test/fixtures/isolation.ts');
@@ -119,4 +119,21 @@ test('the channel config resolves under the scratch root, never the operator\'s 
   assert.ok(!preload.startsWith(LIVE_HOME), `the channel config is ${preload}, under the live home`);
   const { root } = isolate(t, 'bw-config-isolation-');
   assert.equal(configPath(), path.join(root, '.config', 'bellwether', 'config.json'), 'a case that changes the channel list writes its own file');
+});
+
+test('every test process runs under a home of its own, so no daemon reads the operator herdr state (issue #775)', () => {
+  assert.equal(underOperatorHome(), false);
+  assert.ok(path.resolve(os.homedir()).startsWith(`${ISOLATION_ROOT}${path.sep}`), os.homedir());
+});
+
+test('a daemon socket that starts listening under the operator home fails, and names the fix (issue #775)', () => {
+  const saved = process.env['HOME'];
+  process.env['HOME'] = os.userInfo().homedir;
+  try {
+    const server = net.createServer();
+    assert.throws(() => server.listen(path.join(ISOLATION_ROOT, 'daemon.sock')), (error: Error) => error instanceof OperatorHomeDaemonError && /Leave HOME as the preload sets it/.test(error.message));
+    server.close();
+  } finally {
+    process.env['HOME'] = saved;
+  }
 });

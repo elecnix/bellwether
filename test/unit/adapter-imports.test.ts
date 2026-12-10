@@ -24,6 +24,7 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/integrations/adapter-log.ts',
   'src/integrations/alert.ts',
   'src/integrations/claude/launch.ts',
+  'src/integrations/claude/mcp-server.ts',
   'src/integrations/claude/transcript.ts',
   'src/integrations/secret-tools.ts',
   'src/integrations/tool-definitions.ts',
@@ -75,8 +76,8 @@ const ON_DEMAND: readonly { edge: string; when: string }[] = [
   },
 ];
 
-/** The packages an adapter may load. The MCP SDK and its own dependencies serve the Claude Code channel. */
-const ADAPTER_PACKAGES: readonly string[] = ['@modelcontextprotocol/sdk', 'ajv', 'ajv-formats', 'fast-deep-equal', 'fast-uri', 'json-schema-traverse', 'zod', 'zod-to-json-schema'];
+/** The packages an adapter may load: none, since the channel speaks MCP through its own handler (src/integrations/claude/mcp-server.ts). */
+const ADAPTER_PACKAGES: readonly string[] = [];
 
 const ENTRIES = ['src/integrations/claude/channel.ts', 'src/integrations/claude/stand-down.ts', 'src/integrations/pi/extension.ts'];
 

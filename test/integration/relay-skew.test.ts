@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
@@ -102,7 +103,7 @@ interface Room {
 
 async function room(t: test.TestContext, options: FarOptions): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-skew-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-skew-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');

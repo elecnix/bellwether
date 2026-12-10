@@ -9,12 +9,18 @@
 // CPU it spent to get there. A daemon run reads the CPU the daemon spent until
 // its socket accepted a connection.
 //
-// Memory and CPU come from /proc, so the script runs on Linux. Memory does not
+// Memory and CPU come from /proc, so the script runs on Linux. The budget of
+// issue #712 bounds PSS and private memory, which is what a session costs the
+// machine; RSS also counts the Node binary's pages that every process shares. Memory does not
 // move with the machine's load, and CPU time moves far less than wall time.
 // Each figure is the median of the runs, beside bare Node measured in the same
 // runs, which is what the targets of issue #712 are relative to.
 //
-//   node scripts/adapter-cost.ts [--runs N] [--channel FILE] [--daemon FILE] [--json]
+//   node scripts/adapter-cost.ts [--runs N] [--channel FILE] [--daemon FILE] [--first-session] [--json]
+//
+// The channel server connects to a daemon the script started first, as every
+// session but the first finds one. --first-session lets the server start its
+// own daemon instead, as the first session on a machine does.
 //
 // With no file, it measures the entries this checkout's build wrote under
 // dist/, which is what an npm install runs.
@@ -33,6 +39,8 @@ const REST_MS = 3_000;
 export interface ProcessCost {
   /** Resident set size, in MiB. */
   rssMiB: number;
+  /** Proportional set size: each page divided by the processes that share it, in MiB. */
+  pssMiB: number;
   /** Private memory, clean and dirty, in MiB. */
   privateMiB: number;
   /** User and system CPU time since the process started, in milliseconds. */
@@ -48,6 +56,7 @@ function readCost(pid: number): ProcessCost {
   const ticks = Number(fields[11]) + Number(fields[12]);
   return {
     rssMiB: kib('Rss') / 1024,
+    pssMiB: kib('Pss') / 1024,
     privateMiB: (kib('Private_Clean') + kib('Private_Dirty')) / 1024,
     cpuMs: (ticks * 1000) / TICKS_PER_SECOND,
   };
@@ -106,13 +115,27 @@ async function stopScratchDaemon(home: string): Promise<void> {
   }
 }
 
+async function startScratchDaemon(entry: string, home: string): Promise<void> {
+  const socketPath = path.join(home, 'daemon.sock');
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry, '--socket', socketPath], { cwd: home, env: scratchEnvironment(home), stdio: 'ignore', detached: true });
+  child.unref();
+  for (let i = 0; i < 400; i++) {
+    if (await canConnect(socketPath)) return;
+    await sleep(25);
+  }
+  throw new Error(`the daemon at ${entry} never listened on ${socketPath}`);
+}
+
 function frame(message: object): string {
   return `${JSON.stringify(message)}\n`;
 }
 
 /** Start the channel server, speak MCP's opening to it, and read its cost once it rests. */
-export async function measureChannel(entry: string): Promise<ProcessCost> {
+export async function measureChannel(entry: string, options: { daemon?: string } = {}): Promise<ProcessCost> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-cost-'));
+  // Every session but the first finds a daemon running, so with a daemon entry
+  // the channel connects to one started first, rather than starting its own.
+  if (options.daemon) await startScratchDaemon(options.daemon, home);
   const child: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry], {
     cwd: home,
     env: scratchEnvironment(home),
@@ -189,6 +212,7 @@ function median(values: number[]): number {
 export function medianCost(costs: ProcessCost[]): ProcessCost {
   return {
     rssMiB: median(costs.map((cost) => cost.rssMiB)),
+    pssMiB: median(costs.map((cost) => cost.pssMiB)),
     privateMiB: median(costs.map((cost) => cost.privateMiB)),
     cpuMs: median(costs.map((cost) => cost.cpuMs)),
   };
@@ -200,7 +224,7 @@ function flag(argv: readonly string[], name: string): string | undefined {
 }
 
 function describe(cost: ProcessCost): string {
-  return `${cost.rssMiB.toFixed(1)} MiB RSS, ${cost.privateMiB.toFixed(1)} MiB private, ${Math.round(cost.cpuMs)} ms CPU`;
+  return `${cost.rssMiB.toFixed(1)} MiB RSS, ${cost.pssMiB.toFixed(1)} MiB PSS, ${cost.privateMiB.toFixed(1)} MiB private, ${Math.round(cost.cpuMs)} ms CPU`;
 }
 
 if (runsAsScript(import.meta.url)) {
@@ -217,14 +241,14 @@ if (runsAsScript(import.meta.url)) {
   const daemonRuns: ProcessCost[] = [];
   for (let i = 0; i < runs; i++) {
     bareRuns.push(await measureBare());
-    channelRuns.push(await measureChannel(channel));
+    channelRuns.push(await measureChannel(channel, argv.includes('--first-session') ? {} : { daemon }));
     daemonRuns.push(await measureDaemon(daemon));
   }
   const result = { runs, node: process.version, bare: medianCost(bareRuns), channel: { entry: channel, ...medianCost(channelRuns) }, daemon: { entry: daemon, ...medianCost(daemonRuns) } };
   if (argv.includes('--json')) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else {
     process.stdout.write(`bare node at rest: ${describe(result.bare)}\n`);
-    process.stdout.write(`channel server at rest (${path.relative(root, channel)}): ${describe(result.channel)}\n`);
+    process.stdout.write(`channel server at rest (${path.relative(root, channel)}${argv.includes('--first-session') ? ', first session' : ''}): ${describe(result.channel)}\n`);
     process.stdout.write(`daemon until listening (${path.relative(root, daemon)}): ${describe(result.daemon)}\n`);
     process.stdout.write(`median of ${runs} runs on node ${process.version}\n`);
   }

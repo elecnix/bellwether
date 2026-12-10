@@ -6,6 +6,7 @@
 // events, so a subscription opened after the snapshot would miss whatever
 // happened in between. After a disconnect the watcher takes a fresh snapshot
 // for the same reason.
+import { farChildrenSession } from './herdr-link.ts';
 import { childExited } from './delivery.ts';
 import { closingNow, restartFailureText } from './restart.ts';
 import { teleportTold } from './requests.ts';
@@ -174,6 +175,11 @@ type InactiveNotice = Pick<OutboxEntry, 'inactiveSince' | 'notice' | 'quietKind'
 
 export class Watcher {
   private readonly clientFor: ClientFor;
+  /** The herdr session this parent's live children on a host share, which every read of that host dials (issue #504). */
+  private linkOn(host: string): string | undefined {
+    const record = readParent(this.parentId);
+    return record ? farChildrenSession(record, host) : undefined;
+  }
   private readonly parentId: string;
   private readonly limits: SettleLimits;
   private readonly onEntries: (entries: OutboxEntry[]) => void;
@@ -349,7 +355,7 @@ export class Watcher {
 
   /** Whether herdr still lists the child's pane, or any pane in its tab. */
   private async paneOrTabLive(child: ChildRecord): Promise<boolean> {
-    const client = await this.clientFor(hostOf(child));
+    const client = await this.clientFor(hostOf(child), child.paneHerdr);
     const result = await client.request('pane.list', {});
     const panes = isRecord(result) && Array.isArray(result['panes']) ? (result['panes'] as Record<string, unknown>[]) : [];
     return panes.some((pane) => (child.paneId && pane['pane_id'] === child.paneId) || (child.tabId && pane['tab_id'] === child.tabId));
@@ -517,7 +523,7 @@ export class Watcher {
     for (const [host, children] of byHost) {
       if ((this.retryAt.get(host)?.at ?? 0) > Date.now()) continue;
       try {
-        const client = await this.clientFor(host);
+        const client = await this.clientFor(host, this.linkOn(host));
         const live = await this.livePanes(client, signal);
         const addressable: ChildRecord[] = [];
         const awaiting: ChildRecord[] = [];
@@ -581,7 +587,7 @@ export class Watcher {
   private async paneStillListed(child: ChildRecord, host: string): Promise<boolean> {
     if (!child.paneId) return true;
     try {
-      const client = await this.clientFor(host);
+      const client = await this.clientFor(host, this.linkOn(host));
       return (await herdrPanes(client, this.controller?.signal)).has(child.paneId);
     } catch (error) {
       this.log(`could not ask ${host} whether pane ${child.paneId} of ${child.name} is still there: ${String(error)}`);
@@ -646,7 +652,7 @@ export class Watcher {
     if (!(Date.now() - since >= this.startConfirmMs)) return false;
     this.startChecked.add(child.id);
     try {
-      const client = await this.clientFor(hostOf(child));
+      const client = await this.clientFor(hostOf(child), child.paneHerdr);
       const result = await client.request('agent.get', { target: child.paneId }, { signal: this.controller?.signal }).catch(() => undefined);
       const agent = isRecord(result) && isRecord(result['agent']) ? result['agent'] : undefined;
       if (typeof agent?.['agent'] === 'string' && agent['agent']) {
@@ -709,7 +715,7 @@ export class Watcher {
   private async releaseWorkspace(child: ChildRecord): Promise<void> {
     if (!child.ownsWorkspace) return;
     try {
-      const outcome = await releaseWorkspace(await this.clientFor(hostOf(child)), child);
+      const outcome = await releaseWorkspace(await this.clientFor(hostOf(child), child.paneHerdr), child);
       if (outcome === 'closed') this.log(`closed workspace ${child.workspaceId}, which Bellwether made for ${child.name} and which nothing else used`);
     } catch (error) {
       this.log(`could not check ${child.name}'s workspace ${child.workspaceId}: ${(error as Error).message}`);
@@ -770,7 +776,7 @@ export class Watcher {
     if (!agent?.agentSessionId) {
       try {
         // The event did not carry the session, so herdr's agent.get answers for it.
-        agent = parsePane(await (await this.clientFor(host)).request('agent.get', { target: child.paneId }, { signal: this.controller?.signal }).then((result) => (isRecord(result) && isRecord(result['agent']) ? result['agent'] : result))) ?? agent;
+        agent = parsePane(await (await this.clientFor(host, this.linkOn(host))).request('agent.get', { target: child.paneId }, { signal: this.controller?.signal }).then((result) => (isRecord(result) && isRecord(result['agent']) ? result['agent'] : result))) ?? agent;
       } catch {
         // herdr shows no agent in the pane yet, which does not rule one out.
       }
@@ -845,7 +851,7 @@ export class Watcher {
    */
   private async sessionInAnotherPane(host: string, session: string, paneId: string): Promise<boolean> {
     try {
-      const agents = await (await this.clientFor(host)).agentList(this.controller?.signal);
+      const agents = await (await this.clientFor(host, this.linkOn(host))).agentList(this.controller?.signal);
       return agents.some((pane) => pane.paneId !== paneId && pane.agentSessionId === session);
     } catch {
       return false;
@@ -1082,7 +1088,7 @@ export class Watcher {
         });
       }
       const signal = this.controller?.signal;
-      if (signal) await this.reconcile(await this.clientFor(host), (record?.children ?? []).filter((entry) => hostOf(entry) === host), signal);
+      if (signal) await this.reconcile(await this.clientFor(host, this.linkOn(host)), (record?.children ?? []).filter((entry) => hostOf(entry) === host), signal);
     }
   }
 
@@ -1095,7 +1101,7 @@ export class Watcher {
     let agent = data;
     if (!sessionFrom(agent['agent_session'])) {
       try {
-        const result = await (await this.clientFor(host)).request('agent.get', { target: child.paneId }, { signal: this.controller?.signal });
+        const result = await (await this.clientFor(host, this.linkOn(host))).request('agent.get', { target: child.paneId }, { signal: this.controller?.signal });
         agent = isRecord(result) && isRecord(result['agent']) ? result['agent'] : isRecord(result) ? result : {};
       } catch {
         return;
@@ -1342,7 +1348,7 @@ export class Watcher {
         // settles. A field on herdr's status event naming the pending dialog, or a
         // Claude Code hook that fires as any dialog opens, would retire the read
         // as evidence. The same text names the dialog for the parent.
-        const dialog = await this.clientFor(hostOf(child))
+        const dialog = await this.clientFor(hostOf(child), child.paneHerdr)
           .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
           .catch(() => BLANK_SCREEN);
         if (this.answerStartupDialog(child, dialog.plain)) continue;
@@ -1368,7 +1374,7 @@ export class Watcher {
         // would retire the rest.
         // detectModal decides a dialog first, on every line, and needs its marker
         // or y/n question solid, so a faint suggestion in the box is no dialog.
-        const screen = await this.clientFor(hostOf(child))
+        const screen = await this.clientFor(hostOf(child), child.paneHerdr)
           .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
           .catch(() => BLANK_SCREEN);
         const line = detectModal(screen);
@@ -1460,7 +1466,7 @@ export class Watcher {
     void (async () => {
       // Each decision goes on the record as its Enter goes out, ahead of the idle event it causes.
       const onDecision = (decision: DialogDecision): void => recordDecisions(this.parentId, child.id, [decision]);
-      const watch = await watchStartup(await this.clientFor(hostOf(child)), child.paneId, this.controller?.signal, { dialogs, by: 'watcher', onDecision });
+      const watch = await watchStartup(await this.clientFor(hostOf(child), child.paneHerdr), child.paneId, this.controller?.signal, { dialogs, by: 'watcher', onDecision });
       try {
         await watch.answer();
       } finally {
@@ -1609,7 +1615,7 @@ export class Watcher {
       // nor in events.wait, which answers that it supports only agent status matches.
       // A subscribable `pane_output_changed` would replace this read.
       // A suggestion that changes in the box is not the child at work, so the diff reads content only.
-      const screen = (await (await this.clientFor(hostOf(child))).paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines: 40 })).content;
+      const screen = (await (await this.clientFor(hostOf(child), child.paneHerdr)).paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines: 40 })).content;
       const lines = screen.split('\n').filter((line) => line.trim().length > 0 && !/⏱|\[\d+% ·/.test(line));
       const previous = this.lastScreen.get(child.id);
       this.lastScreen.set(child.id, lines.join('\n'));
@@ -1638,7 +1644,7 @@ export class Watcher {
     if (event === 'blocked') {
       if (child.prompt) return this.describeBlocked(child, child.prompt.line);
       // Pane feature: the parent's event text names the dialog its child is blocked on.
-      const dialog = await this.clientFor(hostOf(child))
+      const dialog = await this.clientFor(hostOf(child), child.paneHerdr)
         .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
         .catch(() => BLANK_SCREEN);
       return this.describeBlocked(child, detectModal(dialog));
@@ -1808,7 +1814,7 @@ export class Watcher {
     // stuck or inactive child, or an idle one with no report and no transcript.
     // A suggestion in the input box stays out of it, and its last line says what
     // the box holds, so a parent never reads a suggestion as somebody's words.
-    return this.clientFor(hostOf(child))
+    return this.clientFor(hostOf(child), child.paneHerdr)
       .then((client) => client.paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines }))
       .then(shownScreen)
       .catch(() => '');

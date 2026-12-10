@@ -3,6 +3,7 @@
 // machine a child runs on, the spawn path, the message path and the owner's
 // spool. src/core/schedule-tick.ts decides; this file gives it what the daemon
 // holds, so a test can hand the decision its own.
+import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
 import { HerdrClient } from '../core/herdr-client.ts';
 import { hostOf, LOCAL_HOST } from '../core/machine.ts';
 import type { ClientFor } from '../core/machine.ts';
@@ -58,16 +59,16 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
 }
 
 /**
- * The herdr that holds an owner's children on a machine. On this machine it is
- * the herdr of the owner's last hello, which its record keeps, so a scheduled
- * child opens beside the owner's others and never in the session the machine
- * file records. An owner whose record names none has never said hello from a
- * pane here, and its job waits for that.
+ * The herdr that holds an owner's children on a machine, by the one rule in
+ * src/core/herdr-link.ts: beside its live children there, else beside its
+ * last hello here, else the machine file's session. With none of the three,
+ * the job waits.
  */
 export async function ownerClient(options: Pick<ScheduleActOptions, 'clientFor' | 'herdrAt'>, host: string, owner: ParentRecord): Promise<HerdrClient> {
-  if (host !== LOCAL_HOST) return options.clientFor(host);
-  if (!owner.herdrSocket) throw new Error(`the owner session ${owner.id} names no herdr in its record, so its children have no session to live in on this machine. The job waits until that session connects, and its hello names the herdr it runs in`);
-  return options.herdrAt ? options.herdrAt(owner.herdrSocket) : new HerdrClient({ socketPath: owner.herdrSocket });
+  if (host !== LOCAL_HOST) return options.clientFor(host, farChildrenSession(owner, host));
+  const held = localChildrenHerdr(owner);
+  if ('none' in held) throw new Error(`the owner session ${owner.id} has no herdr to hold its children on this machine: ${held.none}. The job waits until that session connects, and its hello names the herdr it runs in`);
+  return options.herdrAt ? options.herdrAt(held.socket) : new HerdrClient({ socketPath: held.socket });
 }
 
 /**

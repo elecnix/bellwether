@@ -441,7 +441,7 @@ async function deferredTeleport(deps: SelfTeleportDeps, parentId: string, childI
       stall(`${child.name} runs in no pane on ${where(hostOf(child))}, so there is no turn to wait for. Teleport a stopped child directly.`);
       return;
     }
-    const client = await deps.clientFor(hostOf(child));
+    const client = await deps.clientFor(hostOf(child), child.paneHerdr);
     const onStatus = noteStatus((change) =>
       updateChild(parentId, childId, (entry) => {
         if (entry.teleportRequest?.wait) change(entry.teleportRequest.wait);

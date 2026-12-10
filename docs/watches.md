@@ -80,8 +80,10 @@ The manifest's fields:
 - `exclusive: "machine"` allows one watch of the plugin per machine.
 - `heartbeatSeconds` sets how often a `plugin/1` plugin must send a frame. Silence for three periods counts as a stall.
 - `feedback: true` tells the plugin when the session receives an event and when the model reads it.
-- `memoryMb` sets a ceiling, in MiB, on the resident memory of the plugin's process group, helpers included. Past it, the supervisor ends the group and counts the exit as a crash, so the watch waits and starts again as after any crash. A manifest without `memoryMb` has no ceiling.
+- `memoryMb`, from Bellwether 0.1.36, sets a ceiling, in MiB, on the resident memory of the plugin's process group, helpers included. Past it, the supervisor ends the group and counts the exit as a crash, so the watch waits and starts again as after any crash. A manifest without `memoryMb` has no ceiling.
 - `env` lists the variables of the daemon's environment the plugin may see, beyond `PATH`, `HOME`, `LANG` and `TMPDIR`. Bellwether refuses a credential's name here, because a secret comes only from a preset.
+
+A daemon ignores a manifest key it doesn't know, and from 0.1.36 it tells the watch's owner in a health warning that gives the key. A plugin written for a newer release then says why it runs as an older one would, without its new keys.
 
 A command may name `{instance}` and `{stateDir}` in an argument. Bellwether fills them with the watch's instance name and its state directory.
 

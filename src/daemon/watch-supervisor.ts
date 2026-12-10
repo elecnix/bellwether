@@ -19,7 +19,8 @@ import { findPlugin, missingBinaries, readPresets, redactSecrets, resolveSecret,
 import { FrameError, FrameSplitter, InflightWindow, formatDaemonFrame, lineEvent, parsePluginFrame, type DaemonFrame, type PluginFrame, type ToolCaller } from '../core/watch-protocol.ts';
 import { CALL_TIMEOUT_MS } from '../core/plugin-tools.ts';
 import { backoffWait, daemonMemoryWatch, endLeftover, killGroup, MemoryWatch, writePidFile } from './process-keeper.ts';
-import { commitCursor, commitPluginEvent, inboxAtCap, inboxBelowHalf, recordExit, recordRestart, setWatchState } from '../core/watches.ts';
+import { commitCursor, commitPluginEvent, inboxAtCap, inboxBelowHalf, recordExit, recordRestart, setWatchState, warnWatch } from '../core/watches.ts';
+import { BELLWETHER_VERSION } from '../core/version.ts';
 import type { WatchEvent, WatchRecord, WatchState } from '../core/watch-types.ts';
 
 /** How long a plugin has to finish its frame in flight and exit after `stop`. */
@@ -101,6 +102,8 @@ interface Slot {
   stderrTail: string[];
   /** The machines the run last heard of, so `tellMachines` sends only a change. */
   machines?: string;
+  /** The unknown manifest keys this supervisor already warned of, so a restart does not warn again. */
+  warnedKeys?: string;
 }
 
 export class WatchSupervisor {
@@ -388,6 +391,7 @@ export class WatchSupervisor {
   }
 
   private spawnRun(record: WatchRecord, plugin: FoundPlugin, secrets: Record<string, string>, slot: Slot): void {
+    this.warnUnknownKeys(record, plugin, slot);
     endOrphan(record.id, this.log);
     const stateDir = watchStateDir(record.id);
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -453,6 +457,18 @@ export class WatchSupervisor {
       this.setState(record.id, 'running');
       this.spoke(record.id);
     }
+  }
+
+  /** Tell the owner once which manifest keys this daemon ignores, so a plugin written for a newer release says why it behaves as an older one. */
+  private warnUnknownKeys(record: WatchRecord, plugin: FoundPlugin, slot: Slot): void {
+    const keys = plugin.manifest.unknownKeys;
+    if (!keys.length || slot.warnedKeys === keys.join(',')) return;
+    slot.warnedKeys = keys.join(',');
+    const named = keys.length === 1 ? keys[0] : `${keys.slice(0, -1).join(', ')} and ${keys.at(-1)}`;
+    const text = `its manifest sets ${named}, which this daemon (Bellwether ${BELLWETHER_VERSION}) does not know and ignores; a newer release may use ${keys.length === 1 ? 'it' : 'them'}`;
+    this.log(`watch ${record.id}: ${text}`);
+    const event = warnWatch(this.storeOf(), record.id, 'manifest', text, this.now());
+    if (event) this.onEvent(event);
   }
 
   /** Watch a run's process group against the ceiling its manifest sets, and end it as a crash past that. */

@@ -31,6 +31,8 @@ import type { FreeHooks } from './free.ts';
 import { listParents, readParent, updateChild } from './registry.ts';
 import type { InFlight } from './requests.ts';
 import type { CallerIdentity, ChildRecord, FarWorktree, LeftWorktree, ParentRecord, RetireIntent } from './types.ts';
+import { RETIRE_TOOL } from './tool-names.ts';
+export { RETIRE_TOOL };
 
 /** What git says about the worktree a path sits in. */
 export interface WorktreeFacts {
@@ -97,7 +99,6 @@ export interface RetireOps {
   deleteBranch(repo: string, branch: string): Promise<void>;
 }
 
-export const RETIRE_TOOL = 'request_retirement';
 
 /** A request refused outright: nothing is written, and the error says why. */
 export class RetireRefused extends Error {

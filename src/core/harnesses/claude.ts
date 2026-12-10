@@ -15,6 +15,7 @@ import { modelFlag } from './shared.ts';
 import { policyAllows, readChannelPolicy, type ChannelPolicy } from '../channel-policy.ts';
 import { flagClientRefusal } from '../channel-env.ts';
 import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
+import { CLAUDE } from './kinds.ts';
 
 /** The channel entry that loads the child's own server, so its events reach the session. */
 export const CLAUDE_CHANNEL_ENTRY = 'server:bellwether';
@@ -173,9 +174,7 @@ export function channelGap(facts: AdapterFacts, daemonVersion: string = BELLWETH
 }
 
 export const claude: HarnessEntry = {
-  kind: 'claude',
-  harness: 'claude-code',
-  label: 'Claude Code',
+  ...CLAUDE,
   // The brief arrives through the child's own channel as a message, after the
   // startup dialogs, so the pane shows the task rather than a path to it.
   brief: { where: 'prompts' },

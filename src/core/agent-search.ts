@@ -17,8 +17,9 @@ import type { PeerBook, PeerEntry } from './peers.ts';
 import { slug } from './paths.ts';
 import { sessionIdentity } from './session-identity.ts';
 import type { ChildRecord, ChildSession, FreedChild, ParentRecord } from './types.ts';
+import { SEARCH_AGENT_TOOL } from './tool-names.ts';
+export { SEARCH_AGENT_TOOL };
 
-export const SEARCH_AGENT_TOOL = 'search_agent';
 
 /** The refusal for a search with no keyword, which would rank nothing. */
 export const SEARCH_AGENT_EMPTY = 'search_agent needs at least one keyword, such as a tab label, an agent name, a child id, a session id, a folder, a branch or a word from what the agent worked on.';

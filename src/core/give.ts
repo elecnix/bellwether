@@ -37,9 +37,9 @@ import { secretLedger } from './secrets.ts';
 import { messageChild, type Inbox, type MessageInput } from './send.ts';
 import { store } from './store/index.ts';
 import type { ChildRecord, GiftEntry, GivenChild, Harness, ParentRecord, SpoolReport } from './types.ts';
+import { GIVE_TOOL, RETURN_TOOL } from './tool-names.ts';
+export { GIVE_TOOL, RETURN_TOOL };
 
-export const GIVE_TOOL = 'agent_give';
-export const RETURN_TOOL = 'agent_return';
 
 /** The record fields this module alone writes. */
 export const GIVE_FIELDS = ['givingTo', 'gifts'] as const;

@@ -51,6 +51,8 @@ export interface PluginManifest {
   linesKind: string;
   /** The resident memory, in MiB, past which the supervisor ends the plugin's process group. None when absent. */
   memoryMb?: number;
+  /** The keys the manifest sets that this release does not know, which it ignores and the supervisor warns of. */
+  unknownKeys: string[];
 }
 
 export interface FoundPlugin {
@@ -162,6 +164,9 @@ function loadPlugin(dir: string, source: PluginSource): FoundPlugin {
   return { manifest: checkManifest(raw, path.basename(dir), file), dir, source };
 }
 
+/** Every key a manifest may set in this release. A key outside it is ignored, and named in a warning. */
+const MANIFEST_KEYS = new Set(['name', 'description', 'command', 'protocol', 'alias', 'params', 'secrets', 'tools', 'requires', 'exclusive', 'heartbeatSeconds', 'feedback', 'env', 'doneOnExit', 'linesKind', 'memoryMb']);
+
 /** A manifest with every field checked and every default filled. */
 export function checkManifest(raw: unknown, dirName: string, file: string): PluginManifest {
   const fail = (why: string): never => {
@@ -226,6 +231,7 @@ export function checkManifest(raw: unknown, dirName: string, file: string): Plug
     doneOnExit,
     linesKind,
     ...(memoryMb !== undefined ? { memoryMb: memoryMb as number } : {}),
+    unknownKeys: Object.keys(raw).filter((key) => !MANIFEST_KEYS.has(key)).sort(),
   };
 }
 

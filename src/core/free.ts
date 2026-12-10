@@ -37,9 +37,9 @@ import { cardOfChild, learnFreed } from './knowledge-lineage.ts';
 import type { Inbox } from './send.ts';
 import type { CallerIdentity, ChildBrief, ChildRecord, FreedChild, ParentRecord } from './types.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
+import { FREE_TOOL, PEER_SEND_TOOL } from './tool-names.ts';
+export { FREE_TOOL, PEER_SEND_TOOL };
 
-export const FREE_TOOL = 'agent_free';
-export const PEER_SEND_TOOL = 'peer_send';
 
 /** What a parent's daemon asks the daemon on a far child's machine to record at a freeing. */
 export interface RelayFreeAsk {

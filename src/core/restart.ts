@@ -86,8 +86,9 @@ import type { ChildFiles } from './harnesses/types.ts';
 import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
+import { RESTART_TOOL } from './tool-names.ts';
+export { RESTART_TOOL };
 
-export const RESTART_TOOL = 'agent_restart';
 
 /** A restart the daemon refuses, with the reason a person can act on. */
 export class RestartRefused extends Error {

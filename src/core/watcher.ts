@@ -1904,6 +1904,7 @@ export class Watcher {
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
     if (report.schedule) return this.acceptSchedule(report, report.schedule);
+    if (report.mute) return this.acceptMute(report, report.mute);
     const record = readParent(this.parentId);
     // The child id decides. A name can belong to a stopped child and to the
     // live one spawned after it under the same name, so a name alone finds
@@ -1969,6 +1970,18 @@ export class Watcher {
     this.outbox.offer({ childId: `job:${schedule.job}`, name: `job ${schedule.name}`, kind: 'schedule', paneId: '', event: 'schedule', text: report.text, at: report.at });
     this.outbox.prune();
     this.outbox.save(this.parentId);
+    this.publish();
+  }
+
+  /**
+   * The daemon's finding that a live child cannot report, read from the spool
+   * line it wrote (issue #552): the parent hears once which child went mute
+   * and what it lost. A child that exited since has nothing left to say.
+   */
+  private acceptMute(report: SpoolReport, mute: NonNullable<SpoolReport['mute']>): void {
+    const child = readParent(this.parentId)?.children.find((entry) => entry.id === mute.childId);
+    if (!child || child.exitedAt) return;
+    this.offer(child, 'mute', report.text);
     this.publish();
   }
 

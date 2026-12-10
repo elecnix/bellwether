@@ -671,6 +671,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const mute = { at: new Date(now()).toISOString(), why, lost };
     const receipt = `mute:${childId}:${child.paneId}:${child.launchedAt ?? child.resumedAt ?? child.startedAt}`;
     try {
+      // TODO(api): #696 gives the daemon's own events a path of their own into the parent's inbox. Until then the finding rides the spool as a report line, marked by `mute`, which the watcher turns into a `mute` event.
       if (!spoolHasReceipt(parent.id, receipt)) writeReport({ parentId: parent.id, ...(parent.paneId ? { parentPaneId: parent.paneId } : {}), childId, childName: child.name, paneId: child.paneId, status: 'progress', text: muteText(child, mute, !inboxSocket(childId)), receipt, mute: { childId, ...mute } });
       updateChild(parent.id, childId, (entry) => muteFound(entry, mute));
       log(`child ${child.name} (${childId}) of ${parent.id} cannot report: ${why}`);

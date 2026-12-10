@@ -33,6 +33,8 @@ export interface Appended {
   size: number;
   /** Bytes the file grew by since the cursor, or 0 on a first look. */
   grew: number;
+  /** Bytes this look read from the file, a partial last line included. */
+  read: number;
 }
 
 /**
@@ -55,7 +57,7 @@ export function readAppended(file: string, cursor: TranscriptCursor | undefined,
     const fromTail = !same || size - (cursor?.offset ?? 0) > max;
     const start = fromTail ? Math.max(0, size - tail) : (cursor as TranscriptCursor).offset;
     const grew = same ? size - (cursor as TranscriptCursor).offset : 0;
-    if (size <= start) return { cursor: { file, offset: start, ino: stat.ino }, lines: [], size, grew };
+    if (size <= start) return { cursor: { file, offset: start, ino: stat.ino }, lines: [], size, grew, read: 0 };
     const buffer = Buffer.alloc(size - start);
     const read = fs.readSync(fd, buffer, 0, buffer.length, start);
     let chunk = buffer.subarray(0, read);
@@ -63,14 +65,14 @@ export function readAppended(file: string, cursor: TranscriptCursor | undefined,
     // A look that starts inside the file starts inside a line, which is not whole.
     if (fromTail && start > 0) {
       const first = chunk.indexOf(0x0a);
-      if (first < 0) return { cursor: { file, offset: start, ino: stat.ino }, lines: [], size, grew };
+      if (first < 0) return { cursor: { file, offset: start, ino: stat.ino }, lines: [], size, grew, read };
       skipped = first + 1;
       chunk = chunk.subarray(skipped);
     }
     const last = chunk.lastIndexOf(0x0a);
-    if (last < 0) return { cursor: { file, offset: start + skipped, ino: stat.ino }, lines: [], size, grew };
+    if (last < 0) return { cursor: { file, offset: start + skipped, ino: stat.ino }, lines: [], size, grew, read };
     const lines = chunk.subarray(0, last).toString('utf8').split('\n').filter((line) => line.trim().length > 0);
-    return { cursor: { file, offset: start + skipped + last + 1, ino: stat.ino }, lines, size, grew };
+    return { cursor: { file, offset: start + skipped + last + 1, ino: stat.ino }, lines, size, grew, read };
   } catch {
     return undefined;
   } finally {

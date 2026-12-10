@@ -12,7 +12,7 @@ import { GRANT_DEPTH_TOOL, REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, describe
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
-import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityBook, activityEventFrom } from '../core/turn-clock.ts';
+import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
@@ -83,6 +83,11 @@ export interface ToolContext {
   clientFor?: ClientFor;
   parentId: string;
   watcher: Watcher;
+  /**
+   * The daemon's turn clocks, which a child's adapter fills with the events of
+   * its turn and the watcher reads (issue #693). Each daemon has its own.
+   */
+  activity?: ActivityBook;
   /**
    * Drop a freed child from the watcher of the parent whose registry changed,
    * whoever asked: a child that frees itself runs the call from its own
@@ -978,7 +983,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const event = activityEventFrom(args, Date.now());
     if (!event) throw new Error(`${ACTIVITY_NOTICE} needs an event: one of ${ACTIVITY_KINDS.join(', ')}.`);
     if (!caller.childId || !caller.paneId) return 'Not recorded: the session names no child id and no pane.';
-    activityBook.note(caller.childId, caller.paneId, [event]);
+    if (!ctx.activity) return 'Not recorded: this daemon keeps no turn clocks.';
+    ctx.activity.note(caller.childId, caller.paneId, [event]);
     return 'Recorded.';
   }
 

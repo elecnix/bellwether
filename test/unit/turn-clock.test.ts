@@ -112,3 +112,23 @@ test('the cursor reads each whole line once, and a first look starts at the tail
   assert.deepEqual(readAppended(file, second?.cursor)?.lines, ['{"e":5}']);
   assert.equal(readAppended(path.join(dir, 'missing.jsonl'), undefined), undefined);
 });
+
+test('readAppended says how many bytes each look read', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-cursor-bytes-'));
+  try {
+    const file = path.join(dir, 'session.jsonl');
+    fs.writeFileSync(file, 'one\ntwo\n');
+    const first = readAppended(file, undefined);
+    assert.equal(first?.read, 8);
+    fs.appendFileSync(file, 'three\npart');
+    const second = readAppended(file, first?.cursor);
+    // The look reads every byte appended, and keeps the partial line for the next one.
+    assert.equal(second?.read, 10);
+    assert.deepEqual(second?.lines, ['three']);
+    const third = readAppended(file, second?.cursor);
+    assert.equal(third?.read, 4);
+    assert.deepEqual(third?.lines, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

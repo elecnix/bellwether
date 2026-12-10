@@ -14,7 +14,7 @@
 // A harness entry declares where its events come from (`classify.activity`
 // in `src/core/harnesses/types.ts`): its own adapter sends them (`events`), or
 // the watcher reads them from the transcript with `src/core/transcript-cursor.ts`
-// (`transcript`). The clock lives in the daemon's memory, in `activityBook` for
+// (`transcript`). The clock lives in the daemon's memory, in the ActivityBook each daemon makes at its start, for
 // an adapter's events and in the watcher for a transcript, and never on the
 // record: a write per tool call on every child is a cost the
 // daemon does not pay. What keeps a notice from repeating across a restart is
@@ -171,6 +171,3 @@ export class ActivityBook {
     this.clocks.delete(childId);
   }
 }
-
-/** The daemon's one book. Tests that need their own pass a new ActivityBook to the watcher. */
-export const activityBook = new ActivityBook();

@@ -12,11 +12,12 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { PROMPT_NOTICE } from '../../src/core/report.ts';
-import { ActivityBook, ACTIVITY_NOTICE, activityBook } from '../../src/core/turn-clock.ts';
+import { ActivityBook, ACTIVITY_NOTICE } from '../../src/core/turn-clock.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
-import { defaultDaemonSocket } from '../../src/daemon/client.ts';
+import { DaemonClient, defaultDaemonSocket } from '../../src/daemon/client.ts';
 import { startDaemon, type ServiceFactory } from '../../src/daemon/server.ts';
+import type { ServiceDeps } from '../../src/daemon/service.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
@@ -260,7 +261,8 @@ test('#512: a pi child whose extension reports a call that never returns draws o
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-turn-pi-')));
   const saved = { child: process.env['BELLWETHER_CHILD'], pane: process.env['HERDR_PANE_ID'] };
   const start = Date.now();
-  const r = await rig(t, { child: { kind: 'pi', harness: 'pi' }, start, book: activityBook });
+  const book = new ActivityBook();
+  const r = await rig(t, { child: { kind: 'pi', harness: 'pi' }, start, book });
   // The extension finds its daemon on the home's own socket, which this daemon listens on.
   const home = process.env['BELLWETHER_HOME'] as string;
   process.env['BELLWETHER_CHILD'] = r.childId;
@@ -273,13 +275,14 @@ test('#512: a pi child whose extension reports a call that never returns draws o
     fs.rmSync(root, { recursive: true, force: true });
   });
   const calls: string[] = [];
+  // The watcher reads the book this daemon's tool handler writes, as one daemon's service does.
   const factory: ServiceFactory = () => ({
     pending: () => [],
     markRead: () => {},
     onEvents: () => {},
     tool: (name, args, caller) => {
       calls.push(name);
-      return runBellwetherTool({} as ToolContext, name, args, caller);
+      return runBellwetherTool({ activity: book } as ToolContext, name, args, caller);
     },
     watchPane: () => () => {},
     stop: () => {},
@@ -304,8 +307,8 @@ test('#512: a pi child whose extension reports a call that never returns draws o
   await fire('agent_start', { type: 'agent_start' });
   await fire('message_end', { message: { role: 'assistant' } });
   await fire('tool_execution_start', { type: 'tool_execution_start', toolCallId: 'call_jobs', toolName: 'jobs', args: { command: 'attach b2z23ymwu' } });
-  await until('the call in the book', () => activityBook.read(r.childId, PANE)?.calls.length === 1).catch((error: Error) => {
-    throw new Error(`${error.message}; the daemon saw ${JSON.stringify(calls)}, pi was told ${JSON.stringify(told)}, and the book holds ${JSON.stringify(activityBook.read(r.childId, PANE))}`);
+  await until('the call in the book', () => book.read(r.childId, PANE)?.calls.length === 1).catch((error: Error) => {
+    throw new Error(`${error.message}; the daemon saw ${JSON.stringify(calls)}, pi was told ${JSON.stringify(told)}, and the book holds ${JSON.stringify(book.read(r.childId, PANE))}`);
   });
   // The extension sends its dialog state once at the start, and then one notice per event of the turn.
   assert.deepEqual(calls.filter((name) => name !== PROMPT_NOTICE), [ACTIVITY_NOTICE, ACTIVITY_NOTICE, ACTIVITY_NOTICE]);
@@ -314,9 +317,49 @@ test('#512: a pi child whose extension reports a call that never returns draws o
   assert.match(stucks(r)[0]!.text, /has been inside one jobs call for 2 min: attach b2z23ymwu\./u);
   // The call returns: the extension says so, and the clock closes it.
   await fire('tool_execution_end', { type: 'tool_execution_end', toolCallId: 'call_jobs', toolName: 'jobs', result: {}, isError: false });
-  await until('the call to close', () => activityBook.read(r.childId, PANE)?.calls.length === 0);
+  await until('the call to close', () => book.read(r.childId, PANE)?.calls.length === 0);
   await fire('agent_end', { type: 'agent_end', messages: [] });
   r.advance(10 * MINUTE);
   await sleep(150);
   assert.equal(stucks(r).length, 1);
+});
+
+test("#693: two daemons in one process keep their own turn clocks, though their children share an id and a pane", async (t) => {
+  // Tests start several daemons in one process, and child ids repeat across
+  // homes: a clock held for the whole process would hand one home's open call
+  // to another home's watcher.
+  const childId = 'c0ffee693';
+  const machines = [] as { books: ActivityBook[]; client: DaemonClient }[];
+  for (const name of ['first', 'second']) {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `bellwether-two-books-${name}-`)));
+    const books: ActivityBook[] = [];
+    const factory: ServiceFactory = (_parent, _id, deps: ServiceDeps) => {
+      if (deps.activity) books.push(deps.activity);
+      return {
+        pending: () => [],
+        markRead: () => {},
+        onEvents: () => {},
+        tool: (tool, args, caller) => runBellwetherTool((deps.activity ? { activity: deps.activity } : {}) as ToolContext, tool, args, caller),
+        watchPane: () => () => {},
+        stop: () => {},
+      };
+    };
+    const socketPath = defaultDaemonSocket(home);
+    const daemon = await startDaemon({ socketPath, home, factory });
+    const client = await DaemonClient.connect({ harness: 'pi', session: `pi-${name}`, cwd: home, host: 'local', paneId: PANE, depth: 1, herdrSocket: path.join(home, 'herdr.sock'), childId }, { home, socketPath });
+    t.after(async () => {
+      client.close();
+      await daemon.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    machines.push({ books, client });
+  }
+  const [first, second] = machines as [(typeof machines)[number], (typeof machines)[number]];
+  await first.client.tool(ACTIVITY_NOTICE, { event: 'tool-start', id: 'call_one', tool: 'bash', at: Date.now() });
+  await second.client.tool(ACTIVITY_NOTICE, { event: 'turn-start', at: Date.now() });
+  assert.equal(first.books.length, 1, 'the first daemon gives its session a turn book');
+  assert.equal(second.books.length, 1, 'the second daemon gives its session a turn book');
+  assert.notEqual(first.books[0], second.books[0], 'each daemon keeps a book of its own');
+  assert.equal(first.books[0]!.read(childId, PANE)?.calls.length, 1, "the first daemon's child has its call open");
+  assert.deepEqual(second.books[0]!.read(childId, PANE)?.calls, [], "the second daemon's child, with the same id and pane, has none");
 });

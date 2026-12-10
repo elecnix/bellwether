@@ -11,7 +11,7 @@ import test, { after } from 'node:test';
 import type { HerdrClient } from '../../src/core/herdr-client.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
-import { activityBook } from '../../src/core/turn-clock.ts';
+import { ActivityBook } from '../../src/core/turn-clock.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry } from '../../src/core/types.ts';
 import { typedLaunchStub } from '../fixtures/typed-launch.ts';
@@ -44,10 +44,11 @@ function stubClient() {
   return stub;
 }
 
-function watcherFor(parentId: string, stub: ReturnType<typeof stubClient>, clock: { now: number }, published: OutboxEntry[] = []): Watcher {
+function watcherFor(parentId: string, stub: ReturnType<typeof stubClient>, clock: { now: number }, published: OutboxEntry[] = [], activity?: ActivityBook): Watcher {
   return new Watcher({
     client: stub as unknown as HerdrClient,
     parentId,
+    ...(activity ? { activity } : {}),
     now: () => clock.now,
     // Any positive value makes every pass read the screen, so output is seen.
     screenPollMs: 1,
@@ -144,13 +145,14 @@ test('what the turn produced restarts the clock, and the next quiet period notif
   const base = Date.parse(child.lastBusyAt);
   const clock = { now: base };
 
-  const watcher = watcherFor(parent.id, stub, clock);
+  const book = new ActivityBook();
+  const watcher = watcherFor(parent.id, stub, clock, [], book);
   clock.now = base + 1 * MINUTE;
   await evaluate(watcher);
 
   // The child's pi extension reports a model message at six minutes (issue #693).
   clock.now = base + 6 * MINUTE;
-  activityBook.note(child.id, child.paneId, [{ kind: 'produced', at: clock.now }]);
+  book.note(child.id, child.paneId, [{ kind: 'produced', at: clock.now }]);
   await evaluate(watcher);
   assert.equal(inactiveEntries(watcher).length, 0, 'a message at six minutes is activity, so nothing is due');
 

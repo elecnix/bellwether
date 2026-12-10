@@ -24,7 +24,7 @@ import { routedFirstTurn, routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
 import { agentNameOf, lastAssistantMessage, sessionFrom, transcriptActivity, type TurnError } from './transcript.ts';
 import { readAppended, type TranscriptCursor } from './transcript-cursor.ts';
-import { EMPTY_CLOCK, activityBook, foldActivity, foldAll, oldestCall, type ActivityBook, type TurnClock } from './turn-clock.ts';
+import { ActivityBook, EMPTY_CLOCK, foldActivity, foldAll, oldestCall, type TurnClock } from './turn-clock.ts';
 import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
@@ -72,8 +72,9 @@ export interface WatcherOptions {
   limits?: SettleLimits;
   /**
    * The turn clocks a child's own adapter fills with its activity events
-   * (issue #693). The daemon's one book by default. A clock this watcher
-   * builds from a transcript stays with the watcher.
+   * (issue #693): the daemon's book, which its tool handler writes. A watcher
+   * given none keeps an empty one of its own. A clock this watcher builds from
+   * a transcript stays with the watcher.
    */
   activity?: ActivityBook;
   /** Called with every unread entry once new events appear. */
@@ -267,7 +268,7 @@ export class Watcher {
     this.now = options.now ?? (() => Date.now());
     this.tickMs = options.tickMs ?? 5_000;
     this.screenPollMs = options.screenPollMs ?? 30_000;
-    this.activity = options.activity ?? activityBook;
+    this.activity = options.activity ?? new ActivityBook();
     this.log = options.log ?? (() => {});
     this.retireOps = options.retireOps ?? realRetireOps();
     this.retireFar = options.retireFar;

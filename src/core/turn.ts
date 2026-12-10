@@ -47,6 +47,8 @@
 //   turnFailed           the last turn that ended on a provider  turnFailed                     never
 //                        or authentication error, as its
 //                        transcript recorded it
+//   stuckCall            the tool call the last stuck event     stuckCallTold                  never
+//                        named (issue #693)
 //
 // Which path calls which transition:
 //
@@ -59,7 +61,7 @@
 //   carry.ts            transcriptLeft: the file belongs to the source machine
 //   recover-crossing.ts transcriptLeft, transcriptFound
 //   watcher.ts          statusChanged, busyAt, turnNumbered, stateSeqSeen, turnTold, inactiveNoticed,
-//                       transcriptFound
+//                       transcriptFound, stuckCallTold
 //   tools.ts            transcriptFound
 //   free.ts             firstTurn
 import type { ToolSource } from './tool-source.ts';
@@ -67,7 +69,7 @@ import type { TurnError } from './transcript.ts';
 import type { ChildRecord } from './types.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
-export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed'] as const;
+export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed', 'stuckCall'] as const;
 export type TurnField = (typeof TURN_FIELDS)[number];
 
 type Writable = { -readonly [K in TurnField]: ChildRecord[K] };
@@ -210,6 +212,14 @@ export function turnFailed(record: ChildRecord, failure: TurnError | undefined):
   const entry = writable(record);
   if (failure) entry.turnFailed = failure;
   else delete entry.turnFailed;
+}
+
+/**
+ * A stuck event named the tool call `id`. Written before the event is offered,
+ * so a daemon that starts again does not tell the same call twice (issue #693).
+ */
+export function stuckCallTold(record: ChildRecord, id: string): void {
+  writable(record).stuckCall = id;
 }
 
 /** The Bellwether tools a launch gives the child's harness, as `tool-source.ts` chose them. */

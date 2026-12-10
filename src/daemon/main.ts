@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   // Whichever session starts the daemon lends it its working directory, and a
   // child's is the worktree the daemon may later remove. Work from the home,
   // so the daemon never counts as a process inside a worktree.
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   process.chdir(home);
   // The home names its backend before the daemon takes the lock, so a selection
   // this release cannot serve refuses here, before anything is written.

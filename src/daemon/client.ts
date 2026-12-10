@@ -1120,7 +1120,7 @@ export interface StartOptions {
  * start two. A record a drain left decides which entry starts (issue #427).
  */
 export async function startDaemonProcess(home: string, socketPath: string, entry?: string, starter?: DaemonStarter, options: StartOptions = {}): Promise<void> {
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const marker = startingMarker(home);
   const token = takeStartingMarker(marker);
   if (token !== undefined) {
@@ -1226,7 +1226,7 @@ export interface HandOverResult {
  * died, or that has not been refreshed for 30 s, is taken over.
  */
 export async function handOverDaemon(home: string, socketPath: string, options: HandOverOptions = {}): Promise<HandOverResult> {
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const marker = startingMarker(home);
   const timeoutMs = options.timeoutMs ?? HANDOVER_TIMEOUT_MS;
   let token = takeStartingMarker(marker);

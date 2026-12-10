@@ -45,7 +45,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `MissedClose.tla` | A pane herdr closed with no event reaching the watcher: the stuck and inactivity backstops, the check of the pane before an alert, and the record that ends when herdr no longer lists it |
 | `CardGate.tla` | The cards a retirement leaves in the person's inbox: the open card, the answer nobody read, the refusal that names them, and the caller's word to orphan them |
 | `ResumeLink.tla` | Where a resume on request lands (issue #596): the parent link it reads, a retirement between that read and the act, a request from a person or another plugin, an adopter whose record goes, and a consultation that runs a copy of the same session |
-| `TurnNotice.tla` | The idle notice for the end of a child's turn (issue #481): herdr's events and the snapshot after a subscription, the record's status writer, the classifier state a watcher seeds from the record, a pane herdr numbers and one it does not, and a watcher that drops and subscribes again |
+| `TurnNotice.tla` | The idle notice for the end of a child's turn (issues #481 and #772): herdr's events and the snapshot after a subscription, the classifier state a watcher seeds from the record, the offer before the record write, the outbox that takes each turn once, a pane herdr numbers and one it does not, and a daemon that stops at any step |
 | `Consulting.tla` | The marker a consultation leaves on a knowledge entry (issue #501): the entry, the consultation's turn, the exit that clears it, a daemon that stops with it set, and the pass a new daemon makes. Three constants turn one step wrong: a turn that moves `knownAsOf`, an exit that leaves the marker, and a daemon that keeps a marker whose child has gone |
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
 | `RelayRecord.tla` | One relay record on a child's machine (issue #486): the child's last report in the relay outbox, the acknowledgement the daemon settles in two steps, `relay-cleanup`'s count, read and write, and the resume's `relay-register`, written from a process of their own or through the daemon |
@@ -635,6 +635,21 @@ Its steps are the turn that ends and the one that starts, herdr's event to a sub
 | `NoDoubleTell` | Holds on the spec as written | **Holds**, 167 states, and 222 with `Numbered` on | **The parent hears of one turn end once,** across a drop and a new subscription that reads the same turn again. |
 
 `TurnNotice.cfg` runs `TypeOK` and both invariants together. Each `TurnNotice-<Invariant>.cfg` and `TurnNoticeNumbered-<Invariant>.cfg` runs one, and the calibrations are `TurnNoticeWriteFirst-NoLostTurn.cfg` and `TurnNoticeWriteFirstNumbered-NoLostTurn.cfg`. The spec leaves out a daemon that stops between the write and the pass, so `Drop` waits for the pass. Issue [#772](https://github.com/elecnix/bellwether/issues/772) adds that crash: the watcher offers the idle event before it writes the status. `test/integration/event-noise.test.ts` covers the two windows with a real watcher.
+
+### The turn notice across a daemon crash, at 33e90f9
+
+Issue [#772](https://github.com/elecnix/bellwether/issues/772) changes the order that the section above checks. A status the watcher learns waits in its memory, the pass offers the idle event named by its turn, and one record write follows. The outbox refuses an idle event for a turn it already took, so a daemon that stops between the offer and the write tells the turn once. A start the watcher reads raises an unnumbered pane's count to the outbox's last turn there, because the write that stop lost leaves the record's count a turn behind the outbox.
+
+`DaemonCrash` replaces `Drop` and can happen at any step. `Evaluate` splits into `Offer` and `Write`. Beside `WriteFirst`, `NoDedupe` lets the outbox take a turn twice, and `NoCatchUp` leaves the count where the record put it.
+
+For a pane herdr does not number, a turn that starts and ends entirely while the daemon is down leaves the same record and snapshot as the turn before it, so the parent never hears that turn end. The parent has the earlier idle and the child shows idle, so no reader takes the child for busy. So `NoLostTurn` covers each turn that a live watcher observed: a turn whose start it read, or the turn after the record's last write while the record shows the child working.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoLostTurn` | Breaks on `EndTurn, Subscribe, Observe, Offer, Write` with `WriteFirst` on, and on `EndTurn, Subscribe, StartTurn, Observe, Offer, DaemonCrash, Subscribe, EndTurn, Observe, Offer, Write, Observe, Offer, Write` with `NoCatchUp` on | **Holds**, 505 distinct states, and 635 with `Numbered` on | **The parent hears of each turn end the live watcher observed,** across a daemon that stops between the offer and the write. |
+| `NoDoubleTell` | Breaks on `EndTurn, Subscribe, Observe, Offer, DaemonCrash, Subscribe, Observe, Offer` with `NoDedupe` on, with `Numbered` on or off | **Holds**, 505 states, and 635 with `Numbered` on | **The parent hears of one turn end once.** The seed from the record spares the classifier a re-offer only after the write finished. The outbox's refusal is what tells a turn once. |
+
+`TurnNotice.cfg` runs `TypeOK` and both invariants together. The calibrations are `TurnNoticeWriteFirst-NoLostTurn.cfg`, `TurnNoticeNoCatchUp-NoLostTurn.cfg`, `TurnNoticeNoDedupe-NoDoubleTell.cfg` and `TurnNoticeNoDedupeNumbered-NoDoubleTell.cfg`. With `Numbered` on, `WriteFirst` holds, 524 states. `test/integration/event-noise.test.ts` covers the crash, the start read after it, and a child given to another parent, with a real watcher.
 
 ### A peer link, at PEERLINK_COMMIT
 

@@ -80,7 +80,7 @@ import { newChildId } from '../core/outbox.ts';
 import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
-import { namedWorkflows, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
+import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL, WORKFLOW_TOOL_NAMES } from '../core/tool-names.ts';
 import { CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_TOOL_NAMES } from '../core/tool-names.ts';
 import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
@@ -544,7 +544,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const text = await requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
       ...(optionalString(args['children']) === undefined ? {} : { children: optionalString(args['children']) as string }),
       ...(optionalString(args['workflows']) === undefined ? {} : { workflows: optionalString(args['workflows']) as string }),
-      ...(ctx.workflows ? { stopWorkflows: (ids: readonly string[], why: string) => (ctx.workflows as WorkflowToolsPort).stopOwned(ids, why) } : {}),
+      ...(ctx.workflows ? { stopWorkflows: (ids: readonly string[], why: string) => (ctx.workflows as WorkflowToolsPort).stopOwned(ids, why), departWorkflows: (ownerIds: readonly string[]) => (ctx.workflows as WorkflowToolsPort).depart(ownerIds) } : {}),
       free: freeHooks(ctx),
       ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
       ...(ctx.adopted ? { watched: ctx.adopted } : {}),
@@ -1014,17 +1014,26 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const workflowRefusal = workflowDepartureRefusal(child.name, running, optionalString(args['workflows']), 'agent_stop');
     if (workflowRefusal) throw new Error(workflowRefusal);
     if (running.length && !ctx.workflows) throw new Error(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
-    const disposal = (await disposeNow(
-      { holder, retiring: child, ...(optionalString(args['children']) === undefined ? {} : { requested: optionalString(args['children']) as string }), grandparent: holder, own, asker: 'parent', ...(ctx.adopted ? { watched: ctx.adopted } : {}), ...(ctx.childrenLeft ? { forgotten: ctx.childrenLeft } : {}) },
-      freeHooks(ctx),
-      ctx.log,
-    ))?.text;
-    // The stop retires the child: the intent is written before the tab closes,
-    // and the daemon removes the worktree after it, never the child. Issue #143.
-    if (running.length) await (ctx.workflows as WorkflowToolsPort).stopOwned(running.map((workflow) => workflow.id), `its owner ${child.name} was stopped`);
-    const workflowsStopped = stoppedLine(running);
-    const retireOps = ctx.retireOps ?? realRetireOps();
-    const leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
+    // No workflow starts for the departing owner from here until the retirement is written, or one that started in between would outlive it.
+    const releaseOwners = (ctx.workflows as WorkflowToolsPort | undefined)?.depart(ownerIdsOfSession(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []));
+    let disposal: string | undefined;
+    let workflowsStopped: string;
+    let leftAlone: string | undefined;
+    try {
+      disposal = (await disposeNow(
+        { holder, retiring: child, ...(optionalString(args['children']) === undefined ? {} : { requested: optionalString(args['children']) as string }), grandparent: holder, own, asker: 'parent', ...(ctx.adopted ? { watched: ctx.adopted } : {}), ...(ctx.childrenLeft ? { forgotten: ctx.childrenLeft } : {}) },
+        freeHooks(ctx),
+        ctx.log,
+      ))?.text;
+      // The stop retires the child: the intent is written before the tab closes,
+      // and the daemon removes the worktree after it, never the child. Issue #143.
+      if (running.length) await (ctx.workflows as WorkflowToolsPort).stopOwned(running.map((workflow) => workflow.id), `its owner ${child.name} was stopped`);
+      workflowsStopped = stoppedLine(running);
+      const retireOps = ctx.retireOps ?? realRetireOps();
+      leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
+    } finally {
+      releaseOwners?.();
+    }
     // herdr reuses a closed tab's id, so the tab about to close must hold this
     // child's session: another session there is not this parent's to end.
     requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
@@ -1144,6 +1153,8 @@ export interface WorkflowToolsPort {
   stop(ownerId: string, args: Record<string, unknown>): Promise<string>;
   /** Stop the workflows of a departing owner, by id, each with its steps, before the departure is recorded. */
   stopOwned(ids: readonly string[], reason: string): Promise<void>;
+  /** Mark owners as departing, so no workflow starts for them until the release runs. */
+  depart(ownerIds: readonly string[]): () => void;
 }
 
 /** The three workflow tools, for the calling session as the owner. */

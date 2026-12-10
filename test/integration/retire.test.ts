@@ -1211,21 +1211,30 @@ test('an inbox that cannot be asked does not block a retirement, and the reply s
 // departs (docs/design/workflows.md, "Changes to the owner"): "stop" stops
 // each one once every other check passed, and anything else is refused with
 // the workflows named and nothing written.
-function ownsWorkflow(w: World): { id: string; stopped: string[]; port: NonNullable<ToolContext['workflows']> } {
+function ownsWorkflow(w: World): { id: string; ownerId: string; stopped: string[]; held: string[]; port: NonNullable<ToolContext['workflows']> } {
   const own = w.holds([]);
   const record = startWorkflow(store(), { ownerId: own.id, script: 'return 1;', cwd: WORKTREE, budget: { maxSteps: 2, maxConcurrent: 1 }, host: 'local', ownerDepth: 1, name: 'nightly' });
   const stopped: string[] = [];
+  // The owners the daemon holds as departing now: no workflow starts for them.
+  const held: string[] = [];
   const port = {
     start: () => '',
     list: () => '',
     stop: async () => '',
     stopOwned: async (ids: readonly string[]) => {
-      // The retirement is not recorded yet when its workflows stop.
+      // The retirement is not recorded yet when its workflows stop, and the owner is held.
       assert.equal(w.child().retireRequestedAt, undefined);
+      assert.ok(held.includes(own.id), 'the owner is held while its workflows stop');
       stopped.push(...ids);
     },
+    depart: (ownerIds: readonly string[]) => {
+      held.push(...ownerIds);
+      return () => {
+        for (const id of ownerIds) held.splice(held.indexOf(id), 1);
+      };
+    },
   };
-  return { id: record.id, stopped, port };
+  return { id: record.id, ownerId: own.id, stopped, held, port };
 }
 
 test('a retirement of a session that owns a running workflow is refused, naming it, and nothing is written', async (t) => {
@@ -1253,6 +1262,18 @@ test('a retirement with workflows: "stop" stops each running workflow before it 
   assert.deepEqual(owned.stopped, [owned.id]);
   assert.match(text, new RegExp(`Its workflow stopped, with every step it started: nightly \\(${owned.id}\\)`));
   assert.ok(w.child().retireRequestedAt);
+  assert.deepEqual(owned.held, [], 'the hold ends once the retirement is written');
+});
+
+test('a retirement that is refused after its owner was held releases the hold', async (t) => {
+  const w = await world(t);
+  const owned = ownsWorkflow(w);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  // The work is on no remote branch and in no merged pull request, so the checks refuse nothing here but the hold must not outlive the call.
+  await runBellwetherTool({ ...w.ctx(watcher), workflows: owned.port }, RETIRE_TOOL, { reason: 'x', workflows: 'stop' }, caller).catch(() => undefined);
+  assert.deepEqual(owned.held, [], 'no hold remains');
 });
 
 test('agent_stop of a child that owns a running workflow is refused without workflows: "stop", and stops it with', async (t) => {
@@ -1268,4 +1289,5 @@ test('agent_stop of a child that owns a running workflow is refused without work
   const text = await runBellwetherTool(ctx, 'agent_stop', { child: 'feat-x', workflows: 'stop' });
   assert.deepEqual(owned.stopped, [owned.id]);
   assert.match(text, /Closed feat-x\. Its workflow stopped/);
+  assert.deepEqual(owned.held, [], 'the hold ends once the stop is recorded');
 });

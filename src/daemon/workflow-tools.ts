@@ -91,6 +91,8 @@ export class WorkflowTools {
   private readonly store: Store;
   private readonly engine: ToolEngine;
   private readonly caps: () => WorkflowCaps;
+  /** Owners whose retirement or stop is under way, with the departures that hold each. A start for one is refused. */
+  private readonly departing = new Map<string, number>();
 
   constructor(options: WorkflowToolsOptions) {
     this.store = options.store;
@@ -106,6 +108,7 @@ export class WorkflowTools {
     if (typeof script !== 'string' || !script.trim()) throw new WorkflowToolRefused('workflow_start needs a script: the body of an async function that calls agent, parallel, pipeline and phase.');
     const stepOf = this.workflowOfStep(caller);
     if (stepOf) throw new WorkflowToolRefused(`This session is a step of the workflow ${stepOf.name ?? stepOf.id}, and a step cannot start a workflow: its caps would multiply the workflow's.`);
+    if (this.departing.has(ownerId)) throw new WorkflowToolRefused('This session is retiring or stopping, and its running workflows are stopping with it, so no workflow starts until that ends.');
     const owner = readParent(ownerId);
     if (!owner) throw new WorkflowToolRefused('This session has no record on this machine, so it cannot own a workflow here. `bellwether doctor` shows why.');
     if (owner.holder === 'workflow') throw new WorkflowToolRefused('A workflow cannot start a workflow.');
@@ -143,9 +146,51 @@ export class WorkflowTools {
     return `Stopped workflow ${label(record)}: its runner and every step it started have stopped${ended?.workflowState === 'ended' ? ', and its end is written' : ''}. The end arrives as one event.`;
   }
 
-  /** Stop a departing owner's workflows, each with its steps, before its retirement is recorded. */
+  /**
+   * Mark owners as departing, so no workflow starts for them until the
+   * returned release runs. A departure holds the mark from the check that
+   * found its workflows to the write that records it, or a workflow started
+   * in between would outlive the retirement. The release is safe to call twice.
+   */
+  depart(ownerIds: readonly string[]): () => void {
+    const marked = [...new Set(ownerIds)];
+    for (const id of marked) this.departing.set(id, (this.departing.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const id of marked) {
+        const left = (this.departing.get(id) ?? 1) - 1;
+        if (left > 0) this.departing.set(id, left);
+        else this.departing.delete(id);
+      }
+    };
+  }
+
+  /**
+   * Stop a departing owner's workflows, each with its steps, before the
+   * departure is recorded. The owners stay marked while the stop runs, and the
+   * stop then lists their workflows again, so one that started after the
+   * caller's list stops too.
+   */
   async stopOwned(ids: readonly string[], reason: string): Promise<void> {
-    for (const id of ids) await this.engine.stop(id, 'owner-retired', reason);
+    const owners = ids.map((id) => this.store.workflow(id)?.ownerId).filter((id): id is string => id !== undefined);
+    const release = this.depart(owners);
+    try {
+      const stopped = new Set<string>();
+      for (let pending = [...ids]; pending.length; pending = this.runningOf(owners).filter((id) => !stopped.has(id))) {
+        for (const id of pending) {
+          stopped.add(id);
+          await this.engine.stop(id, 'owner-retired', reason);
+        }
+      }
+    } finally {
+      release();
+    }
+  }
+
+  private runningOf(owners: readonly string[]): string[] {
+    return this.store.workflows().filter((record) => owners.includes(record.ownerId) && record.workflowState !== 'ended').map((record) => record.id);
   }
 
   /** The workflow whose record lists the caller as a step, if any. */

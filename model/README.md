@@ -57,6 +57,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Subscribe.tla` | What a parent's daemon puts on the relay wire (issue #465): the child list in its registry, the list the link recorded as sent, the list the other machine keeps, the subscribe in flight, the link's three states, and the reconcile a change and a hello each ask for |
 | `DepthRelay.tla` | A depth grant to a child on another machine (issue #610): the parent's saved grant, the send, the far write that keeps the larger ceiling once per request id, the answer that records the grant, the hello that keeps the larger ceiling, a lost message and a parent daemon that stops |
 | `Workflow.tla` | One workflow ([docs/design/workflows.md](../docs/design/workflows.md), issue #715): the runner's calls, the journal's mark, spawn and record, the settle before the reply, the reattach and the next attempt, an inbox read, the budget and the owner's standing at each dispatch, the end and its event, and a runner or a daemon that stops between any two steps |
+| `WorkflowDeparture.tla` | An owner's departure and a workflow that starts during it ([docs/design/workflows.md](../docs/design/workflows.md), issue #717): the check that lists the owner's workflows, the hold the daemon takes with it, the sweep, the retirement's write, a refusal, and a `workflow_start` that arrives between any two of them |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -805,6 +806,17 @@ The default run gives up the second stop, so it never sees two crashes of the ru
 Each `Workflow-<Invariant>.cfg` runs one, and the calibrations are `WorkflowSpawnBeforeJournal-DispatchOnce.cfg`, `WorkflowNoLock-DispatchOnce.cfg`, `WorkflowReplyBeforeSettle-SettledNeverDispatched.cfg`, `WorkflowReplyBeforeSettle-ReplayDeterminism.cfg`, `WorkflowHintLive-ReplayDeterminism.cfg`, `WorkflowRunnerHolds-StepsHeld.cfg`, `WorkflowEndBeforeStop-EndedNoLiveStep.cfg`, `WorkflowBudgetInRunner-WithinBudget.cfg`, `WorkflowAuthorityAtStart-NoActBeyondOwner.cfg`, `WorkflowSendBeforeRecord-EndEventOnce.cfg`, `WorkflowNoReceipt-EndEventOnce.cfg` and `WorkflowRetireIgnoresWorkflows-NoWorkflowOfRetiredOwner.cfg`. The counts speak for `Workflow.tla` with `SpoolNotice` and `MarkNoticed`, the commit on `feat-716-workflow-engine` that adds them.
 
 The spec leaves out steps on another machine and a step's worktree, which [#717](https://github.com/elecnix/bellwether/issues/717) adds, a result's schema and the hash of an edited script, which [#718](https://github.com/elecnix/bellwether/issues/718) adds, and the owner's move and freeing, which refuse or stop the workflow before any of these steps.
+
+### A workflow that starts during its owner's departure
+
+`WorkflowDeparture.tla` came with issue [#717](https://github.com/elecnix/bellwether/issues/717). A retirement or a stop of a session that owns workflows lists them, stops each, and writes the retirement afterwards, and a call from the session can reach `workflow_start` between the list and the write. `Workflow.tla` holds one workflow that already runs, so it cannot show a workflow that did not exist at the check. The new spec holds the owner's departure in four acts and one start. `Depart` lists the workflows and takes the daemon's hold on the owner in the same step, `Sweep` stops them, `Record` writes the retirement and releases the hold, and `Refuse` ends a departure that another check refused. A start is refused while the hold stands and once the retirement is written.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoLateWorkflow` | Breaks in 9 states, on `Depart, Sweep, StartLate, Record`, with `NoHold` on | **Holds**, 10 states | **The hold stands from the check to the write.** A departure that takes none lets a start land after the sweep, and the retirement is written over a workflow that runs. |
+| `HoldOnlyInDeparture` | Not calibrated: it holds in both configurations, and it keeps the hold from outliving a departure | **Holds**, 10 states | **The hold ends with the write or the refusal.** |
+
+`WorkflowDeparture.cfg` runs both invariants with `TypeOK`, `WorkflowDeparture-NoLateWorkflow.cfg` runs the first alone, and the calibration is `WorkflowDepartureNoHold-NoLateWorkflow.cfg`. The counts speak for `WorkflowDeparture.tla`, the commit on `feat-717-workflow-departure` that adds it.
 
 ### A depth grant across machines
 

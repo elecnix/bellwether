@@ -149,3 +149,58 @@ test('a session with no record on this machine hears what it can act on, not an 
     (error: Error) => /This session has no record on this machine/.test(error.message) && /bellwether doctor/.test(error.message) && !/registry/.test(error.message),
   );
 });
+
+test('a start is refused while its owner departs, and allowed again once the departure is released', () => {
+  const fake = engine();
+  const tools = new WorkflowTools({ store: store(), engine: fake, caps: () => DEFAULT_CAPS });
+  const mine = owner();
+  const release = tools.depart([mine]);
+  assert.throws(() => tools.start(mine, {}, { script: 'return 1;' }), /is retiring or stopping.*no workflow starts/);
+  assert.equal(fake.started.length, 0, 'nothing started');
+  tools.start(owner(), {}, { script: 'return 2;' });
+  release();
+  tools.start(mine, {}, { script: 'return 3;' });
+  assert.equal(fake.started.length, 2);
+});
+
+test('two departures of one owner each hold the mark, and the start waits for both to release', () => {
+  const tools = new WorkflowTools({ store: store(), engine: engine(), caps: () => DEFAULT_CAPS });
+  const mine = owner();
+  const first = tools.depart([mine]);
+  const second = tools.depart([mine]);
+  first();
+  first();
+  assert.throws(() => tools.start(mine, {}, { script: 'return 1;' }), /retiring or stopping/);
+  second();
+  tools.start(mine, {}, { script: 'return 1;' });
+});
+
+test("stopping an owner's workflows holds its mark, and also stops one that started after the caller listed them", async () => {
+  const fake = engine();
+  const tools = new WorkflowTools({ store: store(), engine: fake, caps: () => DEFAULT_CAPS });
+  const mine = owner();
+  tools.start(mine, {}, { script: 'return 1;' });
+  const listed = store().workflows().find((entry) => entry.ownerId === mine) as WorkflowRecord;
+  // A second workflow starts after the caller listed the first, before the stop begins.
+  tools.start(mine, {}, { script: 'return 2;' });
+  const late = store().workflows().find((entry) => entry.ownerId === mine && entry.id !== listed.id) as WorkflowRecord;
+  let during: unknown;
+  const stop = fake.stop;
+  fake.stop = async (id, by, reason) => {
+    during = (() => {
+      try {
+        tools.start(mine, {}, { script: 'return 3;' });
+        return 'started';
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+    const record = await stop(id, by, reason);
+    endWorkflow(store(), id, { outcome: 'stopped' });
+    return record;
+  };
+  await tools.stopOwned([listed.id], 'its owner retired');
+  assert.match(String(during), /retiring or stopping/, 'a start during the stop is refused');
+  assert.deepEqual([...fake.stopped].sort(), [late.id, listed.id].sort(), 'the sweep stopped the workflow the list missed');
+  tools.start(mine, {}, { script: 'return 4;' });
+});

@@ -24,7 +24,7 @@ That request joins two things that live apart today: a clock, and the part of Be
 
 2. **Each job is one JSON file.** Writes go through the store interface to one JSON file per job under `~/.bellwether/schedules/`, mode 0600. Each record keeps the child id returned by its spawn. A job never finds its agent by name, so two jobs never share an agent. The child id is the only handle a job has on its agent.
 
-3. **A tick spawns only with proof that the current agent ended.** Every tick needs that proof before it spawns, because a spawn beside a live agent costs more than a missed one. A recorded exit or a retirement is such proof. So is a herdr reply that finds the session in no pane, while no adapter of that session connects to the daemon. An answer of "cannot know" holds the tick, and the tick doesn't spawn.
+3. **A tick spawns only with proof that the current agent ended.** Every tick needs that proof before it spawns, because a spawn beside a live agent costs more than a missed one. A recorded exit or a retirement is such proof. So is a herdr reply that no longer lists the child's pane, or shows its shell in the foreground there, while no pane holds the session and no adapter of that session connects to the daemon. An answer of "cannot know" holds the tick, and the tick doesn't spawn.
 
 4. **A tick message gives its due time and the job's tick text, and a job keeps at most one unread tick.** A per-job lock and a `pending` mark written before each spawn stop two ticks from starting two agents.
 
@@ -143,11 +143,13 @@ The `bellwether agent ancestry` command already reports this. `ancestry()` in `s
 
 A child record alone doesn't prove the agent runs. Issue [#552](https://github.com/elecnix/bellwether/issues/552) shows a child whose `parent_report` vanished after a daemon upgrade while its session still ran, and a record with no exit is what such a child looks like. A pane alone doesn't prove it either: panes vanish with a herdr restart, and a pane can keep a shell running after its harness exits. Each one needs the other before the tick can decide.
 
-For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`. It decides as follows:
+For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`. The pane the record names comes first. herdr reports no session for a harness that keeps its own store, such as Codex, OpenCode, Kilo or Cline, and a Claude Code or pi child takes a new session after `/clear` or `/new`. A session found in no pane therefore never proves on its own that the child ended. The tick decides as follows:
 
 - herdr answers and a pane holds the child's session: alive. Deliver.
-- herdr answers, no pane holds the session, and no adapter of that session connects to the daemon: ended. Spawn.
-- herdr does not answer, or the machine is not reachable: hold.
+- herdr answers, and the child's pane holds an agent with no session reported: alive. Deliver.
+- herdr answers, and the child's pane holds an agent under another session: hold. It may be the same child after `/clear`, or another agent in a pane id herdr reused, and the session alone can't tell them apart. The hold notice tells the owner. A later change will let the record's session follow a `/clear`, through the adapter's hello, and lift this hold.
+- herdr answers, no pane holds the session, and herdr no longer lists the child's pane or `pane.process_info` shows its shell in the foreground there: ended. Spawn.
+- herdr does not answer, the machine is not reachable, or the pane holds no agent while some other program holds its foreground: hold.
 
 A held tick waits. The daemon records it with its evidence, and the next tick asks again.
 

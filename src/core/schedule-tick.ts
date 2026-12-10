@@ -7,7 +7,8 @@
 // registry nor a connection gives an answer. Everything this module changes it
 // changes through the transitions in src/core/schedules.ts, which is the only
 // writer of a job record.
-import type { HerdrClient } from './herdr-client.ts';
+import type { HerdrClient, HerdrPane } from './herdr-client.ts';
+import { processInfoOf, type ProcessInfo } from './start-check.ts';
 import { ancestry, type Liveness } from './ancestry.ts';
 import { holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, recordSpawn, adoptPending, clearPending, pausesAfter, HOLD_NOTICE_TICKS, HOLD_NOTICE_MS, PENDING_SETTLE_MS } from './schedules.ts';
 import type { ChildMessage, ChildRecord, ParentRecord } from './types.ts';
@@ -146,24 +147,61 @@ function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
 
 /**
  * The ambiguous evidence, settled by one look at herdr on the child's machine.
- * A pane holding the session says it runs. No such pane, while no adapter of
- * that session connects to the daemon, says it ended. Anything else holds.
+ * The pane the record names comes first, because herdr reports no session for
+ * a harness that keeps its own store, and a Claude Code or pi child takes a new
+ * session after /clear or /new, so a session that matches no pane never proves
+ * on its own that the child ended.
+ *
+ * - A pane holding the child's session: alive, deliver.
+ * - The child's pane holds an agent with no session reported: alive, deliver.
+ * - The child's pane holds an agent under another session: hold, by `otherSession`.
+ * - herdr no longer lists the child's pane, or its shell holds the foreground,
+ *   and no pane holds the session: ended, spawn.
+ * - Anything else, a herdr that does not answer included: hold.
  */
 async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: ChildRecord; reported: boolean }): Promise<Verdict> {
   const session = child.session?.value;
   const where = hostOf(child) === LOCAL_HOST ? 'this machine' : hostOf(child);
-  if (!session) return { act: 'hold', evidence: 'its record names no harness session, so herdr cannot be asked', child: ended.child };
+  const held = (evidence: string): Verdict => ({ act: 'hold', evidence, child: ended.child });
+  if (!child.paneId && !session) return held('its record names no pane and no harness session, so herdr cannot be asked');
+  let client: HerdrClient;
   let view: HerdrView | undefined;
   try {
-    view = await herdrView(await deps.clientFor(hostOf(child)));
+    client = await deps.clientFor(hostOf(child));
+    view = await herdrView(client);
   } catch (error) {
-    return { act: 'hold', evidence: `herdr on ${where} could not be asked: ${(error as Error).message}`, child: ended.child };
+    return held(`herdr on ${where} could not be asked: ${(error as Error).message}`);
   }
-  if (!view) return { act: 'hold', evidence: `herdr on ${where} did not answer`, child: ended.child };
-  const holder = paneHolding(view, session);
+  if (!view) return held(`herdr on ${where} did not answer`);
+  const holder = session ? paneHolding(view, session) : undefined;
   if (holder) return { act: 'deliver', evidence: `herdr shows the session in pane ${holder.paneId}`, child: ended.child };
-  // A pane herdr still lists, now holding a shell or another session, is where the harness ended.
-  return { act: 'spawn', evidence: `herdr holds session ${session} in no pane and no adapter of it is connected`, ...ended };
+  if (!child.paneId) return held(`herdr holds session ${session} in no pane, and the record names no pane to look at`);
+  const pane = view.panes.get(child.paneId);
+  if (pane?.agent) {
+    if (!pane.agentSessionId) return { act: 'deliver', evidence: `herdr shows ${pane.agent} in pane ${pane.paneId} and reports no session for it`, child: ended.child };
+    return otherSession(child, pane, ended.child);
+  }
+  const unheld = session ? `holds session ${session} in no pane` : 'reports no session for it';
+  if (!pane) return { act: 'spawn', evidence: `herdr lists no pane ${child.paneId} and ${unheld}, and no adapter of it is connected`, ...ended };
+  let info: ProcessInfo | undefined;
+  try {
+    info = processInfoOf(await client.request('pane.process_info', { pane_id: child.paneId }));
+  } catch (error) {
+    return held(`herdr lists pane ${child.paneId} with no agent and did not say what runs in it: ${(error as Error).message}`);
+  }
+  if (!info) return held(`herdr lists pane ${child.paneId} with no agent and did not say what runs in it`);
+  if (info.foregroundGroup !== info.shellPid) return held(`herdr lists pane ${child.paneId} with no agent, and a program other than its shell holds it`);
+  return { act: 'spawn', evidence: `its shell holds pane ${child.paneId}, herdr ${unheld}, and no adapter of it is connected`, ...ended };
+}
+
+/**
+ * The child's pane runs an agent under a session the record does not name. It
+ * is either the same child after /clear or /new, or another agent in a pane id
+ * herdr reused, and the session alone cannot tell them apart, so the tick holds.
+ */
+function otherSession(child: ChildRecord, pane: HerdrPane, record: ChildRecord): Verdict {
+  const named = child.session?.value ? `, where the record names ${child.session.value}` : '';
+  return { act: 'hold', evidence: `pane ${pane.paneId} runs ${pane.agent} under session ${pane.agentSessionId}${named}`, child: record };
 }
 
 /**

@@ -154,7 +154,8 @@ if (machine.denyKey) { process.stderr.write('someone@' + target + ': Permission 
 // A real ssh carries none of the parent's harness directories to the other machine.
 const inherited = { ...process.env };
 for (const key of ['CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR']) delete inherited[key];
-const env = { ...inherited, ...(machine.env || {}), HOME: machine.userHome, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: path.join(machine.home, 'daemon.sock'), FAKE_SSH_TARGET: target, PATH: dir + path.delimiter + process.env.PATH };
+// Each machine keeps its own configuration directory, which holds the herdr session its daemon watches (issue #504).
+const env = { ...inherited, BELLWETHER_CONFIG: path.join(machine.userHome, '.config', 'bellwether', 'config.json'), ...(machine.env || {}), HOME: machine.userHome, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: path.join(machine.home, 'daemon.sock'), FAKE_SSH_TARGET: target, PATH: dir + path.delimiter + process.env.PATH };
 const liveDir = path.join(dir, 'live');
 fs.mkdirSync(liveDir, { recursive: true });
 const liveFile = path.join(liveDir, String(process.pid));

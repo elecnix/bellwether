@@ -17,6 +17,7 @@ const OWNER = path.join('src', 'core', 'workflows.ts');
 const NOT_A_WORKFLOW: Record<string, string> = {
   'src/core/child-lock.ts this': 'the process that holds a child lock, on the busy error, not a parent record\'s holder',
   'src/daemon/already-running.ts this': 'the daemon that holds the home, on the refusal, not a parent record\'s holder',
+  'src/core/config-lock.ts this': 'the process that holds a config document\'s lock, on the ConfigLockHeld error, not a parent record\'s holder',
   'src/core/holder.ts this': 'the workflow a NotASession refusal names, on the error, not a parent record',
 };
 

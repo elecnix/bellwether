@@ -104,7 +104,7 @@ function childRecord(): ChildRecord {
  * between them retried a minute apart, so a case reads the ending it caused
  * rather than the attempt that followed it.
  */
-async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], tune: { now?: () => number; initialDelayMs?: number; log?: (line: string) => void } = {}): Promise<Room> {
+async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], tune: { now?: () => number; initialDelayMs?: number; defaultDelays?: boolean; log?: (line: string) => void } = {}): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-ending-'));
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -122,8 +122,8 @@ async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], t
   const log: string[] = [];
   const links = new RelayLinks({
     resolve,
-    initialDelayMs: tune.initialDelayMs ?? 60_000,
-    maxDelayMs: 60_000,
+    // A case about the backoff itself takes the daemon's own delays.
+    ...(tune.defaultDelays ? {} : { initialDelayMs: tune.initialDelayMs ?? 60_000, maxDelayMs: 60_000 }),
     readTimeoutMs: 5_000,
     heartbeatMs: 1_000,
     ...(tune.now ? { now: tune.now } : {}),
@@ -293,4 +293,50 @@ test('a daemon that restarts reads the last connection from hosts.json, and has 
   assert.equal(now?.lastConnectedAt, '2026-11-30T21:26:29.526Z', 'the last connection outlives the daemon');
   assert.equal(now?.lastAttemptAt, undefined, 'an attempt an earlier daemon made is not one this daemon made');
   assert.equal(attemptClause(now?.lastAttemptAt), 'not tried since this daemon started');
+});
+
+test('a dead first attempt and a working second one bring the link up inside the cap, through a connection of its own (issue #528)', async (t) => {
+  // The daemon's own delays: the case fails if the retry after one dead attempt waits longer than the cap.
+  const w = await room(t, 'stay', ['refuse'], { defaultDelays: true });
+  await until(() => state(w.links)?.status === 'connected', 'the link to come up on its second attempt', () => state(w.links));
+
+  const up = state(w.links);
+  assert.ok(up?.lastConnectedAt, 'the second attempt connected');
+  assert.ok(w.log.some((line) => /could not reach machine child-box/.test(line)), `the first attempt failed: ${w.log.join('\n')}`);
+  const calls = w.ssh.calls();
+  assert.equal(calls.length, 2, 'one dead attempt, one that held');
+  for (const argv of calls) {
+    assert.ok(argv.includes('ControlPath=none'), `every attempt opens its own connection: ${argv.join(' ')}`);
+    assert.ok(argv.includes('ControlMaster=no'), `and none leaves a master behind: ${argv.join(' ')}`);
+  }
+});
+
+test('a link whose children have all exited, with nothing waiting, closes within one pass and says why (issue #699)', async (t) => {
+  const w = await room(t, 'stay', [], { defaultDelays: true });
+  await until(() => state(w.links)?.status === 'connected', 'the link to connect', () => state(w.links));
+  const connectedAt = state(w.links)?.lastConnectedAt;
+
+  // The child exits. The pass that follows drains the machine once, for a report the child may have left, and then nothing needs the link.
+  // That close already held before issue #699: what this case adds is the reason the daemon gives for it.
+  upsertChild(PARENT_ID, { ...childRecord(), exitedAt: new Date().toISOString() });
+  w.links.sync();
+  await until(() => state(w.links) === undefined, 'the link to close', () => w.links.states());
+  await until(() => w.ssh.open() === 0, 'every ssh process for the machine to end', () => w.ssh.open());
+
+  // The open links a watcher and an observer read leave it out, and a reader that asks for closed links gets the reason.
+  assert.equal(w.links.states().some((entry) => entry.host === HOST), false, 'a closed link is not an open one');
+  const closed = w.links.states({ closed: true }).find((entry) => entry.host === HOST);
+  assert.equal(closed?.status, 'closed');
+  assert.ok(closed?.closedAt, 'it says when it closed');
+  assert.match(closed?.closedReason ?? '', /^no live work: /, 'and why, from the daemon\'s own memory');
+  assert.deepEqual(closed?.children, []);
+  // The drain's own hello is the newest connection, so the close keeps that one or a later one.
+  assert.ok(Date.parse(closed?.lastConnectedAt ?? '') >= Date.parse(connectedAt ?? ''), 'the last connection stays beside the close');
+
+  // A spawn on that machine opens the link again, and the close is no longer news.
+  upsertChild(PARENT_ID, { ...childRecord(), id: 'child-far-2', name: 'second-mate' });
+  w.links.sync();
+  await until(() => state(w.links)?.status === 'connected', 'the link to open again for the new child', () => w.links.states({ closed: true }));
+  assert.equal(w.links.states({ closed: true }).filter((entry) => entry.host === HOST).length, 1, 'one entry for the machine');
+  assert.equal(state(w.links)?.closedReason, undefined, 'the open link carries no close');
 });

@@ -5,10 +5,10 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | Tool | Who gets it | What it does |
 | -- | -- | -- |
 | `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. `owns_worktree` says the directory it starts in is the child's worktree, which retirement may remove. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it, in the workspace `workspace` names when the caller names one. A `resume` set to a knowledge entry key brings that session back as a consulting child, on the machine where the session ran, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. |
-| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane a session that still runs watches, or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine . It takes `stuck_minutes` and `inactive_minutes`, which [`agent_watch`](#watching-a-child-closely) can change later |
+| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane a session that still runs watches, or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine . It takes `stuck_minutes` and `inactive_minutes`, which the `watch` field of [`agent_patch`](#watching-a-child-closely) can change later |
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
 | `search_agent` | any session | finds a live agent by keywords on this machine and every saved herdr machine, and says whether it is a child or a peer this session can contact. [Finding an agent](#finding-an-agent) gives the fields it ranks and what each result says |
-| `agent_watch` | any session | changes how closely Bellwether watches a live child: its stuck and inactivity thresholds take effect at the next watcher pass, with no restart. [Watching a child closely](#watching-a-child-closely) gives what each threshold means |
+| `agent_patch` | any session | patches an agent's metadata in one call. It sets a child's depth ceiling and watch thresholds, and writes the knowledge paragraph of a child or of the caller itself. An omitted field keeps its value, and `null` clears `knowledge`, `watch` or one threshold. [Patching an agent](#patching-an-agent) gives the fields and who may write each |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
 | `agent_send` | any session | sends a child a message, or keys for a dialog. Bellwether sends keys only to a child that is not working, and only into the pane its record names, whose session herdr must still report there. A child mid-turn draws a refusal with the measurements, and a pane herdr reused for another session draws one naming that session. A peer this session holds, one of the two freed the other, takes `text` the same way, and the reply says it is a peer. [Messages to a child](#messages-to-a-child) gives the path a message takes |
 | `agent_move` | any session | moves a live claude or pi child to another machine, under the same id and with its session. [moving.md](moving.md) lists the refusals. |
@@ -23,7 +23,6 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `parent_report` | a child Bellwether started or resumed, and an adopted session that loaded Bellwether at its start | sends `done`, `needs-input` or `progress` to its parent. [Adopted sessions](#adopted-sessions) gives which adopted sessions get it |
 | `request_retirement` | a child Bellwether started | asks the daemon to remove the child's worktree and branch once herdr reports its pane gone, and the child leaves the worktree in place. `worktree` names a worktree the child made itself, for a child whose spawn claimed none. A session that spawned children of its own needs `children`, and one that still waits on a card it posted is refused unless it passes `orphan_cards`. The daemon records a directory retirement keeps, such as a main worktree, as a kept request, so the parent reads that the child finished |
 | `agent_request_depth` | a child Bellwether started or resumed | asks its parent for a deeper ceiling, and returns at once with a request id |
-| `agent_grant_depth` | any session | answers a child's depth request: grants levels, or refuses with 0 |
 | `secret_request` | a child Bellwether started, whose adapter loaded at its start | asks its parent for a named secret, with a purpose and a key its adapter made for that request. The value arrives in a file, and [secrets.md](secrets.md) says where |
 | `secret_grant` | any session | seals a value to a child's request key. The value comes from this session's environment, or from a ciphertext the caller already has. It can decline the request instead |
 | `secret_recipient` | any session | returns the public key of a child's request, so another program, such as a card, can seal a value to it |
@@ -69,7 +68,7 @@ The ranking is BM25 over these fields, with a weight for each:
 | name | 3 | the name that herdr reports for the agent, and each name a child record or the knowledge entry gives it |
 | id | 3 | each child id, the harness session, the pane, the tab and the knowledge entry key |
 | place | 1.5 | the folder, the repository, the branch and the workspace label |
-| knowledge | 1 | the paragraph from `knowledge_write` |
+| knowledge | 1 | the paragraph from the `knowledge` field of `agent_patch` |
 | machine | 1 | `local`, or the saved machine's label |
 | kind | 0.5 | the harness, and the terminal title |
 
@@ -232,14 +231,36 @@ Bellwether closes only a workspace it created, and only once no tab remains in i
 
 Depth limits how far a tree of children can grow. Each child has a ceiling: the deepest generation its own descendants may be at. Picture a child at depth 2 with a ceiling of 2. It can't spawn, because the spawn would put its child at depth 3. The depth-0 session sets the tree's ceiling through `max_depth` on its spawns, which defaults to 2. Sessions below depth 0 hand their own ceiling to their spawns, and that ceiling caps any higher `max_depth` they pass along.
 
-A child that needs more depth calls `agent_request_depth` with the number of levels and one sentence describing the work. Calling it returns a request id at once, and the child continues at its current depth. Parents receive the request as a `needs-input` report and answer with `agent_grant_depth`. Either answer reaches the child as a message.
+A child that needs more depth calls `agent_request_depth` with the number of levels and one sentence describing the work. Calling it returns a request id at once, and the child continues at its current depth. Parents receive the request as a `needs-input` report and answer with `agent_patch`, naming the child as `agent` and the levels in its `depth` field, or `levels: 0` to refuse. Either answer reaches the child as a message.
 
 - Granting a request raises the child's ceiling to its depth plus the levels granted.
 - Beyond the parent's own ceiling, a grant becomes a new request to the grandparent. That request identifies the child that asked and gives its reason. An ancestor with room can grant it, and that answer passes down to every child on the chain.
 - Over the whole tree, the depth-0 session's ceiling is the limit. Anything above it gets an immediate refusal, which states the ceiling and says that only the person can raise it.
 - A refusal doesn't need a reason. Refused children get two options: do the work with fewer children, or ask the person.
 
-The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests don't work across machines. A child whose parent runs on another machine gets a refusal with the same two options.
+The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests and grants both cross machines. From a child whose parent runs elsewhere, a request waits in its own machine's relay outbox, the way a report does, so the parent reads it as a report. Grants to a far child go over the relay link, saved on the parent's record before they leave. On the child's machine, its daemon keeps whichever is larger, the ceiling it stored or the one it gets. Only once that answer arrives does the parent's side record the grant. If it never comes back, the reply calls the grant pending, and the link sends it again each time it comes up, so the child hears of it once its machine holds it. A machine that runs a release before 0.1.36 can't take a grant, and the refusal says so by name.
+
+## Patching an agent
+
+`agent_patch` changes an agent's metadata in one call. Name the fields you change, and an omitted field keeps its value. A field sent as `null` loses its value, where the schema allows it. The design is [agent-metadata.md](design/agent-metadata.md).
+
+| Field | What it holds | `null` |
+| -- | -- | -- |
+| `depth` | a parent's answer to its child's depth request: `levels`, with `request` and `reason` when you need them. [Depth](#depth) gives the rule | refused, because a ceiling never comes down. `levels: 0` refuses an open request |
+| `knowledge` | the four parts of the paragraph a reader finds later. [knowledge.md](knowledge.md#writing-the-paragraph) gives the rules | clears the paragraph and keeps the entry |
+| `watch` | `stuck_minutes` and `inactive_minutes`. [Watching a child closely](#watching-a-child-closely) gives what each means | restores both defaults. A threshold sent as `null` restores its own |
+
+`agent` names the target, by the name you gave a child, its id or its pane. Leave it out, or give this session's own name, to patch this session itself.
+
+| Field | This session, about itself | A parent, about its child | A parent, about a child on another machine |
+| -- | -- | -- | -- |
+| `depth` | refused: ask with `agent_request_depth` | allowed | allowed, over the relay link to that machine |
+| `knowledge` | allowed | allowed, and the entry says the parent wrote it | refused: that machine's daemon stores the entry |
+| `watch` | refused: the thresholds are your parent's record of you | allowed | allowed, because the thresholds are on the parent's record |
+
+`agent_patch` has no `name` field yet, and it refuses `name` and any other field by name. It checks every field before it writes any, so a refused call doesn't change the record, and the refusals of one call arrive together. It then applies depth, knowledge and watch in that order. The reply opens with one line that gives the target and what each field did. A call with no field reports the target's depth, knowledge and watch, and doesn't change them.
+
+`agent_patch` took over `agent_grant_depth`, `agent_watch` and `knowledge_write` in 0.1.36, and none of the three is in the tool list from that release. An adapter older than 0.1.36 still calls them. The daemon translates each such call into the patch and keeps the old meaning, so a threshold that an old `agent_watch` sent as `null` keeps its value. An adapter from 0.1.36 on that sends one of the three names gets a refusal that gives the field to use.
 
 ## Events a parent receives
 
@@ -251,7 +272,7 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the last message of the turn, or the error that ended it (see [A turn that failed](#a-turn-that-failed)). | 5 s |
 | blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
 | stuck | The child's harness shows one tool call open past the threshold, whatever herdr reports, and the event gives the tool, the call's command and how long it has run. Or herdr has no status for the child and its turn has been quiet past the threshold, and the event gives herdr's status, the transcript's size and growth since the last look, and how long the child has been quiet. A working child outside any call is mid-turn and never stuck. The `inactive` event carries that news. | 10 min |
-| inactive | No status change, output, new turn or report for the child's inactivity threshold, which `agent_watch` changes on a live child. | none |
+| inactive | No status change, output, new turn or report for the child's inactivity threshold, which the `watch` field of `agent_patch` changes on a live child. | none |
 | exited | The pane exits or closes, or the harness ends and leaves its pane open. | none |
 | resumed | A plugin a person trusted brought the child back without this parent asking, such as for an answer on a card ([authority](authority.md#the-landing-of-a-resume-on-request)). The text gives the plugin, the card and the pane. A parent that runs nowhere then reads it once it comes back. | none |
 | schedule | A scheduled job of this session held because it cannot tell whether its agent still runs, or paused after three spawns in a row ended without a report ([scheduled spawns](design/scheduled-spawns.md)). It gives the job rather than a child. | none |
@@ -424,15 +445,15 @@ A full test tier or a build writes nothing for minutes while the screen shows th
 
 A child on another machine keeps the screen-only rule for now, because its transcript and its adapter's events stay on that machine. Codex, OpenCode, Kilo and Cline children move their clock by a step stamp their own store keeps, and their events quote no call.
 
-`agent_spawn` and `agent_adopt` set both at the start. `agent_watch` changes them on a live child and changes nothing else: the next watcher pass reads the new values, and nothing restarts.
+`agent_spawn` and `agent_adopt` set both at the start. The `watch` field of `agent_patch` changes them on a live child and changes nothing else: the next watcher pass reads the new values, and nothing restarts.
 
 | Call | What it sets |
 | -- | -- |
 | `agent_spawn` | `stuck_minutes` and `inactive_minutes` for the child it starts |
 | `agent_adopt` | `stuck_minutes` and `inactive_minutes` for the child it takes on |
-| `agent_watch` | either threshold, on a child that already runs. Called with neither, it reports the current values |
+| `agent_patch` with `watch` | either threshold, on a child that already runs. A threshold sent as `null` goes back to its default, and `watch: null` restores both |
 
-The child record keeps both. `agent_list` names each child whose thresholds differ from the defaults, and a daemon that starts again keeps them. On a child that has exited, `agent_watch` records the values for when it runs again.
+The child record keeps both. `agent_list` names each child whose thresholds differ from the defaults, and a daemon that starts again keeps them. On a child that has exited, the patch records the values for when it runs again.
 
 Lower a threshold on one child when you need that child's quiet turns to reach you sooner, and leave the others at the default. Set a low threshold and you promise to wake for it. With a dozen children at a tight value, each quiet spell produces a message, and the child that matters arrives among eleven others. Watch one child closely. Watch every child closely, and no child stands out.
 

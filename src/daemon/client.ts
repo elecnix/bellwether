@@ -128,6 +128,24 @@ export function daemonEnv(env: NodeJS.ProcessEnv, home: string, socketPath: stri
   return next;
 }
 
+/** A directory's device and inode, which a directory made again at the same path does not keep, or undefined when it is gone. */
+function directoryIdentity(dir: string): string | undefined {
+  try {
+    const stat = fs.statSync(dir);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A client that was connected found its home removed, so it starts no daemon there (issue #728). */
+export class HomeRemoved extends Error {
+  constructor(home: string) {
+    super(`Bellwether's home ${home} was removed after this session connected to it, so this session starts no daemon there; restart the session to start Bellwether with a new home.`);
+    this.name = 'HomeRemoved';
+  }
+}
+
 /** A daemon that refused this client's hello, with the range it said it serves. */
 class ProtocolMismatch extends Error {
   readonly daemonProtocol: number | undefined;
@@ -223,6 +241,12 @@ export class DaemonClient {
   private sequence = 0;
   private stopped = false;
   private reconnecting = false;
+  /**
+   * The home's device and inode when a daemon first answered this client's
+   * hello. From then on the client starts a daemon only in that same
+   * directory, and never makes the home again (issue #728).
+   */
+  private connectedHome: string | undefined;
   private lastEvents: OutboxEntry[] = [];
   /** The parent's live children, as the daemon sent them with its newest push or hello. */
   private lastRoster: RosterChild[] | undefined;
@@ -353,6 +377,13 @@ export class DaemonClient {
       this.reaching = undefined;
       return;
     } catch (error) {
+      if (error instanceof HomeRemoved) {
+        // Retries would only meet the same answer. A call still tries once, in case a session started Bellwether there again.
+        if (reaching.timer) clearTimeout(reaching.timer);
+        this.reaching = undefined;
+        this.log(error.message);
+        return;
+      }
       reaching.lastError = (error as Error).message;
       reaching.nextAt = Date.now() + Math.min(this.retryBaseMs * 2 ** Math.max(0, reaching.attempts - 1), REACH_CAP_MS);
       if (Date.now() >= reaching.until) {
@@ -391,6 +422,7 @@ export class DaemonClient {
 
   /** Take what a hello said, and tell the adapter when the tools it offers changed. */
   private adopt(hello: Hello): void {
+    this.connectedHome ??= directoryIdentity(this.home);
     const before = this.offer ? this.tools() : undefined;
     Object.assign(this, { parentId: hello.parentId, pid: hello.pid, daemon: hello.daemon, offer: hello.offer, spoken: hello.spoken, served: hello.served });
     if (!before) return;
@@ -1093,6 +1125,11 @@ export class DaemonClient {
 
   /** Start a daemon, with a marker so two clients do not start two. */
   private startDaemon(): Promise<void> {
+    // A home is state that only its daemon writes. A client that was connected
+    // and finds its home gone starts no daemon, which would make the home
+    // again: a person or a test removed it on purpose (issue #728). A first
+    // start, with no home yet, still makes one.
+    if (this.connectedHome !== undefined && directoryIdentity(this.home) !== this.connectedHome) return Promise.reject(new HomeRemoved(this.home));
     // A record a drain left decides which entry starts, so a session that reconnects first cannot bring an older install back.
     return startDaemonProcess(this.home, this.socketPath, this.entry, describeSelf(this.selfDescription()), { identity: this.identity, log: this.log });
   }

@@ -1969,6 +1969,7 @@ export class Watcher {
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
     if (report.schedule) return this.acceptSchedule(report, report.schedule);
+    if (report.workflow) return this.acceptWorkflow(report, report.workflow);
     if (report.mute) return this.acceptMute(report, report.mute);
     const record = readParent(this.parentId);
     // The child id decides. A name can belong to a stopped child and to the
@@ -2022,6 +2023,18 @@ export class Watcher {
     const child = readParent(this.parentId)?.children.find((entry) => entry.id === resumed.childId);
     if (!child) return;
     this.offer(child, 'resumed', report.text);
+    this.publish();
+  }
+
+  /**
+   * The end of a workflow this session started (docs/design/workflows.md): the
+   * daemon wrote it to the spool once, under a receipt named for the workflow,
+   * and the entry keeps its text so a later state never supersedes it.
+   */
+  private acceptWorkflow(report: SpoolReport, workflow: NonNullable<SpoolReport['workflow']>): void {
+    this.outbox.offer({ childId: `workflow:${workflow.workflow}`, name: `workflow ${workflow.name}`, kind: 'workflow', paneId: '', event: 'workflow', text: report.text, at: report.at });
+    this.outbox.prune();
+    this.outbox.save(this.parentId);
     this.publish();
   }
 

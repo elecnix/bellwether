@@ -50,7 +50,7 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { attemptClause, machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
@@ -768,6 +768,23 @@ async function watchCommand(verb: 'list' | 'remove', target: string | undefined)
 }
 
 /**
+ * `bellwether cron list`, `cron remove JOB [--stop-agent]` and `cron resume
+ * JOB`: a person's view of every scheduled job on this machine, through the
+ * daemon, which alone ticks them and tells each owner what a person did.
+ */
+async function cronCommand(verb: string | undefined, named: string | undefined, flags: Flags): Promise<number> {
+  // `--stop-agent` takes no value, so a job written after it, as in `cron remove --stop-agent JOB`, is still the job.
+  const swallowed = typeof flags['stop-agent'] === 'string' ? flags['stop-agent'] : undefined;
+  const target = named ?? swallowed;
+  if (verb !== 'list' && verb !== 'remove' && verb !== 'resume') throw new Error('cron takes list, remove JOB [--stop-agent] or resume JOB');
+  if (verb !== 'list' && !target) throw new Error(`cron ${verb} needs the job, by name or id, as \`bellwether cron list\` prints it`);
+  const stopAgent = verb === 'remove' && (flags['stop-agent'] === true || swallowed !== undefined);
+  const by = ['bellwether cron', verb, ...(target ? [target] : []), ...(stopAgent ? ['--stop-agent'] : [])].join(' ');
+  console.log(await daemonCron({ op: verb, ...(target ? { job: target } : {}), ...(stopAgent ? { stopAgent } : {}), by }));
+  return 0;
+}
+
+/**
  * `bellwether channels [list [HARNESS]]`, `add HARNESS ENTRY` and
  * `remove HARNESS ENTRY`: the machine's channel list, one per harness, in the
  * JSON file every session Bellwether starts or restarts reads (issues #561,
@@ -873,6 +890,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'version', text: '  version                                  print the installed version and the commit it was built from (also --version), without asking the daemon' },
   { verb: 'resume', text: '  resume SESSION [--label L] [--cwd DIR]    bring back a session whose pane is gone, from its record: a registry id, a session id or its last pane. --cwd points the record at the folder the session runs in, when the one it names is gone' },
   { verb: 'watch', text: '  watch list | remove ID                    the watches on this machine, and how to end one whichever session owns it' },
+  { verb: 'cron', text: '  cron list | remove JOB [--stop-agent] | resume JOB   the scheduled jobs on this machine, and how to end or resume one' },
   { verb: 'watch-host', text: '  watch-host MODULE                         run a watch plugin written as a JavaScript module; a plugin manifest names it as its command' },
   { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
   { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
@@ -1044,6 +1062,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   }
   // `bellwether watch list|remove`: a person's view of this machine's watches, and the way to end one.
   if (command === 'watch' && (positional[0] === 'list' || positional[0] === 'remove')) return watchCommand(positional[0], positional[1]);
+  // `bellwether cron list|remove|resume`: a person's view of this machine's scheduled jobs (issue #630).
+  if (command === 'cron') return cronCommand(positional[0], positional[1], flags);
   // `bellwether plugin grant|revoke|remove|list`: a person's grants for attached plugins (docs/plugins.md).
   if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);

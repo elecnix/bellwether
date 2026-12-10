@@ -31,6 +31,12 @@
 \* spool takes once. A crash loop pauses the job in the write that records
 \* the tick.
 \*
+\* A session or a person acts on the job outside the clock (issue #630), and
+\* neither takes the job's lock. Remove ends the job from active or paused.
+\* Replace makes the job active again from any state, under a new schedule
+\* whose next due time comes after now, and keeps the agent `current` names
+\* and the pending mark, because a child the mark stands behind may still run.
+\*
 \* The questions are which order of the steps can start a second agent, spawn
 \* a child under a job that has ended or paused, move `current` on a tick that
 \* held, serve one due time twice, leave two tick messages unread, keep a
@@ -52,10 +58,12 @@ EXTENDS Naturals, FiniteSets
 \* RefusalSkipsNotice records a refused delivery as a hold without the notice
 \* step, which main did by returning before the streak's notice.
 \* RefuseBeforeListed refuses a run herdr has not listed yet, which loses a
-\* message sent while the run starts.
+\* message sent while the run starts. ReplaceClearsCurrent is a replace that
+\* forgets the agent the job runs. RemoveClearsMark is a removal that drops the
+\* pending mark, which the first draft of cron_remove did.
 CONSTANTS D, NoLock, IgnoreState, SpawnOnDoubt, SpawnEarly, HoldMovesCurrent, NoAdopt,
           SendFirst, NoCoalesce, NoReceipt, HoldNotice, RefusalKeptUnread, RefusalSkipsNotice,
-          RefuseBeforeListed
+          RefuseBeforeListed, ReplaceClearsCurrent, RemoveClearsMark
 
 Daemons == {"a", "b"}
 Children == {"c1", "c2"}
@@ -152,6 +160,30 @@ End ==
   /\ UNCHANGED <<now, next, lock, alive, stage, readDue, foundMark, pending, current, live,
                  lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
                  coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
+
+\* cron_remove, or `bellwether cron remove`: the job ends, from active or paused.
+Remove ==
+  /\ jobState \in {"active", "paused"}
+  /\ jobState' = "ended"
+  /\ pending' = IF RemoveClearsMark THEN D ELSE pending
+  /\ UNCHANGED <<now, next, lock, alive, stage, readDue, foundMark, current, live,
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
+
+\* cron_add with replace: the same job, active again, next due after now, its
+\* hold streak cleared. The agent and the mark stay.
+Replace ==
+  /\ now < D - 1
+  /\ jobState' = "active"
+  /\ next' = now + 1
+  /\ current' = IF ReplaceClearsCurrent THEN "none" ELSE current
+  /\ holds' = 0
+  /\ told' = FALSE
+  /\ noticeKept' = FALSE
+  /\ notices' = 0
+  /\ UNCHANGED <<now, lock, alive, stage, readDue, foundMark, pending, live, lastSpawned,
+                 spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused, coveredBy,
+                 holding, heldCurrent, spawns, msgVars>>
 
 \* An agent that ends is what a tick reads as "ended".
 AgentEnds(id) ==
@@ -476,6 +508,8 @@ Next ==
   \/ \E id \in Children : AgentEnds(id) \/ AgentReads(id) \/ HerdrLists(id)
   \/ AdvanceClock
   \/ End
+  \/ Remove
+  \/ Replace
 
 Spec == Init /\ [][Next]_vars
 

@@ -259,6 +259,14 @@ export interface SpawnHooks {
   inbox?: Inbox;
   /** Who sends the brief, as the child reads it. */
   from?: string;
+  /**
+   * A check that runs right before the child record lands, with nothing
+   * awaited between the two, so a check of a count that record changes is
+   * atomic with its write. A workflow checks its budget and its owner's
+   * standing here (docs/design/workflows.md, "The budget"). A throw refuses
+   * the spawn, with no record and no tab.
+   */
+  beforeRecord?: (child: ChildRecord) => void;
 }
 
 /** The files a child starts with, wherever it runs. */
@@ -416,7 +424,14 @@ async function checkHarness(entry: HarnessEntry, options: SpawnOptions, model: s
   await entry.preflight?.({ name: options.name, cwd: options.cwd, model, host: options.host ?? LOCAL_HOST, herdr, args: options.args ?? [] }, hooks);
 }
 
-export async function spawnChild(client: HerdrClient, parent: ParentRecord, options: SpawnOptions, signal?: AbortSignal, hooks: SpawnHooks = {}): Promise<SpawnResult> {
+/**
+ * What `agent_spawn` checks before it writes a record, and what it decided:
+ * the depth, the harness, the route the child starts on, its model, and the
+ * workspace it lands in. Nothing is written and nothing is created, so
+ * `cron_add` runs the same checks at the time it takes a job (issue #630),
+ * and a spawn and a scheduled job refuse the same call in the same words.
+ */
+export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, options: SpawnOptions, signal?: AbortSignal, hooks: SpawnHooks = {}) {
   const depth = parent.depth + 1;
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
   const spawnerCeiling = options.spawnerCeiling ?? maxDepth;
@@ -471,7 +486,6 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   const launchVia = resolved.route ? { route: resolved.route, config: placedConfig(resolved, options.name) } : undefined;
   const inheritNote = inherited ? `The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route ${routeLabel(resolved.route ?? inherited)} supplies the key that pair reads.` : undefined;
   const harnessHooks = hooks.harness ?? {};
-  const store = entry.session.from === 'store' ? entry.session : undefined;
   // On a route the tier picks the model, so the check sees the model the harness itself gets.
   await checkHarness(entry, options, harnessOptions.model, harnessHooks, client);
   // A warning, not a refusal: the child runs and reports, but without the
@@ -488,6 +502,16 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     childWorkspaces: async () => parseWorkspaces(await client.workspaceList(signal)),
     localWorkspaces: hooks.localWorkspaces,
   });
+  return { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement };
+}
+
+/** What `spawnPreflight` decided, which the spawn then acts on. */
+export type SpawnPlan = Awaited<ReturnType<typeof spawnPreflight>>;
+
+export async function spawnChild(client: HerdrClient, parent: ParentRecord, options: SpawnOptions, signal?: AbortSignal, hooks: SpawnHooks = {}): Promise<SpawnResult> {
+  const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);
+  const harnessHooks = hooks.harness ?? {};
+  const store = entry.session.from === 'store' ? entry.session : undefined;
   const now = new Date().toISOString();
   const id = newChildId();
   // Every session Bellwether starts loads its harness's channel list beside
@@ -527,6 +551,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   // The child is asked for its knowledge entry in the brief itself, so most
   // entries exist without anyone remembering to write one (issue #501).
   const prompt = options.prompt === undefined ? undefined : spawnBrief(options.prompt);
+  hooks.beforeRecord?.(child);
   // 1. The record lands before herdr is asked for anything.
   upsertChild(parent.id, child);
 

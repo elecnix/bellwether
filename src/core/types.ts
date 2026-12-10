@@ -363,7 +363,7 @@ export interface RestartStall {
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
 /** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute';
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -1554,6 +1554,8 @@ export interface SpoolReport {
    * owner (issue #629): the job that held, or paused, and how it is called.
    */
   schedule?: ScheduleNotice;
+  /** The end of a workflow the session started. */
+  workflow?: WorkflowNotice;
   /**
    * Set on a line that carries no report but the daemon's finding that a live
    * child cannot report (issue #552): what it saw, and what the child lost.
@@ -1577,11 +1579,20 @@ export interface MuteNotice extends ChildMute {
 }
 
 /** What a scheduled job's notice to its owner carries: which job, and what it did (issue #629). */
+/** The end of a workflow, told once to the session that started it (docs/design/workflows.md). */
+export interface WorkflowNotice {
+  /** The workflow's id, which is no child's id, so the notice names it under `workflow:<id>`. */
+  workflow: string;
+  name: string;
+  outcome: 'done' | 'failed' | 'stopped';
+}
+
 export interface ScheduleNotice {
   /** The job's id, which is no child's id, so the notice names it under `job:<id>`. */
   job: string;
   name: string;
-  kind: 'held' | 'paused';
+  /** Held or paused by its ticks, or ended or resumed by a person at the shell (issue #630). */
+  kind: 'held' | 'paused' | 'ended' | 'resumed';
 }
 
 /** What a resume on request tells the session that holds the child now (issue #596). */

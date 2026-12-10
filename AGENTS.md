@@ -52,7 +52,7 @@ Any session connected to a newer daemon gains its tools without a restart. The C
 
 Each adapter sends its session's identity with every call: the herdr pane it runs in, and the child id its spawn gave it. The daemon resolves that identity against its child records, so a `parent_report` goes to the parent whose registry lists the child, whichever process made the call. When no record matches, the error gives the pane and the path of the MCP config file the spawn should have written.
 
-The Claude Code server speaks MCP over stdio, so every log line goes to stderr and stdout carries only the protocol. It exits when stdin closes.
+The Claude Code server speaks MCP over stdio through its own handler in `src/integrations/claude/mcp-server.ts`, with no SDK (issue #712). Every log line goes to stderr, because stdout carries only the protocol. It exits when stdin closes.
 
 ## Layout
 

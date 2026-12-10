@@ -30,6 +30,8 @@ import { runsAsScript } from './entry.ts';
 export const RUN_TOKEN_VARIABLE = 'BELLWETHER_TEST_RUN_TOKEN';
 /** The variable that names the file a process runs, so the preload answers for that file and no process it starts. */
 export const RUN_FILE_VARIABLE = 'BELLWETHER_TEST_RUN_FILE';
+/** The variable that gives each file the per-test timeout it runs under. */
+export const TEST_TIMEOUT_VARIABLE = 'BELLWETHER_TEST_TIMEOUT_MS';
 /** The line the preload writes ahead of a file's open handles, when the runner asks for them. */
 export const HANDLES_MARKER = '[test-run] open handles:';
 /** The signal that asks a file for its open handles. */
@@ -197,6 +199,16 @@ export async function reap(group: number, token: string, graceMs = 2_000): Promi
   return left.map(({ command }) => command);
 }
 
+/**
+ * The per-test timeout a file runs under, as BELLWETHER_TEST_TIMEOUT_MS, so a
+ * wait in a test takes its deadline from the suite's and not from a number of
+ * its own (test/fixtures/until.ts, issue #481).
+ */
+function testTimeoutEnv(nodeFlags: string[]): Record<string, string> {
+  const flag = nodeFlags.find((entry) => entry.startsWith('--test-timeout='));
+  return flag ? { [TEST_TIMEOUT_VARIABLE]: flag.slice('--test-timeout='.length) } : {};
+}
+
 /** Run one file under its bound, and end everything it started. */
 export function runFile(file: string, options: Pick<RunOptions, 'fileTimeoutMs' | 'nodeFlags' | 'cwd'>, onStart?: (child: ChildProcess, token: string) => void): Promise<FileResult & { output: string }> {
   const token = randomUUID();
@@ -206,7 +218,7 @@ export function runFile(file: string, options: Pick<RunOptions, 'fileTimeoutMs' 
     cwd: options.cwd,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, [RUN_TOKEN_VARIABLE]: token, [RUN_FILE_VARIABLE]: path.resolve(options.cwd, file), [ROOT_RECORD_VARIABLE]: record },
+    env: { ...process.env, ...testTimeoutEnv(options.nodeFlags), [RUN_TOKEN_VARIABLE]: token, [RUN_FILE_VARIABLE]: path.resolve(options.cwd, file), [ROOT_RECORD_VARIABLE]: record },
   });
   onStart?.(child, token);
   let output = '';

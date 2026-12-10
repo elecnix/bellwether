@@ -62,12 +62,13 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
  * The herdr that holds an owner's children on a machine, by the one rule in
  * src/core/herdr-link.ts: beside its live children there, else beside its
  * last hello here, else the machine file's session. With none of the three,
- * the job waits.
+ * it is the daemon's own client for this machine.
  */
 export async function ownerClient(options: Pick<ScheduleActOptions, 'clientFor' | 'herdrAt'>, host: string, owner: ParentRecord): Promise<HerdrClient> {
   if (host !== LOCAL_HOST) return options.clientFor(host, farChildrenSession(owner, host));
   const held = localChildrenHerdr(owner);
-  if ('none' in held) throw new Error(`the owner session ${owner.id} has no herdr to hold its children on this machine: ${held.none}. The job waits until that session connects, and its hello names the herdr it runs in`);
+  // With no child, no hello and no machine file entry, the daemon's own client for this machine decides: it reads the file at each call, or says what is unset.
+  if ('none' in held) return options.clientFor(host);
   return options.herdrAt ? options.herdrAt(held.socket) : new HerdrClient({ socketPath: held.socket });
 }
 

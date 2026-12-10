@@ -702,6 +702,21 @@ The main bounds are two calls, two turns, one far restart and one dropped link, 
 
 Each `FarJudge-<Property>.cfg` runs one property at the main bounds, `FarJudgeHandBack-<Property>.cfg` and `FarJudgeHandBackCall-<Property>.cfg` at the hand-back bounds, and the calibrations are `FarJudge<Calibration>-<Property>.cfg`.
 
+### A far child's dialogs and the end of its pane, at bcf3fbeb
+
+`FarJudge.tla` also covers issue [#762](https://github.com/elecnix/bellwether/issues/762), where the daemon on a child's machine tells the end of the child's pane as an `exit` entry and the parent's daemon holds no herdr subscription there. The pane ends once, at any time. The far daemon tells the end of a pane it announced, to a parent that takes ends, with the entry on the outbox before the record's `endTold`, and a daemon that starts again follows no pane whose end the record notes. The parent offers the end once, read from its record first, whether its own subscription or the far entry tells it. It drops that subscription once it holds a far epoch whose announcement covers the end and it has told every turn up to the announcement's base.
+
+`MaxEnds` is 0 and `Ends` is FALSE in every configuration from before this change, so their state spaces and verdicts are the ones in the table above, unchanged. The configurations for the end set `Ends` to TRUE and `MaxEnds` to 1, with no call and two turns, because the default bounds with an end pass the 4G ceiling. Dialogs are not in the model: a `blocked` entry changes no record on the parent's side that another entry reads, and its receipt comes from the pane and herdr's number for the status.
+
+| Property | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneEndPerPane` | Breaks in 85 states with `ParentNoEndCheck`: the parent offers the end each time it hears of it, and its own subscription and the far entry both tell it | **Holds**, 323,982 states | **A pane's end reaches the parent once**, across a far restart, a dropped link and the two sources. |
+| `EndTold`, under weak fairness of every step but the child's, the adapter's and the faults | Breaks with `SilentEnd`, the far judge dropping a pane that ended with no entry, in a graph of 173,250 states, and with `RecordBeforeEntry`, which loses the entry across a restart, in 253,494 | **Holds**, 323,982 states | **A pane that ends after the parent dropped its subscription is still told.** |
+| `EachTurnTold`, with ends | Breaks with `DropEarly`, where the parent drops its subscription when it takes the announcement, before it has told every turn up to the base | **Holds**, 323,982 states | **Dropping the subscription loses no turn.** A pane that ends before its last turn settles owes that turn no idle, as on one machine: the end speaks for it. |
+| `OneJudge`, with ends | | **Holds**, 323,982 states | **A live child still has a judge on one side**, and a pane that ended needs none. |
+
+`FarJudge-OneEndPerPane.cfg`, `FarJudge-EndTold.cfg`, `FarJudgeEnds-OneJudge.cfg` and `FarJudgeEnds-EachTurnTold.cfg` run the properties, and the calibrations are `FarJudgeParentNoEndCheck-OneEndPerPane.cfg`, `FarJudgeSilentEnd-EndTold.cfg`, `FarJudgeRecordBeforeEntry-EndTold.cfg` and `FarJudgeDropEarly-EachTurnTold.cfg`. `test/integration/far-judge.test.ts` covers the code.
+
 ### A peer link, at PEERLINK_COMMIT
 
 `PeerLink.tla` came with `agent_peer`, which links two running sessions as peers with no parent or child step between (issue [#686](https://github.com/elecnix/bellwether/issues/686)). A link writes two peer books, the target's on the machine that runs it and then the caller's own, and each machine writes its book under a lock. Nothing orders two links of one pair that start at its two ends at once, one on each machine, and a message passes only when the target's book keeps the sender's token.

@@ -19,7 +19,7 @@ const DEFINED_IN = 'src/core/incarnation.ts';
 const OUTSIDE_THE_WATCHER: Record<string, { calls: number; reason: string }> = {
   'src/core/spawn.ts': { calls: 2, reason: "a spawn writes the first status of the run it starts, while startingUntil keeps the watcher away from the child, so no classifier state exists for that run yet" },
   'src/core/resume.ts': { calls: 1, reason: 'a resume writes the first status of the run it starts in the pane, and the incarnation it opens clears the state the watcher held for the last run' },
-  'src/core/teleport.ts': { calls: 1, reason: "a deferred teleport writes the end of the turn its wait saw, just before the crossing starts a new run; the watcher holds a state for the working child it waited on, so the classifier still sees the change" },
+  'src/core/teleport.ts': { calls: 1, reason: "a deferred teleport records the turn end its own wait saw, on a run about to end on this machine; the crossing tells the parent itself, so no notice is owed through the classifier" },
 };
 
 function sources(dir: string): string[] {

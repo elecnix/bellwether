@@ -119,3 +119,16 @@ test("a process counts as the child's only under this machine's Bellwether home,
   assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', 'BELLWETHER_HOME=/scratch/case-2/.bellwether'], 'child-worker', home), false, "another file's fake harness, with the same fixed child id");
   assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-other', `BELLWETHER_HOME=${home}`], 'child-worker', home), false);
 });
+
+test('a home reached through a symbolic link is the same home, so its process still counts', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-home-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const real = path.join(dir, 'real', '.bellwether');
+  fs.mkdirSync(real, { recursive: true });
+  const link = path.join(dir, 'link');
+  fs.symlinkSync(path.join(dir, 'real'), link);
+  // On macOS every temporary directory is reached through /var or /tmp, links to /private: a process and its daemon can spell one home two ways.
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${path.join(link, '.bellwether')}`], 'child-worker', real), true);
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${real}`], 'child-worker', path.join(link, '.bellwether')), true);
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${path.join(dir, 'gone', '.bellwether')}`], 'child-worker', real), false, 'a home that no longer exists is still another home');
+});

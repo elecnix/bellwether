@@ -55,6 +55,13 @@ export interface Safety {
   sha?: string;
   /** The pull request whose head is that tip, when the proof found one. */
   pr?: number;
+  /**
+   * Set when the branch holds no commit of its own: its tip is a commit the
+   * default branch made itself, so it sits inside that branch whether or not
+   * anyone worked on it (issue #599). Nothing proves the work finished, and
+   * nothing is at risk either.
+   */
+  noOwnCommit?: true;
 }
 
 /**
@@ -66,12 +73,16 @@ export interface RetireOps {
   inspect(dir: string): Promise<WorktreeFacts | { error: string }>;
   /** `git status --porcelain` lines: empty for a clean worktree. */
   dirty(worktree: string): Promise<string[]>;
-  /** Stash entries made on this branch. The stash is shared by every worktree of a repository. */
-  stashes(repo: string, branch: string): Promise<string[]>;
   /**
-   * Whether the branch's work exists somewhere other than this worktree: its
-   * tip is an ancestor of the default branch, every commit on it sits on a
-   * remote branch, or a merged pull request has its tip as head.
+   * Stash entries made on this branch, or why git could not read the stash.
+   * The stash is shared by every worktree of a repository.
+   */
+  stashes(repo: string, branch: string): Promise<string[] | { error: string }>;
+  /**
+   * Whether the branch's work exists somewhere other than this worktree: the
+   * default branch contains a commit of the branch's own, every commit on it
+   * sits on a remote branch, or a merged pull request has its tip as head. A
+   * branch with no commit of its own proves nothing (issue #599).
    */
   safety(facts: { repo: string; worktree?: string; branch: string; defaultBranch?: string }): Promise<Safety>;
   /** Whether a directory exists at the path. */
@@ -250,16 +261,16 @@ export interface RetireRequestOptions {
 
 export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
   if (!caller.childId) {
-    throw new RetireRefused(`${RETIRE_TOOL} needs a child id, and this session sent none: its environment carries no BELLWETHER_CHILD, so it is not a child Bellwether spawned. Nothing was written.`);
+    throw new RetireRefused(`${SESSION_CHECK}${RETIRE_TOOL} needs a child id, and this session sent none: its environment carries no BELLWETHER_CHILD, so it is not a child Bellwether spawned. Nothing was written.`);
   }
   const found = childOfCaller(caller);
-  if (!found) throw new RetireRefused(`${RETIRE_TOOL} was called for child id ${caller.childId}, which no registry on this machine holds, so there is nothing to retire. Nothing was written.`);
+  if (!found) throw new RetireRefused(`${SESSION_CHECK}${RETIRE_TOOL} was called for child id ${caller.childId}, which no registry on this machine holds, so there is nothing to retire. Nothing was written.`);
   const { parent, child } = found;
   const bounds = outOfBounds(child);
-  if (bounds) throw new RetireRefused(`${bounds} Nothing was written.`);
+  if (bounds) throw new RetireRefused(`${SESSION_CHECK}${bounds} Nothing was written.`);
   const named = worktree?.trim();
   if (named && !path.isAbsolute(named)) {
-    throw new RetireRefused(`${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
+    throw new RetireRefused(`${WORKTREE_CHECK}${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
   }
   const far = farWorktrees(child);
   const dir = named ?? (child.cwd as string);
@@ -405,6 +416,32 @@ function writeIntent(parentId: string, childId: string, intent: RetireIntent, go
   });
 }
 
+/** The check a refusal of `request_retirement` failed, as its first words (issue #639). */
+const SESSION_CHECK = 'The session check failed: ';
+const WORKTREE_CHECK = 'The worktree check failed: ';
+const BRANCH_CHECK = 'The branch check failed: ';
+
+/** Why a working directory that is no git worktree stays, in the words agent_stop uses for it. */
+function notWorktreeKept(dir: string): string {
+  return `Its working directory ${dir} is not a git worktree, so retirement leaves it in place.`;
+}
+
+/**
+ * The request of a session whose directory is no git worktree and whose
+ * record claims none (issue #639): nothing here is a worktree to judge, so
+ * the request counts, its children go as it said, and the directory stays.
+ */
+async function recordNotWorktree(parentId: string, child: ChildRecord, dir: string, reason: string | undefined, extra: { tail?: string; far?: FarWorktree[]; before?: () => Promise<string> }): Promise<string> {
+  const disposed = extra.before ? await extra.before() : '';
+  writeIntent(parentId, child.id, { ...(reason ? { reason } : {}), kept: notWorktreeKept(dir), ...(extra.far?.length ? { far: extra.far } : {}) });
+  const lines = [`Retirement requested for ${child.name}: Your working directory ${dir} is not a git worktree, so retirement leaves it in place. Nothing has been removed.`];
+  if (disposed) lines.push(disposed);
+  lines.push('When your pane is gone, the daemon records that the request is finished and removes nothing here.');
+  if (extra.tail) lines.push(extra.tail.trim());
+  lines.push('Close your tab to finish.');
+  return lines.join('\n');
+}
+
 /**
  * Run the checks a request can run while the child is alive, against `dir`,
  * write `retireRequestedAt` and the intent on the child record, and return
@@ -414,11 +451,18 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   const afar = extra.movedAway && extra.lead ? { movedAway: extra.movedAway, lead: extra.lead, tail: extra.tail ?? '' } : undefined;
   const yours = afar ? `The worktree you left behind, ${dir},` : `Your working directory ${dir}`;
   if (!ops.dirExists(dir)) {
-    if (afar) throw new RetireRefused(`${yours} no longer exists on the parent's machine, so there is no worktree left to retire there. Nothing was written.${afar.tail}`);
-    throw new RetireRefused(`Your working directory ${dir} no longer exists, so a harness that starts each command there fails every shell command, and there is no worktree left to retire. Call parent_report, which needs no shell, to tell your parent, and ask it to close you with agent_stop. Nothing was written.`);
+    if (afar) throw new RetireRefused(`${WORKTREE_CHECK}${yours} no longer exists on the parent's machine, so there is no worktree left to retire there. Nothing was written.${afar.tail}`);
+    throw new RetireRefused(`${WORKTREE_CHECK}Your working directory ${dir} no longer exists, so a harness that starts each command there fails every shell command, and there is no worktree left to retire. Call parent_report, which needs no shell, to tell your parent, and ask it to close you with agent_stop. Nothing was written.`);
   }
   const facts = await ops.inspect(dir);
-  if ('error' in facts) throw new RetireRefused(`${dir} is not a git worktree Bellwether can retire: ${facts.error}. Nothing was written.${afar?.tail ?? ''}`);
+  if ('error' in facts) {
+    // A session that stands outside every worktree, with none on its record,
+    // has no worktree for the checks to judge, so its request counts and the
+    // directory stays, as agent_stop already says (issue #639). A worktree
+    // the record claims, or one left here by a move, still has to be one.
+    if (!afar && !extra.ours && !extra.left?.length) return recordNotWorktree(parentId, child, dir, reason, extra);
+    throw new RetireRefused(`${WORKTREE_CHECK}${dir} is not a git worktree Bellwether can retire: ${facts.error}. Nothing was written.${afar?.tail ?? ''}`);
+  }
   // A directory retirement never removes still answers the request: the child
   // is done, the record says so, and the parent reads why the directory stays
   // (issues #328, #341). A main worktree is the shared reference
@@ -428,7 +472,7 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   let passed: string[] = [];
   let failing: string[] = [];
   if (!kept) {
-    if (!facts.branch) throw new RetireRefused(`${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
+    if (!facts.branch) throw new RetireRefused(`${BRANCH_CHECK}${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
     const checks = await workChecks(ops, { ...facts, branch: facts.branch });
     passed = checks.passed;
     failing = checks.failing;
@@ -512,16 +556,24 @@ async function leftWorktrees(child: ChildRecord, first: string, dirs: string[], 
  * a move asks it before it leaves one behind (issue #224), so both judge a
  * worktree the same way.
  */
-export async function workChecks(ops: Pick<RetireOps, 'dirty' | 'stashes' | 'safety'>, facts: WorktreeFacts & { branch: string }): Promise<{ passed: string[]; failing: string[] }> {
+export async function workChecks(ops: Pick<RetireOps, 'dirty' | 'stashes' | 'safety'>, facts: WorktreeFacts & { branch: string }, judge: 'retire' | 'move' = 'retire'): Promise<{ passed: string[]; failing: string[] }> {
   const passed: string[] = [];
   const failing: string[] = [];
   const dirty = await ops.dirty(facts.worktree);
   (dirty.length ? failing : passed).push(dirty.length ? `the worktree has ${dirty.length} uncommitted path(s): ${dirty.slice(0, 5).join(', ')}` : 'the worktree is clean');
   const stashes = await ops.stashes(facts.repo, facts.branch);
-  (stashes.length ? failing : passed).push(stashes.length ? `${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${facts.branch}` : 'no stash on the branch');
+  if ('error' in stashes) failing.push(unreadableStash(facts.repo, facts.branch, stashes.error));
+  else (stashes.length ? failing : passed).push(stashes.length ? `${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${facts.branch}` : 'no stash on the branch');
   const safety = await ops.safety({ repo: facts.repo, worktree: facts.worktree, branch: facts.branch, defaultBranch: facts.defaultBranch });
-  (safety.safe ? passed : failing).push(safety.how);
+  // A branch with no commit of its own has nothing a move could leave behind,
+  // but nothing proves its work finished, so retirement keeps it (issue #599).
+  (safety.safe || (judge === 'move' && safety.noOwnCommit) ? passed : failing).push(safety.how);
   return { passed, failing };
+}
+
+/** A stash git could not read, which proves nothing either way, so retirement and a move refuse on it. */
+function unreadableStash(repo: string, branch: string, error: string): string {
+  return `git could not read the stash of ${repo}, so Bellwether cannot tell whether branch ${branch} has a stash: ${error}`;
 }
 
 /** The fields this module owns, which the ownership gate reads (step 5 of docs/design-matrix.md). */
@@ -667,7 +719,7 @@ export async function retireOnStop(parentId: string, child: ChildRecord, ops: Re
   const subject = runsHere ? `Its working directory ${dir}` : `The worktree ${child.name} left on this machine when it moved away, ${dir},`;
   if (!ops.dirExists(dir)) return runsHere ? `${child.name}'s working directory ${dir} no longer exists, so retirement had no worktree left to remove.` : `${subject} no longer exists, so retirement had nothing left to remove here.`;
   const facts = await ops.inspect(dir);
-  if ('error' in facts) return `${subject} is not a git worktree, so retirement leaves it in place.`;
+  if ('error' in facts) return runsHere ? notWorktreeKept(dir) : `${subject} is not a git worktree, so retirement leaves it in place.`;
   if (facts.main) return `Retirement leaves ${facts.worktree} in place: it is the repository's main worktree (${facts.main}), and Bellwether never removes a main worktree.`;
   // The place the child ran in here is the child's only when its spawn said so,
   // or when it moved here from a place that was (issues #341, #328).
@@ -1144,6 +1196,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
     const dirty = await ops.dirty(intent.worktree);
     if (dirty.length) return refuse(`condition 2 (clean): ${intent.worktree} has ${dirty.length} uncommitted path(s): ${dirty.slice(0, 5).join(', ')}. Commit or discard them, then remove it with \`git worktree remove ${intent.worktree}\`.`);
     const stashes = await ops.stashes(intent.repo, intent.branch);
+    if ('error' in stashes) return refuse(`condition 2 (stash): ${unreadableStash(intent.repo, intent.branch, stashes.error)}. Look at the stash by hand, then remove the worktree by hand.`);
     if (stashes.length) return refuse(`condition 2 (stash): ${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${intent.branch} (${stashes[0]}). Apply or drop them, then remove the worktree by hand.`);
   }
 
@@ -1154,7 +1207,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
   const branchLeft = intent.stage !== 'branch-deleted' && (await ops.branchExists(intent.repo, intent.branch));
   if (branchLeft) {
     const safety = await ops.safety({ repo: intent.repo, worktree: worktreeDone ? undefined : intent.worktree, branch: intent.branch, defaultBranch: intent.defaultBranch });
-    if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. Push the branch or merge it, then remove the worktree and the branch by hand.`);
+    if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. ${safety.noOwnCommit ? 'If the worktree holds nothing you want, remove it and the branch by hand.' : 'Push the branch or merge it, then remove the worktree and the branch by hand.'}`);
     proof = safety.how;
     head = safety.sha ? { sha: safety.sha, branch: intent.branch, ...(safety.pr !== undefined ? { pr: safety.pr } : {}) } : undefined;
   }
@@ -1330,6 +1383,39 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
     return undefined;
   };
 
+  /**
+   * Whether a tip the default branch contains carries a commit of the
+   * branch's own (issue #599). A tip off the default branch's first-parent
+   * line came in by a merge, so the branch made it. A tip on that line is a
+   * commit of the default branch itself, unless the branch's reflog records a
+   * commit made on the branch that the tip contains, as a fast-forward merge
+   * leaves it. A branch cut there, or fast-forwarded to follow it, records none.
+   */
+  const ownCommitIn = async (repo: string, branch: string, sha: string, base: string): Promise<boolean> => {
+    const line = await git(repo, ['rev-list', '--first-parent', base, '--not', `${sha}^@`]);
+    if (line.code !== 0) return false;
+    if (!line.stdout.split('\n').includes(sha)) return true;
+    const reflog = await git(repo, ['log', '--walk-reflogs', '--format=%H%x09%gs', `refs/heads/${branch}`]);
+    if (reflog.code !== 0) return false;
+    for (const entry of reflog.stdout.split('\n')) {
+      const [commit, subject = ''] = entry.split('\t');
+      if (!commit || !/^(commit|cherry-pick|revert|am)\b/.test(subject)) continue;
+      if ((await git(repo, ['merge-base', '--is-ancestor', commit, sha])).code === 0) return true;
+    }
+    return false;
+  };
+
+  /** The pull requests whose head is the tip, or none when gh cannot list them. */
+  const prsWithTip = async (branch: string, sha: string, cwd: string): Promise<{ number: number; state: string }[]> => {
+    const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], cwd);
+    if (listed.code !== 0) return [];
+    try {
+      return (JSON.parse(listed.stdout) as { number: number; state: string; headRefOid: string }[]).filter((entry) => entry.headRefOid === sha);
+    } catch {
+      return [];
+    }
+  };
+
   const listWorktrees = async (repo: string): Promise<{ path: string; branch?: string; bare: boolean }[]> => {
     const listed = await git(repo, ['worktree', 'list', '--porcelain']);
     if (listed.code !== 0) return [];
@@ -1372,19 +1458,31 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       return status.stdout.split('\n').filter((line) => line.trim());
     },
     async stashes(repo, branch) {
-      const list = await git(repo, ['stash', 'list', '--format=%gs']);
-      if (list.code !== 0) return [];
+      // The stash is the reflog of refs/stash. `git stash list` needs a work
+      // tree and fails in a bare repository, which read as no stash (issue #599).
+      const ref = await git(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash']);
+      if (ref.code !== 0) return [];
+      const list = await git(repo, ['log', '--walk-reflogs', '--format=%gs', 'refs/stash']);
+      if (list.code !== 0) return { error: (list.stderr || list.stdout).trim().split('\n')[0] || `git exited ${list.code}` };
       return list.stdout.split('\n').filter((line) => line.startsWith(`WIP on ${branch}:`) || line.startsWith(`On ${branch}:`));
     },
     async safety({ repo, worktree, branch, defaultBranch }) {
       const tip = await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
       if (tip.code !== 0) return { safe: false, how: `branch ${branch} does not exist in ${repo}` };
       const sha = tip.stdout.trim();
-      // Proof 1: the default branch contains the tip.
+      // Proof 1: the default branch contains a commit of the branch's own. A
+      // branch cut from it and never committed to sits inside it too, so the
+      // tip alone proves nothing (issue #599).
       const base = defaultBranch ?? (await defaultBranchOf(repo));
       if (base) {
         const ancestor = await git(repo, ['merge-base', '--is-ancestor', sha, base]);
-        if (ancestor.code === 0) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
+        if (ancestor.code === 0) {
+          if (await ownCommitIn(repo, branch, sha, base)) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
+          const unmoved = `branch ${branch} has no commit of its own: its tip ${sha.slice(0, 12)} is a commit of ${base}, and no commit on its reflog was made on it, so being inside ${base} proves nothing about its work`;
+          const merged = (await prsWithTip(branch, sha, worktree && fs.existsSync(worktree) ? worktree : repo)).find((entry) => entry.state === 'MERGED');
+          if (merged) return { safe: true, how: `branch ${branch} is pushed and pull request #${merged.number} is merged`, sha, pr: merged.number };
+          return { safe: false, how: unmoved, sha, noOwnCommit: true };
+        }
       }
       // Proof 2: every commit on the branch sits on a remote branch, as the last fetch saw it.
       const counted = await git(repo, ['rev-list', '--count', sha, '--not', '--remotes']);

@@ -244,7 +244,7 @@ export async function worktreesAtRisk(dirs: string[], others: string[], ops: Pic
       found.push({ worktree: facts.worktree, risks });
       continue;
     }
-    const { failing } = await workChecks(ops, { ...facts, branch: facts.branch });
+    const { failing } = await workChecks(ops, { ...facts, branch: facts.branch }, 'move');
     if (failing.length) found.push({ worktree: facts.worktree, branch: facts.branch, risks: failing });
   }
   return found;
@@ -268,7 +268,20 @@ function run(file: string, args: string[]): Promise<{ code: number; stdout: stri
 export function carriesChildOf(environment: readonly string[], childId: string, home: string): boolean {
   if (!environment.includes(`BELLWETHER_CHILD=${childId}`)) return false;
   const named = environment.find((entry) => entry.startsWith('BELLWETHER_HOME='));
-  return named === undefined || path.resolve(named.slice('BELLWETHER_HOME='.length)) === path.resolve(home);
+  return named === undefined || realHome(named.slice('BELLWETHER_HOME='.length)) === realHome(home);
+}
+
+/**
+ * A home's path with every symbolic link resolved, or its plain resolved path
+ * once it is gone. A miss here would leave a process uncounted and let a move
+ * go ahead beside it, so one home spelled two ways must compare equal.
+ */
+function realHome(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
 }
 
 /**

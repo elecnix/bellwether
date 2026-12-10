@@ -611,7 +611,7 @@ export const secretChildTools: ToolDefinition[] = [
 export const retireTools: ToolDefinition[] = [
   {
     name: RETIRE_TOOL,
-    description: 'Ask to be retired once you exit: the Bellwether daemon then removes your worktree and deletes your branch, but only after your pane and tab are gone, the worktree is not a main worktree, is clean and has no stash, the work is merged into the default branch, on a remote branch, or in a merged pull request whose head is your tip, and no process works inside it. The call removes nothing. It runs the checks it can run now and says which pass, records the request, and leaves the rest to the daemon. Never remove your own worktree: your harness runs every command from it until your tab closes. Close your tab afterwards.',
+    description: 'Ask to be retired once you exit: the Bellwether daemon then removes your worktree and deletes your branch, but only after your pane and tab are gone, the worktree is not a main worktree, is clean and has no stash, the branch holds a commit of its own that is merged into the default branch or on a remote branch, or a merged pull request has your tip as its head, and no process works inside it. The call removes nothing. It runs the checks it can run now and says which pass, records the request, and leaves the rest to the daemon. Never remove your own worktree: your harness runs every command from it until your tab closes. Close your tab afterwards.',
     schema: {
       type: 'object',
       properties: {

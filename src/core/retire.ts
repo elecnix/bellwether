@@ -55,6 +55,13 @@ export interface Safety {
   sha?: string;
   /** The pull request whose head is that tip, when the proof found one. */
   pr?: number;
+  /**
+   * Set when the branch holds no commit of its own: its tip is a commit the
+   * default branch made itself, so it sits inside that branch whether or not
+   * anyone worked on it (issue #599). Nothing proves the work finished, and
+   * nothing is at risk either.
+   */
+  noOwnCommit?: true;
 }
 
 /**
@@ -66,12 +73,16 @@ export interface RetireOps {
   inspect(dir: string): Promise<WorktreeFacts | { error: string }>;
   /** `git status --porcelain` lines: empty for a clean worktree. */
   dirty(worktree: string): Promise<string[]>;
-  /** Stash entries made on this branch. The stash is shared by every worktree of a repository. */
-  stashes(repo: string, branch: string): Promise<string[]>;
   /**
-   * Whether the branch's work exists somewhere other than this worktree: its
-   * tip is an ancestor of the default branch, every commit on it sits on a
-   * remote branch, or a merged pull request has its tip as head.
+   * Stash entries made on this branch, or why git could not read the stash.
+   * The stash is shared by every worktree of a repository.
+   */
+  stashes(repo: string, branch: string): Promise<string[] | { error: string }>;
+  /**
+   * Whether the branch's work exists somewhere other than this worktree: the
+   * default branch contains a commit of the branch's own, every commit on it
+   * sits on a remote branch, or a merged pull request has its tip as head. A
+   * branch with no commit of its own proves nothing (issue #599).
    */
   safety(facts: { repo: string; worktree?: string; branch: string; defaultBranch?: string }): Promise<Safety>;
   /** Whether a directory exists at the path. */
@@ -512,16 +523,24 @@ async function leftWorktrees(child: ChildRecord, first: string, dirs: string[], 
  * a move asks it before it leaves one behind (issue #224), so both judge a
  * worktree the same way.
  */
-export async function workChecks(ops: Pick<RetireOps, 'dirty' | 'stashes' | 'safety'>, facts: WorktreeFacts & { branch: string }): Promise<{ passed: string[]; failing: string[] }> {
+export async function workChecks(ops: Pick<RetireOps, 'dirty' | 'stashes' | 'safety'>, facts: WorktreeFacts & { branch: string }, judge: 'retire' | 'move' = 'retire'): Promise<{ passed: string[]; failing: string[] }> {
   const passed: string[] = [];
   const failing: string[] = [];
   const dirty = await ops.dirty(facts.worktree);
   (dirty.length ? failing : passed).push(dirty.length ? `the worktree has ${dirty.length} uncommitted path(s): ${dirty.slice(0, 5).join(', ')}` : 'the worktree is clean');
   const stashes = await ops.stashes(facts.repo, facts.branch);
-  (stashes.length ? failing : passed).push(stashes.length ? `${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${facts.branch}` : 'no stash on the branch');
+  if ('error' in stashes) failing.push(unreadableStash(facts.repo, facts.branch, stashes.error));
+  else (stashes.length ? failing : passed).push(stashes.length ? `${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${facts.branch}` : 'no stash on the branch');
   const safety = await ops.safety({ repo: facts.repo, worktree: facts.worktree, branch: facts.branch, defaultBranch: facts.defaultBranch });
-  (safety.safe ? passed : failing).push(safety.how);
+  // A branch with no commit of its own has nothing a move could leave behind,
+  // but nothing proves its work finished, so retirement keeps it (issue #599).
+  (safety.safe || (judge === 'move' && safety.noOwnCommit) ? passed : failing).push(safety.how);
   return { passed, failing };
+}
+
+/** A stash git could not read, which proves nothing either way, so retirement and a move refuse on it. */
+function unreadableStash(repo: string, branch: string, error: string): string {
+  return `git could not read the stash of ${repo}, so Bellwether cannot tell whether branch ${branch} has a stash: ${error}`;
 }
 
 /** The fields this module owns, which the ownership gate reads (step 5 of docs/design-matrix.md). */
@@ -1144,6 +1163,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
     const dirty = await ops.dirty(intent.worktree);
     if (dirty.length) return refuse(`condition 2 (clean): ${intent.worktree} has ${dirty.length} uncommitted path(s): ${dirty.slice(0, 5).join(', ')}. Commit or discard them, then remove it with \`git worktree remove ${intent.worktree}\`.`);
     const stashes = await ops.stashes(intent.repo, intent.branch);
+    if ('error' in stashes) return refuse(`condition 2 (stash): ${unreadableStash(intent.repo, intent.branch, stashes.error)}. Look at the stash by hand, then remove the worktree by hand.`);
     if (stashes.length) return refuse(`condition 2 (stash): ${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${intent.branch} (${stashes[0]}). Apply or drop them, then remove the worktree by hand.`);
   }
 
@@ -1154,7 +1174,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
   const branchLeft = intent.stage !== 'branch-deleted' && (await ops.branchExists(intent.repo, intent.branch));
   if (branchLeft) {
     const safety = await ops.safety({ repo: intent.repo, worktree: worktreeDone ? undefined : intent.worktree, branch: intent.branch, defaultBranch: intent.defaultBranch });
-    if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. Push the branch or merge it, then remove the worktree and the branch by hand.`);
+    if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. ${safety.noOwnCommit ? 'If the worktree holds nothing you want, remove it and the branch by hand.' : 'Push the branch or merge it, then remove the worktree and the branch by hand.'}`);
     proof = safety.how;
     head = safety.sha ? { sha: safety.sha, branch: intent.branch, ...(safety.pr !== undefined ? { pr: safety.pr } : {}) } : undefined;
   }
@@ -1330,6 +1350,39 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
     return undefined;
   };
 
+  /**
+   * Whether a tip the default branch contains carries a commit of the
+   * branch's own (issue #599). A tip off the default branch's first-parent
+   * line came in by a merge, so the branch made it. A tip on that line is a
+   * commit of the default branch itself, unless the branch's reflog records a
+   * commit made on the branch that the tip contains, as a fast-forward merge
+   * leaves it. A branch cut there, or fast-forwarded to follow it, records none.
+   */
+  const ownCommitIn = async (repo: string, branch: string, sha: string, base: string): Promise<boolean> => {
+    const line = await git(repo, ['rev-list', '--first-parent', base, '--not', `${sha}^@`]);
+    if (line.code !== 0) return false;
+    if (!line.stdout.split('\n').includes(sha)) return true;
+    const reflog = await git(repo, ['log', '--walk-reflogs', '--format=%H%x09%gs', `refs/heads/${branch}`]);
+    if (reflog.code !== 0) return false;
+    for (const entry of reflog.stdout.split('\n')) {
+      const [commit, subject = ''] = entry.split('\t');
+      if (!commit || !/^(commit|cherry-pick|revert|am)\b/.test(subject)) continue;
+      if ((await git(repo, ['merge-base', '--is-ancestor', commit, sha])).code === 0) return true;
+    }
+    return false;
+  };
+
+  /** The pull requests whose head is the tip, or none when gh cannot list them. */
+  const prsWithTip = async (branch: string, sha: string, cwd: string): Promise<{ number: number; state: string }[]> => {
+    const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], cwd);
+    if (listed.code !== 0) return [];
+    try {
+      return (JSON.parse(listed.stdout) as { number: number; state: string; headRefOid: string }[]).filter((entry) => entry.headRefOid === sha);
+    } catch {
+      return [];
+    }
+  };
+
   const listWorktrees = async (repo: string): Promise<{ path: string; branch?: string; bare: boolean }[]> => {
     const listed = await git(repo, ['worktree', 'list', '--porcelain']);
     if (listed.code !== 0) return [];
@@ -1372,19 +1425,31 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       return status.stdout.split('\n').filter((line) => line.trim());
     },
     async stashes(repo, branch) {
-      const list = await git(repo, ['stash', 'list', '--format=%gs']);
-      if (list.code !== 0) return [];
+      // The stash is the reflog of refs/stash. `git stash list` needs a work
+      // tree and fails in a bare repository, which read as no stash (issue #599).
+      const ref = await git(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash']);
+      if (ref.code !== 0) return [];
+      const list = await git(repo, ['log', '--walk-reflogs', '--format=%gs', 'refs/stash']);
+      if (list.code !== 0) return { error: (list.stderr || list.stdout).trim().split('\n')[0] || `git exited ${list.code}` };
       return list.stdout.split('\n').filter((line) => line.startsWith(`WIP on ${branch}:`) || line.startsWith(`On ${branch}:`));
     },
     async safety({ repo, worktree, branch, defaultBranch }) {
       const tip = await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
       if (tip.code !== 0) return { safe: false, how: `branch ${branch} does not exist in ${repo}` };
       const sha = tip.stdout.trim();
-      // Proof 1: the default branch contains the tip.
+      // Proof 1: the default branch contains a commit of the branch's own. A
+      // branch cut from it and never committed to sits inside it too, so the
+      // tip alone proves nothing (issue #599).
       const base = defaultBranch ?? (await defaultBranchOf(repo));
       if (base) {
         const ancestor = await git(repo, ['merge-base', '--is-ancestor', sha, base]);
-        if (ancestor.code === 0) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
+        if (ancestor.code === 0) {
+          if (await ownCommitIn(repo, branch, sha, base)) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
+          const unmoved = `branch ${branch} has no commit of its own: its tip ${sha.slice(0, 12)} is a commit of ${base}, and no commit on its reflog was made on it, so being inside ${base} proves nothing about its work`;
+          const merged = (await prsWithTip(branch, sha, worktree && fs.existsSync(worktree) ? worktree : repo)).find((entry) => entry.state === 'MERGED');
+          if (merged) return { safe: true, how: `branch ${branch} is pushed and pull request #${merged.number} is merged`, sha, pr: merged.number };
+          return { safe: false, how: unmoved, sha, noOwnCommit: true };
+        }
       }
       // Proof 2: every commit on the branch sits on a remote branch, as the last fetch saw it.
       const counted = await git(repo, ['rev-list', '--count', sha, '--not', '--remotes']);

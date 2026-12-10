@@ -100,6 +100,21 @@ Doctor asks the running daemon which herdr it found and where. When the daemon f
 
 To fix it, set `HERDR_BIN_PATH` in the environment of the session that starts the daemon, or put herdr on your login shell's PATH. Then run `bellwether drain`, which starts a daemon from that shell, with the new environment.
 
+### The gh, git and ssh programs the daemon runs
+
+Besides herdr, the daemon runs `gh`, `git` and `ssh`. Retirement proves a worktree's work is safe with `git`, and finds a squash-merged pull request with `gh`. Each relay connection to another machine runs over `ssh`.
+
+A service unit gives the daemon it starts a short PATH, which often leaves out `~/.local/bin` or Homebrew. Before 0.1.36, a missing `gh` read as unmerged work, and retirement kept every squash-merged worktree.
+
+At its start the daemon now looks for each program in this order:
+
+1. The machine file, as `{"binaries": {"gh": "/path/to/gh"}}`. A path that is not an executable file is an error, and the search stops there.
+2. The inherited PATH.
+3. The PATH of your login shell, read once.
+4. The install directories that the herdr search uses.
+
+A program the daemon found only at step 3 or 4 keeps that path for every later run. Doctor prints where the running daemon found each one, and warns for one it found nowhere, with what that costs. When retirement still can't run `gh`, its refusal says that `gh` is missing, not that the work is unmerged, and gives the machine file entry that fixes it.
+
 ### Choosing which herdr session to watch
 
 A machine can run several herdr sessions: herdr's default one, plus one for each session that `herdr --session NAME` starts.

@@ -36,7 +36,7 @@ import { closedAfterKeptRestart, sameSession } from './pane-fate.ts';
 import { resumedChildFor } from './adopted-session.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
-import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, ParentRecord, RelayHostState, ReportVia, SpoolReport } from './types.ts';
+import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, ParentRecord, RelayHostState, RelayVerdict, ReportVia, SpoolReport } from './types.ts';
 import { giftReceipt, giftedHolder } from './give.ts';
 import { backInPane } from './adopt.ts';
 import { parsePane, type HerdrPane } from './herdr-client.ts';
@@ -46,10 +46,11 @@ import { removeRelayRecord } from './relay-records.ts';
 import { ClaimHeldElsewhere } from './remote.ts';
 import { releaseWorkspace } from './workspace.ts';
 import { endingOf } from './link-ending.ts';
-import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
+import { harnessSeen, muteEnded, muteFound, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
+import { muteText } from './mute.ts';
 import { agentNamed } from './placement.ts';
 import { DEFAULT_INACTIVE_MS, INACTIVE_BATCH_WAIT_MS, batchedNotice, inactiveDueAfter, releasable } from './inactivity.ts';
-import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
+import { busyAt, inactiveNoticed, judgedFarEnded, judgedFarFrom, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
 import { cleanupDone, cleanupExpired, cleanupLeft, cleanupSuperseded } from './cleanup-pending.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 
@@ -1312,6 +1313,17 @@ export class Watcher {
       // (issue #512). The parent hears which call either way.
       const inside = turn?.call;
       const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined, unreachable: away }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
+      // A child its own machine judges gets its stuck, inactive and idle
+      // events from there (issue #693), so a turn end reaches the parent from
+      // one source. The parent still answers a dialog and reads an exit.
+      if (event !== 'blocked' && event !== 'exited' && this.judgedFar(child, event ?? 'stuck', seqHere(child))) {
+        // The state keeps the turn this watcher last told, not the one it
+        // passed over, so the record never claims a turn the parent heard
+        // from nobody. A verdict read while this pass waited set it last.
+        const latest = this.states.get(child.id);
+        this.states.set(child.id, { ...next, reportedFor: latest && latest.paneId === next.paneId ? latest.reportedFor : state.reportedFor });
+        continue;
+      }
       // A pane herdr closed with no event reaching this watcher, as a
       // subscription that went quiet on a far link does, would otherwise raise
       // one stuck and one inactivity alert about a pane that no longer exists.
@@ -1829,10 +1841,14 @@ export class Watcher {
    * moves its clock, and its screen does not stand in.
    */
   private async turnRecord(child: ChildRecord, state: ClassifierState): Promise<{ movedAt?: number; call?: ActivityCall } | undefined> {
-    // TODO(api): a child on another machine keeps the screen diff in
-    // childIsBusy until its own machine judges it and relays the verdict
-    // (issue #693, the far half): its transcript and its adapter's events are
-    // on that machine, and no clock crosses.
+    // TODO(api): a child on another machine is judged there once that
+    // machine's daemon says so (judgedFar, issue #693), and this watcher then
+    // offers none of its stuck, inactive or idle events. Until then, after
+    // that machine hands judging back, and for good on a machine whose
+    // Bellwether predates the far judge or for a harness that keeps no record
+    // that machine can read, the screen diff in
+    // childIsBusy stands in: its transcript and its adapter's events are on
+    // that machine, and no clock crosses.
     if (hostOf(child) !== LOCAL_HOST) return undefined;
     const source = harnessFor(child.kind)?.classify.activity;
     if (source !== 'events' && source !== 'transcript') return undefined;
@@ -1969,6 +1985,7 @@ export class Watcher {
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
     if (report.schedule) return this.acceptSchedule(report, report.schedule);
+    if (report.verdict) return void this.acceptVerdict(report, report.verdict).catch((error: unknown) => this.log(`could not offer the verdict ${report.receipt ?? ''} for child ${report.childId ?? report.childName}: ${(error as Error).message}`));
     if (report.workflow) return this.acceptWorkflow(report, report.workflow);
     if (report.mute) return this.acceptMute(report, report.mute);
     const record = readParent(this.parentId);
@@ -1999,6 +2016,111 @@ export class Watcher {
     const path = report.via ? `, ${reportViaLine(report.via, report.toolOffered)}` : '';
     this.offer(child, 'report', `${childLabel(child)} reported ${label}${path}:\n${report.text}`, report.via);
     this.publish();
+  }
+
+  /**
+   * A verdict the child's own machine reached about it (issue #693), read from
+   * the spool line this daemon wrote when the relay handed it over. That
+   * machine read the turn from the harness's own record, so the parent offers
+   * the event as it would its own, and writes what it told on the record
+   * before the offer, as its own pass does.
+   */
+  private async acceptVerdict(report: SpoolReport, verdict: RelayVerdict): Promise<void> {
+    const child = readParent(this.parentId)?.children.find((entry) => entry.id === report.childId);
+    if (!child || (child.exitedAt && !child.awaitsResume)) return;
+    const now = this.now();
+    const held = this.states.get(child.id);
+    const state = held && held.paneId === child.paneId ? held : seedFor(child, now, { crossed: held !== undefined });
+    const call = verdict.call ? { id: verdict.call.id, tool: verdict.call.tool, since: Date.parse(verdict.call.since), ...(verdict.call.detail ? { detail: verdict.call.detail } : {}) } : undefined;
+    const quietSince = verdict.quietSince ? Date.parse(verdict.quietSince) : now;
+    if (verdict.event === 'judging') {
+      // No event for the parent: from here on that machine's verdicts speak
+      // for this pane. A second announcement for the pane, from a daemon there
+      // that stopped before it wrote the first down, can name a later base
+      // turn, and the parent keeps the higher one, so every turn up to it
+      // stays its own to tell (FarJudge.tla).
+      // An announcement from an epoch that machine handed back, or older than
+      // the one this record holds, crossed late and takes nothing back.
+      const pane = verdict.paneId;
+      const epoch = verdict.epoch ?? 1;
+      if (!pane || pane !== child.paneId || epoch <= (child.farReleased ?? 0)) return;
+      const held = child.judgedFar?.paneId === pane ? child.judgedFar : undefined;
+      if (held && (held.epoch ?? 1) > epoch) return;
+      const after = held?.after === undefined ? verdict.completionSeq : verdict.completionSeq === undefined ? held.after : Math.max(held.after, verdict.completionSeq);
+      if (!held || held.after !== after || (held.epoch ?? 1) !== epoch) updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after, epoch));
+      return;
+    }
+    if (verdict.event === 'released') {
+      // That machine can no longer judge the child, so this watcher judges it
+      // again from its next turn (FarJudge.tla, OneJudge).
+      const epoch = verdict.epoch ?? 1;
+      if (epoch > (child.farReleased ?? 0)) updateChild(this.parentId, child.id, (entry) => judgedFarEnded(entry, epoch));
+      return;
+    }
+    if (verdict.event === 'mute') {
+      // The finding of #552 for a child on another machine, written through the same owner as a local one.
+      const mute = verdict.mute;
+      if (!mute || child.mute) return;
+      updateChild(this.parentId, child.id, (entry) => muteFound(entry, mute));
+      this.offer(child, 'mute', muteText(child, mute, false));
+      this.publish();
+      return;
+    }
+    if (verdict.event === 'heard') {
+      if (child.mute) updateChild(this.parentId, child.id, (entry) => muteEnded(entry));
+      return;
+    }
+    // A stuck, inactive or idle verdict from an epoch that machine handed
+    // back, or older than the one this record holds, is not heard: this
+    // watcher judges the child again. One that crossed ahead of its own
+    // announcement is heard, because this watcher stopped no turn of its own
+    // for it, and the turn and call checks below keep the two from doubling
+    // (FarJudge.tla, Heard).
+    const epoch = verdict.epoch ?? 1;
+    if (epoch <= (child.farReleased ?? 0) || epoch < (child.judgedFar?.epoch ?? 1)) return;
+    if (verdict.event === 'stuck') {
+      // That machine wrote the call before it sent the verdict, and this record keeps it too, so a copy never tells one call twice.
+      if (call && child.stuckCall === call.id) return;
+      if (call) updateChild(this.parentId, child.id, (entry) => stuckCallTold(entry, call.id));
+      this.states.set(child.id, { ...state, ...(call ? { firedStuckCall: call.id } : { firedStuckSince: quietSince }) });
+      this.offer(child, 'stuck', await this.describe(child, 'stuck', quietSince, now, undefined, call));
+    } else if (verdict.event === 'inactive') {
+      const notices = verdict.notices ?? 1;
+      const since = new Date(quietSince).toISOString();
+      const kind = call ? 'call' : 'activity';
+      updateChild(this.parentId, child.id, (entry) => inactiveNoticed(entry, since, notices, kind));
+      this.offer(child, 'inactive', await this.describe(child, 'inactive', quietSince, now, call), undefined, { inactiveSince: since, notice: notices, quietKind: kind });
+    } else {
+      const seq = verdict.completionSeq;
+      const pane = verdict.paneId ?? child.paneId;
+      // This watcher told that turn itself before it read that the child's machine judges it.
+      if (seq !== undefined && child.turnNotified?.paneId === pane && child.turnNotified.seq >= seq) return;
+      if (verdict.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, verdict.turnFailed));
+      else if (child.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, undefined));
+      if (seq !== undefined && pane === child.paneId) {
+        updateChild(this.parentId, child.id, (entry) => turnTold(entry, pane, { crossing: false, seq, baseline: undefined }));
+        this.states.set(child.id, { ...state, reportedFor: seq });
+      }
+      const age = this.age(Date.parse(child.startedAt));
+      const text = verdict.turnFailed ? this.describeFailure(child, verdict.turnFailed) : verdict.lastMessage ? `${childLabel(child)} went idle after ${age}${silence(child)}:\n${verdict.lastMessage.trim()}` : await this.describe(child, 'idle', quietSince, now);
+      this.offer(child, 'idle', text);
+    }
+    this.publish();
+  }
+
+  /**
+   * Whether the child's own machine judges this event and sends it as a
+   * verdict (issue #693): that machine said so for the pane the child runs in
+   * now. A turn up to the one it counts after stays this watcher's to tell,
+   * so a turn that ended as that machine began is never told by neither
+   * side (FarJudge.tla, StopAtJudging). The record is read again, because a
+   * verdict read from the spool while this pass waited may have changed it.
+   */
+  private judgedFar(child: ChildRecord, event: ChildEventKind, seq: number | undefined): boolean {
+    if (hostOf(child) === LOCAL_HOST) return false;
+    const judged = (readParent(this.parentId)?.children.find((entry) => entry.id === child.id) ?? child).judgedFar;
+    if (!judged || judged.paneId !== child.paneId) return false;
+    return !(event === 'idle' && judged.after !== undefined && seq !== undefined && seq <= judged.after);
   }
 
   /**

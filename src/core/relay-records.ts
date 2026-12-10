@@ -11,7 +11,7 @@ import { store } from './store/index.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
 import type { SecretDelivery } from './secrets.ts';
-import type { FarDepthRequest, ReportStatus, ReportVia } from './types.ts';
+import type { FarDepthRequest, RelayVerdict, ReportStatus, ReportVia } from './types.ts';
 
 export const RELAY_SCHEMA = 1;
 
@@ -109,6 +109,42 @@ export interface RelayRecord {
    * and this machine keeps only what it still has to hand over (issue #320).
    */
   secretInstance?: string;
+  /**
+   * The thresholds the parent set for the child, in milliseconds, so this
+   * machine judges it by them (issue #693). Absent means the default.
+   */
+  stuckMs?: number;
+  inactiveMs?: number;
+  /**
+   * The id of the call the last stuck verdict named, written before the
+   * verdict goes in the outbox, so a daemon here that starts again never
+   * tells one call twice (issue #693).
+   */
+  stuckCall?: string;
+  /**
+   * When this machine found the child's run unable to report and sent its
+   * parent that verdict, so a run is told once (issue #552). A registration
+   * for a new run drops it.
+   */
+  mute?: string;
+  /**
+   * The pane this machine told the parent it judges the child in, written
+   * before that verdict goes in the outbox (issue #693).
+   */
+  judging?: string;
+  /**
+   * The session and the herdr socket the child's adapter named when this
+   * machine began to judge it, so a daemon here that starts again follows the
+   * pane with no hello (issue #693).
+   */
+  judgedIn?: { session?: string; herdr: string };
+  /** The epoch this machine judges in, which each hand-back raises; 1 when absent. */
+  judgeEpoch?: number;
+  /**
+   * The newest turn this machine sent an idle verdict for, with the pane that
+   * ran it, written before the verdict goes in the outbox (issue #693).
+   */
+  turnTold?: { seq: number; paneId: string };
 }
 
 /** One report waiting for the parent's daemon to collect it. */
@@ -173,12 +209,29 @@ export interface ForwardEntry {
    * record ends every request and grant of the earlier one (issue #320).
    */
   secretEnded?: { earlier?: string; now: string };
+  /**
+   * Set on an entry that carries no report but a verdict this machine reached
+   * about the child (issue #693). Its status and text read as a progress
+   * report, for a parent's daemon that predates the field.
+   */
+  verdict?: RelayVerdict;
 }
 
 /** A receipt that names one report, so a retried forward is accepted once. */
 /** The receipt of the relay outbox entry that keeps a relay-retire answer, named after its request (issue #242). */
 export function retireAnswerReceipt(requestId: string): string {
   return `rr-${requestId}`;
+}
+
+/**
+ * The receipt of a verdict the far judge sends, from what it tells: the pane
+ * it judges in, the call it names or the turn it ends (issue #693). A daemon
+ * that stops between appending the entry and writing the relay record sends
+ * it again after its start under the same receipt, and the parent's daemon
+ * takes a receipt once (model/FarJudge.tla, FreshReceipts).
+ */
+export function verdictReceipt(childId: string, key: string): string {
+  return `rv-${crypto.createHash('sha256').update(`${childId}\0${key}`).digest('hex').slice(0, 16)}`;
 }
 
 export function newReportReceipt(): string {
@@ -222,6 +275,8 @@ export interface RelayParentList {
   parentId: string;
   childIds: string[];
   at: string;
+  /** Whether the parent's daemon said, at its last subscribe, that it takes verdicts (issue #693). */
+  verdicts?: boolean;
 }
 
 export function readRelayParentList(parentId: string): RelayParentList | undefined {

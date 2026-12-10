@@ -24,6 +24,9 @@ export interface RelayRegistration {
   /** Where relay-register wrote this run's brief on this machine. */
   brief?: string;
   registeredAt: string;
+  /** The thresholds the parent set for the child, which this machine judges it by (issue #693). */
+  stuckMs?: number;
+  inactiveMs?: number;
 }
 
 /**
@@ -32,7 +35,7 @@ export interface RelayRegistration {
  * like a report, but none is one, so the count a person sees leaves them out.
  */
 export function reportsWaiting(childId: string, forwards: readonly ForwardEntry[] = listForwards()): number {
-  return forwards.filter((entry) => entry.childId === childId && !entry.refused && !entry.messageRead && !entry.restartAnswer && !entry.retireAnswer && !entry.retire && !entry.teleport && !entry.peer).length;
+  return forwards.filter((entry) => entry.childId === childId && !entry.refused && !entry.messageRead && !entry.restartAnswer && !entry.retireAnswer && !entry.retire && !entry.teleport && !entry.peer && !entry.verdict).length;
 }
 
 /**
@@ -53,7 +56,7 @@ export function reportsWaiting(childId: string, forwards: readonly ForwardEntry[
  * retirement and teleport requests go when the parent's daemon takes them.
  */
 export function registeredRecord(existing: RelayRecord | undefined, run: RelayRegistration, unforwarded: number): RelayRecord {
-  const { retiredAt: _retired, adopted: _adopted, paneId: _pane, session: _session, unforwarded: _count, cwd: _cwd, brief: _brief, ...kept } = existing ?? ({} as Partial<RelayRecord>);
+  const { retiredAt: _retired, adopted: _adopted, paneId: _pane, session: _session, unforwarded: _count, cwd: _cwd, brief: _brief, mute: _mute, ...kept } = existing ?? ({} as Partial<RelayRecord>);
   return {
     ...kept,
     schema: RELAY_SCHEMA,
@@ -64,6 +67,8 @@ export function registeredRecord(existing: RelayRecord | undefined, run: RelayRe
     ...(run.cwd ? { cwd: run.cwd } : {}),
     ...(run.brief ? { brief: run.brief } : {}),
     registeredAt: run.registeredAt,
+    ...(run.stuckMs === undefined ? {} : { stuckMs: run.stuckMs }),
+    ...(run.inactiveMs === undefined ? {} : { inactiveMs: run.inactiveMs }),
     ...(unforwarded > 0 ? { unforwarded } : {}),
   };
 }

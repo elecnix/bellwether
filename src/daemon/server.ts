@@ -20,7 +20,7 @@ import { onStoreChanged } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
 import { machineHerdrResolver, startMachineHerdr } from '../core/machine-config.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
@@ -424,7 +424,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     closeResolve = resolve;
   });
 
-  const herdrOfThisMachine = options.herdr ?? (() => new HerdrClient());
+  const herdrOfThisMachine = options.herdr ?? (() => machineHerdrClient());
   /** The quiet pass that runs now. A later call asks for one more pass after it. */
   let quietRun: Promise<void> | undefined;
   let quietAgain = false;
@@ -2150,7 +2150,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const answer = await takeParentCross({ clientFor: machineClients(new HerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
+          const answer = await takeParentCross({ clientFor: machineClients(machineHerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
           log(`crossing-take: ${request.parentId} taken, pane ${answer.paneId}, told ${answer.told.length}, untold ${answer.untold.length}`);
           reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         } catch (error) {

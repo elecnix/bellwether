@@ -395,6 +395,24 @@ export function parsePane(value: unknown): HerdrPane | undefined {
 }
 
 /** A thin typed wrapper over one herdr server, local or on a saved machine. */
+/**
+ * This machine's herdr, resolved at each connection rather than once (issue
+ * #504). A daemon whose machine file names no session still builds this
+ * client, and each request then fails with MachineHerdrUnset, which names the
+ * command, where the caller can record it; a session named later takes effect
+ * at the next request, without a new client.
+ */
+export function machineHerdrClient(): HerdrClient {
+  return new HerdrClient({
+    label: 'this machine',
+    dial: (onReady) => {
+      const connection = net.createConnection(resolveSocketPath());
+      connection.on('connect', onReady);
+      return connection;
+    },
+  });
+}
+
 export class HerdrClient {
   /** The local socket, or a `machine:` label for a client that dials a bridge. */
   readonly socketPath: string;

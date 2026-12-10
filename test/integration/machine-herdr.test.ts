@@ -163,6 +163,25 @@ test('a fresh machine with two sessions and nothing to seed from refuses herdr c
   assert.match(doctorAfter.stdout, /ok {4}herdr session: hosttest, from .*machine\.json \(named by a person\)/);
 });
 
+test('a scheduled spawn whose owner has no child, no hello and no machine file entry is refused by name, and never opens in herdr\'s default session', async (t) => {
+  const space = await machine(t);
+  asMachine(t, space);
+  // The owner never said hello from a pane here, and has no child here.
+  const owner = saveParent(emptyParent('claude-code', `owner-${path.basename(space.root)}`, space.root, { paneId: 'w1:p0', workspaceId: 'w1' }));
+  const store = openStore(space.home);
+  const created = Date.now() - 2 * 3_600_000;
+  const job = addJob(store, { name: 'nightly', owner: owner.id, schedule: { every: '1h' }, until: new Date(Date.now() + 86_400_000).toISOString(), spawn: { kind: 'codex', cwd: space.root }, brief: 'Tick.', retireWhen: 'nothing is left', tickText: 'Tick.' }, created);
+  store.updateJob(job.id, (record) => ({ ...record, nextDueAt: new Date(created + 3_600_000).toISOString() }));
+  // Two sessions answer and nothing names one, so the file stays without a herdr key.
+  await startDaemon(space);
+  await waitFor(() => (openStore(space.home).job(job.id)?.history.length ?? 0) >= 1, 20_000);
+  const tick = openStore(space.home).job(job.id)?.history[0];
+  assert.notEqual(tick?.action, 'spawned', JSON.stringify(tick));
+  assert.match(tick?.evidence ?? '', /watches no herdr session/, JSON.stringify(tick));
+  assert.match(tick?.evidence ?? '', /bellwether machine herdr --session NAME/, JSON.stringify(tick));
+  for (const [name, fake] of Object.entries(space.herdr)) assert.ok(!fake.requests.some((request) => request.method === 'tab.create'), `a tab opened in herdr session ${name}`);
+});
+
 test('doctor names the seeded session and where it came from, and says when it holds no pane while another session does', async (t) => {
   const space = await machine(t);
   await startDaemon(space, { HERDR_SESSION: 'default' });

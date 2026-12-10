@@ -364,7 +364,7 @@ export const patchTools: ToolDefinition[] = [
 export const workflowTools: ToolDefinition[] = [
   {
     name: WORKFLOW_START_TOOL,
-    description: "Start a workflow: a script the daemon runs in a process of its own, which starts each step as an ordinary child agent and resumes after a crash or a daemon restart without starting a finished step again. The script is the body of an async function. It calls agent(prompt, { harness, cwd, via, model }), which resolves to the step's report or null; parallel(items, fn); pipeline(items, ...stages); phase(name); log(text); and hints(). It reads args and budget, and has no clock, randomness, file system or network. The reply gives the workflow's id; its end arrives as one event with the script's return value. Caps come from this machine's workflows.json, and the request can only lower them. A step cannot start a workflow.",
+    description: "Start a workflow: a script the daemon runs in a process of its own, which starts each step as an ordinary child agent and resumes after a crash or a daemon restart without starting a finished step again. The script is the body of an async function. It calls agent(prompt, { harness, machine, cwd, via, model }), where machine names a saved herdr machine and defaults to this one, and which resolves to the step's report or null; parallel(items, fn); pipeline(items, ...stages); phase(name); log(text); and hints(). It reads args and budget, and has no clock, randomness, file system or network. The reply gives the workflow's id; its end arrives as one event with the script's return value. Caps come from this machine's workflows.json, and the request can only lower them. A step cannot start a workflow.",
     schema: {
       type: 'object',
       properties: {

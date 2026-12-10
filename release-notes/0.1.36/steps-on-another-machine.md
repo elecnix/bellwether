@@ -1,0 +1,1 @@
+A workflow's `agent` call now takes `machine`, so a step can run on another machine. The name goes through the same lookup and checks `agent_spawn` uses, and the step opens in that machine's herdr under the workflow's own record on this machine. Its report crosses the relay as any far child's does, and a daemon that restarts reattaches to it instead of starting it again.

@@ -1580,6 +1580,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         services.delete(holderId);
       },
       adopted: (holderId, childId) => services.get(holderId)?.adopted?.(childId),
+      // A step on another machine goes through the same lookups agent_spawn uses (issue #717).
+      far: {
+        clientFor: (host, session) => machineClients(herdrOfThisMachine())(host, session),
+        registerRemote: (holder, child, brief, settings, channels) => remote.register(holder, child, brief, settings, channels),
+        resolveRemoteRoute: (host, request) => remote.route(host, request),
+        cleanupRemote: (child) => remote.cleanup(child),
+      },
     }),
     runner: workflowSupervisor,
     ...(options.workflowRestartDelay ? { restartDelay: options.workflowRestartDelay } : {}),

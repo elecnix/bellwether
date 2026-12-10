@@ -9,11 +9,13 @@ import { writeReport } from '../core/report.ts';
 import type { Inbox } from '../core/send.ts';
 import { spawnChild, type SpawnOptions } from '../core/spawn.ts';
 import type { Store } from '../core/store/interface.ts';
-import type { OutboxEntry, ParentRecord, WorkflowNotice } from '../core/types.ts';
+import type { ChildRecord, OutboxEntry, ParentRecord, WorkflowNotice } from '../core/types.ts';
 import type { WorkflowRecord } from '../core/workflow-types.ts';
 import { parseWorkspaces } from '../core/workspace.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
-import { localChildrenHerdr } from '../core/herdr-link.ts';
+import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import type { FarRoute } from '../core/routes.ts';
+import type { RegisterRemote } from '../core/spawn.ts';
 import type { EngineDeps } from './workflow-engine.ts';
 import type { ParentService } from './service.ts';
 
@@ -26,6 +28,19 @@ export interface WorkflowHostOptions {
   now: () => number;
   /** A herdr client on the socket named, which a step's spawn reaches its holder's herdr through. */
   herdrAt(socketPath: string): HerdrClient;
+  /**
+   * A step on another machine, which the daemon reaches by the same lookups
+   * `agent_spawn` uses: herdr there, the registration that lets the child
+   * report, the route lookup on that machine, and its cleanup. Absent when the
+   * daemon holds no relay, and then a step that names a machine is refused.
+   */
+  far?: {
+    clientFor(host: string, session?: string): Promise<HerdrClient>;
+    /** The registration that lets the child report, for the holder the step belongs to. */
+    registerRemote?: (holder: ParentRecord, ...rest: Parameters<RegisterRemote>) => ReturnType<RegisterRemote>;
+    resolveRemoteRoute?: FarRoute;
+    cleanupRemote?: (child: ChildRecord) => Promise<void>;
+  };
   inbox?: Inbox;
   /** The service that watches a workflow's parent record, started when none runs. */
   holderService(holder: ParentRecord): ParentService;
@@ -76,7 +91,7 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
         name: call.name,
         cwd: call.cwd,
         prompt: call.prompt,
-        host: LOCAL_HOST,
+        host: call.machine ?? LOCAL_HOST,
         maxDepth: depth.ceiling,
         spawnerCeiling: depth.spawnerCeiling,
         // The workflow's directory existed before the step did, so retirement leaves it alone.
@@ -84,12 +99,18 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
         ...(call.via === undefined ? {} : { via: call.via }),
         ...(call.model === undefined ? {} : { model: call.model }),
       };
-      const client = stepHerdr(holder);
+      const host = call.machine ?? LOCAL_HOST;
+      const far = options.far;
+      if (host !== LOCAL_HOST && !far) throw new Error(`the step ${spawnOptions.name} was placed on machine ${host}, and this daemon holds no relay to it`);
+      // On this machine src/core/herdr-link.ts places the step; on another, agent_spawn's own lookup decides which session there holds its children (issue #504).
+      const client = host === LOCAL_HOST ? stepHerdr(holder) : await (far as NonNullable<typeof far>).clientFor(host, farChildrenSession(holder, host));
       const { child } = await spawnChild(client, holder, spawnOptions, undefined, {
         beforeRecord,
         ...(options.inbox ? { inbox: options.inbox } : {}),
         from: `Bellwether, for the workflow ${holder.workflowId ?? holder.id}`,
-        localWorkspaces: async () => parseWorkspaces(await client.workspaceList()),
+        ...(host === LOCAL_HOST
+          ? { localWorkspaces: async () => parseWorkspaces(await client.workspaceList()) }
+          : { ...(far?.registerRemote ? { registerRemote: ((...rest: Parameters<RegisterRemote>) => (far.registerRemote as NonNullable<typeof far.registerRemote>)(holder, ...rest)) } : {}), ...(far?.resolveRemoteRoute ? { resolveRemoteRoute: far.resolveRemoteRoute } : {}), ...(far?.cleanupRemote ? { cleanupRemote: far.cleanupRemote } : {}) }),
       });
       options.adopted?.(holder.id, child.id);
       options.log(`workflow ${holder.workflowId}: started step ${child.name} (${child.id}) in pane ${child.paneId}`);

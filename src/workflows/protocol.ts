@@ -26,6 +26,8 @@ export interface AgentCall {
   /** A route, as agent_spawn takes it. */
   via?: string;
   model?: string;
+  /** The machine the step runs on, as agent_spawn takes it. This machine when absent. */
+  machine?: string;
 }
 
 /** Daemon to runner. */

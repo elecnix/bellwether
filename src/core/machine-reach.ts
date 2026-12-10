@@ -31,6 +31,8 @@ export function sshNeverConnected(text: string): boolean {
 /** What the relay recorded about one machine, as `~/.bellwether/relay/hosts.json` keeps it. */
 export interface MachineRecord {
   lastConnectedAt?: string;
+  /** When the relay last tried the machine and the attempt ended, which an older daemon's record lacks (issue #514). */
+  lastAttemptAt?: string;
   lastError?: string;
 }
 
@@ -45,7 +47,9 @@ export interface MachineRecord {
  * the field, because a relay line quotes what the relay recorded, while a move
  * line quotes the probe it ran itself.
  */
-export function machineReachDetail(lastSeen: string | undefined, error: string | undefined, field: 'last error' | 'error'): string {
+export function machineReachDetail(lastSeen: string | undefined, error: string | undefined, field: 'last error' | 'error', lastTried?: string): string {
   const seen = lastSeen ? `last seen ${lastSeen}` : 'never seen by the relay';
-  return `${seen}, ${error ? `${field} ${error}` : 'and no error recorded'}`;
+  // When the fleet last tried is a separate time from when it last saw the machine, and neither stands in for the other (issue #514).
+  const tried = lastTried ? `, last tried ${lastTried}` : '';
+  return `${seen}${tried}, ${error ? `${field} ${error}` : 'and no error recorded'}`;
 }

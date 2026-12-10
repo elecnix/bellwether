@@ -642,7 +642,7 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
           console.log(`  info  move ${machineLabel(host)}: not checked, because it is unreachable, and the relay line above says when it was last seen and the last error`);
         } else {
           warned.add(host);
-          const detail = `unreachable, ${machineReachDetail(record?.lastConnectedAt, failure.message, 'error')}`;
+          const detail = `unreachable, ${machineReachDetail(record?.lastConnectedAt, failure.message, 'error', record?.lastAttemptAt)}`;
           if (unreachable === 'fail') {
             bad(`move ${machineLabel(host)}`, detail);
             failures += 1;
@@ -1678,8 +1678,10 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
           // The ending this line judged, not the record read again: a retry can write the record while doctor runs, and the
           // line must quote the error it decided on (issues #550, #568). The last-seen time has no live source, so it stays there.
           const why = endingOf(state)?.text;
-          const seen = state.lastConnectedAt ?? (known[state.host] ?? known[state.target ?? ''])?.lastConnectedAt;
-          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error')}${relayProgress(state)}`;
+          const record = known[state.host] ?? known[state.target ?? ''];
+          const seen = state.lastConnectedAt ?? record?.lastConnectedAt;
+          const tried = state.lastAttemptAt ?? record?.lastAttemptAt;
+          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error', tried)}${relayProgress(state)}`;
           if (unreachable === 'fail') {
             bad(line.label, detail);
             failures += 1;

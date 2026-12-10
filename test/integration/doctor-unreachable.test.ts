@@ -228,7 +228,7 @@ function printedError(stdout: string, label: string): string | undefined {
   return line?.match(/, (?:last error|error) (.*?)(?:; (?:reconnecting|still connecting) since .*)?$/)?.[1];
 }
 
-const WARN_AWAY = /^ {2}warn {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last error .+; (?:reconnecting|still connecting) since .*, [0-9]+ attempt\(s\), 1 child\(ren\) there$/m;
+const WARN_AWAY = /^ {2}warn {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last tried \d{4}-\d\d-\d\dT[\d:.]+Z, last error .+; (?:reconnecting|still connecting) since .*, [0-9]+ attempt\(s\), 1 child\(ren\) there$/m;
 const FAIL_AWAY = /^ {2}fail {2}relay away-box: /m;
 /** What the relay writes for a machine ssh never reached: the route error, and the name herdr could not resolve. */
 const OFF_MACHINE_ERROR = /No route to host|Could not resolve hostname|could not be resolved|could not be named/i;
@@ -278,7 +278,7 @@ test('a machine that answers with a wrong answer stays a failure, and the run ex
 test('--unreachable fail counts an absent machine, so a caller can keep the strict answer (issue #511)', async (t) => {
   const { result } = await fleetAndDoctor(t, 'off', ['--unreachable', 'fail']);
   assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stdout, /^ {2}fail {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last error /m, result.stdout);
+  assert.match(result.stdout, /^ {2}fail {2}relay away-box: unreachable, last seen 2026-11-30T21:11:51\.000Z, last tried \d{4}-\d\d-\d\dT[\d:.]+Z, last error /m, result.stdout);
   assert.match(result.stdout, /^ {2}fail {2}move machine off-box: unreachable, never seen by the relay, error /m, result.stdout);
   assert.doesNotMatch(result.stdout, /^ {2}warn {2}relay away-box:/m, 'the strict answer has no warning to read');
 });

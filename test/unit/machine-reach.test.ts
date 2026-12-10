@@ -61,3 +61,14 @@ test('a move line quotes the probe it ran, and says never seen when the relay re
 test('a time with no error still gives the time, and says no error was recorded', () => {
   assert.equal(machineReachDetail('2026-11-30T21:11:51.000Z', undefined, 'last error'), 'last seen 2026-11-30T21:11:51.000Z, and no error recorded');
 });
+
+test('the detail names when the relay last tried the machine apart from when it last saw it (issue #514)', () => {
+  assert.equal(
+    machineReachDetail('2026-11-30T21:26:29.526Z', 'ssh: connect to host vandenberg port 22: No route to host', 'last error', '2026-12-01T00:11:02.000Z'),
+    'last seen 2026-11-30T21:26:29.526Z, last tried 2026-12-01T00:11:02.000Z, last error ssh: connect to host vandenberg port 22: No route to host',
+  );
+});
+
+test('a record an older daemon wrote, with no attempt time, reads as it did (issue #514)', () => {
+  assert.equal(machineReachDetail('2026-11-30T21:11:51.000Z', undefined, 'last error', undefined), 'last seen 2026-11-30T21:11:51.000Z, and no error recorded');
+});

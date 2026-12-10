@@ -3,6 +3,7 @@
 // under the home, anything a crash left behind, and the sessions still on
 // older code with what each would lose by ending. `describeUpgrade` is a pure
 // function of what `gatherUpgrade` read, so a test can hand it any machine.
+import { sessionOf } from '../core/holder.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -237,7 +238,10 @@ function inboxGap(sessions: UpgradeInput['sessions']): NonNullable<UpgradeInput[
     if (seen.has(session.parentId)) continue;
     const record = records.get(session.parentId);
     if (!record || !Array.isArray(record.channels)) continue;
-    const entry = harnesses().find((one) => one.harness === record.harness);
+    const harness = sessionOf(record)?.harness;
+    // A workflow's record loads no channel, so it has no inbox to miss.
+    if (!harness) continue;
+    const entry = harnesses().find((one) => one.harness === harness);
     if (!entry?.inboxChannel || !entry.inboxEnabled?.({ cwd: record.cwd, env: process.env })) continue;
     if (record.channels.includes(entry.inboxChannel)) continue;
     seen.add(session.parentId);

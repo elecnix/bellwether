@@ -1234,8 +1234,19 @@ export interface ParentRecord {
   /** The registry layout. A file without one predates version 2. */
   schema?: number;
   id: string;
-  harness: Harness;
-  session: string;
+  /**
+   * Who holds the record: a session, or a workflow whose steps are its
+   * children (docs/design/workflows.md). Absent means a session, as in every
+   * record written before workflows. src/core/workflows.ts alone writes
+   * `workflow`, and every reader asks src/core/holder.ts which it is.
+   */
+  readonly holder?: 'session' | 'workflow';
+  /** The workflow that holds the record, when `holder` is `workflow`. */
+  readonly workflowId?: string;
+  /** The harness of the session that holds the record. A workflow's record has none. Read it through holderOf. */
+  harness?: Harness;
+  /** The harness session that holds the record. A workflow's record has none. Read it through holderOf. */
+  session?: string;
   host: string;
   /**
    * The id of the machine whose daemon wrote this record, from that machine's

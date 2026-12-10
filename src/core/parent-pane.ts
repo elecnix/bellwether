@@ -11,6 +11,7 @@
 import type { HerdrPane } from './herdr-client.ts';
 import { sameSession } from './pane-fate.ts';
 import { mutateParent, readParent } from './registry.ts';
+import { sessionOf } from './holder.ts';
 import type { ParentRecord } from './types.ts';
 
 /** What the record should do about the pane herdr lists for its session. */
@@ -30,7 +31,10 @@ export interface PaneVerdictInput {
 
 /** The agent entry herdr lists for a session, preferring the pane the record names. */
 function holderOf(agents: readonly HerdrPane[], record: ParentRecord): HerdrPane | undefined {
-  const matches = agents.filter((pane) => sameSession(pane.agentSessionId, record.session));
+  const session = sessionOf(record)?.session;
+  // A workflow's record has no session, so no pane holds it.
+  if (!session) return undefined;
+  const matches = agents.filter((pane) => sameSession(pane.agentSessionId, session));
   return matches.find((pane) => pane.paneId === record.paneId) ?? matches[0];
 }
 
@@ -44,6 +48,7 @@ export function paneVerdict(record: ParentRecord, agents: readonly HerdrPane[], 
   if (record.releasedAt) return { kind: 'keep', why: 'another machine serves this record' };
   if (record.restartFailed) return { kind: 'keep', why: 'a restart that failed says what became of the pane' };
   if (record.crossing) return { kind: 'keep', why: 'a crossing of this session is under way' };
+  if (!sessionOf(record)) return { kind: 'keep', why: 'a workflow holds the record, and a workflow has no pane' };
   const holder = holderOf(agents, record);
   if (holder) {
     if (holder.paneId !== record.paneId) return { kind: 'follow', pane: holder, ...(record.paneId ? { from: record.paneId } : {}) };

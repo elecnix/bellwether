@@ -18,6 +18,7 @@ import path from 'node:path';
 import { acquiredBy } from './authority.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { harnessNamed } from './harnesses/index.ts';
+import { holderOf, requireSession } from './holder.ts';
 import { localMachineId } from './machine-identity.ts';
 import { addRelation, knowledgeKey, newKnowledgeEntry, rememberChildId, rememberName, type KnowledgeCard, type KnowledgeEntry, type KnowledgeRelation, type KnowledgeRelationKind } from './knowledge.ts';
 import { store } from './store/index.ts';
@@ -39,9 +40,13 @@ export function relationOf(kind: KnowledgeRelationKind, who: Relater, at: string
 }
 
 /** The relater a parent session is: the registry id it answers to, its name, and its machine. */
-export function parentRelater(parent: Pick<ParentRecord, 'id' | 'harness' | 'session' | 'host' | 'agentName'>): Relater {
-  return { address: parent.id, name: parent.agentName ?? `${parent.harness} session ${parent.session}`, host: parent.host };
+export function parentRelater(parent: Held & Pick<ParentRecord, 'host' | 'agentName'>): Relater {
+  const holder = holderOf(parent);
+  return { address: parent.id, name: parent.agentName ?? (holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`), host: parent.host };
 }
+
+/** The fields of a parent record that say who holds it, as src/core/holder.ts reads them. */
+type Held = Parameters<typeof holderOf>[0];
 
 /**
  * The card for a child on this machine: the resume details its record holds,
@@ -65,12 +70,13 @@ export function cardOfChild(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' 
 }
 
 /** The card for a session that has no child record here, such as its own top-level session. */
-export function cardOfSession(session: Pick<ParentRecord, 'harness' | 'session' | 'cwd' | 'host' | 'machineId'>): KnowledgeCard {
-  const kind = kindOfHarness(session.harness);
+export function cardOfSession(session: Held & Pick<ParentRecord, 'cwd' | 'host' | 'machineId'>): KnowledgeCard {
+  const holder = requireSession(session, 'A knowledge card of a session');
+  const kind = kindOfHarness(holder.harness);
   const place = session.cwd ? gitPlace(session.cwd) : {};
   return {
     kind,
-    session: session.session,
+    session: holder.session,
     host: session.host === LOCAL_HOST ? os.hostname() : session.host,
     ...(session.machineId ? { machineId: session.machineId } : {}),
     cwd: session.cwd,
@@ -166,7 +172,7 @@ export function ensureEntry(card: KnowledgeCard): KnowledgeEntry {
  * stage adds nothing, so a watcher that sees the session again does not fill
  * the ten slots, and one with another stage adds that one.
  */
-export function learnChild(parent: Pick<ParentRecord, 'id' | 'harness' | 'session' | 'host' | 'agentName'>, child: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>): KnowledgeEntry | undefined {
+export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName'>, child: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>): KnowledgeEntry | undefined {
   // A far child's entry is its own machine's to write: only that machine knows its id.
   if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
   const entry = ensureEntry(cardOfChild(child));
@@ -188,7 +194,7 @@ export function learnChild(parent: Pick<ParentRecord, 'id' | 'harness' | 'sessio
  * case of a write from a session the daemon registered without one, such as a
  * top-level session, or a child whose session herdr reported after its start.
  */
-export function learnOwn(parent: Pick<ParentRecord, 'id' | 'harness' | 'session' | 'cwd' | 'host' | 'machineId' | 'agentName'>, child?: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry {
+export function learnOwn(parent: Held & Pick<ParentRecord, 'cwd' | 'host' | 'machineId' | 'agentName'>, child?: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry {
   const entry = ensureEntry(child && child.session?.value && (child.host ?? LOCAL_HOST) === LOCAL_HOST ? cardOfChild(child) : cardOfSession(parent));
   if (!child) return entry;
   const who = parentRelater(parent);

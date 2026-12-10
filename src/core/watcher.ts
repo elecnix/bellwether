@@ -7,6 +7,7 @@
 // happened in between. After a disconnect the watcher takes a fresh snapshot
 // for the same reason.
 import { farChildrenSession } from './herdr-link.ts';
+import { sessionOf } from './holder.ts';
 import { childExited } from './delivery.ts';
 import { closingNow, restartFailureText } from './restart.ts';
 import { teleportTold } from './requests.ts';
@@ -1023,7 +1024,8 @@ export class Watcher {
       if ((CLOSE_EVENTS.has(event.event) || AGENT_EVENTS.has(event.event)) && this.ownPaneEvent) {
         const own = readParent(this.parentId);
         const session = sessionFrom(event.data['agent_session']);
-        const mine = own !== undefined && ((paneId !== undefined && own.paneId === paneId) || (session !== undefined && sameSession(session.value, own.session)));
+        const ownSession = own ? sessionOf(own)?.session : undefined;
+        const mine = own !== undefined && ((paneId !== undefined && own.paneId === paneId) || (session !== undefined && ownSession !== undefined && sameSession(session.value, ownSession)));
         if (mine) this.ownPaneEvent();
       }
       return;

@@ -5,6 +5,7 @@
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
 import { placementLines } from './core/herdr-link.ts';
+import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
@@ -446,7 +447,9 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   // that machine's to judge.
   const sessionEnv: LiveSessionEnv[] = [];
   for (const parent of listParents()) {
-    const sessionEntry = harnessNamed(parent.harness);
+    // A workflow's record launches no harness, so no variable of its environment can mute it.
+    const holder = sessionOf(parent);
+    const sessionEntry = holder ? harnessNamed(holder.harness) : undefined;
     if (sessionEntry) sessionEnv.push({ label: `session ${parent.id} (${sessionEntry.label})`, entry: sessionEntry, ...(parent.cwd ? { cwd: parent.cwd } : {}) });
     for (const child of parent.children) {
       if (child.exitedAt || hostOf(child) !== LOCAL_HOST) continue;
@@ -1062,13 +1065,20 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   const parent = readParent(parentId);
   if (!parent) throw new Error(`no parent ${parentId} on this machine, whose registries sit in ${path.join(bellwetherHome(), 'parents')}; \`bellwether parents\` lists the ones here, and a parent on another machine starts its children there`);
   // The daemon's invalid_hello names no record, so the registry that lacks a field is named here, before the hello (issue #569).
-  const missing = (['session', 'cwd'] as const).filter((field) => !parent[field]);
-  if (missing.length) throw new Error(`the parent registry ${parentId} has no ${missing.join(' and ')}, and a hello needs a session, cwd, host and herdr socket; \`bellwether parents\` lists the registries here, and a command run without --parent writes this folder's own with all four`);
+  // A command speaks as a session; a workflow's record has none to speak as, and gets the refusal that says so.
+  let holder: SessionHolder | undefined;
+  try {
+    holder = requireSession(parent, `bellwether ${command}`);
+  } catch (error) {
+    if (error instanceof NotASession) throw error;
+  }
+  const missing = [...(holder ? [] : ['session']), ...(parent.cwd ? [] : ['cwd'])];
+  if (!holder || missing.length) throw new Error(`the parent registry ${parentId} has no ${missing.join(' and ')}, and a hello needs a session, cwd, host and herdr socket; \`bellwether parents\` lists the registries here, and a command run without --parent writes this folder's own with all four`);
   // A record an earlier release wrote holds that empty $HOSTNAME, and this command answers for it rather than refusing every command after it (issue #569).
   const host = parent.host && parent.host !== 'unknown' ? parent.host : hostName();
   const daemon = await DaemonClient.connect({
-    harness: parent.harness,
-    session: parent.session,
+    harness: holder.harness,
+    session: holder.session,
     cwd: parent.cwd,
     host,
     paneId: parent.paneId,

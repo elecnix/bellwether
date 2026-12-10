@@ -67,20 +67,32 @@ interface Room {
 
 /** A daemon of the case's own, with the real service, and the real pi extension on it. */
 async function room(t: test.TestContext): Promise<Room> {
+  const pi = fakePi();
+  let daemon: Room['daemon'] | undefined;
+  let fake: FakeHerdr | undefined;
+  // node runs a case's after hooks in the order they were added, so this one
+  // runs before isolate() removes the root. The extension ends before its
+  // daemon: an extension still running when the daemon closes reconnects,
+  // finds no daemon, starts a detached one on this case's home, and the file
+  // then never exits (issue #583). Its last log line goes in before the root
+  // goes, so nothing writes the root back.
+  t.after(async () => {
+    await pi.fire('session_shutdown', {}, context(undefined));
+    const open = daemon;
+    if (open) await until('the extension to leave its daemon', () => open.connections() === 0);
+    await daemon?.close();
+    await fake?.stop();
+  });
   const { root, home } = isolate(t, 'bellwether-session-name-');
   const world = fakeWorld('w1');
   world.add({ pane_id: PANE, agent: 'pi', agent_status: 'idle', cwd: root, agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: path.join(root, 'session.jsonl') } });
-  const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
-  world.emit = (frame) => fake.send(frame);
+  fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
+  const herdr = fake;
+  world.emit = (frame) => herdr.send(frame);
   process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
   process.env['HERDR_PANE_ID'] = PANE;
   process.env['HERDR_WORKSPACE_ID'] = 'w1';
-  const daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), home, pruneEveryMs: false });
-  t.after(async () => {
-    await daemon.close();
-    await fake.stop();
-  });
-  const pi = fakePi();
+  daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), home, pruneEveryMs: false });
   const { default: bellwether } = (await import('../../src/integrations/pi/extension.ts')) as { default: (extension: unknown) => void };
   bellwether(pi);
   return { home, socketPath: daemon.socketPath, daemon, fake, world, pi };

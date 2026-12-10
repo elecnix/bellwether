@@ -49,6 +49,12 @@ test('an event delivered more than a minute late says so', () => {
   assert.match(text.split('\n')[0] ?? '', /at 05:31:02 UTC \(late by 5m00s: it happened at 05:31:02 UTC\)\.$/);
 });
 
+test('the late note measures to the time the daemon sent the event, whatever the adapter clock reads (issue #598)', () => {
+  const text = composeWatchEvent(pushed('e_1', { sentAt: '2026-01-01T05:41:02.000Z' }));
+  assert.equal(text.split('\n')[0], '[bellwether] Watch event e_1 from watch "example-watch" (plugin example-plugin), kind dm, at 05:31:02 UTC (late by 10m00s: it happened at 05:31:02 UTC).');
+  assert.equal(composeWatchEvent(pushed('e_1', { sentAt: 'not a time' }), Date.parse('2026-01-01T05:31:10.000Z')).split('\n')[0], '[bellwether] Watch event e_1 from watch "example-watch" (plugin example-plugin), kind dm, at 05:31:02 UTC.', 'an explicit time still wins');
+});
+
 test('a body moved to a file names the file instead of the text', () => {
   const text = composeWatchEvent(pushed('e_1', { text: 'the first 200 characters', bodyFile: '/tmp/example/bodies/e_1.txt' }), Date.parse('2026-01-01T05:31:02.000Z'));
   assert.match(text, /The whole body is in \/tmp\/example\/bodies\/e_1\.txt\./);

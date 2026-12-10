@@ -354,6 +354,7 @@ export class WatchService {
       ...(event.files ? { files: [...event.files] } : {}),
       marker: pickMarker(event.id, event.text, () => this.markerSuffix(record.id, event.id)),
       ...(record.messagesFrom ? { source: 'message' as const } : {}),
+      sentAt: new Date(this.now()).toISOString(),
     };
   }
 

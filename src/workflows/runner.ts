@@ -18,12 +18,11 @@ import vm from 'node:vm';
 import { HEARTBEAT_MS, type AgentCall, type FromRunner, type ToRunner } from './protocol.ts';
 
 /** The options of `agent` this release passes to the daemon. */
-const AGENT_OPTIONS = ['harness', 'name', 'cwd', 'via', 'model'] as const;
+const AGENT_OPTIONS = ['harness', 'name', 'cwd', 'via', 'model', 'machine'] as const;
 
 /** Options a later issue adds, refused by name until then. */
 const LATER_OPTIONS: Record<string, string> = {
   schema: '#718 adds a result schema',
-  machine: '#717 adds steps on another machine',
   isolation: '#717 adds a worktree per step',
 };
 

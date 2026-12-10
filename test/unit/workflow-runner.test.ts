@@ -171,12 +171,22 @@ test('a return value JSON cannot carry ends as a throw that says so', async () =
 });
 
 test('the options a later issue adds are refused by name', async () => {
-  for (const [option, issue] of [['schema', '#718'], ['machine', '#717'], ['isolation', '#717']] as const) {
+  for (const [option, issue] of [['schema', '#718'], ['isolation', '#717']] as const) {
     const run = startRunner(`return await agent('x', { ${option}: 'value' });`);
     const end = await run.next(isEnd);
     assert.equal(end.type, 'throw', option);
     assert.match((end as { error: string }).error, new RegExp(`${option}.*${issue}`), option);
   }
+});
+
+test("a step's machine reaches the daemon with its call, so the step runs there (issue #717)", async () => {
+  const run = startRunner("return await agent('x', { machine: 'child-box' });");
+  const call = (await run.next(isCall)) as Extract<FromRunner, { type: 'call' }>;
+  assert.equal(call.kind, 'agent');
+  assert.equal((call.args as { machine?: string }).machine, 'child-box');
+  run.send({ type: 'result', request: call.request, ok: true, value: 'there' });
+  const end = await run.next(isEnd);
+  assert.deepEqual(end, { type: 'return', value: 'there' });
 });
 
 test('a script in a loop that never yields stops the heartbeat', async () => {

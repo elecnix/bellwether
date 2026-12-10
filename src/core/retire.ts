@@ -261,16 +261,16 @@ export interface RetireRequestOptions {
 
 export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
   if (!caller.childId) {
-    throw new RetireRefused(`${RETIRE_TOOL} needs a child id, and this session sent none: its environment carries no BELLWETHER_CHILD, so it is not a child Bellwether spawned. Nothing was written.`);
+    throw new RetireRefused(`${SESSION_CHECK}${RETIRE_TOOL} needs a child id, and this session sent none: its environment carries no BELLWETHER_CHILD, so it is not a child Bellwether spawned. Nothing was written.`);
   }
   const found = childOfCaller(caller);
-  if (!found) throw new RetireRefused(`${RETIRE_TOOL} was called for child id ${caller.childId}, which no registry on this machine holds, so there is nothing to retire. Nothing was written.`);
+  if (!found) throw new RetireRefused(`${SESSION_CHECK}${RETIRE_TOOL} was called for child id ${caller.childId}, which no registry on this machine holds, so there is nothing to retire. Nothing was written.`);
   const { parent, child } = found;
   const bounds = outOfBounds(child);
-  if (bounds) throw new RetireRefused(`${bounds} Nothing was written.`);
+  if (bounds) throw new RetireRefused(`${SESSION_CHECK}${bounds} Nothing was written.`);
   const named = worktree?.trim();
   if (named && !path.isAbsolute(named)) {
-    throw new RetireRefused(`${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
+    throw new RetireRefused(`${WORKTREE_CHECK}${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
   }
   const far = farWorktrees(child);
   const dir = named ?? (child.cwd as string);
@@ -416,6 +416,32 @@ function writeIntent(parentId: string, childId: string, intent: RetireIntent, go
   });
 }
 
+/** The check a refusal of `request_retirement` failed, as its first words (issue #639). */
+const SESSION_CHECK = 'The session check failed: ';
+const WORKTREE_CHECK = 'The worktree check failed: ';
+const BRANCH_CHECK = 'The branch check failed: ';
+
+/** Why a working directory that is no git worktree stays, in the words agent_stop uses for it. */
+function notWorktreeKept(dir: string): string {
+  return `Its working directory ${dir} is not a git worktree, so retirement leaves it in place.`;
+}
+
+/**
+ * The request of a session whose directory is no git worktree and whose
+ * record claims none (issue #639): nothing here is a worktree to judge, so
+ * the request counts, its children go as it said, and the directory stays.
+ */
+async function recordNotWorktree(parentId: string, child: ChildRecord, dir: string, reason: string | undefined, extra: { tail?: string; far?: FarWorktree[]; before?: () => Promise<string> }): Promise<string> {
+  const disposed = extra.before ? await extra.before() : '';
+  writeIntent(parentId, child.id, { ...(reason ? { reason } : {}), kept: notWorktreeKept(dir), ...(extra.far?.length ? { far: extra.far } : {}) });
+  const lines = [`Retirement requested for ${child.name}: Your working directory ${dir} is not a git worktree, so retirement leaves it in place. Nothing has been removed.`];
+  if (disposed) lines.push(disposed);
+  lines.push('When your pane is gone, the daemon records that the request is finished and removes nothing here.');
+  if (extra.tail) lines.push(extra.tail.trim());
+  lines.push('Close your tab to finish.');
+  return lines.join('\n');
+}
+
 /**
  * Run the checks a request can run while the child is alive, against `dir`,
  * write `retireRequestedAt` and the intent on the child record, and return
@@ -425,11 +451,18 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   const afar = extra.movedAway && extra.lead ? { movedAway: extra.movedAway, lead: extra.lead, tail: extra.tail ?? '' } : undefined;
   const yours = afar ? `The worktree you left behind, ${dir},` : `Your working directory ${dir}`;
   if (!ops.dirExists(dir)) {
-    if (afar) throw new RetireRefused(`${yours} no longer exists on the parent's machine, so there is no worktree left to retire there. Nothing was written.${afar.tail}`);
-    throw new RetireRefused(`Your working directory ${dir} no longer exists, so a harness that starts each command there fails every shell command, and there is no worktree left to retire. Call parent_report, which needs no shell, to tell your parent, and ask it to close you with agent_stop. Nothing was written.`);
+    if (afar) throw new RetireRefused(`${WORKTREE_CHECK}${yours} no longer exists on the parent's machine, so there is no worktree left to retire there. Nothing was written.${afar.tail}`);
+    throw new RetireRefused(`${WORKTREE_CHECK}Your working directory ${dir} no longer exists, so a harness that starts each command there fails every shell command, and there is no worktree left to retire. Call parent_report, which needs no shell, to tell your parent, and ask it to close you with agent_stop. Nothing was written.`);
   }
   const facts = await ops.inspect(dir);
-  if ('error' in facts) throw new RetireRefused(`${dir} is not a git worktree Bellwether can retire: ${facts.error}. Nothing was written.${afar?.tail ?? ''}`);
+  if ('error' in facts) {
+    // A session that stands outside every worktree, with none on its record,
+    // has no worktree for the checks to judge, so its request counts and the
+    // directory stays, as agent_stop already says (issue #639). A worktree
+    // the record claims, or one left here by a move, still has to be one.
+    if (!afar && !extra.ours && !extra.left?.length) return recordNotWorktree(parentId, child, dir, reason, extra);
+    throw new RetireRefused(`${WORKTREE_CHECK}${dir} is not a git worktree Bellwether can retire: ${facts.error}. Nothing was written.${afar?.tail ?? ''}`);
+  }
   // A directory retirement never removes still answers the request: the child
   // is done, the record says so, and the parent reads why the directory stays
   // (issues #328, #341). A main worktree is the shared reference
@@ -439,7 +472,7 @@ async function recordRequest(parentId: string, child: ChildRecord, dir: string, 
   let passed: string[] = [];
   let failing: string[] = [];
   if (!kept) {
-    if (!facts.branch) throw new RetireRefused(`${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
+    if (!facts.branch) throw new RetireRefused(`${BRANCH_CHECK}${facts.worktree} has no branch checked out (detached HEAD at ${facts.head.slice(0, 12)}), so Bellwether cannot tell whether its work is safe. Check out a branch, then ask again. Nothing was written.${afar?.tail ?? ''}`);
     const checks = await workChecks(ops, { ...facts, branch: facts.branch });
     passed = checks.passed;
     failing = checks.failing;
@@ -686,7 +719,7 @@ export async function retireOnStop(parentId: string, child: ChildRecord, ops: Re
   const subject = runsHere ? `Its working directory ${dir}` : `The worktree ${child.name} left on this machine when it moved away, ${dir},`;
   if (!ops.dirExists(dir)) return runsHere ? `${child.name}'s working directory ${dir} no longer exists, so retirement had no worktree left to remove.` : `${subject} no longer exists, so retirement had nothing left to remove here.`;
   const facts = await ops.inspect(dir);
-  if ('error' in facts) return `${subject} is not a git worktree, so retirement leaves it in place.`;
+  if ('error' in facts) return runsHere ? notWorktreeKept(dir) : `${subject} is not a git worktree, so retirement leaves it in place.`;
   if (facts.main) return `Retirement leaves ${facts.worktree} in place: it is the repository's main worktree (${facts.main}), and Bellwether never removes a main worktree.`;
   // The place the child ran in here is the child's only when its spawn said so,
   // or when it moved here from a place that was (issues #341, #328).

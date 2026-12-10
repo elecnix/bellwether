@@ -265,7 +265,7 @@ test('failed reconnects under an earlier clock keep the last connection time, an
 });
 
 test('a daemon that restarts reads the last connection from hosts.json, and has not tried the machine until its first attempt ends (issue #514)', async (t) => {
-  const root = fs.mkdtempSync('/tmp/bw-restart-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-restart-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const home = path.join(root, '.bellwether');
   fs.mkdirSync(home, { recursive: true });

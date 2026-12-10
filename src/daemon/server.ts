@@ -34,7 +34,9 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
-import { acquire, isAlive, readLock, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
+import { acquire, isAlive, readLock, recordLockBinaries, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
+import { forgetMachineBinaries, machineToolPath, resolveMachineBinaries } from '../core/machine-binaries.ts';
+import { useMachineTools } from '../core/tool-path.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -317,6 +319,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     machineResolver = machineHerdrResolver(machine);
     useMachineHerdr(machineResolver);
     recordLockHerdr(home, machine.socket ?? '', pid);
+    // gh, git and ssh as a unit-started daemon must find them, off a PATH that may lack them (issue #551).
+    // A detached daemon's PATH is the client session's that started it, so only a foreground one, a unit's, reads its own.
+    const binaries = await resolveMachineBinaries(process.env, { servicePath: options.foreground === true });
+    recordLockBinaries(home, binaries, pid);
+    useMachineTools((name) => machineToolPath(name));
+    for (const [name, found] of Object.entries(binaries)) log('path' in found ? `${name}: ${found.path} (${found.via})` : `${name}: ${found.error}`);
   }
 
   // A home a release before issue #487 wrote keeps 0644 records and 0755
@@ -1481,7 +1489,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (closing) return closing;
     closed = true;
     // A process that runs a daemon again, as a test does, must not read this one's machine file through a hook it left.
-    if (machineResolver) useMachineHerdr(undefined);
+    if (machineResolver) {
+      useMachineHerdr(undefined);
+      forgetMachineBinaries();
+      useMachineTools(undefined);
+    }
     if (drainTimer) clearInterval(drainTimer);
     for (const timer of muteTimers.values()) clearTimeout(timer);
     muteTimers.clear();

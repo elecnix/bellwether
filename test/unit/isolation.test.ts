@@ -24,12 +24,19 @@ test('every test script loads the isolation preload', () => {
   }
 });
 
-test('every script that runs node --test names its concurrency', () => {
+test('every script that runs test files names its concurrency, and each tier bounds its files', () => {
   const scripts = (JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { scripts: Record<string, string> }).scripts;
   for (const [name, script] of Object.entries(scripts)) {
     for (const command of script.split('&&').filter((part) => /\bnode --test\b/.test(part))) {
       assert.match(command, /--test-concurrency=\S+/, `${name} runs node --test without --test-concurrency, so Node starts one test file per core but one`);
     }
+    for (const command of script.split('&&').filter((part) => /scripts\/test-run\.ts/.test(part))) {
+      assert.match(command, /--concurrency=\S+/, `${name} runs scripts/test-run.ts without --concurrency`);
+    }
+  }
+  // node --test bounds a test and never a file, so a tier runs through the runner, which bounds each file (issue #583).
+  for (const name of ['test:unit', 'test:integration', 'test:lab']) {
+    assert.match(scripts[name] ?? '', /scripts\/test-run\.ts [^&]*--file-timeout=/, `${name} does not run its files through scripts/test-run.ts with a bound`);
   }
 });
 

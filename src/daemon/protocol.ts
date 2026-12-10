@@ -674,6 +674,12 @@ export interface RelayThresholdsRequest {
  * it types on its own record. A daemon that predates the request answers
  * unknown_type, and the parent leaves the dialog as a blocked event.
  */
+/** A parent's daemon asks the daemon on a child's machine whether it still answers (issue #762). */
+export interface RelayPingRequest {
+  type: 'relay-ping';
+  id: string;
+}
+
 export interface RelayAnswerRequest {
   type: 'relay-answer';
   id: string;
@@ -1287,7 +1293,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1328,6 +1334,7 @@ export const REQUEST_TYPES = [
   'relay-peer',
   'relay-thresholds',
   'relay-answer',
+  'relay-ping',
   'relay-give',
   'relay-secret-open',
   'relay-secret',
@@ -1964,6 +1971,11 @@ export function parseRequest(line: string): DaemonRequest {
       const machine = text(adopt['machine']);
       const herdrSocket = text(adopt['herdrSocket']);
       return { type: 'adopt', id, adopt: { childId, target, ...(paneId ? { paneId } : {}), ...(workspaceId ? { workspaceId } : {}), ...(name ? { name } : {}), ...(machine ? { machine } : {}), ...(herdrSocket ? { herdrSocket } : {}) } };
+    }
+    case 'relay-ping': {
+      const id = text(value['id']);
+      if (!id) throw new ProtocolError('invalid_ping', 'a relay ping needs an id');
+      return { type: 'relay-ping', id };
     }
     case 'relay-subscribe': {
       const protocol = value['protocol'];

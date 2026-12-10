@@ -116,8 +116,12 @@ interface Link {
   /** The protocol error the far end sent, which explains the close that follows. */
   farError?: string;
   timer?: NodeJS.Timeout;
-  /** Writes the heartbeat while the connection is up. */
+  /** Writes the heartbeat, or the ping, while the connection is up. */
   heartbeat?: NodeJS.Timeout;
+  /** The ping this build sent and the far daemon has not answered yet (issue #762). */
+  pingAwaiting?: string;
+  /** Pings in a row this connection went unanswered, which ends it when they reach three. */
+  pingMissed: number;
   /** Whether the far end answered the relay on this attempt, so a failure before it can say what to update. */
   answered: boolean;
   /**
@@ -953,6 +957,7 @@ export class RelayLinks {
       drainedFor: [],
       subscribed: false,
       answered: false,
+      pingMissed: 0,
       offer: this.offerProtocol,
       drain: true,
       drainAskedAt: 0,
@@ -974,6 +979,8 @@ export class RelayLinks {
     link.farError = undefined;
     link.subscribed = false;
     link.answered = false;
+    link.pingAwaiting = undefined;
+    link.pingMissed = 0;
     link.refusedTypes.clear();
     delete link.state.nextAttemptAt;
     this.resolve(link.host)
@@ -1138,7 +1145,6 @@ export class RelayLinks {
       }
       link.subscribed = true;
       link.answered = true;
-      this.startHeartbeat(link);
       // A hello replaces the record's relay state rather than merging into it (issue #445). An ending from
       // before this hello, a failure or a stop, is not something this link knows any more: the far end just
       // answered, and a reader that saw the old ending beside `connected` would read a machine that works as
@@ -1165,6 +1171,8 @@ export class RelayLinks {
         ...(features?.length ? { farFeatures: features } : {}),
       };
       if (was !== 'connected') this.log(`relay: connected to machine ${link.host} as ${link.state.target}, which runs ${runsOn(reply)}, where ${reply.waiting} report(s) wait`);
+      // The heartbeat needs what this hello named, so it starts after the state it replaces (issue #762).
+      this.startHeartbeat(link);
       this.remember(link);
       // Any change a person can read is a topology change, so an observer's snapshot never presents a state older than this hello.
       if (before !== JSON.stringify(link.state)) this.statusChanged();
@@ -1194,6 +1202,12 @@ export class RelayLinks {
         // The drain may have been the last thing an exited child's host was kept open for.
         this.sync();
       });
+      return;
+    }
+    if (reply.type === 'result' && link.pingAwaiting !== undefined && reply.id === link.pingAwaiting) {
+      // The far daemon answered the ping, so it is running and its socket carries requests.
+      link.pingAwaiting = undefined;
+      link.pingMissed = 0;
       return;
     }
     if (reply.type === 'result') {
@@ -1282,19 +1296,40 @@ export class RelayLinks {
   }
 
   /**
-   * Write a blank line at the heartbeat interval. Every daemon on protocol 4
-   * skips a blank line, so the heartbeat needs no protocol change, and the
-   * bridge counts it as a sign the parent is still there.
+   * Write a line at the heartbeat interval, and require an answer from the far
+   * daemon once it serves ends (issue #762). A blank line is enough for an
+   * older bridge, which counts it as a sign the parent is still there. A far
+   * daemon that serves ends answers a `relay-ping`, and three in a row without
+   * an answer end the connection: a daemon that is stopped leaves ssh and its
+   * socket open, so only a request it answers proves it still runs.
    */
   private startHeartbeat(link: Link): void {
     this.stopHeartbeat(link);
-    link.heartbeat = setInterval(() => this.write(link, '\n'), this.heartbeatMs);
+    const pings = link.state.farFeatures?.includes(RELAY_VERDICT_ENDS) === true;
+    link.heartbeat = setInterval(() => (pings ? this.ping(link) : this.write(link, '\n')), this.heartbeatMs);
     link.heartbeat.unref?.();
+  }
+
+  private ping(link: Link): void {
+    if (link.pingAwaiting !== undefined) {
+      link.pingMissed += 1;
+      if (link.pingMissed >= 3) {
+        const reason = `the daemon on machine ${link.host} stopped answering relay-ping: ${link.pingMissed} answers missed over ${link.pingMissed} heartbeats of ${this.heartbeatMs} ms`;
+        this.log(`relay: ${reason}`);
+        link.process?.kill('SIGTERM');
+        this.lost(link, link.process, { kind: 'error', reason });
+      }
+      return;
+    }
+    const id = `ping${++this.sequence}`;
+    link.pingAwaiting = id;
+    this.write(link, formatRequest({ type: 'relay-ping', id }));
   }
 
   private stopHeartbeat(link: Link): void {
     if (link.heartbeat) clearInterval(link.heartbeat);
     link.heartbeat = undefined;
+    link.pingAwaiting = undefined;
   }
 
   /**

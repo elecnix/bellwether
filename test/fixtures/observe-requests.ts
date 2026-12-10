@@ -42,6 +42,7 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'relay-thresholds': { type: 'relay-thresholds', id: 'k1', parentId: 'p1', childId: 'c1', stuckMs: 60_000 },
   'relay-answer': { type: 'relay-answer', id: 'k1', parentId: 'p1', childId: 'c1' },
   'relay-departure': { type: 'relay-departure', id: 'x1', parentId: 'p1', childId: 'c1', phase: 'check', holdMs: 75_000, workflows: 'stop' },
+  'relay-ping': { type: 'relay-ping', id: 'p1' },
   'relay-depth': { type: 'relay-depth', id: 'd1', parentId: 'p1', childId: 'c1', requestId: 'dq-1', ceiling: 3, by: 'parent' },
   'relay-peer': { type: 'relay-peer', id: 'k1', parentId: 'p1', by: 'p1', byName: 'parent', byKind: 'claude-code', token: 't', at: AT, paneId: 'w1:p1', session: 's1' },
   'relay-give': { type: 'relay-give', id: 'g1', from: 'p1', to: 'p2', toName: 'nanny', childId: 'c1', at: AT, depth: 2, maxDepth: 2 },

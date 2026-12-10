@@ -72,15 +72,17 @@ EXTENDS Naturals, FiniteSets
 \* StrictEpoch: the parent hears a far verdict only under the epoch it
 \*   holds, so a verdict that crosses ahead of its own announcement is lost
 \*   while the parent has already stopped telling that turn.
+\* SilentOutage: a far daemon that halts while the link stays open leaves the
+\*   holder with no notice, rather than one unobserved event per outage.
 CONSTANTS MaxCalls, MaxTurns, MaxRestarts, MaxDrops, MaxRefusals, MaxEnds, Ends,
           RecordBeforeEntry, FreshReceipts, ParentNoCheck, BothOffer, SeedAtFollow, StopAtJudging, SilentStop, StrictEpoch,
-          DropEarly, SilentEnd, ParentNoEndCheck
+          DropEarly, SilentEnd, ParentNoEndCheck, SilentOutage
 
 ASSUME MaxCalls \in Nat /\ MaxTurns \in Nat /\ MaxRestarts \in Nat /\ MaxDrops \in Nat /\ MaxRefusals \in Nat
-ASSUME MaxEnds \in Nat /\ Ends \in BOOLEAN /\ DropEarly \in BOOLEAN /\ SilentEnd \in BOOLEAN /\ ParentNoEndCheck \in BOOLEAN
+ASSUME MaxEnds \in Nat /\ Ends \in BOOLEAN /\ DropEarly \in BOOLEAN /\ SilentEnd \in BOOLEAN /\ ParentNoEndCheck \in BOOLEAN /\ SilentOutage \in BOOLEAN
 ASSUME RecordBeforeEntry \in BOOLEAN /\ FreshReceipts \in BOOLEAN /\ ParentNoCheck \in BOOLEAN /\ BothOffer \in BOOLEAN /\ SeedAtFollow \in BOOLEAN /\ StopAtJudging \in BOOLEAN /\ SilentStop \in BOOLEAN /\ StrictEpoch \in BOOLEAN
 
-Notices == {"stuck"} \X (1..MaxCalls) \cup {"idle"} \X (1..MaxTurns) \cup {"exit"} \X {1}
+Notices == {"stuck"} \X (1..MaxCalls) \cup {"idle"} \X (1..MaxTurns) \cup {"exit"} \X {1} \cup {"unreachable", "reachable"} \X (1..MaxRestarts)
 Max(a, b) == IF a > b THEN a ELSE b
 
 \* The child: open is its open call (0 for none), calls the calls it made,
@@ -105,13 +107,13 @@ Max(a, b) == IF a > b THEN a ELSE b
 \* pBase the turn the far daemon counts after, pTold and pStuck the turn and
 \* call its record says it told.
 VARIABLES open, calls, turns, stuckDue, conn, paneUp,
-          rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals,
-          taken, offered, pFar, pReleased, pBase, pTold, pStuck,
+          rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, halted, hangs,
+          taken, offered, pFar, pReleased, pBase, pTold, pStuck, outageTold, needsReach,
           link, drops
 
 child == <<open, calls, turns, stuckDue, conn>>
-far == <<rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals>>
-parent == <<taken, offered, pFar, pReleased, pBase, pTold, pStuck>>
+far == <<rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, halted, hangs>>
+parent == <<taken, offered, pFar, pReleased, pBase, pTold, pStuck, outageTold, needsReach>>
 net == <<link, drops, paneUp>>
 vars == <<child, far, parent, net>>
 
@@ -122,8 +124,9 @@ Init ==
   /\ rTold = 0 /\ rTurn = 0 /\ rJudging = FALSE /\ rEpoch = 1 /\ rEnd = FALSE
   /\ mTold = 0 /\ mTurn = 0 /\ following = FALSE
   /\ pending = NoPending /\ step = 0 /\ outbox = {} /\ nextR = 1
-  /\ down = FALSE /\ restarts = 0 /\ refusals = 0
+  /\ down = FALSE /\ restarts = 0 /\ refusals = 0 /\ halted = FALSE /\ hangs = 0
   /\ taken = {} /\ offered = [n \in Notices |-> 0] /\ pFar = 0 /\ pReleased = 0 /\ pBase = 0 /\ pTold = 0 /\ pStuck = 0
+  /\ outageTold = FALSE /\ needsReach = FALSE
   /\ link = TRUE /\ drops = 0 /\ paneUp = TRUE
 
 \* The child's turn: a call starts, outlives the threshold, returns; a turn ends.
@@ -160,7 +163,7 @@ StartFollowing ==
 Follow ==
   /\ ~down /\ conn /\ ~following /\ pending = NoPending
   /\ StartFollowing
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, outbox, nextR, down, restarts, refusals, halted, hangs, parent, net>>
 
 \* The adapter's connection opens or closes. Closing leaves the following as
 \* it was, unless SilentStop.
@@ -170,7 +173,7 @@ AdapterUp ==
 AdapterDown ==
   /\ conn /\ conn' = FALSE
   /\ IF SilentStop /\ pending = NoPending THEN following' = FALSE ELSE UNCHANGED following
-  /\ UNCHANGED <<open, calls, turns, stuckDue, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, pending, step, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<open, calls, turns, stuckDue, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, pending, step, outbox, nextR, down, restarts, refusals, halted, hangs, parent, net>>
 
 \* herdr refuses the far judge for the pane. It hands judging back, or with
 \* SilentStop it stops and sends nothing.
@@ -186,12 +189,12 @@ JudgeStuck ==
   /\ ~down /\ following /\ pending = NoPending
   /\ open # 0 /\ stuckDue /\ mTold # open
   /\ mTold' = open /\ pending' = <<"stuck", open>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTurn, following, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTurn, following, outbox, nextR, down, restarts, refusals, halted, hangs, parent, net>>
 JudgeIdle ==
   /\ ~down /\ following /\ pending = NoPending
   /\ turns > mTurn
   /\ mTurn' = mTurn + 1 /\ pending' = <<"idle", mTurn + 1>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, following, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, following, outbox, nextR, down, restarts, refusals, halted, hangs, parent, net>>
 
 WriteRecord ==
   /\ rTold' = IF pending[1] = "stuck" THEN pending[2] ELSE rTold
@@ -213,14 +216,14 @@ FirstWrite ==
        THEN WriteRecord /\ UNCHANGED <<outbox, nextR>>
        ELSE Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch, rEnd>>
   /\ step' = 1
-  /\ UNCHANGED <<child, mTold, mTurn, following, pending, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, mTold, mTurn, following, pending, down, restarts, refusals, halted, hangs, parent, net>>
 SecondWrite ==
   /\ ~down /\ pending # NoPending /\ step = 1
   /\ IF RecordFirst
        THEN Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch, rEnd>>
        ELSE WriteRecord /\ UNCHANGED <<outbox, nextR>>
   /\ pending' = NoPending /\ step' = 0
-  /\ UNCHANGED <<child, mTold, mTurn, following, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, mTold, mTurn, following, down, restarts, refusals, halted, hangs, parent, net>>
 
 \* The parent's daemon takes an entry over the link, once per receipt. The
 \* acknowledgement that removes it is a separate step a dropped link can lose.
@@ -244,32 +247,32 @@ Take(e) ==
   /\ CASE e[1] = "judging" ->
             /\ IF e[3] > pReleased /\ e[3] >= pFar
                  THEN pFar' = e[3] /\ pBase' = Max(pBase, e[2])
-                 ELSE UNCHANGED <<pFar, pBase>>
-            /\ UNCHANGED <<offered, pReleased, pTold, pStuck>>
+                 ELSE UNCHANGED <<pFar, pBase, outageTold, needsReach>>
+            /\ UNCHANGED <<offered, pReleased, pTold, pStuck, outageTold, needsReach>>
        [] e[1] = "released" ->
             /\ pReleased' = Max(pReleased, e[3])
             /\ pFar' = IF pFar # 0 /\ pFar <= e[3] THEN 0 ELSE pFar
-            /\ UNCHANGED <<offered, pBase, pTold, pStuck>>
+            /\ UNCHANGED <<offered, pBase, pTold, pStuck, outageTold, needsReach>>
        [] e[1] = "stuck" ->
             /\ IF ~Heard(e) \/ (~ParentNoCheck /\ pStuck = e[2])
-                 THEN UNCHANGED <<offered, pStuck>>
+                 THEN UNCHANGED <<offered, pStuck, outageTold, needsReach>>
                  ELSE Offer(<<"stuck", e[2]>>) /\ pStuck' = e[2]
-            /\ UNCHANGED <<pFar, pReleased, pBase, pTold>>
+            /\ UNCHANGED <<pFar, pReleased, pBase, pTold, outageTold, needsReach>>
        [] e[1] = "exit" ->
             /\ IF ~Heard(e) \/ (~ParentNoEndCheck /\ offered[<<"exit", 1>>] > 0)
                  THEN UNCHANGED offered
                  ELSE Offer(<<"exit", 1>>)
-            /\ UNCHANGED <<pFar, pReleased, pBase, pTold, pStuck>>
+            /\ UNCHANGED <<pFar, pReleased, pBase, pTold, pStuck, outageTold, needsReach>>
        [] e[1] = "idle" ->
             /\ IF ~Heard(e) \/ (~BothOffer /\ e[2] <= pTold)
-                 THEN UNCHANGED <<offered, pTold>>
+                 THEN UNCHANGED <<offered, pTold, outageTold, needsReach>>
                  ELSE Offer(<<"idle", e[2]>>) /\ pTold' = Max(pTold, e[2])
-            /\ UNCHANGED <<pFar, pReleased, pBase, pStuck>>
+            /\ UNCHANGED <<pFar, pReleased, pBase, pStuck, outageTold, needsReach>>
   /\ UNCHANGED <<child, far, net>>
 Ack(e) ==
   /\ link /\ ~down /\ e \in outbox /\ e \in taken
   /\ outbox' = outbox \ {e}
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, nextR, down, restarts, refusals, halted, hangs, parent, net>>
 
 \* The parent's own watcher, while it judges the child, and after that for a
 \* turn up to the one the far daemon counts after: it writes the turn it
@@ -278,7 +281,7 @@ ParentIdle ==
   /\ pTold < turns /\ ParentSubscribed
   /\ ParentJudges \/ (~StopAtJudging /\ pTold < pBase)
   /\ pTold' = pTold + 1 /\ Offer(<<"idle", pTold + 1>>)
-  /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pStuck, net>>
+  /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pStuck, outageTold, needsReach, net>>
 
 \* The child's pane ends, once, in a configuration that allows it. The
 \* configurations before the end was a verdict set MaxEnds to 0 and Ends to
@@ -298,7 +301,7 @@ ParentSeesEnd ==
   /\ ~paneUp /\ ParentSubscribed
   /\ (ParentNoEndCheck \/ offered[<<"exit", 1>>] = 0)
   /\ Offer(<<"exit", 1>>)
-  /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pTold, pStuck, net>>
+  /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pTold, pStuck, outageTold, needsReach, net>>
 
 \* The far judge tells the end of a pane it announced, to a parent that takes
 \* ends, then follows no more.
@@ -306,7 +309,32 @@ JudgeEnd ==
   /\ ~down /\ following /\ pending = NoPending /\ ~paneUp /\ rJudging /\ ~rEnd /\ Ends
   /\ following' = FALSE
   /\ pending' = (IF SilentEnd THEN NoPending ELSE <<"exit", 1>>) /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, down, restarts, refusals, halted, hangs, parent, net>>
+
+\* The far daemon halts without closing its socket or ssh: it stops answering,
+\* and the parent's connection still reads as open. It wakes again with Resume.
+Hang ==
+  /\ Ends /\ ~down /\ ~halted /\ link /\ hangs < MaxRestarts
+  /\ halted' = TRUE /\ hangs' = hangs + 1 /\ outageTold' = FALSE /\ needsReach' = FALSE
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, taken, offered, pFar, pReleased, pBase, pTold, pStuck, net>>
+Resume ==
+  /\ halted
+  \* A live far child whose holder dropped its subscription keeps its place until the holder speaks: the notice is what the outage owes it, and a wake before the watcher's next look would leave it unsaid.
+  /\ (outageTold \/ ~paneUp \/ ~Ends \/ pFar = 0 \/ ParentSubscribed)
+  /\ halted' = FALSE /\ needsReach' = outageTold /\ outageTold' = FALSE
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, hangs, taken, offered, pFar, pReleased, pBase, pTold, pStuck, net>>
+
+\* The holder of live far children says once that the machine is unobserved,
+\* and once when it answers again. A timeout never brings the parent's own
+\* judging back: the far daemon's next verdict, or a new hello, is what does.
+ParentSeesOutage ==
+  /\ ~SilentOutage /\ halted /\ ~outageTold /\ paneUp /\ Ends /\ pFar # 0 /\ ~ParentSubscribed
+  /\ outageTold' = TRUE /\ Offer(<<"unreachable", hangs>>)
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, halted, hangs, taken, pFar, pReleased, pBase, pTold, pStuck, needsReach, net>>
+ParentSeesReachable ==
+  /\ ~halted /\ needsReach
+  /\ needsReach' = FALSE /\ Offer(<<"reachable", hangs>>)
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, halted, hangs, taken, pFar, pReleased, pBase, pTold, pStuck, outageTold, net>>
 
 LinkDrops ==
   /\ link /\ drops < MaxDrops
@@ -320,7 +348,7 @@ LinkComes ==
 Crash ==
   /\ ~down /\ restarts < MaxRestarts
   /\ down' = TRUE /\ following' = FALSE /\ pending' = NoPending /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, restarts, refusals, halted, hangs, parent, net>>
 \* A daemon that starts again follows the pane its record says it judges,
 \* with no hello, unless SilentStop.
 Restart ==
@@ -328,18 +356,18 @@ Restart ==
   /\ IF rJudging /\ ~rEnd /\ ~SilentStop
        THEN StartFollowing
        ELSE UNCHANGED <<mTold, mTurn, following, pending, step>>
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, outbox, nextR, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, outbox, nextR, refusals, halted, hangs, parent, net>>
 
 Far ==
   \/ Follow \/ JudgeStuck \/ JudgeIdle \/ FirstWrite \/ SecondWrite
   \/ Restart \/ LinkComes
   \/ \E e \in outbox : Take(e) \/ Ack(e)
-  \/ ParentIdle \/ JudgeEnd \/ ParentSeesEnd
+  \/ ParentIdle \/ JudgeEnd \/ ParentSeesEnd \/ ParentSeesOutage \/ ParentSeesReachable
 
 Next ==
   \/ StartCall \/ CallAges \/ EndCall \/ EndTurn \/ AdapterUp \/ AdapterDown
   \/ Far
-  \/ LinkDrops \/ Crash \/ Refuse \/ PaneEnds
+  \/ LinkDrops \/ Crash \/ Refuse \/ PaneEnds \/ Hang \/ Resume
 
 \* Every step but the child's own and the faults is taken when enabled.
 Fair ==
@@ -347,6 +375,7 @@ Fair ==
   /\ WF_vars(FirstWrite) /\ WF_vars(SecondWrite) /\ WF_vars(Restart) /\ WF_vars(LinkComes)
   /\ WF_vars(\E e \in outbox : Take(e)) /\ WF_vars(\E e \in outbox : Ack(e))
   /\ WF_vars(ParentIdle) /\ WF_vars(JudgeEnd) /\ WF_vars(ParentSeesEnd)
+  /\ WF_vars(ParentSeesOutage) /\ WF_vars(ParentSeesReachable) /\ WF_vars(Resume)
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ Fair
@@ -384,5 +413,13 @@ OneEndPerPane == offered[<<"exit", 1>>] <= 1
 \* A pane that ends is recorded at the parent: its own subscription, or the
 \* far daemon's entry, which a restart there and a lost link do not lose.
 EndTold == ~paneUp ~> offered[<<"exit", 1>>] >= 1
+
+\* A halted far daemon is not mistaken for a quiet child: the holder of live
+\* far children hears one unobserved event per outage, and one answers-again
+\* event when the daemon wakes, however many ticks pass in between.
+OneOutageNotice == \A h \in 1..MaxRestarts : offered[<<"unreachable", h>>] <= 1
+NoNoticeWhileConnected == outageTold => halted
+OutageTold == \A h \in 1..MaxRestarts : ((hangs >= h) /\ halted /\ paneUp /\ Ends /\ pFar # 0 /\ ~ParentSubscribed) ~> (offered[<<"unreachable", h>>] >= 1 \/ ~paneUp)
+ReachableTold == \A h \in 1..MaxRestarts : (offered[<<"unreachable", h>>] >= 1) ~> (offered[<<"reachable", h>>] >= 1 \/ ~paneUp)
 
 ====

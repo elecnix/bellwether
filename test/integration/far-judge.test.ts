@@ -5,7 +5,7 @@
 // outcome inside. The parent's daemon takes each by its receipt, so one turn
 // end reaches the parent once, from one source.
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +29,8 @@ import { ActivityBook } from '../../src/core/turn-clock.ts';
 import { RelayJudge } from '../../src/daemon/relay-judge.ts';
 import { saveRelayParentList } from '../../src/core/relay-records.ts';
 import type { RelayVerdict } from '../../src/core/types.ts';
-import { DaemonClient, postReport } from '../../src/daemon/client.ts';
+import { DaemonClient, postReport, startDaemonProcess } from '../../src/daemon/client.ts';
+import { isAlive, readLock } from '../../src/daemon/lock.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatReply, formatRequest } from '../../src/daemon/protocol.ts';
 import { RelayOutbox } from '../../src/daemon/relay.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
@@ -655,6 +656,61 @@ async function endedFarWatcher(t: test.TestContext, w: World, extra: Partial<Chi
   const child = () => inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-ends'));
   return { herdr, client, offered, cleanups, watcher, line, child };
 }
+
+/** A daemon for the child's machine as a real process, so a case can stop it with its socket open. */
+async function farDaemonProcess(w: World): Promise<number> {
+  const socket = path.join(w.childHome, 'daemon.sock');
+  await startDaemonProcess(w.childHome, socket);
+  const pid = readLock(w.childHome)?.pid;
+  assert.ok(pid, 'the far daemon records its pid');
+  w.closers.push(async () => {
+    try {
+      process.kill(pid, 'SIGCONT');
+    } catch {}
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {}
+    for (let waited = 0; waited < 100 && isAlive(pid); waited += 1) await delay(50);
+    try {
+      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    } catch {}
+  });
+  return pid;
+}
+
+test('#762: a stopped far daemon leaves its socket open, and the parent says the machine is unobserved once and reachable once', async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-ends', { harnessSeenAt: new Date().toISOString(), turnNotified: { seq: 0, paneId: 'w1:p5' }, judgedFar: { paneId: 'w1:p5', since: new Date().toISOString(), after: 0, epoch: 1, covers: ['blocked', 'exited'] } } as Partial<ChildRecord>);
+  const pid = await farDaemonProcess(w);
+  const { links: relayLinks } = await parentDaemon(w, links(w, { heartbeatMs: 150 }));
+  await until(() => connected(relayLinks), 'the parent to connect to child-box', 20_000, () => ({ state: relayLinks.state('child-box'), connected: relayLinks.connectedHosts(), parent: inHome(w.parentHome, () => readParent(PARENT_ID)?.children.map((c) => [c.id, c.host, c.exitedAt, c.judgedFar?.covers])), env: process.env['BELLWETHER_HOME'], logs: w.logs.slice(-10), daemon: fs.existsSync(path.join(w.childHome, 'daemon.log')) ? fs.readFileSync(path.join(w.childHome, 'daemon.log'), 'utf8').split('\n').slice(-10) : 'no daemon.log' }));
+  const seen = new Map<string, string>();
+  const offered = (): string[] => [...seen.values()];
+  const watcher = inHome(w.parentHome, () => new Watcher({ client: new HerdrClient({ socketPath: path.join(w.root, 'no-herdr.sock') }), parentId: PARENT_ID, tickMs: 20, screenPollMs: 0, relayState: (host) => relayLinks.state(host), onEntries: (list) => {
+    for (const entry of list) seen.set(entry.receipt, `${entry.event}: ${entry.text}`);
+  } }));
+  w.closers.push(() => watcher.stop());
+  watcher.start();
+  process.kill(pid, 'SIGSTOP');
+  await until(() => relayLinks.state('child-box')?.status !== 'connected', 'the parent to find the far daemon silent', 10_000, () => relayLinks.state('child-box'));
+  await until(() => offered().some((line) => line.startsWith('unreachable:')), 'the unobserved notice', 10_000, () => ({ offered: offered(), state: relayLinks.state('child-box'), logs: w.logs.slice(-8) }));
+  await delay(500);
+  const unreachable = offered().filter((line) => line.startsWith('unreachable:'));
+  assert.equal(unreachable.length, 1, offered().join('\n---\n'));
+  assert.match(unreachable[0] ?? '', /machine child-box/);
+  assert.match(unreachable[0] ?? '', /child-c-ends/);
+  assert.match(unreachable[0] ?? '', /relay-ping/);
+  // A verdict written while the daemon is stopped waits on its disk, and the link hands it over after the notice.
+  inHome(w.childHome, () => saveForward({ receipt: 'rv-0000000000000770', childId: 'c-ends', parentId: PARENT_ID, status: 'progress', text: 'queued while stopped', at: new Date().toISOString(), verdict: { event: 'idle', epoch: 1, paneId: 'w1:p5', completionSeq: 1, lastMessage: 'from the queued verdict' } }));
+  process.kill(pid, 'SIGCONT');
+  await until(() => connected(relayLinks), 'the parent to hear the far daemon again', 15_000, () => ({ state: relayLinks.state('child-box'), logs: w.logs.slice(-8) }));
+  await until(() => offered().some((line) => line.startsWith('reachable:')), 'the answers-again notice', 10_000, () => offered());
+  await until(() => offered().some((line) => line.startsWith('idle:')), 'the queued verdict', 10_000, () => offered());
+  await delay(500);
+  assert.equal(offered().filter((line) => line.startsWith('reachable:')).length, 1, offered().join('\n---\n'));
+  assert.equal(offered().filter((line) => line.startsWith('idle:')).length, 1, offered().join('\n---\n'));
+  assert.match(offered().find((line) => line.startsWith('idle:')) ?? '', /from the queued verdict/);
+});
 
 test('#762: a parent holds no connection to a far herdr while its machine judges and ends for every child there, and takes the far exit once', async (t) => {
   const w = world(t);

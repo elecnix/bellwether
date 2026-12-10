@@ -633,6 +633,9 @@ const BASE: readonly Feature[] = [
     'relay-report.ends': "The machine a child runs on reads the child's dialogs and the end of its pane, and the parent on another machine hears each as a blocked or exited event from that machine, with no herdr subscription of its own there.",
   }, [PR_FAR_ENDS]),
   ...brought('request', 6, '0.1.36', {
+    'relay-ping': "The daemon on a far child's machine answers a ping, so the parent's daemon can tell a daemon that halted from a machine that is merely quiet.",
+  }, [PR_FAR_ENDS]),
+  ...brought('request', 6, '0.1.36', {
     'relay-answer': "The daemon on a far child's machine types the answer to a startup question into its own pane, when the parent's daemon asks.",
   }, [PR_FAR_ENDS]),
   ...brought('request', 6, '0.1.36', {

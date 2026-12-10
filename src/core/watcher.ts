@@ -262,6 +262,8 @@ export class Watcher {
    * holds their events until the machine answers again.
    */
   private readonly away = new Map<string, { since: string; error: string }>();
+  /** Each machine this holder is not observing, with the far children there and whether it already said so (issue #762). */
+  private readonly outages = new Map<string, { since: string; children: string[]; told: boolean }>();
   private ticker: NodeJS.Timeout | undefined;
   /** The classifier pass that runs now, and the one that waits for it. */
   private evaluating: Promise<void> | undefined;
@@ -318,6 +320,7 @@ export class Watcher {
     this.spoolOffset = position.units;
     this.spoolBytes = position.bytes;
     this.controller = new AbortController();
+    this.outages.clear();
     // A pass left over from before the stop belongs to the controller that just went away.
     this.reconciling = undefined;
     this.reconcileAgain = false;
@@ -434,6 +437,47 @@ export class Watcher {
   unreachable(host: string): { since: string; error: string } | undefined {
     const state = this.away.get(host);
     return state ? { ...state } : undefined;
+  }
+
+  /**
+   * Tell this holder once when a machine whose far children it no longer
+   * watches stops answering, and once when it answers again (issue #762). The
+   * notice is the watcher's, not the connection's: it names every far child
+   * left unobserved there, because dropping the subscription made the far
+   * daemon the only judge they have. A timeout never brings the subscription
+   * back, which would put two judges on one child; the next far verdict, or a
+   * new hello, is what hands judging on.
+   */
+  private noticeOutages(record: ParentRecord | undefined): void {
+    if (!record) return;
+    const far = groupByHost(record.children.filter((child) => watched(child) && farEnds(child)));
+    for (const host of [...this.outages.keys()]) if (!far.has(host)) this.outages.delete(host);
+    for (const [host, children] of far) {
+      const state = this.relayState?.(host);
+      if (!state) continue;
+      if (state.status !== 'connected') {
+        const outage = this.outages.get(host) ?? { since: state.since, children: [], told: false };
+        outage.children = children.map((child) => childLabel(child));
+        this.outages.set(host, outage);
+        if (outage.told) continue;
+        const heard = state.lastConnectedAt ? `It last answered at ${state.lastConnectedAt}` : 'It has not answered yet';
+        const why = state.lastError ?? endingOf(state)?.text ?? `the connection is ${state.status}`;
+        this.noticeMachine(host, 'unreachable', new Date(this.now()).toISOString(), `${why}. ${heard}, and since ${outage.since} these far children there have no judge observing them: ${outage.children.join(', ')}. They are unobserved, not exited. Bellwether reads them again when the machine answers, and every verdict that waited there arrives then, each once.`);
+        outage.told = true;
+        continue;
+      }
+      const outage = this.outages.get(host);
+      if (!outage) continue;
+      this.outages.delete(host);
+      if (outage.told) this.noticeMachine(host, 'reachable', new Date(this.now()).toISOString(), `Machine ${host} answers again after being unobserved since ${outage.since}. Its far children there are observed again: ${outage.children.join(', ')}. Every verdict that waited there now arrives, each once.`);
+    }
+  }
+
+  private noticeMachine(host: string, event: 'unreachable' | 'reachable', at: string, text: string): void {
+    this.outbox.offer({ childId: `machine:${host}`, name: `machine ${host}`, kind: 'relay', paneId: '', event, text, at });
+    this.outbox.prune();
+    this.outbox.save(this.parentId);
+    this.publish();
   }
 
   /** A host's herdr stopped answering. Its children stay as they were: a dropped link is not an exit. */
@@ -2281,6 +2325,7 @@ export class Watcher {
     if (this.stopped) return;
     this.tailSpool();
     const record = readParent(this.parentId);
+    this.noticeOutages(record);
     // A child whose own machine judges it, answers its dialogs and tells its end needs no subscription on that machine's herdr (issue #762).
     const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child)));
     // A new child, or one that left, changes the set of panes to watch. The

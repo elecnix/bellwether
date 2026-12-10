@@ -2607,6 +2607,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'relay-ping') {
+        // A parent's daemon checks that this daemon still answers, not only that ssh and its socket stay open (issue #762).
+        reply({ type: 'result', id: request.id, text: 'pong' });
+        return;
+      }
       if (request.type === 'relay-subscribe') {
         // A parent's daemon on another machine, through a bridge. A second subscribe replaces the first.
         relaySubscription?.();

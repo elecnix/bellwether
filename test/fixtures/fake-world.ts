@@ -104,6 +104,13 @@ export interface FakeWorld {
    * what herdr's agent.start types, runs the function; `command` skips it.
    */
   shellFunctions: Map<string, string[]>;
+  /**
+   * Shell functions the panes' startup files define under a route launcher's
+   * name, each of which runs the harness it was handed directly, so the
+   * launcher never runs and its environment never reaches the harness. A line
+   * that names the launcher first runs the function; `env` skips it.
+   */
+  launcherFunctions: Set<string>;
   /** Put a pane in the world, with or without an agent. */
   add(pane: Partial<FakePane> & { pane_id: string }): FakePane;
   /** An answer in the fake socket's `respond` shape, or undefined for the default. */
@@ -291,9 +298,11 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
     leave(world, pane);
   };
   const shellFunctions = new Map<string, string[]>();
+  const launcherFunctions = new Set<string>();
   return {
     panes,
     shellFunctions,
+    launcherFunctions,
     emit: () => {},
     add,
     respond(request) {
@@ -369,7 +378,10 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           if (at < 0) return { type: 'ok' };
           pane.typed = text;
           pane.assignments = launch.env;
-          pane.launcher = launch.bare || wrapped ? undefined : words.slice(0, at);
+          // A function of the launcher's name takes a line that names the
+          // launcher first, and runs the harness without it.
+          const shadowed = !launch.fromPath && launcherFunctions.has(words[0] ?? '');
+          pane.launcher = launch.bare || wrapped || shadowed ? undefined : words.slice(0, at);
           if (launch.bare) pane.name = undefined;
           if (launch.cwd) pane.cwd = launch.cwd;
           const harness = words[at] as string;

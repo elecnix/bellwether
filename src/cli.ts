@@ -8,7 +8,7 @@ import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts'
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
-import { describeRoutes, readRoutes, resolveRouteHere, routeSettingsFrom } from './core/routes.ts';
+import { describeRoutes, readRoutes, resolveRouteHere, routedFirstTurnLines, routeSettingsFrom } from './core/routes.ts';
 import { describeSecrets } from './core/secrets.ts';
 import { checkReads } from './core/reads.ts';
 import { addChannel, describeChannelConfig, listChannelConfig, migrateLegacyChannels, oneArgumentRefusal, removeChannel } from './core/channel-config.ts';
@@ -430,6 +430,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   failures += authority.filter((line) => line.startsWith('fail')).length;
   // Each child whose machine holds no record of it while this registry does (issue #219).
   for (const line of farRecordLines(listParents())) console.log(`  ${line}`);
+  // Each child on a route whose first turn failed on its provider, with the restart that has fixed one (issue #681).
+  for (const line of routedFirstTurnLines(listParents())) console.log(`  ${line}`);
   // Each adopted child whose machine could not confirm its claim once the relay came back (issue #257).
   for (const line of claimUnconfirmedLines(listParents())) console.log(`  ${line}`);
   // Each child a session here freed, and each freed agent whose record is here (issue #262).

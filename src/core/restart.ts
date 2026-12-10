@@ -72,7 +72,7 @@ import { RESTART_DEFER_MS, restartAnswered, restartArmed, restartDisarmed, resta
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, staleEnvNames, startHarness, startWithRetry, type LaunchRecord, type NextLaunch } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, startHarness, startWithRetry, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { foregroundArgvOf } from './start-check.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
 import { CONSULT_DELIVER_ENV, consultEnvironment } from './knowledge.ts';
@@ -847,8 +847,8 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart' });
     }
     const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
-    const place = inPlace ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
-    await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs) } : {}) });
+    const place = inPlace ? { inPlace: tabStart(child.cwd, env) } : {};
+    await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) });
     if (startup) {
       await startup.answer();
       store.decisions(startup.decisions);

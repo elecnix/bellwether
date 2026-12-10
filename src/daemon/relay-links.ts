@@ -37,6 +37,8 @@ import type { RelayConsultAnswer, RelayConsultAsk } from '../core/knowledge-resu
 import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRestartChild } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
+import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
+import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
 export interface RelayLinksOptions {
   /** Turns a child's herdr machine into its SSH target. Defaults to herdr's saved machines. */
@@ -83,7 +85,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -625,6 +627,25 @@ export class RelayLinks {
   }
 
   /**
+   * Ask the daemon on a running session's machine to write that session's side
+   * of a peer link (issue #686). A daemon there that predates the request is
+   * refused by name, with the release that brings it, and nothing changes.
+   */
+  async peerLink(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a session on this machine is linked here');
+    const text = await this.ask(host, 'relay-peer', (id) => ({ type: 'relay-peer', id, ...ask }));
+    let answer: Partial<RelayPeerAnswer>;
+    try {
+      answer = JSON.parse(text) as Partial<RelayPeerAnswer>;
+    } catch {
+      throw new Error(`machine ${host} answered the peer link with ${JSON.stringify(text.slice(0, 120))}`);
+    }
+    if (typeof answer.address !== 'string' || typeof answer.token !== 'string' || typeof answer.name !== 'string') throw new Error(`machine ${host} answered the peer link with ${JSON.stringify(text.slice(0, 120))}`);
+    const relation = answer.relation === 'peer' || answer.relation === 'freed-child' || answer.relation === 'former-parent' ? answer.relation : undefined;
+    return { address: answer.address, name: answer.name, kind: typeof answer.kind === 'string' ? answer.kind : 'agent', token: answer.token, already: answer.already === true, ...(relation ? { relation } : {}), ...(typeof answer.since === 'string' ? { since: answer.since } : {}) };
+  }
+
+  /**
    * Ask the daemon on a child's machine to move the child's relay record there
    * to another parent (issue #600), so the reports it writes from now on wait
    * for the recipient, and the ones it already holds move to that queue. A
@@ -668,7 +689,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -739,7 +760,23 @@ export class RelayLinks {
       }
       return entry;
     };
-    for (const parent of listParents()) {
+    // A peer a session here linked on another machine keeps the link, which carries only the pair's messages, because that machine never dials this one (issue #686).
+    const linked = new Map<string, { host: string; address: string }[]>();
+    for (const book of listPeerBooks()) {
+      const far = book.peers.filter((peer) => peer.relation === 'peer' && peer.host && peer.host !== LOCAL_HOST);
+      if (far.length) linked.set(book.address, far.map((peer) => ({ host: peer.host as string, address: peer.address })));
+    }
+    const parents = listParents();
+    for (const parent of parents) {
+      for (const address of sessionAddresses(parent)) {
+        for (const peer of linked.get(address) ?? []) {
+          const entry = want(peer.host);
+          entry.parentIds.add(parent.id);
+          entry.peers = [...(entry.peers ?? []), peer.address];
+        }
+      }
+    }
+    for (const parent of parents) {
       // A freed child on another machine keeps the link, which now carries only the pair's messages (issue #262).
       for (const freed of parent.freed ?? []) {
         if (freed.host === LOCAL_HOST) continue;

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { restorePeerAddress, peerSend } from '../../src/core/free.ts';
-import { addPeer, findPeer, freedBookOfSession, freedRefusal, newPeerToken, peerDoctorLines, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
+import { addPeer, findPeer, freedBookOfSession, freedRefusal, linkPeerEntry, newPeerToken, pairToken, peerDoctorLines, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -168,4 +168,29 @@ test('a machine that never answers takes its place in the refusal, and one that 
     /this machine holds no peer record for child-a\. The machines whose link is open answered: machine quiet-box: did not answer within 0\.1 s\. Nothing was typed/s,
   );
   assert.ok(Date.now() - refused < 5_000, 'the fan-out ends at its deadline rather than hanging the call');
+});
+
+test('a linked pair keeps the smaller token whichever book is written last, and a link never rewrites a freeing\'s entry (issue #686)', (t) => {
+  isolate(t, 'bellwether-peers-');
+  const [low, high] = [newPeerToken(), newPeerToken()].sort() as [string, string];
+  assert.equal(pairToken(undefined, high), high, 'a book with no entry takes the token offered');
+  assert.equal(pairToken(low, high), low);
+  assert.equal(pairToken(high, low), low);
+
+  // Two links of one pair cross: each side's book is written once from each link, in either order.
+  const link = (owner: string, other: string, token: string) => linkPeerEntry({ address: owner, name: owner }, { address: other, name: other, token, since: 'now', relation: 'peer' });
+  link('a', 'b', high);
+  link('b', 'a', low);
+  link('b', 'a', high);
+  link('a', 'b', low);
+  assert.equal(readPeerBook('a')?.peers.find((peer) => peer.address === 'b')?.token, low);
+  assert.equal(readPeerBook('b')?.peers.find((peer) => peer.address === 'a')?.token, low);
+  assert.equal(readPeerBook('a')?.peers.length, 1, 'one entry per address');
+
+  const freed = newPeerToken();
+  addPeer({ address: 'child-c', name: 'writer' }, { address: 'parent-p', name: 'boss', token: freed, since: 'then', relation: 'former-parent' });
+  const kept = link('child-c', 'parent-p', '0'.repeat(64));
+  assert.equal(kept.relation, 'former-parent');
+  assert.equal(readPeerBook('child-c')?.peers.find((peer) => peer.address === 'parent-p')?.token, freed, 'the freeing\'s token stays');
+  assert.ok(peerDoctorLines().some((line) => /a \(a\) is linked with b \(b\)/.test(line)), 'doctor names a link');
 });

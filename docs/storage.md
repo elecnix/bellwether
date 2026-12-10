@@ -73,7 +73,7 @@ Every process on a machine shares the home. Ownership splits along process lines
 | Relay outbox, one file per report | `relay/outbox/<receipt>.json` | the daemon | the parent's daemon, once per collection | temp file, then rename | none |
 | Each parent's child list on the far machine | `relay/parents/<parent id>.json` | the daemon, on each subscription | the daemon that serves the parent's record | temp file, then rename | none |
 | What each remote host last did | `relay/hosts.json` | the daemon, on each link event | `doctor`, the next daemon | the daemon writes a temp file, then renames it over the whole file (`writeMemory`, `src/daemon/relay-links.ts:1178`) | none |
-| Peer books, one per address | `peers/<address>.json` | the daemon, on a freeing | `peer_send`, the daemon that serves the address | temp file, then rename, mode 0600 | none |
+| Peer books, one per address | `peers/<address>.json` | the daemon, on a freeing or an `agent_peer` link | `peer_send`, the daemon that serves the address | temp file, then rename, mode 0600 | none |
 | Observer records | `observers/<name>.json` | a person's `observer add`; the daemon reads each push | the daemon | temp file, then rename, mode 0600 | the CLI, while a daemon runs |
 | Locks | `locks/<key>.lock` | any process, for the length of one act | resume, restart, move, retire | `open` with `O_EXCL`, mode 0600 (`src/core/child-lock.ts:65`) | any process |
 | Daemon lock and start marker | `daemon.lock`, `daemon.starting` | a client starting a daemon | every client | `open` with `O_EXCL`, then a rewrite (`src/daemon/lock.ts:169`) | any client |

@@ -576,6 +576,17 @@ const BASE: readonly Feature[] = [
   ...brought('tool', 6, '0.1.36', {
     search_agent: 'An agent finds a live agent by keywords, ranked with BM25 over its tab label, name, ids, session, knowledge paragraph, folder, branch and machine. Each result says whether the agent is a child or a peer the caller can contact.',
    }, [688]),
+  // Two running sessions link as peers with no parent or child step between
+  // (issue #686). A daemon that predates the tool does not list it, so no
+  // session is offered one. A target on another machine needs that machine to
+  // write its side, and a daemon there that predates the request answers
+  // unknown_type, which the caller refuses by name, with nothing written.
+  ...brought('tool', 6, '0.1.36', {
+    agent_peer: "A session links with any running agent, here or on another machine, as a peer it reaches with peer_send, and neither side's parent or children change.",
+  }, [689]),
+  ...brought('request', 6, '0.1.36', {
+    'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
+  }, [689]),
 ];
 
 /**

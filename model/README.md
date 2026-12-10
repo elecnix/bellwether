@@ -39,6 +39,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
+| `PeerLink.tla` | Two links of one pair of running sessions (issue #686): the probe of the target's book, the token each link chooses, the far write, the caller's own write last, and two links that start at the pair's two ends at once |
 | `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, the wrong order that loses the child, and the child on another machine that exited before this machine could free it |
 | `MissedClose.tla` | A pane herdr closed with no event reaching the watcher: the stuck and inactivity backstops, the check of the pane before an alert, and the record that ends when herdr no longer lists it |
@@ -615,6 +616,20 @@ Two children are needed, because a held notice rides only beside another child's
 Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and each `Inactivity<Assumption>-<Invariant>.cfg` turns one guard off. `Inactivity.cfg` runs all three together.
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
+
+### A peer link, at PEERLINK_COMMIT
+
+`PeerLink.tla` came with `agent_peer`, which links two running sessions as peers with no parent or child step between (issue [#686](https://github.com/elecnix/bellwether/issues/686)). A link writes two peer books, the target's on the machine that runs it and then the caller's own, and each machine writes its book under a lock. Nothing orders two links of one pair that start at its two ends at once, one on each machine, and a message passes only when the target's book keeps the sender's token.
+
+Two books, two links and the token each link would mint make up its state. Each link probes the target's book, which writes nothing, chooses a token from what it read, has the target's machine write it, and writes its own book last. Every writer keeps the smaller of the token it holds and the one it is offered.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `Agree` | Breaks in 83 states, on `Probe, Choose, Probe, Choose, Ask, Ask, Own, Own`, with `NewestWins` on | **Holds**, 86 distinct states | **Two links that cross leave both books with one token.** A writer that kept the newest token would leave each side with the token its own link minted. |
+| `KeepsToken` | Breaks in 13 states, on `Probe, Choose, Ask`, with `NoProbe` on | **Holds**, 18 states | **A link of a pair that has a token keeps it.** The probe reads the token the target keeps, and two books that agree get no write at all. |
+| `Heals` | Breaks in 63 states with `NoProbe` on | **Holds**, 58 states | **A pair whose far book was lost gets the caller's token back**, so the caller's own book, and every message it already sent, stays right. |
+
+`PeerLink.cfg` runs all three together from a pair with no link. Each `PeerLink-<Invariant>.cfg`, `PeerLinkLinked-KeepsToken.cfg` and `PeerLinkLost-Heals.cfg` runs one from the start it names, and the calibrations are `PeerLinkNewestWins-Agree.cfg`, `PeerLinkNoProbe-KeepsToken.cfg` and `PeerLinkNoProbe-Heals.cfg`. The spec leaves out the notice and the messages, which change no book; `test/integration/peer-link.test.ts` and `test/integration/peer-link-remote.test.ts` cover them.
 
 ### The schedule clock, at 94f1230
 

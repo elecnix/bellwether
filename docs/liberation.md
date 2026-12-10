@@ -63,6 +63,42 @@ Refusals leave everything as it was. A give stops when the recipient is on anoth
 
 A child that has exited stays where it is. One that is moving, restarting or teleporting, or that asked for its retirement, waits too. A child whose newest brief it has not read stays as well, and so does one holding a live secret grant, because only the session that asked may revoke that. [authority.md](authority.md) gives what a session may do with the child it holds.
 
+## Linking two running agents
+
+`agent_peer` makes two running sessions peers without a parent or child step between them. Only the caller and one other agent take part, and the rest of their state stays as it was. Before that tool existed, a session adopted the other's pane and then freed it. This put the target under supervision for a while, and it could not reach a target another session already held.
+
+```text
+agent_peer target=w1:p5 reason="to compare the release notes"
+agent_peer target=child-box:w7R:p1
+agent_peer target=writer
+```
+
+The target is a pane, a herdr agent name, `machine:pane` for a saved herdr machine, one of the caller's children by name, id or pane, or a session on this machine by its address. Targets include a root session or any session's child. Also valid are a parent with children of its own, or the caller's own parent or child.
+
+The link leaves each registry's children, each session's parent and every watch threshold as they were. Neither side's turns wake the other, and neither one's reports go to the other. Each side's peer book gains one entry, with the relation `peer`, the other side's address and one token for the pair. One notice tells the target's session who linked with it and the address to reply to. From then on `peer_send` carries messages both ways, and the other session gets each one as an event at its next turn.
+
+A session's address is the one its peer book already uses, or else its child id, or else its registry id. A session's own parent knows it by that child id, so a link doesn't add a name.
+
+### Refusals
+
+`agent_peer` refuses these targets and doesn't write anything:
+
+- the caller's own pane;
+- a pane with no agent herdr recognizes;
+- an agent whose session never loaded a Bellwether adapter, because nothing on its machine could keep a peer's address or read a peer's message;
+- a session that has exited, which herdr no longer shows in any pane;
+- an agent on a machine whose Bellwether predates the link, named with the release that brings it.
+
+When an earlier link or a freeing already joined the pair, `agent_peer` returns the pair's address and leaves both books unchanged. It doesn't tell either side again.
+
+### The pair's token
+
+Before it writes anything, `agent_peer` reads two things from the target's machine: the target's address, and the caller's token as the target's book records it. Then it offers one token: the pair's existing token, or a new 256-bit one when neither book has one. Each book keeps the smaller of its stored token and the offered one. Both ends of a pair can link at once. Each end writes the other's book in an order the other can't see. With that rule, both books end with the same token. The next link gives the caller's token back to a pair whose far book no longer exists. [model/PeerLink.tla](https://github.com/elecnix/bellwether/blob/main/model/PeerLink.tla) checks the three cases.
+
+### A target on another machine
+
+The caller's daemon dials the target's machine, as it does for an adoption. It sends `relay-peer`. On that machine, the daemon finds the target's record by the session herdr reports in the pane. It writes the target's side of the pair and tells the target. The caller's book records the target's machine, and the caller's daemon keeps the relay link open while that entry stands, because the target's machine never dials back. A message from the caller crosses as `relay-message` with the pair's token. A message from the target waits in its machine's relay outbox under the caller's registry id, as a freed child's message to its former parent does, and the caller's daemon checks the token when it collects it.
+
 ## Messages between peers
 
 A peer message needs an address and a text. Either direction works, and it doesn't matter which side asked for the freeing.

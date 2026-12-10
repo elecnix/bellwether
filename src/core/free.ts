@@ -26,10 +26,11 @@ import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
 import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
-import { localParentOf, writeReport } from './report.ts';
+import { localParentOf } from './report.ts';
 import { childById, listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord, unheldAnswer } from './relay-records.ts';
 import { releaseClaims } from './pane-claims.ts';
+import { acceptLinkedMessage, deliverLinked } from './peer-link.ts';
 import { secretLedger } from './secrets.ts';
 import { cardOfChild, learnFreed } from './knowledge-lineage.ts';
 import type { Inbox } from './send.ts';
@@ -141,6 +142,7 @@ export function freedNotice(entry: FreedChild): string {
  */
 export function peerNotChild(entry: PeerEntry, freed?: FreedChild): string {
   if (freed) return `${freed.name} is a peer, not your child: it was freed at ${freed.freedAt} (${freed.freedBy === freed.id ? 'at its own request' : 'by this session'}), and its address is ${entry.address}.`;
+  if (entry.relation === 'peer') return `${entry.name} is a peer, not your child: agent_peer linked the two of you at ${entry.since}, and its address is ${entry.address}.`;
   return `${entry.name} is a peer, not your child: it was your parent until ${entry.since}, and its address is ${entry.address}.`;
 }
 
@@ -723,6 +725,7 @@ export async function peerSend(hooks: PeerHooks, self: PeerSelf, to: string, tex
   const id = `m-${crypto.randomBytes(4).toString('hex')}`;
   const at = new Date().toISOString();
   const message: InboxMessage = { id, from: from ?? `your peer ${self.name} (${self.address})`, text, at };
+  if (entry.relation === 'peer') return linkedSend(hooks, self, entry, message);
   if (entry.relation === 'freed-child') {
     let answer: RelayMessageAnswer | undefined;
     let how = entry.host ?? LOCAL_HOST;
@@ -769,7 +772,30 @@ export async function peerSend(hooks: PeerHooks, self: PeerSelf, to: string, tex
   return `Sent to ${entry.name} (${entry.address}) as message ${id}: it reaches that session as an event at its next turn.`;
 }
 
+/**
+ * A message to a peer that agent_peer linked (issue #686). It reaches the
+ * target's session as an event at its next turn, through the spool of the
+ * daemon that holds the target's book, which checks the pair's token first:
+ * this daemon for a target here, the far daemon for one this machine dials.
+ * A target that linked from another machine dials this one, so the daemon
+ * routes that message through this machine's relay outbox before this runs.
+ */
+async function linkedSend(hooks: PeerHooks, self: PeerSelf, entry: PeerEntry, message: InboxMessage): Promise<string> {
+  const host = entry.host;
+  if (!host) throw new Error(`${entry.name} linked with you from another machine, and a message to it waits in this machine's relay outbox, which this call could not reach. Nothing was sent.`);
+  let answer: RelayMessageAnswer | undefined;
+  if (host === LOCAL_HOST) {
+    answer = deliverLinked(entry.address, { from: self.address, token: entry.token }, message);
+    if (!answer) throw new Error(`${entry.name} did not get the message: its record on this machine holds no link with ${self.address}. Nothing was sent.`);
+  } else {
+    if (!hooks.relayPeer) throw new Error(`${entry.name} runs on machine ${host}, and this session holds no relay link to reach it. Nothing was sent.`);
+    answer = await hooks.relayPeer(host, self.registryId, entry.address, message, { from: self.address, token: entry.token });
+  }
+  if (!answer.delivered) throw new Error(`${entry.name} did not get the message: ${answer.reason.replace(/[.\s]+$/, '')}. Nothing was typed, because a peer's pane is not yours.`);
+  return `Sent to ${entry.name} (${entry.address}) as message ${message.id}${host === LOCAL_HOST ? '' : ` on machine ${host}`}: it reaches that session as an event at its next turn.`;
+}
+
 /** Put a peer's message where a parent session's watcher reads it: the session's spool. */
 export function acceptPeerMessage(registryId: string, peer: { from: string; name: string; kind: string; id: string }, text: string): void {
-  writeReport({ parentId: registryId, childId: peer.from, childName: peer.name, status: 'progress', text, peer });
+  acceptLinkedMessage(registryId, peer, text);
 }

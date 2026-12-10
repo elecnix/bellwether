@@ -18,7 +18,7 @@ import type { Store } from '../core/store/interface.ts';
 import { findPlugin, missingBinaries, readPresets, redactSecrets, resolveSecret, validateParams, WatchRefused, type FoundPlugin, type PluginRoots, type SecretReaders } from '../core/watch-plugins.ts';
 import { FrameError, FrameSplitter, InflightWindow, formatDaemonFrame, lineEvent, parsePluginFrame, type DaemonFrame, type PluginFrame, type ToolCaller } from '../core/watch-protocol.ts';
 import { CALL_TIMEOUT_MS } from '../core/plugin-tools.ts';
-import { backoffWait, daemonMemoryWatch, endLeftover, killGroup, MemoryWatch, writePidFile } from './process-keeper.ts';
+import { backoffWait, endLeftover, killGroup, MemoryWatch, writePidFile } from './process-keeper.ts';
 import { commitCursor, commitPluginEvent, inboxAtCap, inboxBelowHalf, recordExit, recordRestart, setWatchState, warnWatch } from '../core/watches.ts';
 import { BELLWETHER_VERSION } from '../core/version.ts';
 import type { WatchEvent, WatchRecord, WatchState } from '../core/watch-types.ts';
@@ -60,7 +60,7 @@ export interface SupervisorOptions {
   onResume?: (watchId: string, request: Extract<PluginFrame, { type: 'resume-request' }>, reply: (frame: Extract<DaemonFrame, { type: 'resume-result' }>) => void) => void;
   /** The other machines a watch hears of in `init` and in `machines`, or nothing for a watch that hears of none. */
   machinesFor?: (record: WatchRecord) => string[] | undefined;
-  /** The memory watch over plugins whose manifest sets a ceiling. Defaults to the daemon's one watch. */
+  /** The memory watch over plugins whose manifest sets a ceiling: the daemon's, which it stops at its close. Without one, the supervisor builds and stops its own. */
   memoryWatch?: MemoryWatch;
   /** How often a memory watch of the supervisor's own samples, which a test shortens. */
   memoryCheckMs?: number;
@@ -116,6 +116,8 @@ export class WatchSupervisor {
   private readonly onEvent: (event: WatchEvent) => void;
   private readonly options: SupervisorOptions;
   private readonly memory: MemoryWatch;
+  /** Whether this supervisor built its memory watch, and so stops it when it stops. */
+  private readonly ownsMemory: boolean;
   private closed = false;
 
   constructor(options: SupervisorOptions = {}) {
@@ -124,7 +126,9 @@ export class WatchSupervisor {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.onEvent = options.onEvent ?? (() => {});
-    this.memory = options.memoryWatch ?? (options.memoryCheckMs !== undefined ? new MemoryWatch({ intervalMs: options.memoryCheckMs }) : daemonMemoryWatch);
+    // The daemon passes the watch it built and stops at its close; a supervisor without one builds its own.
+    this.ownsMemory = options.memoryWatch === undefined;
+    this.memory = options.memoryWatch ?? new MemoryWatch(options.memoryCheckMs === undefined ? {} : { intervalMs: options.memoryCheckMs });
   }
 
   /** Start every watch on this machine that is not done, as a daemon does when it starts. */
@@ -237,6 +241,7 @@ export class WatchSupervisor {
   async stopAll(): Promise<void> {
     this.closed = true;
     await Promise.all([...this.slots.keys()].map((watchId) => this.stop(watchId)));
+    if (this.ownsMemory) this.memory.stop();
   }
 
   /** Stop a watch and forget its slot, for a removal. */

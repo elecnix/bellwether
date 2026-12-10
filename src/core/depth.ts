@@ -9,17 +9,22 @@
 // and never past the tree's. A granter without the room forwards the request
 // to its own parent, and the answer settles the whole chain on the way back.
 import crypto from 'node:crypto';
+// Only a function comes from agent-patch.ts, read at call time: that module
+// sits in a cycle with this one, so nothing here reads it as the module loads.
+import { farDepthRefusal } from './agent-patch.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { readRelayRecord } from './relay-records.ts';
 import { childOfCaller, localParentOf, writeReport } from './report.ts';
 import { readParent, updateChild } from './registry.ts';
 import type { CallerIdentity, ChildRecord, DepthRequest, ParentRecord } from './types.ts';
-import { REQUEST_DEPTH_TOOL, GRANT_DEPTH_TOOL } from './tool-names.ts';
-export { REQUEST_DEPTH_TOOL, GRANT_DEPTH_TOOL };
+import { AGENT_PATCH_TOOL, REQUEST_DEPTH_TOOL } from './tool-names.ts';
+export { REQUEST_DEPTH_TOOL };
 
 /** How deep a tree grows when nobody said otherwise. */
 export const DEFAULT_MAX_DEPTH = 2;
 
+/** How a parent answers: the depth field of agent_patch. */
+export const GRANT_DEPTH_FIELD = `${AGENT_PATCH_TOOL} depth`;
 
 /** The two ways forward when no grant comes: the sentence that makes a refusal useful. */
 export const ALTERNATIVES = 'Carry on at the depth you have: do the work with fewer children, or ask the person through parent_report with needs-input.';
@@ -167,7 +172,7 @@ function requestEvent(parent: ParentRecord, child: ChildRecord, request: DepthRe
     ? `${child.name} forwards a depth request from its child ${onBehalf.name} (depth ${onBehalf.depth}), who needs depth ${request.ceiling}: ${onBehalf.reason}`
     : `${child.name} asks for ${plural(request.levels)} more depth, to depth ${request.ceiling}: ${request.reason}`;
   const room = parent.depth === 0 ? `This tree's ceiling is depth ${allowance}.` : `You can grant up to depth ${allowance} yourself, and a grant past that goes on to your own parent.`;
-  return [`${head}`, `Request ${request.id}. ${room} Answer with ${GRANT_DEPTH_TOOL} child ${child.name} levels ${request.ceiling - child.depth}, or levels 0 to refuse.`].join('\n');
+  return [`${head}`, `Request ${request.id}. ${room} Answer with agent_patch agent ${child.name} depth {levels: ${request.ceiling - child.depth}}, or levels 0 to refuse.`].join('\n');
 }
 
 function oneLine(text: string): string {
@@ -182,16 +187,28 @@ export interface GrantInput {
 }
 
 /**
- * agent_grant_depth, run for the session `sessionId` about one of its
- * children. Levels 0 refuses. A grant within the session's own ceiling lands
- * at once; one past it goes on to the session's parent as a request of its
- * own, and lands when that parent grants.
+ * Whether a grant to this child can run at all, before anything is written:
+ * the sentence that refuses it, or undefined. agent_patch asks it for every
+ * field before it writes any, and grantDepth asks it again, so the check and
+ * the grant cannot disagree.
+ */
+export function depthRefusal(child: Pick<ChildRecord, 'name' | 'host'>, levels: number): string | undefined {
+  if (!Number.isInteger(levels) || levels < 0) return `${GRANT_DEPTH_FIELD} needs levels, a whole number: 0 refuses, and n lets the child's descendants reach its depth plus n. Nothing changed.`;
+  if (hostOf(child) !== LOCAL_HOST) return farDepthRefusal(child.name, hostOf(child));
+  return undefined;
+}
+
+/**
+ * The depth field of agent_patch, run for the session `sessionId` about one
+ * of its children. Levels 0 refuses. A grant within the session's own ceiling
+ * lands at once; one past it goes on to the session's parent as a request of
+ * its own, and lands when that parent grants.
  */
 export async function grantDepth(sessionId: string, caller: CallerIdentity, input: GrantInput, tell: Tell): Promise<string> {
-  if (!Number.isInteger(input.levels) || input.levels < 0) throw new Error(`${GRANT_DEPTH_TOOL} needs levels, a whole number: 0 refuses, and n lets the child's descendants reach its depth plus n.`);
+  const refused = depthRefusal(input.child, input.levels);
+  if (refused) throw new Error(refused);
   const session = readParent(sessionId);
   if (!session) throw new Error(`No Bellwether registry for ${sessionId}.`);
-  if (hostOf(input.child) !== LOCAL_HOST) return `${input.child.name} runs on machine ${hostOf(input.child)}, and a depth grant does not cross machines, so nothing changed.`;
   const child = session.children.find((entry) => entry.id === input.child.id) ?? input.child;
   const open = (child.depthRequests ?? []).filter((entry) => entry.state === 'pending' || entry.state === 'forwarded');
   let request = input.requestId ? (child.depthRequests ?? []).find((entry) => entry.id === input.requestId) : open[open.length - 1];

@@ -197,7 +197,7 @@ export interface RemoteReader {
   thresholds?(host: string, ask: FarThresholds): Promise<void>;
 }
 
-/** The thresholds a parent hands a child's machine with agent_watch (issue #693). */
+/** The thresholds a parent hands a child's machine with the watch field of agent_patch (issue #693). */
 export interface FarThresholds {
   parentId: string;
   childId: string;

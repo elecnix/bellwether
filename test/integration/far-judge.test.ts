@@ -413,7 +413,7 @@ test("#552: the parent's watcher takes a mute verdict from another machine throu
   await until(() => child()?.mute === undefined, 'the mark to go', 5_000);
 });
 
-test("#693: agent_watch's thresholds for a far child reach the relay record its machine judges it by", async (t) => {
+test("#693: the thresholds agent_patch sets for a far child reach the relay record its machine judges it by", async (t) => {
   const w = world(t);
   parentHolds(w, 'c-watch');
   childHolds(w, 'c-watch');

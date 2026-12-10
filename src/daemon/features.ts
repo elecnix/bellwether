@@ -613,7 +613,7 @@ const BASE: readonly Feature[] = [
     'relay-report.verdict': "The machine a child runs on judges its turns, and the parent on another machine hears one stuck event per call and one idle event per turn, with the turn's outcome, from that machine alone.",
   }, [PR_FAR_JUDGE]),
   ...brought('request', 6, '0.1.36', {
-    'relay-thresholds': "agent_watch hands a far child's new thresholds to the machine that judges it, which uses them from its next look.",
+    'relay-thresholds': "agent_patch's watch field hands a far child's new thresholds to the machine that judges it, which uses them from its next look.",
   }, [PR_FAR_JUDGE]),
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
@@ -627,6 +627,21 @@ const BASE: readonly Feature[] = [
     'relay-register': "`bellwether relay-register` hands a far child's relay record to its machine's daemon, which keeps what it held for an earlier run of the same child.",
     'relay-cleanup': "`bellwether relay-cleanup` asks its machine's daemon to remove a gone child's files and settle its relay record, so the daemon keeps an acknowledgement that arrives meanwhile.",
   }, [PR_RELAY_RECORD_WRITER]),
+  // One tool patches an agent's depth, watch thresholds and knowledge
+  // paragraph, and takes over agent_grant_depth, agent_watch and
+  // knowledge_write (issue #593). A daemon that predates it does not list the
+  // tool, and the adapter refuses it by name. This daemon translates an older
+  // adapter's call to one of the three names at its boundary.
+  ...brought('tool', 6, '0.1.36', {
+    agent_patch: "One call patches an agent's metadata: a parent grants its child depth or sets how closely Bellwether watches it, and a session or its parent writes the knowledge paragraph. An omitted field keeps its value, and null clears one.",
+  }, [749]),
+  // A link that no live work needs closes, and the daemon remembers why until a
+  // spawn opens it again or the daemon stops (issue #699). It lists that close
+  // only to a reader that asks, so an older doctor reads the open links it
+  // always did, and a daemon that predates the field ignores it.
+  ...brought('argument', 6, '0.1.36', {
+    'relay-status.closed': '`bellwether doctor` says why the daemon closed the connection to a machine: no child runs there and nothing waits, and it gives when the link closed.',
+  }, [755]),
 ];
 
 /**

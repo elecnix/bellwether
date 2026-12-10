@@ -171,7 +171,7 @@ export function consultationNotice(entry: KnowledgeEntry, who: { by: string; nam
   if (entry.knownAsOf) lines.push(`Your last working turn ended at ${entry.knownAsOf}.`);
   if (entry.card.repo || entry.card.branch) lines.push(`You worked in ${entry.card.repo ?? 'a repository'}${entry.card.branch ? ` on branch ${entry.card.branch}` : ''}.`);
   if (entry.description) lines.push(`The paragraph your entry keeps reads: ${entry.description.text}`);
-  else lines.push('Your entry holds no paragraph yet: write one with knowledge_write, and say when a reader should not resume you.');
+  else lines.push('Your entry holds no paragraph yet: write one with agent_patch and its knowledge field, and say when a reader should not resume you.');
   return lines.join(' ');
 }
 

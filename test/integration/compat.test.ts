@@ -12,6 +12,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { DaemonClient, postReport } from '../../src/daemon/client.ts';
 import { FEATURES } from '../../src/daemon/features.ts';
+import { AGENT_PATCH_TOOL, isReplacedTool } from '../../src/core/agent-patch.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import type { OutboxEntry } from '../../src/core/types.ts';
@@ -131,7 +132,8 @@ test('a client on the previous protocol uses a newer daemon: every verb it knows
   try {
     const old = await DaemonClient.connect(parent(), { home: space.home, spawn: false, identity: { version: '0.1.3', protocol: DAEMON_PROTOCOL - 1 } });
     assert.equal(old.spoken, DAEMON_PROTOCOL - 1);
-    for (const tool of toolsUpTo(DAEMON_PROTOCOL - 1)) assert.equal(await old.tool(tool, {}), `ran ${tool}`);
+    // A tool agent_patch replaced reaches the service as agent_patch, with its old meaning (issue #593).
+    for (const tool of toolsUpTo(DAEMON_PROTOCOL - 1)) assert.equal(await old.tool(tool, {}), `ran ${isReplacedTool(tool) ? AGENT_PATCH_TOOL : tool}`);
     old.receipts(['bw-c1-done']);
     old.watchPane('w1:p9', () => {});
     const until = Date.now() + 2_000;

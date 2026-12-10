@@ -652,7 +652,7 @@ export interface RelayPeerRequest {
 
 /**
  * A parent's daemon changes the thresholds of a child it holds on this machine
- * with agent_watch (issue #693): the relay record keeps them, and the far
+ * with the watch field of agent_patch (issue #693): the relay record keeps them, and the far
  * judge reads them on its next pass. A threshold left out goes back to the
  * default. Added without a protocol bump: a daemon that predates it answers
  * unknown_type, and the parent keeps judging the child by its own record.
@@ -1043,6 +1043,12 @@ export interface PluginRevokeRequest {
 export interface RelayStatusRequest {
   type: 'relay-status';
   id: string;
+  /**
+   * Whether to list the links this daemon closed for no live work, as `closed`
+   * entries. A doctor from before the feature never asks, so it reads the
+   * open links it always did (issue #699).
+   */
+  closed?: true;
 }
 
 /** Who is connected and on which code, for `bellwether doctor`. Added without a protocol bump. */
@@ -2094,7 +2100,7 @@ export function parseRequest(line: string): DaemonRequest {
     case 'relay-status': {
       const id = text(value['id']);
       if (!id) throw new ProtocolError('invalid_status', 'a relay status request needs an id');
-      return { type: 'relay-status', id };
+      return { type: 'relay-status', id, ...(value['closed'] === true ? { closed: true as const } : {}) };
     }
     case 'observe': {
       const observer = text(value['observer']);

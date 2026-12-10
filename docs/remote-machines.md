@@ -66,7 +66,7 @@ When herdr refuses that daemon's subscription, or anything else stops it judging
 
 Each event enters the relay outbox under a receipt made from what it tells, such as the call's id or the turn's number. Only then does that daemon note it on the relay record. A daemon that stops between the two sends the same entry again, and the parent's daemon takes it once. The parent's daemon also offers an `idle` event only for a turn newer than the one its record says the parent heard, and a `stuck` event only for a call other than the one it told. [model/FarJudge.tla](https://github.com/elecnix/bellwether/blob/main/model/FarJudge.tla) checks the hand-over, the hand-back, a closed adapter connection, a dropped link and a restart of the daemon there. Its `OneJudge` invariant states that a live child always has a judge on one side, or a hand-back that the parent's daemon hasn't taken yet.
 
-The thresholds of `agent_spawn` and `agent_watch` reach that machine too: a spawn passes them to `relay-register`, and `agent_watch` on a live child sends them over the connection. When that machine can't take them, the reply says so and names the thresholds it keeps.
+The thresholds of `agent_spawn` and of the `watch` field of `agent_patch` reach that machine too: a spawn passes them to `relay-register`, and a patch of a live child sends them over the connection. When that machine can't take them, the reply says so and names the thresholds it keeps.
 
 ## Messages to a child there
 
@@ -224,7 +224,7 @@ Its own machine refuses an adopted child's request, and nothing crosses.
 
 ## Connection state
 
-Backoff runs from 1 second to 5 minutes when the parent's daemon retries a connection that fails or drops. The first reply on each connection gives the version and build of the child's machine, and `bellwether doctor` prints both on the `relay` line for that machine. Machines on one version number but different builds then show different lines.
+Backoff runs from 1 second to 1 minute when the parent's daemon retries a connection that fails or drops. Each attempt opens an SSH connection of its own, with `ControlMaster=no` and `ControlPath=none`, so a retry never goes through a control socket that the operator's configuration names or an earlier attempt left behind. Such a socket can outlast its connection, and the retry would then fail while a new `ssh` to the same machine answers ([#528](https://github.com/elecnix/bellwether/issues/528)). So the relay ignores any `ControlMaster`, `ControlPath` or `ControlPersist` setting in your SSH configuration for its own connection, and your other `ssh` commands keep using them. The first reply on each connection gives the version and build of the child's machine, and `bellwether doctor` prints both on the `relay` line for that machine. Machines on one version number but different builds then show different lines.
 
 The parent's daemon also sends a heartbeat line every 15 seconds, and `bellwether relay-bridge` exits after three intervals of silence, so a dead network link ends on the child's machine too.
 
@@ -237,7 +237,14 @@ A hello replaces that state rather than adding to it ([#445](https://github.com/
 - `agent_list` marks a child as not heard from while its machine is unreachable.
 - For such a child, the inactivity notice adds that the parent isn't hearing from that machine, and that a report may wait there.
 
-After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. Across a daemon restart, the last drain of each machine, and the ending of its newest attempt, stay in `~/.bellwether/relay/hosts.json`. That file keeps one entry per machine, under the name a person reads. When a machine answers to a name this process has since learnt, the newer entry replaces the older one, so a reader that joins records on either spelling finds the same state ([#445](https://github.com/elecnix/bellwether/issues/445)).
+After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. The daemon keeps the connection for live work. Live work is any of four things:
+
+- a child of a parent here that runs there
+- a report there that the parent hasn't drained since the last exit
+- a freed or linked peer on that machine
+- a read in progress
+
+When the last of these ends, the daemon closes the connection in the same pass, and the ssh process and the bridge on that machine end. `bellwether doctor` then prints an `info` line that gives when the link closed and why, in the daemon's words, with the last connection and drain. A spawn there opens the link again. The daemon keeps that reason in memory only, so after a restart doctor prints the machine's last connection and nothing about the close ([#699](https://github.com/elecnix/bellwether/issues/699)). Across a daemon restart, the last drain of each machine, and the ending of its newest attempt, stay in `~/.bellwether/relay/hosts.json`. That file keeps one entry per machine, under the name a person reads. When a machine answers to a name this process has since learnt, the newer entry replaces the older one, so a reader that joins records on either spelling finds the same state ([#445](https://github.com/elecnix/bellwether/issues/445)).
 
 A machine a build ahead still talks to the other one, because the relay speaks the lower of the two daemon protocols. Each subscribe states the protocol of the daemon that dials, and each reply states the serving daemon's own, so the pair keeps the lower. A serving daemon that hears a newer protocol serves it at its own and records the choice in its log. When this machine sends a request the daemon on the other one does not serve, that daemon replies `unknown_type` with the type it could not read and, from 0.1.16, the request's own id, so this daemon gives that one request its refusal. A parent whose list of what that machine serves lacks the request refuses it before it leaves this machine, and quotes the build on the other one. Either way the refusal gives the release that brings the request, and the connection stays up, so one missing feature leaves the rest of the relay working.
 

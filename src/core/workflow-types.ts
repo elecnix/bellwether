@@ -51,6 +51,8 @@ export interface WorkflowRecord {
   readonly holderId: string;
   /** The SHA-256 of the script text, which the replay compares. */
   readonly scriptHash: string;
+  /** The script's text, so a runner the daemon starts again after a crash or a restart replays the same script. */
+  readonly script: string;
   /** The arguments the script was started with. */
   readonly args?: unknown;
   /** The working directory each step starts in unless the script names another. */
@@ -63,6 +65,8 @@ export interface WorkflowRecord {
   /** The runner's crashes, newest last. Three of the same cause in a row end the workflow. */
   readonly runnerCrashes: readonly RunnerCrash[];
   readonly end?: WorkflowEnd;
+  /** When the end's notice reached the owner's spool. A daemon that starts and finds an end without it writes the notice again, under the same receipt. */
+  readonly noticeAt?: string;
 }
 
 /**

@@ -76,6 +76,27 @@ export class LiveBellwetherError extends Error {
   }
 }
 
+/**
+ * The operator's herdr: its default socket and every session's socket sit
+ * under this directory. A test that reaches it can open tabs among the agents
+ * the operator runs, as a workflow step once did through a client on the
+ * default socket.
+ */
+export const LIVE_HERDR = path.resolve(path.join(os.userInfo().homedir, '.config', 'herdr'));
+
+/** Whether a socket path belongs to the operator's herdr. */
+export function isLiveHerdr(target: string): boolean {
+  const resolved = path.resolve(target);
+  return resolved === LIVE_HERDR || resolved.startsWith(`${LIVE_HERDR}${path.sep}`);
+}
+
+export class LiveHerdrError extends Error {
+  constructor(what: string, target: string) {
+    super(`a test tried to ${what} ${target}, which belongs to the operator's herdr. Give the test a fake herdr, or a lab herdr under a temporary root, and pass its socket.`);
+    this.name = 'LiveHerdrError';
+  }
+}
+
 /** The checkout these tests run from. */
 const CHECKOUT = path.resolve(import.meta.dirname, '../..');
 
@@ -150,6 +171,13 @@ process.env['TMPDIR'] = ISOLATION_ROOT;
 
 process.env['BELLWETHER_HOME'] = path.join(ISOLATION_ROOT, 'home');
 process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(ISOLATION_ROOT, 'home', 'daemon.sock');
+// The suite may run inside a herdr pane, whose environment names the
+// operator's herdr. A client built with no socket reads this variable first,
+// so it names a socket nothing listens on: a case that forgets to pass its
+// fake herdr's socket fails rather than reaching the live server, and so does
+// any process a case starts, which inherits it.
+process.env['HERDR_SOCKET_PATH'] = path.join(ISOLATION_ROOT, 'no-herdr.sock');
+
 // pi's agent directory holds the operator's pi settings, which a pi spawn reads.
 process.env['PI_CODING_AGENT_DIR'] = path.join(ISOLATION_ROOT, 'pi-agent');
 // Claude Code's config directory holds the operator's settings and MCP
@@ -204,6 +232,7 @@ function guardConnect<T extends (...args: any[]) => any>(original: T): T {
   return function (this: unknown, ...args: unknown[]) {
     const target = socketPath(args);
     if (target && isLive(target)) throw new LiveBellwetherError('connect to', target);
+    if (target && isLiveHerdr(target)) throw new LiveHerdrError('connect to', target);
     return original.apply(this, args);
   } as T;
 }
@@ -214,6 +243,7 @@ const listen = net.Server.prototype.listen;
 net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
   const target = socketPath(args);
   if (target && isLive(target)) throw new LiveBellwetherError('listen on', target);
+  if (target && isLiveHerdr(target)) throw new LiveHerdrError('listen on', target);
   return (listen as (...rest: unknown[]) => net.Server).apply(this, args);
 } as typeof listen;
 

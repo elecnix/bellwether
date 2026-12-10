@@ -43,10 +43,12 @@ EXTENDS Naturals, FiniteSets
 \* event reach the store.
 \* RetireIgnoresWorkflows lets the owner retire whatever its workflows do,
 \* without stopping them or refusing.
+\* NoReceipt writes the end's notice to the owner's spool without the receipt
+\* named for the workflow, so a second write is a second notice.
 CONSTANTS N, HintCall, A, K, MaxSteps, MaxConc, T, Crashes,
           SpawnBeforeJournal, NoLock, ReplyBeforeSettle, HintLive, RunnerHolds,
           EndBeforeStop, BudgetInRunner, AuthorityAtStart, SendBeforeRecord,
-          RetireIgnoresWorkflows
+          RetireIgnoresWorkflows, NoReceipt
 
 Calls == 1..N
 StepCalls == Calls \ {HintCall}
@@ -78,6 +80,9 @@ NoValue == 99
 \* endQueued, endSent: the end event in the owner's outbox, and how many end
 \*   events the owner received. announced: a push made before the record, held
 \*   in memory, only with SendBeforeRecord.
+\* spooled, noticed: the end's notice reached the owner's spool, and the
+\*   workflow's record says so. Both are on disk, so a daemon that stops
+\*   between the two writes the notice again, under the same receipt.
 \* clock, runnerStart: wall time, and the tick at which this runner started.
 \* spent, runnerSpent: steps started, counted by the daemon and by the runner.
 \* ownerMay, wfMay: the owner's standing to start a step now, and a copy
@@ -91,7 +96,7 @@ VARIABLES daemonUp, runnerUp, gen, crashes,
           jAtt, jSt, jKid, jVal,
           kSt, kCall, kAtt, kHolder, kGen,
           pendingSettle, inbox,
-          wfState, endQueued, endSent, announced,
+          wfState, endQueued, endSent, announced, spooled, noticed,
           clock, runnerStart, spent, runnerSpent,
           ownerMay, wfMay, ownerRetired,
           spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget, beyondOwner,
@@ -102,7 +107,7 @@ runnerVars == <<issued, seen, reqs>>
 handlerVars == <<hIdx, hStage, hKid, lock>>
 journalVars == <<jAtt, jSt, jKid, jVal>>
 kidVars == <<kSt, kCall, kAtt, kHolder, kGen>>
-endVars == <<wfState, endQueued, endSent, announced>>
+endVars == <<wfState, endQueued, endSent, announced, spooled, noticed>>
 budgetVars == <<clock, runnerStart, spent, runnerSpent>>
 authVars == <<ownerMay, wfMay, ownerRetired>>
 ghostVars == <<spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget, beyondOwner,
@@ -144,6 +149,8 @@ Init ==
   /\ endQueued = FALSE
   /\ endSent = 0
   /\ announced = FALSE
+  /\ spooled = FALSE
+  /\ noticed = FALSE
   /\ clock = 0
   /\ runnerStart = 0
   /\ spent = 0
@@ -443,7 +450,7 @@ DaemonCrash ==
   /\ announced' = FALSE
   /\ kHolder' = Orphaned
   /\ UNCHANGED <<gen, issued, seen, journalVars, kSt, kCall, kAtt, kGen, inbox,
-                 wfState, endQueued, endSent, budgetVars, authVars, ghostVars>>
+                 wfState, endQueued, endSent, spooled, noticed, budgetVars, authVars, ghostVars>>
 
 DaemonStart ==
   /\ ~daemonUp
@@ -475,7 +482,7 @@ StopEffect ==
   /\ reqs' = {}
   /\ kHolder' = Orphaned
   /\ UNCHANGED <<daemonUp, gen, crashes, issued, seen, handlerVars, journalVars,
-                 kSt, kCall, kAtt, kGen, pendingSettle, inbox, endQueued, endSent, announced,
+                 kSt, kCall, kAtt, kGen, pendingSettle, inbox, endQueued, endSent, announced, spooled, noticed,
                  budgetVars, ownerMay, wfMay, ghostVars>>
 
 StopWorkflow ==
@@ -515,10 +522,10 @@ StopStep(k) ==
                  pendingSettle, inbox, endVars, budgetVars, authVars, ghostVars>>
 
 \* The workflow ends once no step runs and no handler is part way through a
-\* dispatch. One store call writes the end and puts the end event in the
-\* owner's outbox. EndBeforeStop writes the end first and stops the steps
-\* after it. SendBeforeRecord pushes the event first, from memory, and
-\* RecordEnd writes the end after it.
+\* dispatch. The end reaches the store first, and SpoolNotice then writes the
+\* notice to the owner's spool. EndBeforeStop writes the end first and stops
+\* the steps after it. SendBeforeRecord pushes the event first, from memory,
+\* and RecordEnd writes the end after it.
 EndWorkflow ==
   /\ daemonUp
   /\ wfState = "stopping"
@@ -529,10 +536,9 @@ EndWorkflow ==
        THEN /\ ~announced
             /\ announced' = TRUE
             /\ endSent' = endSent + 1
-            /\ UNCHANGED <<wfState, endQueued>>
+            /\ UNCHANGED <<wfState, endQueued, spooled, noticed>>
        ELSE /\ wfState' = "ended"
-            /\ endQueued' = TRUE
-            /\ UNCHANGED <<endSent, announced>>
+            /\ UNCHANGED <<endQueued, endSent, announced, spooled, noticed>>
   /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
                  budgetVars, authVars, ghostVars>>
 
@@ -543,7 +549,30 @@ RecordEnd ==
   /\ wfState = "stopping"
   /\ wfState' = "ended"
   /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
-                 endQueued, endSent, announced, budgetVars, authVars, ghostVars>>
+                 endQueued, endSent, announced, spooled, noticed, budgetVars, authVars, ghostVars>>
+
+\* The end's notice goes to the owner's spool under a receipt named for the
+\* workflow, and the spool keeps one line per receipt. It may run again until
+\* the record says it ran, as a daemon that stopped between the two writes it
+\* again. NoReceipt appends a line each time.
+SpoolNotice ==
+  /\ daemonUp
+  /\ ~SendBeforeRecord
+  /\ wfState = "ended"
+  /\ ~noticed
+  /\ IF spooled /\ ~NoReceipt THEN UNCHANGED endQueued ELSE endQueued' = TRUE
+  /\ spooled' = TRUE
+  /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
+                 wfState, endSent, announced, noticed, budgetVars, authVars, ghostVars>>
+
+\* The workflow's record says its notice reached the spool, so no later daemon writes it.
+MarkNoticed ==
+  /\ daemonUp
+  /\ spooled
+  /\ ~noticed
+  /\ noticed' = TRUE
+  /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
+                 wfState, endQueued, endSent, announced, spooled, budgetVars, authVars, ghostVars>>
 
 \* The outbox hands the end event to the owner's session once, and marks it
 \* read with its receipt.
@@ -553,7 +582,7 @@ DeliverEnd ==
   /\ endQueued' = FALSE
   /\ endSent' = endSent + 1
   /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
-                 wfState, announced, budgetVars, authVars, ghostVars>>
+                 wfState, announced, spooled, noticed, budgetVars, authVars, ghostVars>>
 
 Next ==
   \/ \E i \in Calls : Issue(i) \/ Reply(i) \/ Settle(i) \/ LateSettle(i)
@@ -562,7 +591,7 @@ Next ==
   \/ \E k \in Kids : Report(k) \/ Exit(k) \/ StopStep(k)
   \/ RunnerCrash \/ RunnerStart \/ DaemonCrash \/ DaemonStart
   \/ Tick \/ OwnerLoses \/ HintArrives
-  \/ StopWorkflow \/ OwnerRetires \/ EndWorkflow \/ RecordEnd \/ DeliverEnd
+  \/ StopWorkflow \/ OwnerRetires \/ EndWorkflow \/ RecordEnd \/ SpoolNotice \/ MarkNoticed \/ DeliverEnd
 
 Spec == Init /\ [][Next]_vars
 
@@ -588,11 +617,13 @@ WithinBudget == ~overBudget
 \* A workflow never starts a step at a moment its owner could not.
 NoActBeyondOwner == ~beyondOwner
 
-\* The owner hears of the end once: never twice, and an ended workflow's event
-\* is either delivered or waiting in the outbox.
+\* The owner hears of the end once: never twice, a notice only for a workflow
+\* that ended, and once the record says the notice went out, it is either
+\* delivered or waiting in the outbox.
 EndEventOnce ==
   /\ endSent <= 1
-  /\ wfState = "ended" => (endSent + (IF endQueued THEN 1 ELSE 0)) = 1
+  /\ spooled => wfState = "ended"
+  /\ noticed => (endSent + (IF endQueued THEN 1 ELSE 0)) = 1
 
 \* Once the owner retired, its workflow has ended or is stopping, and the
 \* runner never asks for another call nor does the daemon start another step

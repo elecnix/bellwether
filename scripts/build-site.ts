@@ -40,6 +40,7 @@ export const PAGES: readonly Page[] = [
   { source: 'docs/channels.md', output: 'channels.html' },
   { source: 'docs/secrets.md', output: 'secrets.html' },
   { source: 'docs/watches.md', output: 'watches.html' },
+  { source: 'docs/scheduled-spawns.md', output: 'scheduled-spawns.html' },
   { source: 'docs/child-briefs.md', output: 'child-briefs.html' },
   { source: 'docs/plugins.md', output: 'plugins.html' },
   { source: 'docs/inbox-spawner.md', output: 'inbox-spawner.html' },

@@ -639,6 +639,18 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.36', {
     'relay-status.closed': '`bellwether doctor` says why the daemon closed the connection to a machine: no child runs there and nothing waits, and it gives when the link closed.',
   }, [755]),
+  // A session schedules, lists and ends its jobs, and a person does the same
+  // from the shell through the daemon (issue #630). A daemon from before them
+  // never lists the tools, so no session is offered one, and it answers the
+  // request unknown_type, which the command reports by name.
+  ...brought('tool', 6, '0.1.36', {
+    cron_add: 'A session schedules a job, or replaces one of its jobs by name, which the daemon ticks: a message to the running agent, or the next agent once the last has ended.',
+    cron_list: "A session lists its scheduled jobs with each one's schedule, state, current agent and last tick.",
+    cron_remove: 'A session ends one of its scheduled jobs at once, with a last message to the agent and, on request, its stop.',
+  }, [763]),
+  ...brought('request', 6, '0.1.36', {
+    cron: '`bellwether cron list`, `remove` and `resume` read and end every job on the machine, and resume a paused one, through the daemon, which tells the owner that a person acted.',
+  }, [763]),
 ];
 
 /**

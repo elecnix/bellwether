@@ -264,7 +264,7 @@ test('a scheduled spawn whose owner is away opens its child in the herdr of the 
   assert.ok(!space.fakeB.requests.some((request) => request.method === 'tab.create'), 'the machine file\'s session opened a tab');
 });
 
-test('a scheduled spawn whose owner never said hello here opens in the machine file\'s session', async (t) => {
+test('a scheduled spawn whose owner never said hello here, and has no child here, opens in the machine file\'s session', async (t) => {
   const space = await scheduledRoom(t, () => undefined);
   const daemon = await startInProcess({ socketPath: space.socketPath, home: space.home, pruneEveryMs: false, sessionWaitMs: 300, idleMs: 60_000, machineHerdr: true });
   t.after(() => daemon.close());
@@ -295,4 +295,40 @@ test('a daemon start judges an away parent\'s children against the herdr of its 
   const child = readParent(parent.id)?.children.find((entry) => entry.id === 'child-beside');
   assert.equal(child?.exitedAt, undefined, 'a child alive in its parent\'s herdr was recorded as exited');
   assert.ok(!fakeB.requests.some((request) => request.method === 'pane.list'), 'the quiet pass read the machine file\'s session');
+});
+
+// bw-design's rule: a holder's live children on one machine name one herdr session. A parent that comes back
+// from a pane in another session keeps its children where they live, and new spawns join them.
+test('a parent that says hello again from another herdr session keeps its live children where they are, and spawns beside them', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-machine-reconnect-');
+  const worldA = fakeWorld('w1');
+  const fakeA = await startFakeHerdr({ socketPath: path.join(root, 'a.sock'), respond: (request) => worldA.respond(request) });
+  worldA.emit = (frame) => fakeA.send(frame);
+  const worldC = fakeWorld('w1');
+  const fakeC = await startFakeHerdr({ socketPath: path.join(root, 'c.sock'), respond: (request) => worldC.respond(request) });
+  worldC.emit = (frame) => fakeC.send(frame);
+  t.after(async () => {
+    await fakeA.stop();
+    await fakeC.stop();
+  });
+  setMachineHerdr({ socket: fakeA.socketPath });
+  const socketPath = path.join(home, 'daemon.sock');
+  const daemon = await startInProcess({ socketPath, home, pruneEveryMs: false, sessionWaitMs: 300, machineHerdr: true });
+  t.after(() => daemon.close());
+  const session = `parent-${path.basename(root)}`;
+  const parentId = saveParent(emptyParent('claude-code', session, root, { paneId: 'w1:p0', workspaceId: 'w1' })).id;
+  const hello = (herdrSocket: string) => ({ harness: 'claude-code' as const, session, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket });
+  const first = await DaemonClient.connect(hello(fakeA.socketPath), { socketPath, home, spawn: false });
+  await first.tool('agent_spawn', { kind: FAKE_KIND, name: 'first', prompt: 'Stay.' });
+  await first.close();
+  await delay(300);
+  const again = await DaemonClient.connect(hello(fakeC.socketPath), { socketPath, home, spawn: false });
+  t.after(() => again.close());
+  await delay(500);
+  const firstChild = readParent(parentId)?.children.find((child) => child.name === 'first');
+  assert.equal(firstChild?.exitedAt, undefined, `the first child, alive in A, was recorded as exited: ${JSON.stringify(firstChild)}`);
+  const reply = await again.tool('agent_spawn', { kind: FAKE_KIND, name: 'second', prompt: 'Join it.' });
+  assert.equal(fakeA.requests.filter((request) => request.method === 'tab.create').length, 2, 'the second child opened beside the first');
+  assert.ok(!fakeC.requests.some((request) => request.method === 'tab.create'), 'a child opened in the session of the new hello');
+  assert.match(reply, /herdr session .*a\.sock.* where this session's other children here live/, reply);
 });

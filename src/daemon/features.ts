@@ -600,7 +600,7 @@ const BASE: readonly Feature[] = [
   // not from the screen (issue #693). An older daemon answers unknown_tool,
   // and the adapter ignores the refusal, so the child is judged as before.
   ...brought('notice', 6, '0.1.36', {
-    child_activity: "A child's adapter reports when its turn starts and ends and when a tool call starts and returns, so a call that never returns raises one stuck event naming the tool, and a redraw on the screen resets nothing.",
+    child_activity: "A child's adapter reports when its turn starts and ends and when a tool call starts and returns, so a call that never returns raises one stuck event with the tool and its age, and a redraw on the screen resets nothing.",
   }),
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",

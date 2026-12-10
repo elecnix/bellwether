@@ -71,9 +71,9 @@ export interface WatcherOptions {
   parentId: string;
   limits?: SettleLimits;
   /**
-   * The turn clocks the daemon keeps, which an adapter's activity events and
-   * this watcher's transcript reads both fill (issue #693). The daemon's one
-   * book by default.
+   * The turn clocks a child's own adapter fills with its activity events
+   * (issue #693). The daemon's one book by default. A clock this watcher
+   * builds from a transcript stays with the watcher.
    */
   activity?: ActivityBook;
   /** Called with every unread entry once new events appear. */

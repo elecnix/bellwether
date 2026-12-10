@@ -215,8 +215,11 @@ export interface Store {
   // Outbox: one pending entry per child, where a newer state replaces an older
   // unread one, and a read receipt kept beside it.
   outbox(parentId: string): OutboxEntry[];
-  /** Offer an entry, and answer it with the older unread entries it superseded, which a client holding one drops. */
-  offerOutbox(parentId: string, entry: Omit<OutboxEntry, 'receipt' | 'read'>): { entry: OutboxEntry; superseded: OutboxEntry[] };
+  /**
+   * Offer an entry, and answer it with the older unread entries it superseded, which a client holding one drops.
+   * An idle offer for a turn the outbox already took answers with that entry and `duplicate`, and changes nothing.
+   */
+  offerOutbox(parentId: string, entry: Omit<OutboxEntry, 'receipt' | 'read'>): { entry: OutboxEntry; superseded: OutboxEntry[]; duplicate?: true };
   /** Put an entry back with the receipt it already carries, once, for a caller that holds no working copy. */
   addOutbox(parentId: string, entry: OutboxEntry): void;
   /** Write the outbox back as the store holds it, which creates an empty one when nothing wrote it yet. */

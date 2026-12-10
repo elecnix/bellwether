@@ -68,7 +68,7 @@ import type { ToolSpec } from '../../plugin-tools.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../../knowledge.ts';
 import { newReceipt } from '../ids.ts';
 import { onStoreChanged, storeChanged } from '../listeners.ts';
-import { applyWatchLine, archivedExpired, compactWatchFold, emptyWatchFold, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale, watchMarkChanges, watchUnread, type WatchFold, type WatchLine } from '../rules.ts';
+import { applyWatchLine, archivedExpired, compactWatchFold, emptyWatchFold, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale, turnTaken, watchMarkChanges, watchUnread, type WatchFold, type WatchLine } from '../rules.ts';
 import { systemIo, type FileIo } from './io.ts';
 
 /** The mode of a file only its owner reads, in a directory only its owner lists (issue #487). */
@@ -480,8 +480,10 @@ export class FilesStore implements Store {
     }
   }
 
-  offerOutbox(parentId: string, entry: Omit<OutboxEntry, 'receipt' | 'read'>): { entry: OutboxEntry; superseded: OutboxEntry[] } {
+  offerOutbox(parentId: string, entry: Omit<OutboxEntry, 'receipt' | 'read'>): { entry: OutboxEntry; superseded: OutboxEntry[]; duplicate?: true } {
     const entries = this.outbox(parentId);
+    const taken = turnTaken(entries, entry);
+    if (taken) return { entry: taken, superseded: [], duplicate: true };
     const next: OutboxEntry = { ...entry, receipt: newReceipt(), read: false };
     const superseded: OutboxEntry[] = [];
     offerInto(entries, next, (existing, by) => {

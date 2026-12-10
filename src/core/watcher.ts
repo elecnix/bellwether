@@ -211,6 +211,8 @@ export class Watcher {
   private readonly retireAgain = new Set<string>();
   private readonly outbox: Outbox;
   private readonly states = new Map<string, ClassifierState>();
+  /** A status herdr reported for a child that the record does not have yet: the pass writes it after its offer (issue #772). */
+  private readonly observed = new Map<string, { status: AgentStatus; at: string }>();
   private readonly screenReadAt = new Map<string, number>();
   private readonly transcriptSizes = new Map<string, number>();
   /** The size and the growth of each child's transcript at the last look, for an event that says what it measured. */
@@ -1046,9 +1048,9 @@ export class Watcher {
         // read before the change no longer describes the status.
         if (entry.lastStatus !== status || stateSeq !== undefined) stateSeqSeen(entry, stateSeq);
       });
-      const observed = this.observeStatus(child, status, new Date().toISOString()) ?? turned;
+      this.observeStatus(child, status, new Date().toISOString());
       // A finished turn is the end of the agent's work, which a search sorts by (issue #501).
-      if (ended && observed) learnWorkedTurn(observed, ended);
+      if (ended && turned) learnWorkedTurn(turned, ended);
       // A pi child can reach herdr's detection after the spawn looked, and
       // after the agent_detected event, so a status change of a child with no
       // session is when to ask herdr for it.
@@ -1181,11 +1183,10 @@ export class Watcher {
           if (session) sessionSeen(entry, session);
           agentNamed(entry, agentName);
         });
-        const observed = this.observeStatus(child, status, at);
-        if (observed) this.learnKnowledge(observed);
-        else if (changed) this.learnKnowledge(changed);
+        this.observeStatus(child, status, at);
+        if (changed) this.learnKnowledge(changed);
         // A finished turn is the end of the agent's work, which a search sorts by (issue #501).
-        if (worked && (observed ?? changed)) learnWorkedTurn((observed ?? changed)!, at);
+        if (worked && changed) learnWorkedTurn(changed, at);
         // A new session is a new file to read, and for pi the session is the file.
         if (session && sessionChanged && hostOf(child) === LOCAL_HOST) this.recordTranscript(child, session.value, true);
       }
@@ -1213,28 +1214,65 @@ export class Watcher {
     if (held && held.paneId === child.paneId) return held;
     const seeded = seedFor(child, now, { crossed: held !== undefined });
     this.states.set(child.id, seeded);
+    this.countCaughtUp.delete(child.id);
     return seeded;
   }
 
+  /** Children whose working spell has had its turn count raised to the outbox's (issue #772). */
+  private readonly countCaughtUp = new Set<string>();
+
   /**
-   * The one way a status herdr reports reaches a child's record (issue #481).
-   * The status event handler and the snapshot reconcile both call it, and
-   * neither writes lastStatus itself. It seeds the child's classifier state
-   * from the record as it stood before the status arrived, when the watcher
-   * holds none, and only then writes the status. The next classifier pass,
-   * which both callers run, advances that state and offers what the
-   * transition yields. A watcher that starts, or subscribes again, can learn a
-   * finished turn before it has a state for the child. Seeded after the write,
-   * that state would start at idle, and a pane herdr does not number would
-   * never tell its parent the turn ended. test/unit/status-owner.test.ts holds
-   * the rule.
+   * A start this watcher reads in a pane herdr does not number belongs to a
+   * turn after every turn the outbox took there, since the outbox takes a
+   * turn's idle only once that turn has ended. A daemon that stopped after an
+   * offer and before its record write left the count a turn behind the
+   * outbox, so the count rises to the outbox's here, once per working spell,
+   * and the turn that ends next is a new one to the outbox. An idle the
+   * watcher reads without its start counts from the record, and the outbox
+   * refuses it when it is the turn the stopped daemon offered.
    */
-  private observeStatus(child: ChildRecord, status: AgentStatus, at: string): ChildRecord | undefined {
-    if (!child.exitedAt) this.stateFor(child, this.now());
-    return updateChild(this.parentId, child.id, (entry) => {
-      if (entry.lastStatus !== status) statusChanged(entry, at);
-      statusSeen(entry, status);
-    });
+  private catchUpCount(child: ChildRecord, state: ClassifierState): ClassifierState {
+    if (this.seenStatus(child) !== 'working') {
+      this.countCaughtUp.delete(child.id);
+      return state;
+    }
+    if (!child.paneId || seqHere(child) !== undefined || this.countCaughtUp.has(child.id)) return state;
+    this.countCaughtUp.add(child.id);
+    const last = this.outbox.lastTurn(child.id, child.paneId);
+    if (last === undefined || last <= (state.completionSeq ?? 0)) return state;
+    const raised = { ...state, completionSeq: last };
+    this.states.set(child.id, raised);
+    return raised;
+  }
+
+  /**
+   * Where a status herdr reports enters the watcher (issue #481). The status
+   * event handler and the snapshot reconcile both call it, and neither writes
+   * lastStatus itself. It seeds the child's classifier state from the record
+   * as it stood before the status arrived, when the watcher holds none, and
+   * keeps the status in memory. The next classifier pass, which both callers
+   * run, advances that state on it, offers what the transition yields, and
+   * only then writes the status to the record in settleRecord (issue #772).
+   * A watcher that starts, or subscribes again, can learn a finished turn
+   * before it has a state for the child, and a state seeded after a write
+   * would start at idle. A daemon that stops between the offer and the write
+   * leaves the record as it was, so the next watcher sees the change again and
+   * offers the same turn, which the outbox takes once.
+   * test/unit/status-owner.test.ts holds the rule.
+   */
+  private observeStatus(child: ChildRecord, status: AgentStatus, at: string): void {
+    if (child.exitedAt) {
+      this.observed.set(child.id, { status, at });
+      this.settleRecord(child);
+      return;
+    }
+    this.stateFor(child, this.now());
+    this.observed.set(child.id, { status, at });
+  }
+
+  /** The status the pass judges a child by: the one herdr reported last, before the record has it. */
+  private seenStatus(child: ChildRecord): AgentStatus {
+    return this.observed.get(child.id)?.status ?? child.lastStatus;
   }
 
   private evaluate(): Promise<void> {
@@ -1262,193 +1300,225 @@ export class Watcher {
     if (!record) return;
     const now = this.now();
     for (const child of record.children) {
-      // A restart that closed the child's pane and could not start it again
-      // left the child gone, and the parent hears of it once (issue #185). The
-      // restart may have run in another session's service, so the record
-      // carries it here.
-      if (child.restartFailed && !child.restartFailed.told) {
-        const failure = child.restartFailed;
-        updateChild(this.parentId, child.id, (entry) => {
-          if (entry.restartFailed) entry.restartFailed.told = true;
-        });
-        this.offer(child, 'exited', restartFailureText(child, failure));
-      }
-      // The parent hears how the teleport it asked for on a working child
-      // ended, once (issue #398). Cancelling leaves nothing to tell, and the
-      // event names the request's time so the parent knows which ask it answers.
-      if (child.teleportTell) {
-        const tell = child.teleportTell;
-        updateChild(this.parentId, child.id, (entry) => {
-          teleportTold(entry);
-        });
-        this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
-      }
-      if (child.exitedAt) continue;
-      // The spawn is answering this child's startup dialogs. Its first state
-      // is read once the spawn is done.
-      if (child.startingUntil && Date.parse(child.startingUntil) > Date.now()) {
-        this.states.delete(child.id);
-        continue;
-      }
-      // A child changing machines is read again once it runs on the new one,
-      // and a child whose restart answer was lost, once that answer arrives.
-      if (isMoving(child) || child.restartInDoubt || child.adoptInDoubt) {
-        this.states.delete(child.id);
-        continue;
-      }
-      // A machine the watcher cannot reach says nothing new about its children.
-      const away = this.away.has(hostOf(child));
-      if (!away && (await this.endedBeforeSeen(child))) continue;
-      if (child.lastStatus !== 'blocked') this.gaveUp.delete(child.id);
-      // A state built for another pane counts that pane's turns: a restart,
-      // resume, move or teleport gave the child a new one (issue #271).
-      const state = this.stateFor(child, now);
-      const busy = away ? false : await this.childIsBusy(child, now);
-      // A spawn can set its own stuck and inactivity thresholds. The stuck one
-      // is what the lab uses to reach that event in seconds rather than minutes.
-      // While its machine is unreachable a child is never stuck, because its
-      // quiet is the link's; the inactivity notice still comes, and says so.
-      const limits = limitsFor(child, this.limits);
-      const observation = { status: child.lastStatus, completionSeq: seqHere(child), busy, prompt: child.prompt?.line };
-      // A child inside a tool call has written nothing since the call started,
-      // and the call is what it is doing, so the quiet is not a frozen turn
-      // (issue #592). The transcript is read only once the child is quiet long
-      // enough for the rule to fire, so a working child costs no read.
-      const inside = !away && callReadDue(state, observation, now, limits) ? await this.openCall(child) : undefined;
-      const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined, unreachable: away }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
-      // A pane herdr closed with no event reaching this watcher, as a
-      // subscription that went quiet on a far link does, would otherwise raise
-      // one stuck and one inactivity alert about a pane that no longer exists.
-      // Before such an alert goes out, ask herdr once, and a pane it no longer
-      // lists ends the child's record as an exit.
-      if ((event === 'stuck' || event === 'inactive') && !(await this.paneStillListed(child, hostOf(child)))) {
-        this.states.delete(child.id);
-        this.markExited(child, undefined, undefined, 'missing');
-        this.dropLink(hostOf(child));
-        void this.reconcileAndSubscribe();
-        continue;
-      }
-      this.states.set(child.id, next);
-      // How many notices the quiet spell has sent goes on the record before
-      // the offer, whether this pass raised one or a stuck event stood for it,
-      // so a daemon that starts again cannot send the same one twice.
-      if (next.inactiveNotices !== undefined && next.lastInactiveAt !== undefined && (next.inactiveNotices !== (child.inactiveNotices ?? 0) || next.firedInactiveFor !== Date.parse(child.inactiveNotifiedFor ?? ''))) {
-        const since = new Date(next.firedInactiveFor ?? next.lastActivityAt).toISOString();
-        const notices = next.inactiveNotices;
-        const kind = next.inactiveKind ?? 'activity';
-        updateChild(this.parentId, child.id, (entry) => {
-          inactiveNoticed(entry, since, notices, kind);
-        });
-      }
-      if (!event) continue;
-      // An inactive notice due after the batching point waits for another
-      // event, or for its wait to end, rather than waking the parent alone.
-      const quiet = next.lastInactiveAt === undefined ? 0 : now - next.lastInactiveAt;
-      const notice = event === 'inactive'
-        ? {
-            inactiveSince: new Date(next.firedInactiveFor ?? next.lastActivityAt).toISOString(),
-            notice: next.inactiveNotices ?? 1,
-            quietKind: next.inactiveKind ?? 'activity',
-            ...(batchedNotice(quiet) ? { batchedUntil: new Date(now + INACTIVE_BATCH_WAIT_MS).toISOString() } : {}),
-          }
-        : undefined;
-      // Bellwether reports a dialog and never answers it, apart from the
-      // dialogs in the harness's set, which answerStartupDialog owns: Claude
-      // Code's startup questions, and the two questions it declines for a
-      // child it started. Approving a permission question is the operator's
-      // decision, not the tool's: do not add a keystroke on this path.
-      // test/integration/blocked-modal.test.ts fails when one reaches the pane.
-      if (event === 'blocked') {
-        // A dialog the hook already named reaches the parent as it is: herdr
-        // reports a Claude Code dialog blocked at 3 s, before the hook's 6 s, so
-        // a question Bellwether answers is read from the screen below first.
-        if (child.prompt) {
-          this.offer(child, event, this.describeBlocked(child, child.prompt.line));
+      try {
+        // A restart that closed the child's pane and could not start it again
+        // left the child gone, and the parent hears of it once (issue #185). The
+        // restart may have run in another session's service, so the record
+        // carries it here.
+        if (child.restartFailed && !child.restartFailed.told) {
+          const failure = child.restartFailed;
+          updateChild(this.parentId, child.id, (entry) => {
+            if (entry.restartFailed) entry.restartFailed.told = true;
+          });
+          this.offer(child, 'exited', restartFailureText(child, failure));
+        }
+        // The parent hears how the teleport it asked for on a working child
+        // ended, once (issue #398). Cancelling leaves nothing to tell, and the
+        // event names the request's time so the parent knows which ask it answers.
+        if (child.teleportTell) {
+          const tell = child.teleportTell;
+          updateChild(this.parentId, child.id, (entry) => {
+            teleportTold(entry);
+          });
+          this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
+        }
+        if (child.exitedAt) continue;
+        // The spawn is answering this child's startup dialogs. Its first state
+        // is read once the spawn is done.
+        if (child.startingUntil && Date.parse(child.startingUntil) > Date.now()) {
+          this.states.delete(child.id);
           continue;
         }
-        // TODO(api): the screen decides whether this blocked child is on a Claude
-        // Code startup question, which the watcher answers itself. herdr's blocked
-        // status does not say which dialog is up, and Claude Code runs no hook for
-        // its startup questions: the Notification hook fires for a permission or
-        // MCP dialog only, about 6 s after it opens, which is after this event
-        // settles. A field on herdr's status event naming the pending dialog, or a
-        // Claude Code hook that fires as any dialog opens, would retire the read
-        // as evidence. The same text names the dialog for the parent.
-        const dialog = await this.clientFor(hostOf(child))
-          .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
-          .catch(() => BLANK_SCREEN);
-        if (this.answerStartupDialog(child, dialog.plain)) continue;
-        this.offer(child, event, this.describeBlocked(child, detectModal(dialog)));
-        continue;
-      }
-      if (event === 'idle') {
-        // herdr reports a harness that waits on a dialog as idle when the
-        // harness never told it otherwise, as pi does for an extension's dialog.
-        // TODO(api): the screen tells a finished turn from a dialog for a harness
-        // that does not report its prompts. A child whose harness reported one
-        // never gets here: the open prompt holds idle back. pi's ui_prompt_start
-        // retires this read for a local pi child, and the Notification hook in a
-        // local Claude Code child's own settings retires it for a permission or
-        // MCP dialog that outlasts Claude Code's 6 s wait before it notifies.
-        // Three cases still come here: a Claude Code dialog younger than that
-        // wait when idle settles at 5 s, a dialog Claude Code sends no notification
-        // for (its startup questions, a free-text box, a custom screen), a child
-        // started with CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS, and any child on
-        // another machine, whose hook and pi notice reach only that machine's
-        // daemon. A Claude Code hook that fires as any dialog opens, with no
-        // delay, or a herdr status that maps every harness's dialog to blocked,
-        // would retire the rest.
-        // detectModal decides a dialog first, on every line, and needs its marker
-        // or y/n question solid, so a faint suggestion in the box is no dialog.
-        const screen = await this.clientFor(hostOf(child))
-          .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
-          .catch(() => BLANK_SCREEN);
-        const line = detectModal(screen);
-        if (line) {
-          // The turn stays unreported, so the idle event still comes once the
-          // dialog closes and the child settles.
-          const held: ClassifierState = { ...next, reportedFor: state.reportedFor, prompt: line, promptSince: now, firedBlocked: true };
-          if (this.answerStartupDialog(child, screen.plain)) {
-            this.states.set(child.id, state);
+        // A child changing machines is read again once it runs on the new one,
+        // and a child whose restart answer was lost, once that answer arrives.
+        if (isMoving(child) || child.restartInDoubt || child.adoptInDoubt) {
+          this.states.delete(child.id);
+          continue;
+        }
+        // A machine the watcher cannot reach says nothing new about its children.
+        const away = this.away.has(hostOf(child));
+        if (!away && (await this.endedBeforeSeen(child))) continue;
+        if (this.seenStatus(child) !== 'blocked') this.gaveUp.delete(child.id);
+        // A state built for another pane counts that pane's turns: a restart,
+        // resume, move or teleport gave the child a new one (issue #271).
+        const state = this.catchUpCount(child, this.stateFor(child, now));
+        const busy = away ? false : await this.childIsBusy(child, now);
+        // A spawn can set its own stuck and inactivity thresholds. The stuck one
+        // is what the lab uses to reach that event in seconds rather than minutes.
+        // While its machine is unreachable a child is never stuck, because its
+        // quiet is the link's; the inactivity notice still comes, and says so.
+        const limits = limitsFor(child, this.limits);
+        const observation = { status: this.seenStatus(child), completionSeq: seqHere(child), busy, prompt: child.prompt?.line };
+        // A child inside a tool call has written nothing since the call started,
+        // and the call is what it is doing, so the quiet is not a frozen turn
+        // (issue #592). The transcript is read only once the child is quiet long
+        // enough for the rule to fire, so a working child costs no read.
+        const inside = !away && callReadDue(state, observation, now, limits) ? await this.openCall(child) : undefined;
+        const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined, unreachable: away }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
+        // A pane herdr closed with no event reaching this watcher, as a
+        // subscription that went quiet on a far link does, would otherwise raise
+        // one stuck and one inactivity alert about a pane that no longer exists.
+        // Before such an alert goes out, ask herdr once, and a pane it no longer
+        // lists ends the child's record as an exit.
+        if ((event === 'stuck' || event === 'inactive') && !(await this.paneStillListed(child, hostOf(child)))) {
+          this.states.delete(child.id);
+          this.markExited(child, undefined, undefined, 'missing');
+          this.dropLink(hostOf(child));
+          void this.reconcileAndSubscribe();
+          continue;
+        }
+        this.states.set(child.id, next);
+        // How many notices the quiet spell has sent goes on the record before
+        // the offer, whether this pass raised one or a stuck event stood for it,
+        // so a daemon that starts again cannot send the same one twice.
+        if (next.inactiveNotices !== undefined && next.lastInactiveAt !== undefined && (next.inactiveNotices !== (child.inactiveNotices ?? 0) || next.firedInactiveFor !== Date.parse(child.inactiveNotifiedFor ?? ''))) {
+          const since = new Date(next.firedInactiveFor ?? next.lastActivityAt).toISOString();
+          const notices = next.inactiveNotices;
+          const kind = next.inactiveKind ?? 'activity';
+          updateChild(this.parentId, child.id, (entry) => {
+            inactiveNoticed(entry, since, notices, kind);
+          });
+        }
+        if (!event) continue;
+        // An inactive notice due after the batching point waits for another
+        // event, or for its wait to end, rather than waking the parent alone.
+        const quiet = next.lastInactiveAt === undefined ? 0 : now - next.lastInactiveAt;
+        const notice = event === 'inactive'
+          ? {
+              inactiveSince: new Date(next.firedInactiveFor ?? next.lastActivityAt).toISOString(),
+              notice: next.inactiveNotices ?? 1,
+              quietKind: next.inactiveKind ?? 'activity',
+              ...(batchedNotice(quiet) ? { batchedUntil: new Date(now + INACTIVE_BATCH_WAIT_MS).toISOString() } : {}),
+            }
+          : undefined;
+        // Bellwether reports a dialog and never answers it, apart from the
+        // dialogs in the harness's set, which answerStartupDialog owns: Claude
+        // Code's startup questions, and the two questions it declines for a
+        // child it started. Approving a permission question is the operator's
+        // decision, not the tool's: do not add a keystroke on this path.
+        // test/integration/blocked-modal.test.ts fails when one reaches the pane.
+        if (event === 'blocked') {
+          // A dialog the hook already named reaches the parent as it is: herdr
+          // reports a Claude Code dialog blocked at 3 s, before the hook's 6 s, so
+          // a question Bellwether answers is read from the screen below first.
+          if (child.prompt) {
+            this.offer(child, event, this.describeBlocked(child, child.prompt.line));
             continue;
           }
-          updateChild(this.parentId, child.id, (entry) => {
-            entry.prompt = { line, source: 'screen', since: new Date(now).toISOString() };
-          });
-          this.states.set(child.id, held);
-          this.offer(child, 'blocked', this.describeBlocked(child, line));
+          // TODO(api): the screen decides whether this blocked child is on a Claude
+          // Code startup question, which the watcher answers itself. herdr's blocked
+          // status does not say which dialog is up, and Claude Code runs no hook for
+          // its startup questions: the Notification hook fires for a permission or
+          // MCP dialog only, about 6 s after it opens, which is after this event
+          // settles. A field on herdr's status event naming the pending dialog, or a
+          // Claude Code hook that fires as any dialog opens, would retire the read
+          // as evidence. The same text names the dialog for the parent.
+          const dialog = await this.clientFor(hostOf(child))
+            .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
+            .catch(() => BLANK_SCREEN);
+          if (this.answerStartupDialog(child, dialog.plain)) continue;
+          this.offer(child, event, this.describeBlocked(child, detectModal(dialog)));
           continue;
         }
+        if (event === 'idle') {
+          // herdr reports a harness that waits on a dialog as idle when the
+          // harness never told it otherwise, as pi does for an extension's dialog.
+          // TODO(api): the screen tells a finished turn from a dialog for a harness
+          // that does not report its prompts. A child whose harness reported one
+          // never gets here: the open prompt holds idle back. pi's ui_prompt_start
+          // retires this read for a local pi child, and the Notification hook in a
+          // local Claude Code child's own settings retires it for a permission or
+          // MCP dialog that outlasts Claude Code's 6 s wait before it notifies.
+          // Three cases still come here: a Claude Code dialog younger than that
+          // wait when idle settles at 5 s, a dialog Claude Code sends no notification
+          // for (its startup questions, a free-text box, a custom screen), a child
+          // started with CLAUDE_CODE_DISABLE_PERMISSION_PROMPT_NOTIFY_HOOKS, and any child on
+          // another machine, whose hook and pi notice reach only that machine's
+          // daemon. A Claude Code hook that fires as any dialog opens, with no
+          // delay, or a herdr status that maps every harness's dialog to blocked,
+          // would retire the rest.
+          // detectModal decides a dialog first, on every line, and needs its marker
+          // or y/n question solid, so a faint suggestion in the box is no dialog.
+          const screen = await this.clientFor(hostOf(child))
+            .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
+            .catch(() => BLANK_SCREEN);
+          const line = detectModal(screen);
+          if (line) {
+            // The turn stays unreported, so the idle event still comes once the
+            // dialog closes and the child settles.
+            const held: ClassifierState = { ...next, reportedFor: state.reportedFor, prompt: line, promptSince: now, firedBlocked: true };
+            if (this.answerStartupDialog(child, screen.plain)) {
+              this.states.set(child.id, state);
+              continue;
+            }
+            updateChild(this.parentId, child.id, (entry) => {
+              entry.prompt = { line, source: 'screen', since: new Date(now).toISOString() };
+            });
+            this.states.set(child.id, held);
+            this.offer(child, 'blocked', this.describeBlocked(child, line));
+            continue;
+          }
+        }
+        // A turn that ended on a provider or authentication error leaves the
+        // record as a failure before the parent hears of the turn, so neither
+        // agent_list nor the idle event calls such a child healthy (#401).
+        const failure = event === 'idle' ? this.turnError(child) : undefined;
+        // The parent has heard of no turn in this pane yet, so this one was the first there.
+        const first = child.turnNotified?.paneId !== child.paneId;
+        const fresh = failure && failure.at !== child.turnFailed?.at ? { ...failure, ...(first ? { firstTurn: true as const } : {}) } : undefined;
+        if (fresh) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, fresh));
+        // A turn that finished clears the failure, so the record always speaks
+        // of the newest turn rather than of the last one that went wrong.
+        if (event === 'idle' && !failure && child.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, undefined));
+        const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
+        // The turn this idle event tells: the pane and its number, which the
+        // outbox takes once (issue #772). The record learns it after the offer.
+        const turn = event === 'idle' && next.completionSeq !== undefined && child.paneId ? { paneId: child.paneId, seq: next.completionSeq } : undefined;
+        this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside), undefined, notice, turn);
+      } finally {
+        // The status herdr reported, the turn told and a report that waits, in one write after any offer.
+        this.settleRecord(child);
       }
-      // A turn that ended on a provider or authentication error leaves the
-      // record as a failure before the parent hears of the turn, so neither
-      // agent_list nor the idle event calls such a child healthy (#401).
-      const failure = event === 'idle' ? this.turnError(child) : undefined;
-      // The parent has heard of no turn in this pane yet, so this one was the first there.
-      const first = child.turnNotified?.paneId !== child.paneId;
-      const fresh = failure && failure.at !== child.turnFailed?.at ? { ...failure, ...(first ? { firstTurn: true as const } : {}) } : undefined;
-      if (fresh) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, fresh));
-      // A turn that finished clears the failure, so the record always speaks
-      // of the newest turn rather than of the last one that went wrong.
-      if (event === 'idle' && !failure && child.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, undefined));
-      const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
-      // Written before the offer, so a watcher that starts again cannot send the same turn twice.
-      this.remember(child);
-      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside), undefined, notice);
     }
-    for (const child of record.children) this.remember(child);
+    for (const child of record.children) this.settleRecord(child);
     this.publish();
   }
 
   /**
-   * Keep on the child record the turn the parent last heard about, and a final
-   * report that waits for its turn to end. A watcher seeds a child from these,
-   * so a new service, a daemon that took over, or a reconnect compares against
-   * what the parent was told rather than against herdr's current answer.
+   * Write what a pass decided for a child, in one record write after any offer
+   * it made: the status herdr reported (with `withStatus`), the turn the parent
+   * last heard about, and a final report that waits for its turn to end. A
+   * watcher seeds a child from these, so a new service, a daemon that took
+   * over, or a reconnect compares against what the parent was told rather than
+   * against herdr's current answer. The seed only spares the classifier a
+   * re-offer: the outbox's refusal of a turn it took is what tells a parent of
+   * it once (issue #772). This is the one place the watcher writes a status,
+   * which test/unit/status-owner.test.ts holds.
    */
-  private remember(child: ChildRecord): void {
+  private settleRecord(child: ChildRecord, withStatus = true): void {
+    const seen = withStatus ? this.observed.get(child.id) : undefined;
+    if (seen) this.observed.delete(child.id);
+    const turn = this.toldTurn(child);
+    if (!seen && !turn) return;
+    updateChild(this.parentId, child.id, (entry) => {
+      if (seen) {
+        if (entry.lastStatus !== seen.status) statusChanged(entry, seen.at);
+        statusSeen(entry, seen.status);
+      }
+      // The record moved to another pane since this pass read it: that pane counts its own turns.
+      if (!turn || entry.paneId !== child.paneId) return;
+      turnTold(entry, child.paneId, turn.told);
+      reportPending(entry, turn.pending);
+    });
+    if (!turn) return;
+    toldAs(child, readParent(this.parentId)?.children.find((entry) => entry.id === child.id));
+    reportPending(child, turn.pending);
+  }
+
+  /** What the record should keep of the turns told in the child's pane, or nothing when it keeps it already. */
+  private toldTurn(child: ChildRecord): { told: { crossing: boolean; seq: number | undefined; baseline: ChildRecord['turnBaseline'] }; pending: boolean } | undefined {
     const state = this.states.get(child.id);
-    if (!state || !child.paneId || state.paneId !== child.paneId) return;
+    if (!state || !child.paneId || state.paneId !== child.paneId) return undefined;
     const pending = Boolean(state.reportPending);
     // In a pane the child crossed into, before a turn there was told, the
     // record keeps where counting starts rather than a turn (issue #271): a
@@ -1459,16 +1529,9 @@ export class Watcher {
     const known = child.turnNotified?.paneId === child.paneId ? child.turnNotified.seq : undefined;
     const sameBaseline = JSON.stringify(child.turnBaseline ?? null) === JSON.stringify(baseline ?? null);
     if (crossing ? known === told && sameBaseline : known === state.reportedFor) {
-      if (Boolean(child.reportPending) === pending) return;
+      if (Boolean(child.reportPending) === pending) return undefined;
     }
-    updateChild(this.parentId, child.id, (entry) => {
-      // The record moved to another pane since this pass read it: that pane counts its own turns.
-      if (entry.paneId !== child.paneId) return;
-      turnTold(entry, child.paneId, crossing ? { crossing, seq: told, baseline } : { crossing, seq: state.reportedFor, baseline: undefined });
-      reportPending(entry, pending);
-    });
-    toldAs(child, readParent(this.parentId)?.children.find((entry) => entry.id === child.id));
-    reportPending(child, pending);
+    return { told: crossing ? { crossing, seq: told, baseline } : { crossing, seq: state.reportedFor, baseline: undefined }, pending };
   }
 
   private readonly answering = new Set<string>();
@@ -1879,14 +1942,14 @@ export class Watcher {
     return { text: transcript ? lastAssistantMessage(transcript) : undefined };
   }
 
-  private offer(child: ChildRecord, event: ChildEventKind, given: string, via?: ReportVia, notice?: InactiveNotice): void {
+  private offer(child: ChildRecord, event: ChildEventKind, given: string, via?: ReportVia, notice?: InactiveNotice, turn?: { paneId: string; seq: number }): void {
     // The parent hears each answer Bellwether gave for the child once, with
     // the first event after it, right under the event's first line.
     const { taken, earlier } = takeUntoldDecisions(this.parentId, child.id);
     const [headline = '', ...rest] = given.split('\n');
     const text = taken.length ? [headline, describeDecisions(childLabel(child), taken, earlier), ...rest].join('\n') : given;
-    const state = event === 'blocked' || event === 'stuck' || event === 'idle' ? { status: child.lastStatus, stateChangeSeq: child.stateChangeSeq } : {};
-    this.outbox.offer({ childId: child.id, name: child.name, kind: child.kind, paneId: child.paneId, event, text, at: new Date().toISOString(), ...state, ...(via ? { via } : {}), ...(notice ?? {}) });
+    const state = event === 'blocked' || event === 'stuck' || event === 'idle' ? { status: this.seenStatus(child), stateChangeSeq: child.stateChangeSeq } : {};
+    this.outbox.offer({ childId: child.id, name: child.name, kind: child.kind, paneId: child.paneId, event, text, at: new Date().toISOString(), ...state, ...(via ? { via } : {}), ...(notice ?? {}), ...(turn ? { turn } : {}) });
     this.outbox.prune();
     this.outbox.save(this.parentId);
   }
@@ -1957,9 +2020,9 @@ export class Watcher {
     // A child this watcher has not evaluated yet starts from its record, so the
     // report covers the right turn either way.
     const now = this.now();
-    const held = this.states.get(child.id);
-    this.states.set(child.id, markReported(held && held.paneId === child.paneId ? held : seedFor(child, now, { crossed: held !== undefined }), now, report.status !== 'progress'));
-    this.remember(child);
+    this.states.set(child.id, markReported(this.stateFor(child, now), now, report.status !== 'progress'));
+    // A status herdr reported waits for the pass that judges it, so the report writes only what it decided.
+    this.settleRecord(child, false);
     const label = report.status === 'needs-input' ? 'needs input' : report.status;
     const path = report.via ? `, ${reportViaLine(report.via, report.toolOffered)}` : '';
     this.offer(child, 'report', `${childLabel(child)} reported ${label}${path}:\n${report.text}`, report.via);

@@ -1446,6 +1446,14 @@ export interface OutboxEntry {
    * waking the parent alone, with the time its wait ends.
    */
   batchedUntil?: string;
+  /**
+   * For an idle event, the end of the turn it tells: the pane, and herdr's
+   * completion number there or, for a pane herdr does not number, the
+   * classifier's count from the record's turnNotified. The outbox takes one
+   * idle event per turn, which is what tells a parent of a turn once across a
+   * daemon that stops between the offer and the status write (issue #772).
+   */
+  turn?: { paneId: string; seq: number };
 }
 
 /** One report a child wrote to its parent's spool file. */

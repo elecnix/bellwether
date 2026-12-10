@@ -10,14 +10,16 @@
 // The figures come from /proc/<pid>/smaps_rollup, which Linux alone offers.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { measureBare, measureChannel, medianCost, type ProcessCost } from '../../scripts/adapter-cost.ts';
+import { bundleEntries } from '../../scripts/bundle.ts';
 
-const repository = path.resolve(import.meta.dirname, '../..');
-// The committed plugin tree holds the same bundles an npm install runs, built from these sources.
-const CHANNEL = path.join(repository, 'plugin/dist/integrations/claude/channel.js');
-const DAEMON = path.join(repository, 'plugin/dist/daemon/main.js');
+// The same bundles an npm install and the plugin run, built from these sources.
+const BUILT = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-budget-')), 'dist');
+const CHANNEL = path.join(BUILT, 'integrations/claude/channel.js');
+const DAEMON = path.join(BUILT, 'daemon/main.js');
 const RUNS = 3;
 
 const MEMORY_MARGIN_MIB = 6;
@@ -30,6 +32,7 @@ function line(label: string, cost: ProcessCost): string {
 }
 
 test('a channel server at rest costs at most bare Node plus 6 MiB of PSS and of private memory, and starts within bare Node plus 200 ms of CPU', { skip }, async (t) => {
+  await bundleEntries(BUILT);
   const bare: ProcessCost[] = [];
   const channel: ProcessCost[] = [];
   for (let i = 0; i < RUNS; i++) {

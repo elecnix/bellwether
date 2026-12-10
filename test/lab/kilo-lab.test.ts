@@ -19,6 +19,7 @@
 // CLI 7 on PATH, so CI stays green.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -82,7 +83,7 @@ test('the kilo drill: a real Kilo CLI 7 gets its brief, reports to its parent, a
   // The child's MCP server starts a daemon for the home its pane inherits, so
   // the case gets a home of its own, set before the lab herdr starts, and the
   // cleanup stops whatever daemon that server started there.
-  const root = fs.mkdtempSync('/tmp/bw-klo-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-klo-'));
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   const previous = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };

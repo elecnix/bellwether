@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -103,7 +104,7 @@ function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near:
 async function room(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; kind?: 'claude' | 'pi'; farEnv?: Record<string, string>; briefTurnWaitMs?: number } = {}): Promise<Room> {
   const kind = options.kind ?? 'claude';
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-msg-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-msg-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));

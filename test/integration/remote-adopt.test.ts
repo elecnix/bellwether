@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -179,7 +180,7 @@ const resolve = async (label: string): Promise<MachineProfile> => pickMachine(pr
 
 async function world(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; accept?: (host: string, report: RelayReport) => { refused?: string }; claims?: ClaimHold } = {}): Promise<World> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-adopt-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-adopt-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   // The removal stops everything this case starts before it removes the tree,
   // wherever its hook lands among the case's hooks (issue #468).

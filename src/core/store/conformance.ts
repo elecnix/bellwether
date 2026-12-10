@@ -388,6 +388,27 @@ export const CONFORMANCE: StoreCase[] = [
     },
   },
 
+  {
+    name: "a turn's idle event is taken once, after it was read and after a prune (issue #772)",
+    promise: 'once',
+    run(harness) {
+      const store = harness.fresh();
+      store.saveParent(parentRecord('p1'));
+      const turn = { paneId: 'w1:p1', seq: 3 };
+      const first = store.offerOutbox('p1', { ...event('c1', '2026-01-01T00:00:00.000Z'), turn });
+      assert.equal(first.duplicate, undefined);
+      const again = store.offerOutbox('p1', { ...event('c1', '2026-01-01T00:00:01.000Z'), turn });
+      assert.equal(again.duplicate, true, 'the same turn offered twice is taken once');
+      assert.equal(again.entry.receipt, first.entry.receipt, 'and the offer answers with the entry the outbox holds');
+      store.markOutboxRead('p1', first.entry.receipt, '2026-01-01T00:00:02.000Z');
+      store.pruneOutbox('p1', Date.parse('2026-03-01T00:00:00.000Z'));
+      assert.equal(store.offerOutbox('p1', { ...event('c1', '2026-03-01T00:00:01.000Z'), turn }).duplicate, true, 'the prune keeps what the refusal reads');
+      assert.equal(store.offerOutbox('p1', { ...event('c1', '2026-03-01T00:00:02.000Z'), turn: { paneId: 'w1:p1', seq: 4 } }).duplicate, undefined, 'the next turn is taken');
+      assert.equal(store.offerOutbox('p1', { ...event('c1', '2026-03-01T00:00:03.000Z'), turn: { paneId: 'w1:p2', seq: 3 } }).duplicate, undefined, 'a turn of another pane is another turn');
+      assert.equal(store.offerOutbox('p1', { ...event('c2', '2026-03-01T00:00:04.000Z'), turn }).duplicate, undefined, "another child's turn is its own");
+    },
+  },
+
   // No stale write
   {
     name: 'a change function runs against the record as it stands at the call',

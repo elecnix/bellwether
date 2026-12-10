@@ -1,10 +1,11 @@
 // Tier 1: a status herdr reports reaches a child's record only through the
 // classifier (issue #481). src/core/incarnation.ts owns the field and
 // statusSeen is its one transition, so this gate counts who calls statusSeen.
-// In src/core/watcher.ts that is observeStatus alone. It seeds the child's
-// classifier state from the record before it writes the status, so a turn
-// that ends before the watcher holds a state is a transition the classifier
-// sees. Elsewhere only the writers below may call it, each for the reason it
+// In src/core/watcher.ts that is settleRecord alone. observeStatus seeds the
+// child's classifier state from the record and keeps the status in memory,
+// and settleRecord writes it after the pass's offer, so a turn that ends
+// before the watcher holds a state is a transition the classifier sees, and a
+// daemon that stops before the write leaves the record as it was (#772). Elsewhere only the writers below may call it, each for the reason it
 // gives. These cases fail on a new caller, or on a second call in the watcher.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -52,13 +53,13 @@ test('the scan counts a call, and skips the definition, a comment and a string',
   assert.equal(calls(codeOnly('// statusSeen(entry, status);\nconst text = "statusSeen(x)";')).length, 0);
 });
 
-test('in the watcher, only observeStatus writes a status to the record', () => {
+test('in the watcher, only settleRecord writes a status to the record', () => {
   const code = codeOnly(fs.readFileSync(path.join(ROOT, WATCHER), 'utf8'));
-  const body = methodBody(code, 'observeStatus');
+  const body = methodBody(code, 'settleRecord');
   const outside = calls(code).filter((index) => index < body.start || index > body.end);
   const lines = outside.map((index) => `${WATCHER}:${code.slice(0, index).split('\n').length}`);
-  assert.deepEqual(lines, [], 'a status written here skips the classifier: call observeStatus, which seeds the child state first');
-  assert.equal(calls(code).length, 1, 'observeStatus writes the status once');
+  assert.deepEqual(lines, [], 'a status written here skips the classifier and the offer: hand it to observeStatus, and settleRecord writes it after the pass');
+  assert.equal(calls(code).length, 1, 'settleRecord writes the status once');
 });
 
 test('outside the watcher, only the writers named here call statusSeen, each as often as it says', () => {

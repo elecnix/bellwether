@@ -199,6 +199,12 @@ export function seqHere(child: Pick<ChildRecord, 'completionSeq' | 'completionPa
  * restart, resume, move or teleport, has had every earlier turn told, so it
  * starts fresh: nothing in the new pane is a turn until the child works there
  * (issue #271). `crossed` says the watcher saw the child in another pane.
+ *
+ * turnNotified does one job here: it is the classifier's memory of the turn it
+ * last told, restored from the record, and for a pane herdr does not number it
+ * is where the count of turns starts. The seed spares the classifier a
+ * re-offer of that turn. It does not guarantee the parent hears a turn once:
+ * the outbox's refusal of a turn it already took does that (issue #772).
  */
 export function seedFor(child: ChildRecord, now: number, options: { crossed?: boolean } = {}): ClassifierState {
   const activityAt = Math.max(Date.parse(child.lastBusyAt), Date.parse(child.statusChangedAt));

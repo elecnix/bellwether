@@ -32,7 +32,7 @@ export interface RelayRegistration {
  * like a report, but none is one, so the count a person sees leaves them out.
  */
 export function reportsWaiting(childId: string, forwards: readonly ForwardEntry[] = listForwards()): number {
-  return forwards.filter((entry) => entry.childId === childId && !entry.refused && !entry.messageRead && !entry.restartAnswer && !entry.retireAnswer && !entry.retire && !entry.teleport && !entry.peer).length;
+  return forwards.filter((entry) => entry.childId === childId && !entry.refused && !entry.messageRead && !entry.restartAnswer && !entry.retireAnswer && !entry.retire && !entry.teleport && !entry.peer && !entry.verdict).length;
 }
 
 /**

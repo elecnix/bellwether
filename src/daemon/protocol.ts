@@ -2,7 +2,7 @@
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
 import type { HerdrLocation } from '../core/herdr-bin.ts';
-import type { CallerIdentity, ChildRoute, CrossList, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
+import type { CallerIdentity, ChildRoute, CrossList, Harness, OutboxEntry, RelayHostState, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
@@ -1569,6 +1569,12 @@ export interface RelayReport {
    */
   secretEnded?: { earlier?: string; now: string };
   /**
+   * Set on an entry that carries no report but a verdict the child's own
+   * machine reached about it (issue #693). Its status and text read as a
+   * progress report, for a parent's daemon that predates the field.
+   */
+  verdict?: RelayVerdict;
+  /**
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
    * the message id. The parent's daemon checks the token against the record
@@ -1615,6 +1621,7 @@ function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
+    ...(isRecord(value['verdict']) ? { verdict: value['verdict'] as unknown as RelayReport['verdict'] } : {}),
   };
 }
 

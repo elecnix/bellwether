@@ -9,7 +9,7 @@ import { giftedHolder } from './give.ts';
 import { store } from './store/index.ts';
 import { MODAL_LINE_LIMIT } from './modal.ts';
 import { readRelayRecord, type RelayRecord } from './relay-records.ts';
-import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, ReportVia, SpoolReport } from './types.ts';
+import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, RelayVerdict, ReportVia, SpoolReport } from './types.ts';
 import { harnessNamed } from './harnesses/index.ts';
 import { freedRefusal } from './peers.ts';
 import { freeNow } from './free.ts';
@@ -95,6 +95,8 @@ export interface ReportInput {
   via?: ReportVia;
   /** For a shell report: whether a connected session of the child was offered parent_report. */
   toolOffered?: boolean;
+  /** Set when the line carries no report but the verdict the child's own machine reached (issue #693). */
+  verdict?: RelayVerdict;
 }
 
 /** Where a report goes: into a parent this daemon holds, or into the relay outbox for a parent on another machine. */
@@ -173,6 +175,7 @@ export function acceptLocalReport(parent: ParentRecord, child: ChildRecord, inpu
     ...(input.via ? { via: input.via } : {}),
     ...(input.via === 'shell' && input.toolOffered !== undefined ? { toolOffered: input.toolOffered } : {}),
     ...(input.receipt ? { receipt: input.receipt } : {}),
+    ...(input.verdict ? { verdict: input.verdict } : {}),
   });
   return { report, duplicate: false };
 }

@@ -47,3 +47,11 @@ export const ACTIVITY_NOTICE = 'child_activity';
  * that predates it answers `unknown_tool`, which the adapter ignores.
  */
 export const SESSION_NAME_CALL = 'session_name';
+
+/**
+ * The feature a daemon lists when it judges its children for a parent on
+ * another machine and sends each verdict through its relay outbox (issue
+ * #693). A parent's daemon that reads it from that machine offers no stuck,
+ * inactive or idle event of its own for a child there.
+ */
+export const RELAY_VERDICT = 'relay-report.verdict';

@@ -1447,6 +1447,32 @@ export interface OutboxEntry {
 }
 
 /** One report a child wrote to its parent's spool file. */
+/**
+ * What the child's own machine concluded about a turn of a child it runs, for
+ * the parent's daemon on another machine (issue #693). That machine reads the
+ * child's turn from the harness's own record, runs the classifier, and sends
+ * the verdict through its relay outbox. The parent's watcher words the event
+ * from these fields, as it words its own.
+ */
+export interface RelayVerdict {
+  event: 'stuck' | 'inactive' | 'idle';
+  /** herdr's status for the child on its own machine when the verdict was reached. */
+  status?: string;
+  /** When the quiet that a stuck or inactive verdict speaks for began. */
+  quietSince?: string;
+  /** The call a stuck or inactive verdict names: the one the harness recorded open. */
+  call?: { id: string; tool: string; detail?: string; since: string };
+  /** For an inactive verdict: how many notices this quiet spell has sent, this one included. */
+  notices?: number;
+  /** For an idle verdict: the turn number herdr gave, and the pane that ran it. */
+  completionSeq?: number;
+  paneId?: string;
+  /** For an idle verdict: the provider or authentication error the turn ended on, with `firstTurn` when the pane had finished none. */
+  turnFailed?: TurnError;
+  /** For an idle verdict: the turn's last assistant message, as the transcript there holds it. */
+  lastMessage?: string;
+}
+
 export interface SpoolReport {
   parentId: string;
   parentPaneId?: string;
@@ -1477,6 +1503,12 @@ export interface SpoolReport {
    * checked the pair's token first.
    */
   peer?: { from: string; name: string; kind: string; id: string };
+  /**
+   * Set on a line that carries no report but a verdict the child's own
+   * machine reached about it (issue #693). The line keeps the receipt of the
+   * relay outbox entry that carried it, so a retried hand-over applies once.
+   */
+  verdict?: RelayVerdict;
   /**
    * Set on a line that carries no report but a give's notice to the recipient
    * (issue #600): the session that gave the child, and why. The daemon that

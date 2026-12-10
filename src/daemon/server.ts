@@ -30,6 +30,7 @@ import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { DaemonRunning } from './already-running.ts';
+import { RelayJudge } from './relay-judge.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
@@ -250,6 +251,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // A new entry may take a link this machine already holds to the parent's machine (issue #310).
   let handOverWaiting: () => void = () => {};
   const outbox = options.relayOutbox ?? new RelayOutbox({ log, saved: () => handOverWaiting() });
+  // Each child here whose parent runs on another machine is judged here, where its turn is (issue #693).
+  const judge = new RelayJudge({ activity, sink: outbox, herdrFor: (socketPath) => new HerdrClient({ socketPath }), log });
   // A tool file written before an upgrade can name an install path the
   // upgrade deleted, and this install's path takes its place (issue #266).
   const repairTools = (childId?: string): void => {
@@ -1025,6 +1028,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (wasAttached) topologyChanged();
     observers.delete(socket);
     childLeft(socket);
+    judge.leave(socket);
     relaySockets.delete(socket);
     if (relayParents.delete(socket)) reconcileQuiet();
     for (const stop of paneWatches.get(socket) ?? []) stop();
@@ -1291,6 +1295,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (closing) return closing;
     closed = true;
     if (drainTimer) clearInterval(drainTimer);
+    judge.stop();
     // Each plugin gets stop and finishes its frame in flight, and what it commits meanwhile is on disk
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never
     // beside a plugin this one still runs.
@@ -1834,7 +1839,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log(`secret ${report.secretTaken.request} of child ${report.childId} on machine ${host}: ${report.secretTaken.failed ? `failed: ${report.secretTaken.failed}` : `opened at ${report.secretTaken.path ?? 'an unstated path'}`}`);
       return {};
     }
-    const { duplicate } = acceptLocalReport(route.parent, route.child, { parentId: report.parentId, childId: report.childId, receipt: report.receipt, status: report.status, text: report.text, ...(report.via ? { via: report.via } : {}), ...(report.toolOffered !== undefined ? { toolOffered: report.toolOffered } : {}) });
+    const { duplicate } = acceptLocalReport(route.parent, route.child, { parentId: report.parentId, childId: report.childId, receipt: report.receipt, status: report.status, text: report.text, ...(report.via ? { via: report.via } : {}), ...(report.toolOffered !== undefined ? { toolOffered: report.toolOffered } : {}), ...(report.verdict ? { verdict: report.verdict } : {}) });
     if (duplicate) log(`report ${report.receipt} for child ${report.childId} from machine ${host} was already accepted, so the copy was dropped`);
     else log(`report ${report.receipt} from child ${report.childId} on machine ${host} accepted for parent ${report.parentId}`);
     return {};
@@ -2633,6 +2638,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         void session.service.followPane?.();
         // A child a parent on another machine started holds the pane it says hello from while it stays connected (issue #244).
         if (hello.childId && hello.paneId) childSaidHello(socket, hello.childId, hello.paneId, { session: hello.session, herdrSocket: hello.herdrSocket });
+        // The same child is judged here, where its turn is, when its parent runs on another machine (issue #693).
+        if (hello.childId && hello.paneId) judge.follow(socket, hello.childId, hello.paneId, { session: hello.session, herdrSocket: hello.herdrSocket });
         // A brew upgrade with no hand-over leaves the daemon running, so each child's hello checks its own files again.
         if (hello.childId) repairTools(hello.childId);
         // A session this machine serves keeps the address a freeing gave it, even when the record its daemon holds was written again since: its peer book names it, so its own daemon serves its connection by that address (issue #347).

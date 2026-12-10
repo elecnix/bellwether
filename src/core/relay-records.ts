@@ -11,7 +11,7 @@ import { store } from './store/index.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
 import type { SecretDelivery } from './secrets.ts';
-import type { ReportStatus, ReportVia } from './types.ts';
+import type { RelayVerdict, ReportStatus, ReportVia } from './types.ts';
 
 export const RELAY_SCHEMA = 1;
 
@@ -102,6 +102,23 @@ export interface RelayRecord {
    * and this machine keeps only what it still has to hand over (issue #320).
    */
   secretInstance?: string;
+  /**
+   * The thresholds the parent set for the child, in milliseconds, so this
+   * machine judges it by them (issue #693). Absent means the default.
+   */
+  stuckMs?: number;
+  inactiveMs?: number;
+  /**
+   * The id of the call the last stuck verdict named, written before the
+   * verdict goes in the outbox, so a daemon here that starts again never
+   * tells one call twice (issue #693).
+   */
+  stuckCall?: string;
+  /**
+   * The newest turn this machine sent an idle verdict for, with the pane that
+   * ran it, written before the verdict goes in the outbox (issue #693).
+   */
+  turnTold?: { seq: number; paneId: string };
 }
 
 /** One report waiting for the parent's daemon to collect it. */
@@ -159,6 +176,12 @@ export interface ForwardEntry {
    * record ends every request and grant of the earlier one (issue #320).
    */
   secretEnded?: { earlier?: string; now: string };
+  /**
+   * Set on an entry that carries no report but a verdict this machine reached
+   * about the child (issue #693). Its status and text read as a progress
+   * report, for a parent's daemon that predates the field.
+   */
+  verdict?: RelayVerdict;
 }
 
 /** A receipt that names one report, so a retried forward is accepted once. */

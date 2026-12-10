@@ -83,6 +83,16 @@ export type JobState = 'active' | 'paused' | 'ended';
 /** What ended a job: `cron_remove` or `bellwether cron remove`, its `until`, or its owner's retirement. */
 export type JobEndedBy = 'remove' | 'until' | 'retire';
 
+/** The outcome of the stop an hour after a job's until (issue #631). */
+export interface JobStop {
+  at: string;
+  childId: string;
+  /** stopped: the retirement path closed it. left: a check refused, and it runs on. gone: it had already ended. */
+  outcome: 'stopped' | 'left' | 'gone';
+  /** The check that refused, or what the stop said. */
+  reason?: string;
+}
+
 /**
  * One scheduled spawn. The daemon writes every field below through
  * src/core/schedules.ts, so each is readonly here.
@@ -117,6 +127,15 @@ export interface JobRecord {
   readonly endedAt?: string;
   /** What ended it. */
   readonly endedBy?: JobEndedBy;
+  /**
+   * When the daemon stops the agent a job ended at its until still runs, an
+   * hour after the end, and the agent it stops (issue #631). Null once the stop
+   * settled, and absent on a job that ended any other way.
+   */
+  readonly stopDueAt?: string | null;
+  readonly stopChild?: string | null;
+  /** What the scheduled stop did: the agent stopped, or left running with the check that refused. */
+  readonly stop?: JobStop;
   /** The last fifty ticks, oldest first. */
   readonly history: readonly JobHistoryEntry[];
 }

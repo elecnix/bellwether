@@ -87,6 +87,11 @@ export interface RetireOps {
    * branch with no commit of its own proves nothing (issue #599).
    */
   safety(facts: { repo: string; worktree?: string; branch: string; defaultBranch?: string }): Promise<Safety>;
+  /**
+   * An open pull request from the branch, which the stop after a job's until
+   * leaves alone (issue #631). Optional, because only that stop asks.
+   */
+  openPullRequest?(repo: string, worktree: string, branch: string): Promise<number | undefined>;
   /** Whether a directory exists at the path. */
   dirExists(dir: string): boolean;
   /** The processes whose working directory is inside the path, or undefined when that cannot be told. */
@@ -830,6 +835,11 @@ export interface ReapDeps {
    * way and runs again repeats it safely.
    */
   removeWatches?: (child: ChildRecord) => Promise<void>;
+  /**
+   * End the scheduled jobs the retiring session owns (issue #631). An end
+   * finds the job ended the second time, so a repeated pass is safe.
+   */
+  endJobs?: (child: ChildRecord) => Promise<void>;
 }
 
 /** What a parent's daemon asks the daemon on a child's far machine to retire, by the directory its record holds (issue #242). */
@@ -880,6 +890,8 @@ async function reapLocked(parentId: string, childId: string, deps: ReapDeps, log
   if (!child) return { outcome: 'skipped' };
   // Its watches go first: they belong to the session, which has exited and asked to go, whatever becomes of its worktree.
   if (deps.removeWatches) await deps.removeWatches(child).catch((error: Error) => log(`retire ${child.name}: its watches were not removed: ${error.message}`));
+  // Its jobs end the same way, whatever becomes of its worktree.
+  if (deps.endJobs) await deps.endJobs(child).catch((error: Error) => log(`retire ${child.name}: its jobs were not ended: ${error.message}`));
 
   const refuse = (reason: string): ReapResult => {
     finish(parentId, child, 'refused', reason);
@@ -1507,6 +1519,15 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const closed = pushed.find((entry) => entry.state === 'CLOSED');
       if (closed) return { safe: false, how: `${offRemote}, and pull request #${closed.number} was closed without merging` };
       return { safe: false, how: `${offRemote}, is not merged into ${base ?? 'a default branch'}, and no merged pull request has its tip ${sha.slice(0, 12)}, so its work may exist nowhere else` };
+    },
+    async openPullRequest(repo, worktree, branch) {
+      const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1'], fs.existsSync(worktree) ? worktree : repo);
+      if (listed.code !== 0) return undefined;
+      try {
+        return (JSON.parse(listed.stdout) as { number: number }[])[0]?.number;
+      } catch {
+        return undefined;
+      }
     },
     dirExists(dir) {
       return fs.existsSync(dir);

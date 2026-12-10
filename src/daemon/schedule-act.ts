@@ -4,6 +4,8 @@
 // spool. src/core/schedule-tick.ts decides; this file gives it what the daemon
 // holds, so a test can hand the decision its own.
 import { resolveRouteOn } from '../core/routes.ts';
+import { stopRefusal, type StopVerdict } from '../core/schedule-end.ts';
+import { realRetireOps, type RetireOps } from '../core/retire.ts';
 import type { JobRecord } from '../core/schedule-types.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
 import { hostOf, LOCAL_HOST } from '../core/machine.ts';
@@ -40,6 +42,13 @@ export interface ScheduleActOptions {
   archived?: (owner: string, childId: string) => ChildRecord | undefined;
   /** Tell the owner's service that a child arrived in its registry, so its watcher follows the pane now. */
   adopted?: (owner: string, childId: string) => void;
+  /**
+   * Close a child of an owner as agent_stop does, without force, through the
+   * owner's service whether or not the owner is connected (issue #631).
+   */
+  stopChild?: (owner: string, childId: string) => Promise<string>;
+  /** The retirement checks the stop runs first. The real git, gh and process table by default. */
+  retireOps?: RetireOps;
 }
 
 /** The deps a scheduled tick runs with: the daemon's own registry, herdr and spool. */
@@ -56,6 +65,7 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
     routeRefusal: (job, name) => routeRefusal(options, job, name),
     send: (request) => pushTick(options, request),
     notify: (notice) => notifyOwner(options, notice),
+    stopAgent: (owner, child) => stopScheduled(options, owner, child),
   };
 }
 
@@ -84,6 +94,20 @@ async function routeRefusal(options: ScheduleActOptions, job: JobRecord, name: s
   } catch (error) {
     return (error as Error).message;
   }
+}
+
+/**
+ * The stop an hour after a job's until: the checks first, then agent_stop
+ * without force. A check that refuses leaves the agent running and names
+ * itself, because a timer never destroys work a person's agent_stop would
+ * have been refused over.
+ */
+async function stopScheduled(options: ScheduleActOptions, owner: ParentRecord, child: ChildRecord): Promise<StopVerdict> {
+  const refusal = await stopRefusal(child, options.retireOps ?? realRetireOps());
+  if (refusal) return { outcome: 'left', reason: refusal, text: refusal };
+  if (!options.stopChild) return { outcome: 'left', reason: 'this daemon has no stop path', text: 'no stop path' };
+  const text = await options.stopChild(owner.id, child.id);
+  return { outcome: 'stopped', text };
 }
 
 /** Step 4, ended: the spawn path, on the owner's behalf. */

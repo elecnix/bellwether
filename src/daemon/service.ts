@@ -108,6 +108,8 @@ export interface ServiceDeps {
   ownRecords?: (child: ChildRecord) => readonly string[];
   /** The daemon's watches, for the watch tools and a retiring child's watches (docs/design/watch-plugins.md). */
   watches?: WatchService;
+  /** End the scheduled jobs a retiring child owns (issue #631). */
+  endJobs?: (child: ChildRecord) => Promise<void>;
   /** The job store and the clock, for the cron tools (issue #630). */
   schedules?: ScheduleHooks;
   /** Tell the session whose registry an adopted child arrived in to watch it now (a retirement's hand-over). */
@@ -166,7 +168,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // While this session's own restart waits for a quiet turn end, its events
   // stay unread in the outbox: each one would start another turn (issue #188).
   let holding = false;
-  const watcher = new Watcher({ client, clientFor, parentId: record.id, onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.watches ? { removeWatches: async (child: ChildRecord) => void (await (deps.watches as WatchService).removeOwned({ childId: child.id }, `the retirement of ${child.name}`)) } : {}), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
+  const watcher = new Watcher({ client, clientFor, parentId: record.id, onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.watches ? { removeWatches: async (child: ChildRecord) => void (await (deps.watches as WatchService).removeOwned({ childId: child.id }, `the retirement of ${child.name}`)) } : {}), ...(deps.endJobs ? { endJobs: deps.endJobs } : {}), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
   // A remote child's reports and reads both go over the connection the daemon holds to its machine.
   // A restart the caller asked for runs after the tool answered, and stops
   // with the service. One act per target, so a second request joins the first.

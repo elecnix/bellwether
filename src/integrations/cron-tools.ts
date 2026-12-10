@@ -9,6 +9,7 @@ import type { HerdrClient } from '../core/herdr-client.ts';
 import { moveEndpoints, type EndpointFor } from '../core/move-endpoint.ts';
 import { readParent } from '../core/registry.ts';
 import { currentChild, lastMessage, lastMessageId, operatorNotice, readLiveness, type TickDeps } from '../core/schedule-tick.ts';
+import { underJobLock } from '../core/schedule-lock.ts';
 import { addJob, allJobs, endJob, findJob, jobById, jobsOf, replaceJob, resumeJob, ScheduleRefused, SPAWN_PAUSE_LIMIT } from '../core/schedules.ts';
 import type { JobDraft, JobRecord } from '../core/schedule-types.ts';
 import type { SpawnHooks } from '../core/spawn.ts';
@@ -76,7 +77,8 @@ export async function cronAdd(call: CronCall, args: Record<string, unknown>): Pr
     depth,
     agentEnded: async (job) => (await readLiveness(deps, owner, job)).act === 'spawn',
   });
-  const job = existing ? replaceJob(deps.store, existing.id, draft, now) : addJob(deps.store, draft, now);
+  // A replace waits for a tick, an end or a stop that holds the job, so it never reactivates a job half way through its stop (issue #631).
+  const job = existing ? await underJobLock(existing, 'replaced', async () => replaceJob(deps.store, existing.id, draft, now)) : addJob(deps.store, draft, now);
   call.schedules.wake();
   const where = host === LOCAL_HOST ? 'this machine' : `machine ${host}`;
   const lines = [

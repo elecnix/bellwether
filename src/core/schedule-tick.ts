@@ -7,6 +7,7 @@
 // registry nor a connection gives an answer. Everything this module changes it
 // changes through the transitions in src/core/schedules.ts, which is the only
 // writer of a job record.
+import type { StopVerdict } from './schedule-end.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { processInfoOf, type ProcessInfo } from './start-check.ts';
 import { ancestry, type Liveness } from './ancestry.ts';
@@ -42,6 +43,12 @@ export interface TickDeps {
    * holds the job rather than failing a start each tick (issue #630).
    */
   routeRefusal?: (job: JobRecord, name: string) => Promise<string | undefined>;
+  /**
+   * Stop a job's agent an hour after the job's until, through the retirement
+   * path and its proofs, never forced (issue #631). A check that refuses
+   * leaves the agent running and names itself.
+   */
+  stopAgent?: (owner: ParentRecord, child: ChildRecord) => Promise<StopVerdict>;
   store: Store;
   now: () => number;
   log?: (line: string) => void;
@@ -80,7 +87,7 @@ export interface OwnerNotice {
   job: JobRecord;
   /** The child the notice is about, when it has one. */
   childId?: string;
-  kind: 'held' | 'paused' | 'ended' | 'resumed';
+  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped';
   text: string;
   receipt: string;
 }
@@ -415,7 +422,7 @@ export function jobBrief(job: JobRecord, tick: number): string {
     'Further ticks arrive as messages while you run.',
     `Retire when ${job.retireWhen}: call request_retirement, then close your tab.`,
     'If you make a worktree, name it as worktree on request_retirement.',
-    `The job ends at ${job.until}.`,
+    `The job ends at ${job.until}. Then you get one last message, and an hour later Bellwether stops you, unless your worktree holds uncommitted or unpushed work or an open pull request.`,
   ].join('\n');
 }
 

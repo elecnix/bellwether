@@ -82,6 +82,8 @@ export interface WatcherOptions {
   retireFar?: ReapDeps['retireFar'];
   /** Remove a retiring child's watches. The daemon supplies it. */
   removeWatches?: ReapDeps['removeWatches'];
+  /** End a retiring child's scheduled jobs. The daemon supplies it. */
+  endJobs?: ReapDeps['endJobs'];
   /** Remove a child's brief and MCP config on its own machine, for a child on another one. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /**
@@ -184,6 +186,7 @@ export class Watcher {
   private readonly retireOps: RetireOps;
   private readonly retireFar: ReapDeps['retireFar'];
   private readonly removeWatches: ReapDeps['removeWatches'];
+  private readonly endJobs: ReapDeps['endJobs'];
   private readonly cleanupRemote: ((child: ChildRecord) => Promise<void>) | undefined;
   private readonly reclaimRemote: ((child: ChildRecord) => Promise<void>) | undefined;
   private readonly confirmRemote: ((child: ChildRecord) => Promise<StartedHold>) | undefined;
@@ -262,6 +265,7 @@ export class Watcher {
     this.retireOps = options.retireOps ?? realRetireOps();
     this.retireFar = options.retireFar;
     this.removeWatches = options.removeWatches;
+    this.endJobs = options.endJobs;
     this.cleanupRemote = options.cleanupRemote;
     this.reclaimRemote = options.reclaimRemote;
     this.confirmRemote = options.confirmRemote;
@@ -332,6 +336,7 @@ export class Watcher {
       ops: this.retireOps,
       ...(this.retireFar ? { retireFar: this.retireFar } : {}),
       ...(this.removeWatches ? { removeWatches: this.removeWatches } : {}),
+      ...(this.endJobs ? { endJobs: this.endJobs } : {}),
       paneOrTabLive: (child) => this.paneOrTabLive(child),
       log: this.log,
       busyRetries: this.retireBusy.retries,

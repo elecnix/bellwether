@@ -154,6 +154,18 @@ export function setWatchState(store: Store, watchId: string, state: WatchState, 
 }
 
 /**
+ * Warn the owner about a watch without changing its state, as for a manifest
+ * key this release ignores. The warning takes a coalesce key of its own, so
+ * a later state change does not replace it unread.
+ */
+export function warnWatch(store: Store, watchId: string, topic: string, text: string, now = Date.now()): WatchEvent | undefined {
+  const record = store.watch(watchId);
+  if (!record) return undefined;
+  const body = `Watch "${record.name}" (plugin ${record.plugin}): ${text}`;
+  return store.appendWatchEvent(watchId, { id: `health-${crypto.randomBytes(5).toString('hex')}`, at: new Date(now).toISOString(), kind: 'health', text: body, coalesce: `warning:${topic}`, bytes: Buffer.byteLength(body), origin: 'bellwether', meta: { state: record.watchState, warning: topic } }).event;
+}
+
+/**
  * Count one exit of the plugin without `done`, and say whether the watch now
  * fails: five exits within ten minutes.
  */

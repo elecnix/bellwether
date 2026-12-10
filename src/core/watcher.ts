@@ -1214,7 +1214,35 @@ export class Watcher {
     if (held && held.paneId === child.paneId) return held;
     const seeded = seedFor(child, now, { crossed: held !== undefined });
     this.states.set(child.id, seeded);
+    this.countCaughtUp.delete(child.id);
     return seeded;
+  }
+
+  /** Children whose working spell has had its turn count raised to the outbox's (issue #772). */
+  private readonly countCaughtUp = new Set<string>();
+
+  /**
+   * A start this watcher reads in a pane herdr does not number belongs to a
+   * turn after every turn the outbox took there, since the outbox takes a
+   * turn's idle only once that turn has ended. A daemon that stopped after an
+   * offer and before its record write left the count a turn behind the
+   * outbox, so the count rises to the outbox's here, once per working spell,
+   * and the turn that ends next is a new one to the outbox. An idle the
+   * watcher reads without its start counts from the record, and the outbox
+   * refuses it when it is the turn the stopped daemon offered.
+   */
+  private catchUpCount(child: ChildRecord, state: ClassifierState): ClassifierState {
+    if (this.seenStatus(child) !== 'working') {
+      this.countCaughtUp.delete(child.id);
+      return state;
+    }
+    if (!child.paneId || seqHere(child) !== undefined || this.countCaughtUp.has(child.id)) return state;
+    this.countCaughtUp.add(child.id);
+    const last = this.outbox.lastTurn(child.id, child.paneId);
+    if (last === undefined || last <= (state.completionSeq ?? 0)) return state;
+    const raised = { ...state, completionSeq: last };
+    this.states.set(child.id, raised);
+    return raised;
   }
 
   /**
@@ -1313,7 +1341,7 @@ export class Watcher {
         if (this.seenStatus(child) !== 'blocked') this.gaveUp.delete(child.id);
         // A state built for another pane counts that pane's turns: a restart,
         // resume, move or teleport gave the child a new one (issue #271).
-        const state = this.stateFor(child, now);
+        const state = this.catchUpCount(child, this.stateFor(child, now));
         const busy = away ? false : await this.childIsBusy(child, now);
         // A spawn can set its own stuck and inactivity thresholds. The stuck one
         // is what the lab uses to reach that event in seconds rather than minutes.

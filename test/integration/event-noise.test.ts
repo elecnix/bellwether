@@ -543,7 +543,7 @@ test('a daemon that stopped between the idle offer and the status write tells th
     child: { lastStatus: 'working' },
     before: (parentId, childId) => {
       // What the stopped daemon left: its offer for the pane's first turn, and a record it never wrote.
-      Outbox.load(parentId).offer({ childId, name: 'kid', kind: 'pi', paneId: PANE, event: 'idle', text: 'kid finished its turn', at: new Date().toISOString(), turn: { paneId: PANE, seq: 1 } } as Parameters<Outbox['offer']>[0]);
+      Outbox.load(parentId).offer({ childId, name: 'kid', kind: 'pi', paneId: PANE, event: 'idle', text: 'kid finished its turn', at: new Date().toISOString(), turn: { paneId: PANE, seq: 1 } });
     },
   });
   try {
@@ -553,6 +553,29 @@ test('a daemon that stopped between the idle offer and the status write tells th
     assert.equal(idles.length, 1, `the outbox holds ${JSON.stringify(idles.map((entry) => [entry.receipt, entry.text, entry.supersededBy]))}`);
     assert.equal(r.record()?.lastStatus, 'idle', 'the status is written once the offer stands');
     assert.deepEqual(r.record()?.turnNotified, { paneId: PANE, seq: 1 });
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a turn whose start the next watcher reads, after a daemon stopped between its offer and its write, is a new turn to the outbox', async () => {
+  const pane = new Pane(undefined);
+  pane.status = 'working';
+  const r = await rig(pane, {
+    child: { lastStatus: 'working' },
+    before: (parentId, childId) => {
+      // The stopped daemon offered turn one and never wrote it; the child has started turn two since.
+      Outbox.load(parentId).offer({ childId, name: 'kid', kind: 'pi', paneId: PANE, event: 'idle', text: 'kid finished its turn', at: new Date().toISOString(), turn: { paneId: PANE, seq: 1 } });
+    },
+  });
+  try {
+    await r.settle();
+    r.pane.set('idle', { screen: 'turn two\n>' });
+    await r.settle();
+    await r.settle();
+    const turns = store().outbox(r.parentId).filter((entry) => entry.childId === r.childId && entry.event === 'idle').map((entry) => entry.turn);
+    assert.deepEqual(turns, [{ paneId: PANE, seq: 1 }, { paneId: PANE, seq: 2 }], 'turn two reaches the parent');
+    assert.deepEqual(r.record()?.turnNotified, { paneId: PANE, seq: 2 });
   } finally {
     await r.stop();
   }

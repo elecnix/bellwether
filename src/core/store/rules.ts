@@ -147,6 +147,16 @@ export function pruneEntries(entries: OutboxEntry[], now: number, maxAgeMs: numb
   return entries.filter((entry) => keep.has(entry) || !entry.read || now - Date.parse(entry.at) < maxAgeMs);
 }
 
+/** The newest turn the outbox took for a child in a pane, or nothing when it took none there. */
+export function lastTurnOf(entries: readonly OutboxEntry[], childId: string, paneId: string): number | undefined {
+  let last: number | undefined;
+  for (const entry of entries) {
+    if (entry.childId !== childId || entry.turn?.paneId !== paneId) continue;
+    if (last === undefined || entry.turn.seq > last) last = entry.turn.seq;
+  }
+  return last;
+}
+
 /** The entry that already told the turn an idle offer names, if the outbox took it. */
 export function turnTaken(entries: readonly OutboxEntry[], next: Pick<OutboxEntry, 'childId' | 'event' | 'turn'>): OutboxEntry | undefined {
   const turn = next.turn;

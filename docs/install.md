@@ -143,6 +143,8 @@ Until the file specifies a session, the first daemon that needs one writes it, t
 
 The file records which of the three steps wrote it, and doctor prints that record. When several sessions answer and nothing specifies one, the daemon starts without herdr. It still serves every session. Each call that needs this machine's herdr receives an answer listing the sessions with their pane counts, along with the `bellwether machine herdr` command.
 
+#### Where a session's children open
+
 herdr numbers its panes within each session, so two sessions can each hold a pane `w1:p3`. To keep a pane id pointing at one pane, all of one session's live children on one machine stay in one herdr session. For a session's children on a machine, the daemon takes the first of these that gives an answer:
 
 1. The herdr session of that session's live children there. Each child records its herdr session when it starts, and Bellwether never resolves it again, even after the file or the session's pane moves.

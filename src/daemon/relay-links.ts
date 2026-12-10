@@ -191,6 +191,12 @@ export class RelayLinks {
   private readonly heartbeatMs: number;
   private readonly env: NodeJS.ProcessEnv;
   private readonly links = new Map<string, Link>();
+  /**
+   * Each link this daemon closed because no live work needed it, keyed as
+   * `links` is, until a spawn opens it again or the daemon stops. Only memory
+   * holds it: a daemon that restarted closed nothing yet (issue #699).
+   */
+  private readonly closed = new Map<string, RelayHostState>();
   /** Hosts a read holds open, though no child there needs a connection. */
   private readonly pins = new Map<string, number>();
   /** The names herdr has given this daemon's machines, so every spelling of one compares as one machine (issue #396). */
@@ -259,6 +265,7 @@ export class RelayLinks {
     this.stopped = true;
     for (const link of this.links.values()) this.close(link, 'the daemon is stopping');
     this.links.clear();
+    this.closed.clear();
   }
 
   /** The machines this daemon holds a connection to now (issue #310). */
@@ -285,8 +292,15 @@ export class RelayLinks {
   }
 
   /** The state of every connection, for doctor and the log. */
-  states(): RelayHostState[] {
-    return [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] })).sort((a, b) => a.host.localeCompare(b.host));
+  /**
+   * Every open link's state. With `closed`, each link this daemon closed for no
+   * live work follows, so a reader that asks hears why a machine has no
+   * connection; a watcher and an observer read the open ones (issue #699).
+   */
+  states(options: { closed?: boolean } = {}): RelayHostState[] {
+    const open = [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] }));
+    const closed = options.closed ? [...this.closed.values()].map((entry) => ({ ...entry, children: [] })) : [];
+    return [...open, ...closed].sort((a, b) => a.host.localeCompare(b.host));
   }
 
   /**
@@ -360,6 +374,7 @@ export class RelayLinks {
       // Ended rather than killed: an acknowledgement written just before, such as the last one a drain waited for, still reaches the far daemon.
       this.close(link, 'no child there needs it', true);
       this.links.delete(key);
+      this.closed.set(key, closedState(link.state, this.iso()));
       this.statusChanged();
       this.log(`relay: closed the connection to machine ${link.host}, which runs no child this daemon waits for`);
     }
@@ -853,6 +868,8 @@ export class RelayLinks {
     const key = this.names.identity(host);
     const shown = this.names.label(key) ?? host;
     const remembered = this.memoryFor(key, shown);
+    // Live work opens the link again, and its close is no longer what holds there (issue #699).
+    this.closed.delete(key);
     const link: Link = {
       key,
       host: shown,
@@ -1268,6 +1285,30 @@ export class RelayLinks {
  */
 function channelAsk(child: RelayRestartChild): boolean {
   return Boolean(child.channelChange?.add?.length || child.channelChange?.remove?.length || child.channelPlan?.added?.length || child.channelPlan?.removed?.length);
+}
+
+/** Why a link with no live work closed, as relay-status says it (issue #699). */
+export const NO_LIVE_WORK = 'no live work: no child of a parent here runs there, every report there was drained since the last exit, no freed or linked peer is there, and no read waits on it';
+
+/**
+ * What relay-status gives for a link this daemon closed for no live work: when
+ * it closed, why, and the last connection and drain, which stay true after the
+ * close. An attempt, an error or a far build belongs to the connection that
+ * ended, so none of them carries over.
+ */
+function closedState(state: RelayHostState, at: string): RelayHostState {
+  return {
+    host: state.host,
+    ...(state.target ? { target: state.target } : {}),
+    status: 'closed',
+    since: at,
+    closedAt: at,
+    closedReason: NO_LIVE_WORK,
+    attempts: 0,
+    children: [],
+    ...(state.lastConnectedAt ? { lastConnectedAt: state.lastConnectedAt } : {}),
+    ...(state.lastDrainAt ? { lastDrainAt: state.lastDrainAt } : {}),
+  };
 }
 
 /**

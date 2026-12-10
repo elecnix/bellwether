@@ -180,3 +180,9 @@ test('an attached plugin\'s resume-request carries by: person and nothing else i
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', card: 'c1', by: 'person' })), { type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', card: 'c1', by: 'person' });
   assert.throws(() => parseRequest(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', by: 'agent' })), (error: unknown) => error instanceof ProtocolError && /by is person or absent/.test(error.message));
 });
+
+test('a relay status request asks for closed links only when it says so (issue #699)', () => {
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-status', id: 's1' })), { type: 'relay-status', id: 's1' });
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-status', id: 's1', closed: true })), { type: 'relay-status', id: 's1', closed: true });
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-status', id: 's1', closed: 'yes' })), { type: 'relay-status', id: 's1' }, 'anything but true asks for open links only');
+});

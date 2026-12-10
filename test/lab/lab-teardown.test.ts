@@ -11,7 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { carryingVariable } from '../../scripts/test-run.ts';
-import { hasHerdr, labBase, startLab } from './herdr-lab.ts';
+import { hasHerdr, LAB_OWNER_FILE, startLab } from './herdr-lab.ts';
 
 const run = promisify(execFile);
 const skip = (await hasHerdr()) ? false : 'herdr is not on PATH';
@@ -32,6 +32,8 @@ async function until<T>(what: string, check: () => T | undefined | false, timeou
 interface Started {
   runner: ChildProcess;
   root: string;
+  /** The short directory that holds the lab's sockets, apart from its data. */
+  sockets: string;
   herdr: number;
   daemon: number;
 }
@@ -50,10 +52,9 @@ function under(root: string): { pid: number; command: string }[] {
   return carryingVariable('HOME', root);
 }
 
-/** A base of the case's own, so the lab roots it leaves never sit beside another run's. */
+/** A base of the case's own under the test's temporary root, so the lab roots it leaves never sit beside another run's. */
 function base(t: test.TestContext): string {
-  // Short enough for herdr's socket path, which a test's own temporary root is not; the case removes it.
-  const dir = fs.mkdtempSync(path.join(labBase(), 'bw-lt-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-'));
   t.after(() => {
     for (const entry of fs.existsSync(dir) ? fs.readdirSync(dir) : []) sweep(path.join(dir, entry));
     fs.rmSync(dir, { recursive: true, force: true });
@@ -61,7 +62,7 @@ function base(t: test.TestContext): string {
   return dir;
 }
 
-/** End every process under a root and remove it, whatever the case left. */
+/** End every process under a root and remove it and its socket directory, whatever the case left. */
 function sweep(root: string): void {
   for (const { pid } of under(root)) {
     try {
@@ -70,7 +71,18 @@ function sweep(root: string): void {
       // Gone already.
     }
   }
+  const sockets = socketsOf(root);
+  if (sockets) fs.rmSync(sockets, { recursive: true, force: true });
   fs.rmSync(root, { recursive: true, force: true });
+}
+
+/** The socket directory a lab root's owner file records. */
+function socketsOf(root: string): string | undefined {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(root, LAB_OWNER_FILE), 'utf8')) as { sockets?: string }).sockets;
+  } catch {
+    return undefined;
+  }
 }
 
 async function startRunner(t: test.TestContext, dir: string): Promise<Started> {
@@ -100,28 +112,64 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     await until('the lab herdr and the daemon to end', () => !alive(started.herdr) && !alive(started.daemon));
     assert.deepEqual(under(started.root), [], 'no process in the table has its home in the lab root');
     assert.equal(fs.existsSync(started.root), false, 'the lab root is gone');
+    assert.ok(started.sockets, 'the lab names its socket directory');
+    assert.equal(fs.existsSync(started.sockets), false, 'and its socket directory is gone');
   });
 }
 
-test('a lab run killed outright leaves a root the next startLab refuses to start beside, with the command that removes it', { skip }, async (t) => {
+test('a lab run killed outright leaves a root the next startLab reaps, naming it and what it ended, before it starts', { skip }, async (t) => {
   const dir = base(t);
   const started = await startRunner(t, dir);
   started.runner.kill('SIGKILL');
   await exited(started.runner);
   assert.equal(fs.existsSync(started.root), true, 'nothing ran to remove the root');
-  // A lab that starts instead of refusing is stopped, so a red run leaves nothing.
-  const refused = (async () => {
-    const lab = await startLab({ base: dir });
-    await lab.stop();
-  })();
-  await assert.rejects(refused, (error: Error) => {
-    assert.ok(error.message.includes(started.root), error.message);
-    assert.ok(error.message.includes(`node scripts/lab-reap.ts ${started.root}`), error.message);
-    return true;
-  });
-  await run(process.execPath, ['--disable-warning=ExperimentalWarning', REAP, started.root]);
-  assert.deepEqual(under(started.root), [], 'the command ended every process under the root');
-  assert.equal(fs.existsSync(started.root), false, 'and removed the root');
+  const said = t.mock.method(console, 'log', () => undefined);
   const lab = await startLab({ base: dir });
-  await lab.stop();
+  t.after(() => lab.stop());
+  const line = said.mock.calls.map((call) => String(call.arguments[0])).find((text) => text.includes(started.root));
+  assert.ok(line, 'startLab says which root it reaped');
+  assert.match(line, /sleep 600/, 'and names the processes it ended');
+  assert.deepEqual(under(started.root), [], 'it ended every process under the root');
+  assert.equal(fs.existsSync(started.root), false, 'and removed the root');
+  assert.ok(started.sockets && !fs.existsSync(started.sockets), 'and its socket directory');
+  assert.ok(fs.existsSync(lab.socketPath), 'then started its own lab');
+});
+
+test('startLab leaves alone a root whose owner still runs and a root with no owner file, and starts beside them', { skip }, async (t) => {
+  const dir = base(t);
+  const started = await startRunner(t, dir);
+  const unowned = fs.mkdtempSync(path.join(dir, 'bw-lab-'));
+  const lab = await startLab({ base: dir });
+  t.after(() => lab.stop());
+  assert.ok(alive(started.herdr) && alive(started.daemon), 'the live run keeps its herdr and its daemon');
+  assert.equal(fs.existsSync(started.root), true, 'and its root');
+  assert.equal(fs.existsSync(unowned), true, 'a root with no owner file is not provably abandoned');
+  // The command a person runs refuses the live root too.
+  await assert.rejects(run(process.execPath, ['--disable-warning=ExperimentalWarning', REAP, started.root]), /still runs/);
+  assert.equal(fs.existsSync(started.root), true);
+});
+
+test('startLab refuses a socket path over the platform limit before it starts anything, naming the path and its length', { skip }, async (t) => {
+  const dir = base(t);
+  const long = path.join(os.tmpdir(), 'x'.repeat(60), 'y'.repeat(60));
+  fs.mkdirSync(long, { recursive: true });
+  const saved = process.env['XDG_RUNTIME_DIR'];
+  process.env['XDG_RUNTIME_DIR'] = long;
+  t.after(() => {
+    if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
+    else process.env['XDG_RUNTIME_DIR'] = saved;
+  });
+  await assert.rejects(
+    (async () => {
+      const lab = await startLab({ base: dir });
+      await lab.stop();
+    })(),
+    (error: Error) => {
+      assert.ok(error.message.includes(long), error.message);
+      assert.match(error.message, /is \d+ bytes/, error.message);
+      return true;
+    },
+  );
+  assert.deepEqual(fs.readdirSync(dir), [], 'nothing was left in the base');
+  assert.deepEqual(fs.readdirSync(long), [], 'nor in the runtime directory');
 });

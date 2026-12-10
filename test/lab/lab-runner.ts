@@ -10,5 +10,5 @@ if (!base) throw new Error('usage: lab-runner.ts <base directory>');
 const lab = await startLab({ base });
 const daemon = spawn('sleep', ['600'], { env: labEnvironment(lab.root), detached: true, stdio: 'ignore' });
 daemon.unref();
-process.stdout.write(`${JSON.stringify({ root: lab.root, herdr: lab.pid, daemon: daemon.pid })}\n`);
+process.stdout.write(`${JSON.stringify({ root: lab.root, sockets: lab.sockets, herdr: lab.pid, daemon: daemon.pid })}\n`);
 setInterval(() => undefined, 1 << 30);

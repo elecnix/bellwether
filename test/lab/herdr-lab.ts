@@ -7,6 +7,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { carryingVariable } from '../../scripts/test-run.ts';
 import { isCredential, KEEP_VARIABLE } from './credentials.ts';
@@ -41,6 +42,8 @@ export async function hasHerdr(): Promise<boolean> {
 
 export interface Lab {
   readonly root: string;
+  /** The short directory that holds the lab's sockets, apart from the data under its root. */
+  readonly sockets: string;
   readonly session: string;
   readonly socketPath: string;
   readonly pid: number | undefined;
@@ -51,7 +54,7 @@ export interface Lab {
 export interface LabOptions {
   /** Keep the temp root and print the attach command, instead of cleaning up. */
   keep?: boolean;
-  /** The directory the lab root goes in. Defaults to /tmp, or the temp directory where there is none. */
+  /** The directory the lab root goes in. Defaults to the temp directory. */
   base?: string;
   /**
    * Credentials the lab's panes receive, by name. The lab run has already
@@ -73,7 +76,9 @@ export function labEnvironment(root: string, base: NodeJS.ProcessEnv = process.e
     // harness daemons a pane left running however they detached (issue #506).
     [LAB_ROOT_VARIABLE]: root,
     HOME: root,
-    XDG_CONFIG_HOME: path.join(root, 'config'),
+    // herdr puts its sockets under its config directory, so that directory is
+    // the short one; its config file stays with the data under the root.
+    XDG_CONFIG_HOME: labSockets(root),
     XDG_STATE_HOME: path.join(root, 'state'),
     XDG_RUNTIME_DIR: path.join(root, 'run'),
     HERDR_CONFIG_PATH: path.join(root, 'config', 'herdr', 'config.toml'),
@@ -98,12 +103,53 @@ export const LAB_ROOT_VARIABLE = 'BELLWETHER_LAB_ROOT';
 /** The file in a lab root that names the process that owns the lab. */
 export const LAB_OWNER_FILE = 'lab-owner.json';
 const LAB_PREFIX = 'bw-lab-';
+const SOCKETS_PREFIX = 'bwl-';
+/** The longest socket herdr makes in a session directory. */
+const LONGEST_SOCKET = 'herdr-client.sock';
 
 interface LabOwner {
   pid: number;
   /** The owner's start time as ps prints it, so a reused pid is not taken for the owner. */
   started: string;
   session: string;
+  /** The lab's socket directory, which sits apart from its root. */
+  sockets?: string;
+}
+
+/**
+ * Where a lab's sockets go: $XDG_RUNTIME_DIR when it is set and writable, else
+ * the temp directory. A socket path has a byte limit and a lab's data does
+ * not, so the sockets get a short directory of their own, named by a hash of
+ * the lab root.
+ */
+function socketsBase(): string {
+  const runtime = process.env['XDG_RUNTIME_DIR'];
+  if (runtime) {
+    try {
+      fs.accessSync(runtime, fs.constants.W_OK);
+      return runtime;
+    } catch {
+      // Not writable here, so the temp directory serves.
+    }
+  }
+  return os.tmpdir();
+}
+
+/** The socket directory of a lab root: the one its owner file records, else the one this process would make for it. */
+export function labSockets(root: string): string {
+  return readOwner(root)?.sockets ?? path.join(socketsBase(), `${SOCKETS_PREFIX}${createHash('sha256').update(root).digest('hex').slice(0, 10)}`);
+}
+
+/** The most bytes a Unix socket path holds, the terminating byte left out: sun_path is 104 bytes on macOS and 108 on Linux. */
+const SOCKET_PATH_MAX = (process.platform === 'darwin' ? 104 : 108) - 1;
+
+/** Refuse a lab whose sockets would pass the platform's limit, before anything starts, so a long TMPDIR fails by name rather than as a herdr connect error. */
+function assertSocketFits(session: string): void {
+  const longest = path.join(socketsBase(), `${SOCKETS_PREFIX}${'0'.repeat(10)}`, 'herdr', 'sessions', session, LONGEST_SOCKET);
+  const bytes = Buffer.byteLength(longest);
+  if (bytes > SOCKET_PATH_MAX) {
+    throw new Error(`refusing to start a lab: its herdr socket path ${longest} is ${bytes} bytes, and a Unix socket path on ${process.platform} holds at most ${SOCKET_PATH_MAX}. Point XDG_RUNTIME_DIR, or TMPDIR where XDG_RUNTIME_DIR is unset, at a shorter directory.`);
+  }
 }
 
 /** When a process started, as ps prints it, or undefined when no such process runs. */
@@ -140,22 +186,20 @@ export function abandonedLabs(base: string): { root: string; owner: LabOwner }[]
   });
 }
 
-/** The command that removes an abandoned lab root and stops what runs under it. */
-export function reapCommand(root: string): string {
-  return `node scripts/lab-reap.ts ${root}`;
-}
-
 /**
  * Stop every process that carries a lab's root, its herdr server and any
  * harness daemon a pane started, then remove the root. SIGTERM first, and
  * SIGKILL for what is still there after the grace.
  */
 export async function reapLab(root: string, graceMs = 2_000): Promise<string[]> {
+  const sockets = readOwner(root)?.sockets;
   const left = carryingVariable(LAB_ROOT_VARIABLE, root);
   for (const { pid } of left) signal(pid, 'SIGTERM');
   const deadline = Date.now() + graceMs;
   while (Date.now() < deadline && left.some(({ pid }) => running(pid))) await new Promise((resolve) => setTimeout(resolve, 50));
   for (const { pid } of [...left, ...carryingVariable(LAB_ROOT_VARIABLE, root)]) signal(pid, 'SIGKILL');
+  // Only a directory a lab made for its sockets, never whatever path a damaged owner file names.
+  if (sockets && path.basename(sockets).startsWith(SOCKETS_PREFIX)) fs.rmSync(sockets, { recursive: true, force: true });
   fs.rmSync(root, { recursive: true, force: true });
   return left.map(({ command }) => command);
 }
@@ -216,32 +260,27 @@ async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void
   }
 }
 
-/**
- * The directory lab roots go in. A Unix socket path is capped at 104 bytes on
- * macOS and 108 on Linux, and the default temp directory, or a test's own
- * temporary root, is already long, so the lab root goes directly under /tmp.
- */
-export function labBase(): string {
-  return fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
-}
-
 /** Start a real herdr server in its own config root and session. */
 export async function startLab(options: LabOptions = {}): Promise<Lab> {
-  const base = options.base ?? labBase();
-  // A run killed outright could not clean up, and its herdr and daemons may still run (issue #506).
-  const left = abandonedLabs(base);
-  if (left.length) {
-    const lines = left.map(({ root, owner }) => `${root}, whose owner pid ${owner.pid} is gone: ${reapCommand(root)}`);
-    throw new Error(`refusing to start a lab beside ${left.length === 1 ? 'a lab root' : 'lab roots'} a killed run left behind. Remove each with the command after it:\n${lines.join('\n')}`);
+  const base = options.base ?? os.tmpdir();
+  const session = `bw-${Math.random().toString(36).slice(2, 10)}`;
+  assertSocketFits(session);
+  // A run killed outright could not clean up, and its herdr and daemons may
+  // still run (issue #506). A root whose owner is provably gone is reaped,
+  // by the proof scripts/lab-reap.ts uses; any other root stays as it is.
+  for (const { root, owner } of abandonedLabs(base)) {
+    const ended = await reapLab(root);
+    console.log(`lab: reaped ${root}, whose owner pid ${owner.pid} no longer runs, and ended ${ended.length ? ended.join('; ') : 'no process'}`);
   }
   const root = fs.mkdtempSync(path.join(base, LAB_PREFIX));
-  const session = `bw-${Math.random().toString(36).slice(2, 10)}`;
+  const sockets = labSockets(root);
+  const owner: LabOwner = { pid: process.pid, started: startedAt(process.pid) ?? '', session, sockets };
+  fs.writeFileSync(path.join(root, LAB_OWNER_FILE), `${JSON.stringify(owner)}\n`);
+  fs.mkdirSync(sockets, { recursive: true, mode: 0o700 });
   const env = labEnvironment(root, process.env, options.keys);
-  const socketPath = path.join(String(env['XDG_CONFIG_HOME']), 'herdr', 'sessions', session, 'herdr.sock');
+  const socketPath = path.join(sockets, 'herdr', 'sessions', session, 'herdr.sock');
   assertNotLiveSocket(socketPath);
 
-  const owner: LabOwner = { pid: process.pid, started: startedAt(process.pid) ?? '', session };
-  fs.writeFileSync(path.join(root, LAB_OWNER_FILE), `${JSON.stringify(owner)}\n`);
   teardownOnSignal();
   const child = spawn(herdrBinary(), ['--session', session, 'server'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
   let stopping: Promise<void> | undefined;
@@ -261,6 +300,7 @@ export async function startLab(options: LabOptions = {}): Promise<Lab> {
 
   return {
     root,
+    sockets,
     session,
     socketPath,
     pid: child.pid,

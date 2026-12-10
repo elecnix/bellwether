@@ -20,7 +20,7 @@ import { sessionIdentity } from './session-identity.ts';
  * to write is an entry that never exists. A child reads it as part of its task,
  * and it stays short: a brief is long already.
  */
-export const KNOWLEDGE_BRIEF_LINE = 'Before you report done, call knowledge_write with the four parts it asks for: what you worked on, what you can answer from memory, what you would read again, and when a reader should not resume you. Months from now it is what tells a person whether to resume this session.';
+export const KNOWLEDGE_BRIEF_LINE = 'Before you report done, call agent_patch with a knowledge field of the four parts it asks for: what you worked on, what you can answer from memory, what you would read again, and when a reader should not resume you. Months from now it is what tells a person whether to resume this session.';
 
 /** The most an agent may write in its four parts together. */
 export const KNOWLEDGE_DESCRIPTION_MAX = 600;

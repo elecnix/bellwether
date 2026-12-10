@@ -78,7 +78,7 @@ const ON_DEMAND: readonly { edge: string; when: string }[] = [
   },
   {
     edge: 'src/daemon/client.ts -> src/core/machine-seed.ts',
-    when: 'A client that hands a daemon over, or drains it, first writes the herdr session that daemon watched into the machine file, when the file has none yet (issue #504). The module exports that one call, so a bundle leaves the file\'s other writers out (issue #551).',
+    when: 'A client that hands a daemon over, or drains it, first writes the herdr session that daemon watched into the machine file, when the file has none yet (issue #504). The module exports that one call, so a bundle leaves the file\'s other writers out.',
   },
 ];
 

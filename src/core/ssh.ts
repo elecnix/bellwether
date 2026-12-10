@@ -50,9 +50,14 @@ export function sshArgv(target: string, args: string[]): string[] {
  * does the same on the child's side: the parent writes a line at that
  * interval, and the bridge exits after three intervals without one. A bridge
  * from before the heartbeat ignores the flag.
+ *
+ * Each attempt opens a connection of its own. A control socket, whether the
+ * operator's configuration names one or an earlier attempt left it, can
+ * outlast the connection behind it, and a retry through it fails while a
+ * fresh ssh answers in a second (issue #528).
  */
 export function relayBridgeArgv(target: string, heartbeatMs: number): string[] {
-  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-T', target, remoteBellwetherCommand(['relay-bridge', '--heartbeat-ms', String(heartbeatMs)])];
+  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-T', target, remoteBellwetherCommand(['relay-bridge', '--heartbeat-ms', String(heartbeatMs)])];
 }
 
 /** How many heartbeat intervals a bridge waits without a line from the parent before it exits. */

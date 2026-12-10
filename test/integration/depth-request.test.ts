@@ -94,9 +94,9 @@ test('a child at the limit asks, its parent grants, and the grandchildren spawn'
   assert.equal(event?.childId, 'child-b');
   assert.equal(event?.status, 'needs-input', 'the request reaches the parent as a report');
   assert.match(event?.text ?? '', /reviewer asks for 1 level more depth, to depth 3: The review splits into four parts/);
-  assert.match(event?.text ?? '', /agent_grant_depth child reviewer levels 1/);
+  assert.match(event?.text ?? '', /agent_patch agent reviewer depth \{levels: 1\}/);
 
-  const granted = await runBellwetherTool(a.ctx, 'agent_grant_depth', { child: 'reviewer', levels: 1 }, a.caller);
+  const granted = await runBellwetherTool(a.ctx, 'agent_patch', { agent: 'reviewer', depth: { levels: 1 } }, a.caller);
   assert.match(granted, /Granted: reviewer may now spawn down to depth 3/);
   assert.equal(record(a, 'child-b').maxDepth, 3);
   assert.match(prompts(herdr, 'w1:pB').join('\n'), new RegExp(`granted your depth request ${id}.*depth 3`, 's'));
@@ -120,7 +120,7 @@ test('a grant never passes the tree ceiling, and a request at the ceiling is ref
   assert.equal(record(a, 'child-b').depthRequests?.[0]?.state, 'refused');
 
   // A parent cannot hand out what the tree was never given, even unasked.
-  const pushed = await runBellwetherTool(a.ctx, 'agent_grant_depth', { child: 'reviewer', levels: 4, reason: 'go deep' }, a.caller);
+  const pushed = await runBellwetherTool(a.ctx, 'agent_patch', { agent: 'reviewer', depth: { levels: 4, reason: 'go deep' } }, a.caller);
   assert.match(pushed, /past the tree's ceiling of 2/);
   assert.equal(record(a, 'child-b').maxDepth, 2);
   assert.match(prompts(herdr, 'w1:pB').join('\n'), /ceiling of depth 2/);
@@ -132,7 +132,7 @@ test('a parent with no allowance forwards upward, and the depth-0 grant reaches 
   const id = /request (dq-[0-9a-f]+)/.exec(asked)?.[1];
   assert.match(spool(a.ctx.parentId)[0]?.text ?? '', /You can grant up to depth 2 yourself/);
 
-  const forwarded = await runBellwetherTool(a.ctx, 'agent_grant_depth', { child: 'reviewer', levels: 1 }, a.caller);
+  const forwarded = await runBellwetherTool(a.ctx, 'agent_patch', { agent: 'reviewer', depth: { levels: 1 } }, a.caller);
   assert.match(forwarded, /went on to this session's parent/);
   assert.equal(record(a, 'child-b').depthRequests?.[0]?.state, 'forwarded');
   assert.equal(record(a, 'child-b').maxDepth, 2, 'nothing lands before the grandparent answers');
@@ -144,7 +144,7 @@ test('a parent with no allowance forwards upward, and the depth-0 grant reaches 
   assert.equal(upstream?.onBehalfOf?.requestId, id);
   assert.match(upstream?.reason ?? '', /^orchestrator asks on behalf of reviewer: /);
 
-  const granted = await runBellwetherTool(root.ctx, 'agent_grant_depth', { child: 'orchestrator', levels: 2 }, root.caller);
+  const granted = await runBellwetherTool(root.ctx, 'agent_patch', { agent: 'orchestrator', depth: { levels: 2 } }, root.caller);
   assert.match(granted, /Granted: orchestrator may now spawn down to depth 3/);
   assert.equal(record(root, 'child-a').maxDepth, 3);
   assert.equal(record(a, 'child-b').maxDepth, 3, 'the grant reaches down to the child that asked');
@@ -157,7 +157,7 @@ test('a parent with no allowance forwards upward, and the depth-0 grant reaches 
 test('a refusal leaves the child working and tells it what to do instead', async (t) => {
   const { herdr, a, b } = await tree(t, { tree: 3, a: 3 });
   await runBellwetherTool(b.ctx, 'agent_request_depth', { levels: 1, reason: 'Fan out four reviewers.' }, b.caller);
-  const refused = await runBellwetherTool(a.ctx, 'agent_grant_depth', { child: 'reviewer', levels: 0 }, a.caller);
+  const refused = await runBellwetherTool(a.ctx, 'agent_patch', { agent: 'reviewer', depth: { levels: 0 } }, a.caller);
   assert.match(refused, /Refused reviewer's request/);
   const told = prompts(herdr, 'w1:pB').join('\n');
   assert.match(told, /was refused/);
@@ -172,8 +172,8 @@ test('a refusal leaves the child working and tells it what to do instead', async
 test('a refusal at the top of the chain reaches the child that asked', async (t) => {
   const { herdr, root, a, b } = await tree(t, { tree: 4, a: 2 });
   await runBellwetherTool(b.ctx, 'agent_request_depth', { levels: 1, reason: 'Split the migration.' }, b.caller);
-  await runBellwetherTool(a.ctx, 'agent_grant_depth', { child: 'reviewer', levels: 1 }, a.caller);
-  await runBellwetherTool(root.ctx, 'agent_grant_depth', { child: 'orchestrator', levels: 0 }, root.caller);
+  await runBellwetherTool(a.ctx, 'agent_patch', { agent: 'reviewer', depth: { levels: 1 } }, a.caller);
+  await runBellwetherTool(root.ctx, 'agent_patch', { agent: 'orchestrator', depth: { levels: 0 } }, root.caller);
   assert.equal(record(a, 'child-b').depthRequests?.[0]?.state, 'refused');
   assert.match(prompts(herdr, 'w1:pB').join('\n'), /orchestrator forwarded it up the chain, and it went no further.*fewer children/s);
 });
@@ -181,7 +181,7 @@ test('a refusal at the top of the chain reaches the child that asked', async (t)
 test('the audit line records who granted what and why', async (t) => {
   const { a, b } = await tree(t, { tree: 3, a: 3 });
   await runBellwetherTool(b.ctx, 'agent_request_depth', { levels: 1, reason: 'Four reviewers, one per package.' }, b.caller);
-  await runBellwetherTool(a.ctx, 'agent_grant_depth', { child: 'reviewer', levels: 1 }, a.caller);
+  await runBellwetherTool(a.ctx, 'agent_patch', { agent: 'reviewer', depth: { levels: 1 } }, a.caller);
   const [grant, ...rest] = record(a, 'child-b').depthGrants ?? [];
   assert.equal(rest.length, 0);
   assert.equal(grant?.by, 'orchestrator');
@@ -199,7 +199,7 @@ test('a depth-0 session has no one to ask, and the call says so rather than hang
   const { root } = await tree(t, { tree: 2, a: 2 });
   assert.ok(!toolsFor({}).some((tool) => tool.name === 'agent_request_depth'), 'the top session is not offered the tool');
   assert.ok(toolsFor({ parent: 'p', child: 'c' }).some((tool) => tool.name === 'agent_request_depth'));
-  assert.ok(toolsFor({}).some((tool) => tool.name === 'agent_grant_depth'));
+  assert.ok(toolsFor({}).some((tool) => tool.name === 'agent_patch'));
   const answer = await runBellwetherTool(root.ctx, 'agent_request_depth', { levels: 1, reason: 'more' }, root.caller);
   assert.match(answer, /depth-0 session of its tree.*no parent to ask/s);
 });

@@ -272,6 +272,15 @@ export function markUnread(store: Store, id: string, messageId: string): JobReco
   return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, unreadTick: messageId } : job));
 }
 
+/**
+ * A tick message that never left: herdr refused it, or never received it, so
+ * the record says undelivered. The job stops naming it, and the next tick sends
+ * rather than coalescing behind a message no model will read (issue #735).
+ */
+export function clearUnread(store: Store, id: string, messageId: string): JobRecord | undefined {
+  return store.updateJob(id, (job) => (job.unreadTick === messageId ? { ...job, unreadTick: null } : job));
+}
+
 /** The count of spawns in a row without a report that a spawn now would leave. */
 export function spawnCountAfter(job: JobRecord, ended: { reported: boolean }): number {
   return ended.reported ? 0 : job.spawnsWithoutReport + 1;

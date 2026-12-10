@@ -18,6 +18,8 @@ import { piExtensionEntries, standDown } from '../../core/pi-extension.ts';
 import { hostName } from '../../core/host-name.ts';
 import { maxDepthFromEnv } from '../../core/depth-env.ts';
 import { PROMPT_NOTICE, SESSION_NAME_CALL } from '../../core/tool-names.ts';
+import { callDetail } from '../../core/transcript.ts';
+import { ACTIVITY_NOTICE } from '../../core/tool-names.ts';
 import type { OutboxEntry } from '../../core/types.ts';
 import { adapterLog } from '../adapter-log.ts';
 import { fallbackTools } from '../tool-definitions.ts';
@@ -44,6 +46,12 @@ interface PiPromptEvent {
   kind?: string;
   title?: string;
 }
+/** pi's tool_execution_start and tool_execution_end payload. */
+interface PiToolEvent {
+  toolCallId?: string;
+  toolName?: string;
+  args?: unknown;
+}
 /** pi's session_info_changed payload: the display name the session has now, or none. */
 interface PiInfoEvent {
   name?: string;
@@ -57,6 +65,10 @@ interface PiApi {
   on(event: 'message_end', handler: (event: { message: PiMessage }, ctx: PiContext) => void | Promise<void>): void;
   /** pi 0.84.4 and later: a blocking ctx.ui dialog opened or closed. Older pi never fires them. */
   on(event: 'ui_prompt_start' | 'ui_prompt_end', handler: (event: PiPromptEvent) => void | Promise<void>): void;
+  /** A run of the agent began or ended: one turn as herdr counts it, however many model calls it takes. */
+  on(event: 'agent_start' | 'agent_end', handler: () => void | Promise<void>): void;
+  /** A tool call began or returned. */
+  on(event: 'tool_execution_start' | 'tool_execution_end', handler: (event: PiToolEvent) => void | Promise<void>): void;
   /** pi names the session, either from `/name` or from an extension that mints the name. */
   on(event: 'session_info_changed', handler: (event: PiInfoEvent) => void | Promise<void>): void;
   registerTool(tool: {
@@ -328,6 +340,28 @@ export default function bellwether(pi: PiApi): void {
     sendPrompt();
   });
 
+  // A child tells the daemon what its turn does, as pi runs it: a run that
+  // starts and ends, a call that starts and returns, and each model message
+  // (issue #693). The daemon's turn clock reads them, so a call that never
+  // returns is stuck by its own record, and a spinner on the screen counts for
+  // nothing. A notice from before the daemon connected is dropped: the daemon
+  // reads the transcript until the first one arrives.
+  const sendActivity = (event: Record<string, unknown>): void => {
+    if (!daemon || !process.env['BELLWETHER_CHILD']) return;
+    // An older daemon does not know the notice, and judges the child as before.
+    void daemon.tool(ACTIVITY_NOTICE, { ...event, at: Date.now() }).catch(() => {});
+  };
+  pi.on('agent_start', () => sendActivity({ event: 'turn-start' }));
+  pi.on('agent_end', () => sendActivity({ event: 'turn-stop' }));
+  pi.on('tool_execution_start', (event) => {
+    if (!event?.toolCallId) return;
+    const detail = callDetail(event.args);
+    sendActivity({ event: 'tool-start', id: event.toolCallId, tool: event.toolName ?? 'a tool', ...(detail ? { detail } : {}) });
+  });
+  pi.on('tool_execution_end', (event) => {
+    if (event?.toolCallId) sendActivity({ event: 'produced', call: event.toolCallId });
+  });
+
   pi.on('session_start', async (_event, ctx) => {
     session = ctx;
     log = adapterLog({ adapter: 'pi', session: ctx.sessionManager.getSessionId() });
@@ -416,6 +450,7 @@ export default function bellwether(pi: PiApi): void {
   // pi records a steered message once it enters the conversation, ahead of
   // the next model call. That, and only that, marks its events read.
   pi.on('message_end', (event) => {
+    if (event.message?.role === 'assistant') sendActivity({ event: 'produced' });
     const receipts = receiptsOf(event.message);
     if (receipts.length) daemon?.receipts(receipts);
     // A parent's message is read once pi puts it in front of the model.

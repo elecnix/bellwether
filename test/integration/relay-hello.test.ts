@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -117,7 +118,7 @@ async function snapshotOf(socketPath: string, name: string): Promise<Topology> {
 
 test('a hello replaces the relay record: the stop before it leaves the state, every stored spelling and the topology (issue #445)', async (t) => {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-hello-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-hello-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -161,12 +162,14 @@ test('a hello replaces the relay record: the stop before it leaves the state, ev
   assert.equal(now?.lastStopReason, undefined);
   assert.equal(now?.lastError, undefined);
   assert.equal(now?.attempts, 0);
+  assert.equal(now?.lastAttemptAt, undefined, 'the stop\'s attempt time went with the stop, so a connected machine reads no attempt (issue #514)');
 
-  const kept = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastConnectedAt?: string; target?: string }>;
+  const kept = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastConnectedAt?: string; lastAttemptAt?: string; target?: string }>;
   assert.deepEqual(Object.keys(kept).sort(), ['another-box', HOST], 'one entry per machine: the spellings of this one went, and another machine kept its own');
   assert.equal(kept[HOST]?.lastStoppedAt, undefined, 'the stored record names no stop from before the hello');
   assert.equal(kept[HOST]?.lastStopReason, undefined);
   assert.equal(kept[HOST]?.lastError, undefined);
+  assert.equal(kept[HOST]?.lastAttemptAt, undefined);
   assert.equal(kept[HOST]?.lastConnectedAt, now?.lastConnectedAt, 'and it holds the hello that replaced it');
   assert.match(kept['another-box']?.lastError ?? '', /a machine of its own/);
 

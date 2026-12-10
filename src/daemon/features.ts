@@ -53,7 +53,7 @@ function brought(kind: Feature['kind'], protocol: number, version: string, summa
 const PR_SLACK_BOT = 604;
 const PR_INBOX_SPAWNER = 621;
 /** The pull request that has a far child judged on its own machine (issue #693). Set when it opens. */
-const PR_FAR_JUDGE = 746;
+const PR_FAR_JUDGE = 768;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;

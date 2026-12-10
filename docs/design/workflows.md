@@ -162,7 +162,7 @@ The job adds these tools, and no others:
 - **`workflow_list`** returns the owner's workflows, each with its state, phase, steps and budget used, and the journal of one workflow on request.
 - **`workflow_stop`** stops a workflow. It stops the runner first, then each step, and writes the end event last.
 
-A workflow ends when its script returns. It also ends when it hits its budget limit, when its owner calls `workflow_stop`, or when its owner's retirement stops it. The daemon then stops every step, and only then writes the end. One store call writes the end and puts the end event in the owner's outbox, so the owner hears of the end exactly once, whatever stops in between. The event contains the script's return value or its error.
+A workflow ends when its script returns. It also ends when it hits its budget limit, when its owner calls `workflow_stop`, or when its owner's retirement stops it. Every step stops first, and only then does the daemon write the end, with the script's return value or its error. Next comes the notice, in the owner's spool under a receipt named for the workflow, and last a mark on the workflow's record that the notice went out. When a daemon stops between two of those writes, the mark is missing for its successor. That daemon writes the notice again under the same receipt, and the spool keeps one line per receipt. The owner hears of the end exactly once.
 
 ## The phases of #406
 
@@ -186,7 +186,7 @@ A workflow ends when its script returns. It also ends when it hits its budget li
 | `EndedNoLiveStep` | A workflow that ended has no step running | `EndBeforeStop`, which writes the end first |
 | `WithinBudget` | A step starts only while the steps, the concurrency and the wall time allow it | `BudgetInRunner`, which counts in the runner and restarts its clock with it |
 | `NoActBeyondOwner` | A step starts only at a moment when the owner could start it | `AuthorityAtStart`, which copies the owner's standing at the start |
-| `EndEventOnce` | The owner hears of the end once | `SendBeforeRecord`, which pushes the event before it writes the end |
+| `EndEventOnce` | The owner hears of the end once, and never before it | `SendBeforeRecord`, which pushes the event before it writes the end, and `NoReceipt`, which writes the notice again without its receipt |
 
 [model/README.md](../../model/README.md#a-workflow-before-its-code) gives the state counts and the traces.
 

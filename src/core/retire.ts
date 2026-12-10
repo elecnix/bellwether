@@ -13,6 +13,8 @@
 // on the child record, and appends one line to retire.log. Each step checks the
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
+import { store } from './store/index.ts';
+import { namedWorkflows, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowStopper } from './workflow-departure.ts';
 import { toolPath } from './tool-path.ts';
 import { machineConfigPath } from './machine-file.ts';
 import { holderOf } from './holder.ts';
@@ -271,6 +273,10 @@ export interface RetireRequestOptions {
   /** Tell the watcher of the registry the child left to forget it. */
   forgotten?: (ownerId: string, childId: string) => void;
   log?: (message: string) => void;
+  /** What the caller said happens to the workflows this session owns: only `stop`. */
+  workflows?: string;
+  /** The daemon's engine, which stops a departing owner's workflows once every check passed. */
+  stopWorkflows?: WorkflowStopper;
 }
 
 export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
@@ -297,7 +303,11 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
   // the work below writes anything: a retired parent must not leave children
   // pointing at a session that is gone.
   const disposal = disposalFor(parent, child, options);
-  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(disposal ? { before: () => disposal() } : {}) });
+  // So does a session that owns running workflows: they stop once every check
+  // passed, and a refusal leaves them running.
+  const stopping = workflowsStopping(child, reason, options);
+  const before = disposal || stopping ? async () => [stopping ? await stopping() : '', disposal ? await disposal() : ''].filter(Boolean).join('\n') : undefined;
+  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(before ? { before } : {}) });
 }
 
 /**
@@ -305,6 +315,24 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
  * worktree checks have passed. It throws before anything is written when the
  * child holds children and the caller named no legal disposition.
  */
+/**
+ * The workflows a retiring session owns, and the act that stops them once the
+ * worktree checks have passed. It throws before anything is written when one
+ * runs and the caller did not name `workflows: "stop"`.
+ */
+function workflowsStopping(child: ChildRecord, reason: string | undefined, options: RetireRequestOptions): (() => Promise<string>) | undefined {
+  const running = runningWorkflowsOfSession(store(), child.session?.value, [child.id], options.ownRecords?.(child) ?? []);
+  const refused = workflowDepartureRefusal(child.name, running, options.workflows, RETIRE_TOOL);
+  if (refused) throw new RetireRefused(refused);
+  if (!running.length) return undefined;
+  const stop = options.stopWorkflows;
+  if (!stop) throw new RetireRefused(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
+  return async () => {
+    await stop(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
+    return stoppedLine(running);
+  };
+}
+
 function disposalFor(holder: ParentRecord, child: ChildRecord, options: RetireRequestOptions): (() => Promise<string>) | undefined {
   const own = options.ownRecords?.(child).map((id) => readParent(id)).filter((record): record is ParentRecord => record !== undefined);
   const ask: DispositionAsk = {

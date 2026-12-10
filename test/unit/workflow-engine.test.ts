@@ -298,3 +298,13 @@ test('a step reattached after a crash, whose report the engine missed, answers w
   assert.equal(again.ok ? again.value : undefined, 'found while away');
   assert.equal(r.spawns.length, 1, 'nothing spawns again');
 });
+
+test('a step past the wall time from the workflow start is refused, and the script reads null', async () => {
+  const r = rig();
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget: { maxSteps: 5, maxConcurrent: 5, wallMs: 60_000 } });
+  r.deps.now = () => Date.parse(record.createdAt) + 60_000;
+  const refused = await call(r, record.id, 0, 'late');
+  assert.equal(refused.ok, false);
+  assert.match(!refused.ok ? refused.error : '', /wall time of 1 minutes/);
+  assert.equal(r.spawns.length, 0);
+});

@@ -9,7 +9,7 @@ import { agentKinds } from '../core/harnesses/kinds.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import {
   AGENT_PATCH_TOOL, FREE_TOOL, GIVE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
-  SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL,
+  SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL,
   CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL, CRON_SPAWN_ARGS,
 } from '../core/tool-names.ts';
 
@@ -164,6 +164,7 @@ export const parentTools: ToolDefinition[] = [
         child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
         force: { type: 'boolean', description: 'Close the tab even while the child is working or blocked.' },
         children: { type: 'string', description: 'Required when the child spawned children of its own: what happens to them. "adopted" takes them as your own children, "adopted:<peer address>" hands them to a peer, and "freed" frees them. Closing a child that holds children with neither is refused, with nothing written.' },
+        workflows: { type: 'string', description: 'Required when the child owns workflows that still run: "stop" stops each one, with its steps, before the child closes. A stop that leaves it out is refused, with the workflows named and nothing written.' },
         orphan_cards: { type: 'boolean', description: 'Close the child even while the person still owes it an answer, or it has not read the answer they gave. Without it, the stop is refused and names each card the child posted, so the person can answer first.' },
       },
       required: ['child'],
@@ -356,6 +357,51 @@ export const patchTools: ToolDefinition[] = [
 ];
 
 /**
+ * The workflow tools every session gets (docs/design/workflows.md): a script
+ * the daemon runs starts each step as an ordinary child, and the session that
+ * started it hears of its end once, with the script's result.
+ */
+export const workflowTools: ToolDefinition[] = [
+  {
+    name: WORKFLOW_START_TOOL,
+    description: "Start a workflow: a script the daemon runs in a process of its own, which starts each step as an ordinary child agent and resumes after a crash or a daemon restart without starting a finished step again. The script is the body of an async function. It calls agent(prompt, { harness, cwd, via, model }), which resolves to the step's report or null; parallel(items, fn); pipeline(items, ...stages); phase(name); log(text); and hints(). It reads args and budget, and has no clock, randomness, file system or network. The reply gives the workflow's id; its end arrives as one event with the script's return value. Caps come from this machine's workflows.json, and the request can only lower them. A step cannot start a workflow.",
+    schema: {
+      type: 'object',
+      properties: {
+        script: { type: 'string', description: 'The body of an async function, as JavaScript.' },
+        args: { description: 'A JSON value the script reads as args.' },
+        cwd: { type: 'string', description: "The directory steps start in. This session's directory by default." },
+        label: { type: 'string', description: 'A name for the workflow, which workflow_list and workflow_stop accept in place of its id.' },
+        max_steps: { type: 'number', description: 'Steps the workflow may start in all, retries included. At most the machine cap.' },
+        max_concurrent: { type: 'number', description: 'Steps that may run at once. At most the machine cap.' },
+        wall_minutes: { type: 'number', description: 'Minutes from the start during which the workflow may start a step. At most the machine cap.' },
+      },
+      required: ['script'],
+    },
+  },
+  {
+    name: WORKFLOW_LIST_TOOL,
+    description: "List this session's workflows, each with its state, phase, the steps it started against its budget and each running step's id for agent_read. Name one workflow to read its journal as well.",
+    schema: {
+      type: 'object',
+      properties: { workflow: { type: 'string', description: 'One workflow, by id or label, to read its journal.' } },
+    },
+  },
+  {
+    name: WORKFLOW_STOP_TOOL,
+    description: 'Stop a workflow: its runner first, then each step it started. Its end arrives as one event, as when it finishes.',
+    schema: {
+      type: 'object',
+      properties: {
+        workflow: { type: 'string', description: 'The workflow, by id or label.' },
+        reason: { type: 'string', description: 'Why, which the end event repeats.' },
+      },
+      required: ['workflow'],
+    },
+  },
+];
+
+/**
  * The watch tools every session gets (docs/design/watch-plugins.md): a watch
  * runs a plugin for an outside source, such as a pull request or a Slack app,
  * and its events arrive in this session as data.
@@ -512,6 +558,7 @@ export const retireTools: ToolDefinition[] = [
         reason: { type: 'string', description: 'Why the work is finished, kept on your record and in the retire log.' },
         worktree: { type: 'string', description: 'The absolute path of a worktree you made yourself, when the one you stand in is not yours to retire: a child spawned in the repository\'s shared checkout keeps that directory, and names the worktree it made instead. Omit it to retire the worktree its spawn declared, or the one you stand in when its spawn declared that.' },
         children: { type: 'string', description: 'Required when this session spawned children of its own: what happens to them. "freed" frees each one, and "adopted:<target>" hands them to a parent record that outlives this retirement, where the target is "adopted" for your own parent (their grandparent), the grandparent\'s registry id, or a peer address you hold. A retirement that names neither is refused, with nothing written.' },
+        workflows: { type: 'string', description: 'Required when this session owns workflows that still run: "stop" stops each one, with its steps, once every other check passed. A retirement that leaves it out is refused, with the workflows named and nothing written.' },
         orphan_cards: { type: 'boolean', description: 'Retire even while the person still owes this session an answer, or this session has not read the answer they gave: the cards it posted would have no session to reach, and the reply names each one. Without it, the request is refused and names them, so the person can answer first or the cards can be closed.' },
       },
     },
@@ -524,7 +571,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...workflowTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -572,9 +619,9 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...workflowTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...workflowTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }

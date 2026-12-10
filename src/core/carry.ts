@@ -31,7 +31,7 @@ import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import type { EndpointFor, MoveEndpoint } from './move-endpoint.ts';
 import { leftBehindLines } from './move-leftovers.ts';
-import { isMoving, modelFacts, pickTarget, refusalText, rewriteForTarget, rollbackPlan, sha256, watchesLeftBehind, type MovableHarness, type MoveStage, type PreflightRefusal } from './move-plan.ts';
+import { isMoving, modelFacts, pickTarget, refusalText, rewriteForTarget, rollbackPlan, sha256, watchesLeftBehind, workflowsLeftBehind, type MovableHarness, type MoveStage, type PreflightRefusal } from './move-plan.ts';
 import { labelOf, modelPreflight, type ModelChange } from './model-map.ts';
 import { childById, listParents, readParent, updateChild, upsertChild } from './registry.ts';
 import { holdsSession, resumeChild, sessionOf, type HarnessSession, type NoticeOutcome } from './resume.ts';
@@ -353,7 +353,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     // A worktree another live child stands in is that child's work, not this one's.
     const others = listParents().flatMap((parent) => parent.children.filter((other) => other.id !== child.id && !other.exitedAt && hostOf(other) === source && other.cwd).map((other) => other.cwd as string));
     const leftBehindRequest = { childId: child.id, harness, session: resumable.value, ...(child.cwd ? { cwd: child.cwd } : {}), ...(pane ? { pane } : {}), others };
-    const [sourceProbe, targetProbe] = await Promise.all([probeOrRefuse(sourceEnd, { harnesses: [harness], leftBehind: leftBehindRequest, watchesOf: child.id }), probeOrRefuse(targetEnd, { harnesses: [harness], cwd: targetCwd, piModels: entry?.chosenBy === 'pair' })]);
+    const [sourceProbe, targetProbe] = await Promise.all([probeOrRefuse(sourceEnd, { harnesses: [harness], leftBehind: leftBehindRequest, watchesOf: child.id, workflowsOf: { childId: child.id, ...(child.session ? { session: child.session.value } : {}) } }), probeOrRefuse(targetEnd, { harnesses: [harness], cwd: targetCwd, piModels: entry?.chosenBy === 'pair' })]);
     const unreachable = [sourceProbe, targetProbe].filter((probe): probe is string => typeof probe === 'string');
     const sourceInfo = typeof sourceProbe === 'string' ? undefined : sourceProbe;
     const targetInfo = typeof targetProbe === 'string' ? undefined : targetProbe;
@@ -390,6 +390,9 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     // A watch runs where its owner runs, and this crossing does not carry one (docs/design/watch-plugins.md).
     const watches = watchesLeftBehind(child.name, where(source), sourceInfo?.watches ?? []);
     if (watches) refusals.push(watches);
+    // A workflow stays on its owner's machine (docs/design/workflows.md).
+    const workflows = workflowsLeftBehind(child.name, where(source), sourceInfo?.workflows ?? []);
+    if (workflows) refusals.push(workflows);
     // Every reason arrives at once, in one fixed order, so a person fixes the
     // list once rather than meeting the next refusal on the next try.
     if (refusals.length) throw policy.refused(child.name, target, refusalText(refusals));

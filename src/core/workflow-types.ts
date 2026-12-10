@@ -14,6 +14,8 @@ export interface WorkflowBudget {
   readonly maxSteps: number;
   /** Steps that may run at once. */
   readonly maxConcurrent: number;
+  /** How long after its start the workflow may start a step, in milliseconds. */
+  readonly wallMs?: number;
 }
 
 /** A request to stop the workflow, from its owner, a stop of the owner, or the daemon. */

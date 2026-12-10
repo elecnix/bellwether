@@ -593,6 +593,16 @@ const BASE: readonly Feature[] = [
   // session is offered one. A target on another machine needs that machine to
   // write its side, and a daemon there that predates the request answers
   // unknown_type, which the caller refuses by name, with nothing written.
+  // A session starts a script the daemon runs in a supervised runner, whose
+  // steps are ordinary children of the workflow's own record, and which
+  // resumes from its journal after a crash (docs/design/workflows.md, issue
+  // #716). A daemon that predates the tools does not list them, so no session
+  // is offered one.
+  ...brought('tool', 6, '0.1.36', {
+    workflow_start: "A session starts a workflow from a script, which starts each step as a child of the workflow's own record, under the lower of the machine's caps and the request's.",
+    workflow_list: "A session lists its workflows with each one's state, phase, steps and budget used, and reads one workflow's journal.",
+    workflow_stop: 'A session ends one of its workflows and every step that workflow started, and hears of the end once.',
+  }, [774]),
   ...brought('tool', 6, '0.1.36', {
     agent_peer: "A session links with any running agent, here or on another machine, as a peer it reaches with peer_send, and neither side's parent or children change.",
   }, [689]),

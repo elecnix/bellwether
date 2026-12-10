@@ -18,15 +18,18 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `peer_send` | any session | sends a message to an address this session's record holds, because one of the two freed the other or `agent_peer` linked them, in either direction and across machines. `agent_send` reaches a freed peer with `text` |
 | `agent_give` | any session | hands a child to another session in one call: one of this session's children, or a peer whose registry is on this machine. The child keeps its id, and its record moves with its briefs, its unread events and its watch thresholds, so a report always has a parent to take it. Nobody has to act for the child to arrive. [liberation.md](liberation.md#handing-a-child-to-another-session) gives the refusals and the order. |
 | `agent_return` | any session | hands a child back to the session that gave it, with a reason. A return is rare and discouraged, only the giver may receive the child, and a child that came back cannot bounce again. |
-| `agent_stop` | any session | closes a child's tab and retires it, removing the worktree its spawn claimed once the work provably merged, and refuses a working child unless you pass `force`. A child that spawned children of its own needs `children`. A child that still waits on a card it posted is refused unless you pass `orphan_cards` |
+| `agent_stop` | any session | closes a child's tab and retires it, removing the worktree its spawn claimed once the work provably merged, and refuses a working child unless you pass `force`. A child that spawned children of its own needs `children`, and one with a running workflow needs `workflows`. A child that still waits on a card it posted is refused unless you pass `orphan_cards` |
 | `agent_restart` | any session | reopens the same session in the pane it already has, or in a new tab when it can't keep that pane, or restarts the caller when it omits the target. It also restarts a live agent outside every registry, in that agent's pane, and leaves this session's children as they were |
 | `parent_report` | a child Bellwether started or resumed, and an adopted session that loaded Bellwether at its start | sends `done`, `needs-input` or `progress` to its parent. [Adopted sessions](#adopted-sessions) gives which adopted sessions get it |
-| `request_retirement` | a child Bellwether started | asks the daemon to remove the child's worktree and branch once herdr reports its pane gone, and the child leaves the worktree in place. `worktree` names a worktree the child made itself, for a child whose spawn claimed none. A session that spawned children of its own needs `children`, and one that still waits on a card it posted is refused unless it passes `orphan_cards`. The daemon records a directory retirement keeps, such as a main worktree, as a kept request, so the parent reads that the child finished |
+| `request_retirement` | a child Bellwether started | asks the daemon to remove the child's worktree and branch once herdr reports its pane gone, and the child leaves the worktree in place. `worktree` names a worktree the child made itself, for a child whose spawn claimed none. A session that spawned children of its own needs `children`, one with a running workflow needs `workflows`, and one that still waits on a card it posted is refused unless it passes `orphan_cards`. The daemon records a directory retirement keeps, such as a main worktree, as a kept request, so the parent reads that the child finished |
 | `agent_request_depth` | a child Bellwether started or resumed | asks its parent for a deeper ceiling, and returns at once with a request id |
 | `secret_request` | a child Bellwether started, whose adapter loaded at its start | asks its parent for a named secret, with a purpose and a key its adapter made for that request. The value arrives in a file, and [secrets.md](secrets.md) says where |
 | `secret_grant` | any session | seals a value to a child's request key. The value comes from this session's environment, or from a ciphertext the caller already has. It can decline the request instead |
 | `secret_recipient` | any session | returns the public key of a child's request, so another program, such as a card, can seal a value to it |
 | `secret_revoke` | any session | revokes a granted value: the record loses the ciphertext and the child's adapter deletes its file |
+| `workflow_start` | any session apart from a workflow's step | starts a script that the daemon runs, which starts each step as an ordinary child, and returns the workflow's id. [Workflows](#workflows) gives the script and the caps |
+| `workflow_list` | any session | lists this session's workflows with each one's state, phase, steps started against the budget and running steps, or one workflow's journal |
+| `workflow_stop` | any session | stops one of this session's workflows and each step it started, and the end arrives as one event |
 | `cron_add` | any session | schedules a job whose agents are this session's children. At each due time the job's running agent gets a message, or a new agent starts in place of one that ended. It takes `agent_spawn`'s arguments and refusals, and `replace` replaces a job of the same name. [scheduled-spawns.md](scheduled-spawns.md) gives the refusals and each tick |
 | `cron_list` | any session | lists this session's jobs with their schedule, state, current agent and last tick, and why a paused job paused |
 | `cron_remove` | any session | ends one of this session's jobs at once. Its running agent gets one last message, and `stop_agent` stops it as well |
@@ -56,6 +59,24 @@ With `via`, a spawn starts the child behind a route. A route is a launcher wrapp
 [routes.md](routes.md) describes the routes file, the launch and the refusals.
 
 A child record keeps the session file that herdr reports for a pi child, including after the child exits and the daemon retires it. `agent_read` reads the child's last message from that file. When pi gives the child a name of its own, the record keeps it as `agentName`, beside the parent's chosen name. `agent_list` shows both names. The other tools accept either one, unless two children answer to the same name.
+
+## Workflows
+
+A workflow is a script that the daemon runs for the session that started it, its owner. The script is the body of an async function. Each call to `agent(prompt, options)` starts a step and resolves to that step's report. A failed step, or one a cap refused, gives null. `parallel`, `pipeline` and `phase` arrange those calls, and `log` adds a line to the daemon's log. Inside its own process, the script can reach only these calls, its `args` and its `budget`. That makes it deterministic: a replay gives each call the same answer.
+
+Every step is a child of the workflow's own record, not of the owner. `agent_list` leaves the steps out, and `workflow_list` names each running step with its id, which `agent_read` reads. A step can't start a workflow of its own.
+
+The daemon keeps a journal of every call. After a crash of the runner, or a restart of the daemon, it starts the script again and answers each call that already settled from the journal, so a finished step never runs twice.
+
+The caps come from `workflows.json` beside the machine's `config.json`, in `~/.config/bellwether` unless `BELLWETHER_CONFIG` names another document: `maxSteps`, `maxConcurrent` and `wallMinutes`, 20, 4 and 240 when the file leaves one out. A start can lower each one with `max_steps`, `max_concurrent` and `wall_minutes`, and never raise it. A call past a cap settles as null, with the reason in the journal.
+
+A `label` names one running workflow of its owner, so `workflow_start` refuses a label that one of the caller's running workflows already has, and names that workflow. Once that workflow ends, a new one can take the label, and `workflow_list` and `workflow_stop` then read the label as the running one.
+
+The owner hears of the end once, as a `workflow` event with the script's return value or its error. That holds after a return, a throw and a `workflow_stop` alike.
+
+When the owner leaves, its running workflows need a decision. `agent_stop` and `request_retirement` take `workflows: "stop"`, and the daemon then stops each one with its steps before it writes the retirement. Without that argument, the daemon refuses the call and lists each workflow, and it doesn't write anything. `agent_move` and `agent_teleport` refuse to carry a child while one of its workflows runs, because a workflow stays on its owner's machine.
+
+`workflow_start` refuses `name`, `schema`, `machine` and `isolation`. A saved script and a result's schema come with [#718](https://github.com/elecnix/bellwether/issues/718), and steps on another machine with [#717](https://github.com/elecnix/bellwether/issues/717). [design/workflows.md](design/workflows.md) gives the design.
 
 ## Finding an agent
 

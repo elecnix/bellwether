@@ -80,6 +80,8 @@ import { newChildId } from '../core/outbox.ts';
 import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
+import { namedWorkflows, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
+import { WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL, WORKFLOW_TOOL_NAMES } from '../core/tool-names.ts';
 import { CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_TOOL_NAMES } from '../core/tool-names.ts';
 import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
 
@@ -154,6 +156,8 @@ export interface ToolContext {
   secretTransport?: SecretTransport;
   /** The daemon's watches: the tools, the supervisor and delivery (docs/design/watch-plugins.md). Without it, every watch tool refuses. */
   watches?: WatchService;
+  /** The daemon's workflows (docs/design/workflows.md). Without it, every workflow tool refuses. */
+  workflows?: WorkflowToolsPort;
   /** The job store and the clock, which the cron tools need (issue #630). */
   schedules?: ScheduleHooks;
   /** Register a watch for a child on another machine, over the relay link to that machine. */
@@ -473,6 +477,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if ((WATCH_TOOL_NAMES as readonly string[]).includes(name)) return runWatchTool(ctx, name, args, caller);
+  if ((WORKFLOW_TOOL_NAMES as readonly string[]).includes(name)) return runWorkflowTool(ctx, name, args, caller);
   if ((CRON_TOOL_NAMES as readonly string[]).includes(name)) return runCronTool(ctx, name, args, caller);
 
   // Routed by the caller's identity and the records this daemon holds, as parent_report is.
@@ -538,6 +543,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // Routed by the caller's identity and this daemon's records, like parent_report.
     const text = await requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
       ...(optionalString(args['children']) === undefined ? {} : { children: optionalString(args['children']) as string }),
+      ...(optionalString(args['workflows']) === undefined ? {} : { workflows: optionalString(args['workflows']) as string }),
+      ...(ctx.workflows ? { stopWorkflows: (ids: readonly string[], why: string) => (ctx.workflows as WorkflowToolsPort).stopOwned(ids, why) } : {}),
       free: freeHooks(ctx),
       ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
       ...(ctx.adopted ? { watched: ctx.adopted } : {}),
@@ -1001,6 +1008,12 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const holder = readParent(ctx.parentId);
     if (!holder) throw new Error(`No Bellwether registry for ${ctx.parentId}, so this session holds no child to close.`);
     const own = ownRecordsOf(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
+    // So does a child that owns running workflows on this machine: they stop
+    // with it, or the stop is refused with their ids and nothing written.
+    const running = runningWorkflowsOfSession(store(), child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
+    const workflowRefusal = workflowDepartureRefusal(child.name, running, optionalString(args['workflows']), 'agent_stop');
+    if (workflowRefusal) throw new Error(workflowRefusal);
+    if (running.length && !ctx.workflows) throw new Error(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
     const disposal = (await disposeNow(
       { holder, retiring: child, ...(optionalString(args['children']) === undefined ? {} : { requested: optionalString(args['children']) as string }), grandparent: holder, own, asker: 'parent', ...(ctx.adopted ? { watched: ctx.adopted } : {}), ...(ctx.childrenLeft ? { forgotten: ctx.childrenLeft } : {}) },
       freeHooks(ctx),
@@ -1008,6 +1021,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     ))?.text;
     // The stop retires the child: the intent is written before the tab closes,
     // and the daemon removes the worktree after it, never the child. Issue #143.
+    if (running.length) await (ctx.workflows as WorkflowToolsPort).stopOwned(running.map((workflow) => workflow.id), `its owner ${child.name} was stopped`);
+    const workflowsStopped = stoppedLine(running);
     const retireOps = ctx.retireOps ?? realRetireOps();
     const leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
     // herdr reuses a closed tab's id, so the tab about to close must hold this
@@ -1053,10 +1068,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         ctx.log?.(`agent_stop: could not remove ${child.name}'s files on machine ${hostOf(child)}, and the watcher tries again: ${reason}`);
         // The watcher owns the retry (issue #258).
         cleanupLeft(ctx.parentId, child.id, hostOf(child), reason, Date.now());
-        return `Closed ${child.name}.${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.`;
+        return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.`;
       }
     }
-    return `Closed ${child.name}.${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}`;
+    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}`;
   }
 
   throw new UnknownTool(name);
@@ -1120,6 +1135,25 @@ async function runWatchTool(ctx: ToolContext, name: string, args: Record<string,
   if (name === WATCH_READ_TOOL) return watches.read(self, args);
   if (name !== WATCH_REMOVE_TOOL) throw new UnknownTool(name);
   return watches.remove(self, args, ctx.parentId);
+}
+
+/** What a session's tools need of the daemon's workflows. */
+export interface WorkflowToolsPort {
+  start(ownerId: string, caller: CallerIdentity, args: Record<string, unknown>): string;
+  list(ownerId: string, args: Record<string, unknown>): string;
+  stop(ownerId: string, args: Record<string, unknown>): Promise<string>;
+  /** Stop the workflows of a departing owner, by id, each with its steps, before the departure is recorded. */
+  stopOwned(ids: readonly string[], reason: string): Promise<void>;
+}
+
+/** The three workflow tools, for the calling session as the owner. */
+async function runWorkflowTool(ctx: ToolContext, name: string, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
+  const workflows = ctx.workflows;
+  if (!workflows) throw new Error('This daemon runs no workflows. A daemon from this release does: `bellwether doctor` says which one this session reached.');
+  if (name === WORKFLOW_START_TOOL) return workflows.start(ctx.parentId, caller, args);
+  if (name === WORKFLOW_LIST_TOOL) return workflows.list(ctx.parentId, args);
+  if (name !== WORKFLOW_STOP_TOOL) throw new UnknownTool(name);
+  return workflows.stop(ctx.parentId, args);
 }
 
 function transcriptFromSession(parentId: string, child: ChildRecord): string | undefined {

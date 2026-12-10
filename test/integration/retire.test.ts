@@ -21,6 +21,8 @@ import { fakeGit, type FakeGit } from '../fixtures/fake-git.ts';
 import { runEnds, sessionSeen } from '../../src/core/incarnation.ts';
 import { backInPane } from '../../src/core/adopt.ts';
 import { addPeer } from '../../src/core/peers.ts';
+import { store } from '../../src/core/store/index.ts';
+import { startWorkflow } from '../../src/core/workflows.ts';
 
 const WORKTREE = '/work/x/feat-x';
 const MAIN = '/work/x/main';
@@ -1203,4 +1205,67 @@ test('an inbox that cannot be asked does not block a retirement, and the reply s
   const text = await runBellwetherTool(ctx, RETIRE_TOOL, {}, caller);
   assert.match(text, /Retirement requested for feat-x/);
   assert.match(text, /feat-x's cards were not checked: the inbox at http:\/\/inbox answered 500\./);
+});
+
+// A session that owns running workflows names what becomes of them when it
+// departs (docs/design/workflows.md, "Changes to the owner"): "stop" stops
+// each one once every other check passed, and anything else is refused with
+// the workflows named and nothing written.
+function ownsWorkflow(w: World): { id: string; stopped: string[]; port: NonNullable<ToolContext['workflows']> } {
+  const own = w.holds([]);
+  const record = startWorkflow(store(), { ownerId: own.id, script: 'return 1;', cwd: WORKTREE, budget: { maxSteps: 2, maxConcurrent: 1 }, host: 'local', ownerDepth: 1, name: 'nightly' });
+  const stopped: string[] = [];
+  const port = {
+    start: () => '',
+    list: () => '',
+    stop: async () => '',
+    stopOwned: async (ids: readonly string[]) => {
+      // The retirement is not recorded yet when its workflows stop.
+      assert.equal(w.child().retireRequestedAt, undefined);
+      stopped.push(...ids);
+    },
+  };
+  return { id: record.id, stopped, port };
+}
+
+test('a retirement of a session that owns a running workflow is refused, naming it, and nothing is written', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const owned = ownsWorkflow(w);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const ctx: ToolContext = { ...w.ctx(watcher), workflows: owned.port };
+  await assert.rejects(runBellwetherTool(ctx, RETIRE_TOOL, { reason: 'merged' }, caller), new RegExp(`feat-x owns a workflow that is still running: nightly \\(${owned.id}\\).*workflows: "stop".*Nothing was written`));
+  await assert.rejects(runBellwetherTool(ctx, RETIRE_TOOL, { reason: 'merged', workflows: 'keep' }, caller), /takes workflows: "stop", not "keep"/);
+  assert.equal(w.child().retireRequestedAt, undefined);
+  assert.deepEqual(owned.stopped, []);
+});
+
+test('a retirement with workflows: "stop" stops each running workflow before it is recorded, and says so', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const owned = ownsWorkflow(w);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const text = await runBellwetherTool({ ...w.ctx(watcher), workflows: owned.port }, RETIRE_TOOL, { reason: 'merged', workflows: 'stop' }, caller);
+  assert.deepEqual(owned.stopped, [owned.id]);
+  assert.match(text, new RegExp(`Its workflow stopped, with every step it started: nightly \\(${owned.id}\\)`));
+  assert.ok(w.child().retireRequestedAt);
+});
+
+test('agent_stop of a child that owns a running workflow is refused without workflows: "stop", and stops it with', async (t) => {
+  const w = await world(t);
+  w.git.merged.add(`${REPO}:feat/x`);
+  const owned = ownsWorkflow(w);
+  const watcher = w.watcher();
+  watcher.start();
+  await w.herdr.waitFor('events.subscribe');
+  const ctx: ToolContext = { ...w.ctx(watcher), workflows: owned.port };
+  await assert.rejects(runBellwetherTool(ctx, 'agent_stop', { child: 'feat-x' }), /feat-x owns a workflow that is still running.*Nothing was written/);
+  assert.equal(w.child().exitedAt, undefined, 'the child still runs');
+  const text = await runBellwetherTool(ctx, 'agent_stop', { child: 'feat-x', workflows: 'stop' });
+  assert.deepEqual(owned.stopped, [owned.id]);
+  assert.match(text, /Closed feat-x\. Its workflow stopped/);
 });

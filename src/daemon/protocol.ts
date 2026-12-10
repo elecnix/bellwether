@@ -617,6 +617,32 @@ export interface RelayGiveAnswer {
 }
 
 /**
+ * From a session's daemon on another machine: link that session with a
+ * session this machine runs as peers (issue #686). The daemon here finds the
+ * target's record by the session herdr reports in the pane, writes the
+ * target's side of the pair, and tells the target once. The answer is a
+ * result whose text is the JSON of `RelayPeerAnswer` in `src/core/peer-link.ts`.
+ * Added without a protocol bump: a daemon that predates it answers
+ * unknown_type, and the link is refused by name, with nothing written.
+ */
+export interface RelayPeerRequest {
+  type: 'relay-peer';
+  id: string;
+  /** The caller's registry id, which its daemon subscribes to in this machine's relay outbox. */
+  parentId: string;
+  by: string;
+  byName: string;
+  byKind: string;
+  /** Absent on a probe, which writes nothing and answers the address and the token the target's book keeps. */
+  token?: string;
+  at: string;
+  reason?: string;
+  paneId: string;
+  session: string;
+  paneName?: string;
+}
+
+/**
  * The answer to a `relay-free` that asks for `mirrors`: `freed`, with the
  * mirror records the freeing dropped here. Each names the session's own
  * registry id on this machine and the child id it dropped there (issue #397).
@@ -1116,7 +1142,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1154,6 +1180,7 @@ export const REQUEST_TYPES = [
   'relay-retire',
   'resume',
   'relay-free',
+  'relay-peer',
   'relay-give',
   'relay-secret-open',
   'relay-secret',
@@ -1831,6 +1858,19 @@ export function parseRequest(line: string): DaemonRequest {
       const byAddresses = Array.isArray(value['byAddresses']) ? value['byAddresses'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const bySession = text(value['bySession']);
       return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}), ...(value['mirrors'] === true ? { mirrors: true as const } : {}) };
+    }
+    case 'relay-peer': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const by = text(value['by']);
+      const token = text(value['token']);
+      const at = text(value['at']);
+      const paneId = text(value['paneId']);
+      const session = text(value['session']);
+      if (!id || !parentId || !by || !at || !paneId || !session) throw new ProtocolError('invalid_peer', 'a relay peer link needs an id, the caller\'s registry id and address, a time, and the pane and session of the target');
+      const reason = text(value['reason']);
+      const paneName = text(value['paneName']);
+      return { type: 'relay-peer', id, parentId, by, byName: text(value['byName']) || by, byKind: text(value['byKind']) || 'agent', ...(token ? { token } : {}), at, paneId, session, ...(reason ? { reason } : {}), ...(paneName ? { paneName } : {}) };
     }
     case 'relay-give': {
       const id = text(value['id']);

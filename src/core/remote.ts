@@ -21,6 +21,7 @@ import { hostOf } from './machine.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from './knowledge-resume.ts';
 import type { DroppedMirror, RelayFreeAsk } from './free.ts';
+import type { RelayPeerAnswer, RelayPeerAsk } from './peer-link.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
 import type { RouteSettings } from './harnesses/types.ts';
 import type { PlacedRoute, RouteConfig, RouteRequest } from './routes.ts';
@@ -96,6 +97,8 @@ export interface RemoteOps {
   peerMessage?(host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }): Promise<RelayMessageAnswer>;
   /** The machines whose connection this session holds open now, asked when a peer's address names no session here (issue #347). */
   peerHosts?(): string[];
+  /** Ask a running session's machine to write its side of a peer link (issue #686). Absent when the session holds no relay. */
+  peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
@@ -179,6 +182,8 @@ export interface RemoteReader {
   message?(host: string, parentId: string, childId: string, message: InboxMessage, options?: { peer?: { from: string; token: string } }): Promise<RelayMessageAnswer>;
   /** The machines whose connection is up now, asked when a peer address names no session here (issue #347). */
   connectedHosts?(): string[];
+  /** Write a session's side of a peer link on its machine, over the same connection (issue #686). */
+  peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
 }
 
 /** The arguments `bellwether relay-route` takes on the child's machine. */
@@ -273,6 +278,7 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     ...(reader?.free ? { free: (host: string, ask: RelayFreeAsk) => (reader.free as NonNullable<RemoteReader['free']>).call(reader, host, ask) } : {}),
     ...(reader?.message ? { peerMessage: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => (reader.message as NonNullable<RemoteReader['message']>).call(reader, host, parentId, childId, message, { peer }) } : {}),
     ...(reader?.connectedHosts ? { peerHosts: () => (reader.connectedHosts as NonNullable<RemoteReader['connectedHosts']>).call(reader) } : {}),
+    ...(reader?.peerLink ? { peerLink: (host: string, ask: RelayPeerAsk) => (reader.peerLink as NonNullable<RemoteReader['peerLink']>).call(reader, host, ask) } : {}),
   };
 }
 

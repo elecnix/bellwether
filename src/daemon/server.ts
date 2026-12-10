@@ -68,7 +68,8 @@ import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
-import { addPeer, findPeer, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
+import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
+import { addPeer, findPeer, peerBookHolding, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
 import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
@@ -805,6 +806,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const id = request.message.id;
     const running = relayMessagesInFlight.get(id);
     if (running) return running;
+    // A session this machine runs that a session on another machine linked with agent_peer: no relay record names it, and its book checks the token (issue #686).
+    if (request.peer && request.type === 'relay-message') {
+      const linked = deliverLinked(request.childId, request.peer, request.message);
+      if (linked) return Promise.resolve(linked);
+    }
     const record = readRelayRecord(request.childId);
     // A second ask about a message this machine already pushed is answered
     // from the record, even after the child retired here: its session took
@@ -1521,6 +1527,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const book = held?.book.freed ? held.book : undefined;
     const to = typeof args[tool === 'agent_send' ? 'child' : 'to'] === 'string' ? (args[tool === 'agent_send' ? 'child' : 'to'] as string).trim() : '';
     if (tool === 'agent_send' && own && childNamedLive(own, to)) return undefined;
+    // A session on another machine linked with this one, and that machine dials this one, so the message waits in this machine's relay outbox for its daemon (issue #686).
+    const linked = tool === PEER_SEND_TOOL ? peerBookHolding(sessionAddresses(own, caller.childId, own?.id), to) : undefined;
+    if (linked && linked.entry.relation === 'peer' && !linked.entry.host && linked.entry.registryId) {
+      const text = typeof args['text'] === 'string' ? args['text'].trim() : '';
+      if (!text) throw new Error('peer_send needs both to and text');
+      const id = `m-${crypto.randomBytes(4).toString('hex')}`;
+      return outbox.peer({ childId: linked.address }, linked.entry.registryId, { to: linked.entry.address, token: linked.entry.token, id, name: linked.book.name, kind: own?.harness ?? 'agent' }, text, linked.entry.name);
+    }
     const entry = findPeer(book, to);
     if (!book || !entry || entry.relation !== 'former-parent' || entry.host || !entry.registryId) return undefined;
     const record = readRelayRecord(book.address);
@@ -1603,17 +1617,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const acceptPeer = (host: string, report: RelayReport, peer: NonNullable<RelayReport['peer']>): { refused?: string } => {
     const parent = readParent(report.parentId);
-    if (!parent || sessionAddress(parent) !== peer.to) return { refused: `this machine holds no session ${peer.to} under registry ${report.parentId}` };
+    if (!parent || !sessionAddresses(parent).includes(peer.to)) return { refused: `this machine holds no session ${peer.to} under registry ${report.parentId}` };
     let entry;
     try {
       entry = verifyPeer(peer.to, report.childId, peer.token);
     } catch (error) {
       return { refused: (error as Error).message };
     }
-    if (entry.relation !== 'freed-child' || !links.sameMachine(entry.host ?? LOCAL_HOST, host)) return { refused: `${peer.to} holds ${report.childId} as a peer on ${links.nameConflict(entry.host ?? LOCAL_HOST, host)}` };
+    // A freed child there, or a session there this one linked with agent_peer (issue #686): either way this machine dials that one.
+    if ((entry.relation !== 'freed-child' && entry.relation !== 'peer') || !links.sameMachine(entry.host ?? LOCAL_HOST, host)) return { refused: `${peer.to} holds ${report.childId} as a peer on ${links.nameConflict(entry.host ?? LOCAL_HOST, host)}` };
     if (spoolHasReceipt(report.parentId, report.receipt)) return {};
     writeReport({ parentId: report.parentId, childId: report.childId, childName: peer.name, status: 'progress', text: report.text, receipt: report.receipt, peer: { from: report.childId, name: peer.name, kind: peer.kind, id: peer.id } });
-    log(`peer message ${peer.id} from freed child ${report.childId} on machine ${host} accepted for ${report.parentId}`);
+    log(`peer message ${peer.id} from ${entry.relation === 'peer' ? 'linked peer' : 'freed child'} ${report.childId} on machine ${host} accepted for ${report.parentId}`);
     return {};
   };
 
@@ -2376,6 +2391,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         } catch (error) {
           log(`relay-give of child ${request.childId} from parent ${request.from} for parent ${request.to}: refused: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'relay-peer') {
+        // A session on another machine links with a session this machine runs, as peers (issue #686): the target's side of the pair goes here.
+        try {
+          const answer = await acceptPeerLink(request, { fromAfar: true, log });
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        } catch (error) {
+          log(`relay-peer from ${request.parentId} for pane ${request.paneId}: refused: ${(error as Error).message}`);
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         }
         return;

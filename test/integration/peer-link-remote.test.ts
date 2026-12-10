@@ -1,0 +1,220 @@
+// Tier 2: a session links with a session on another machine as peers (issue
+// #686). Two machines are two Bellwether homes in one temporary root, joined
+// by the fake ssh, as in free-remote.test.ts. The caller's daemon runs in this
+// process, and the target's machine runs its own daemon, which the target's
+// session starts there. The link is written on both machines, the relay link
+// stays open for the pair alone, and peer_send crosses it both ways.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/machine.ts';
+import { readPeerBook } from '../../src/core/peers.ts';
+import { remoteOps } from '../../src/core/remote.ts';
+import { emptyParent, listParents, parentId, readParent, saveParent } from '../../src/core/registry.ts';
+import type { OutboxEntry } from '../../src/core/types.ts';
+import { Watcher } from '../../src/core/watcher.ts';
+import { DaemonClient } from '../../src/daemon/client.ts';
+import type { ParentHello } from '../../src/daemon/protocol.ts';
+import { RelayLinks } from '../../src/daemon/relay-links.ts';
+import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
+import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { startFakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { installFakeSsh } from '../fixtures/fake-ssh.ts';
+import { LIVE_HOME } from '../fixtures/isolation.ts';
+import { tree } from '../fixtures/tree.ts';
+
+const CALLER_SESSION = 'the-caller';
+const CALLER_ID = parentId('claude-code', CALLER_SESSION);
+// A session on child-box that nobody holds as a child.
+const FAR_PANE = 'w1:p5';
+const FAR_SESSION = '7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d';
+const FAR_ID = parentId('claude-code', FAR_SESSION);
+// A live agent there whose session never loaded a Bellwether adapter.
+const BARE_PANE = 'w1:p6';
+
+const profiles: MachineProfile[] = [{ id: 'child-box', label: 'child-box', target: 'child-box', session: 'default', enabled: true }];
+const resolve = async (label: string): Promise<MachineProfile> => pickMachine(profiles, label);
+
+function inHome<T>(home: string, fn: () => T): T {
+  const previous = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = home;
+  try {
+    return fn();
+  } finally {
+    process.env['BELLWETHER_HOME'] = previous;
+  }
+}
+
+function farHerdr(): (request: RecordedRequest) => { result: unknown } | undefined {
+  const base = { workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0 };
+  const agents = [
+    { ...base, pane_id: FAR_PANE, tab_id: 'w1:t5', terminal_id: 'term-5', name: 'far-mate', agent_session: { value: FAR_SESSION } },
+    { ...base, pane_id: BARE_PANE, tab_id: 'w1:t6', terminal_id: 'term-6', name: 'bare', agent_session: { value: 'sess-bare-0006' } },
+  ];
+  return (request) => {
+    if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: agents.find((each) => each.pane_id === request.params['target']) ?? agents[0] } };
+    if (request.method === 'agent.list') return { result: { type: 'agent_list', agents } };
+    if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents } } };
+    if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: agents.map((each) => ({ pane_id: each.pane_id, workspace_id: each.workspace_id, tab_id: each.tab_id, terminal_id: each.terminal_id, agent_status: 'idle' })) } };
+    return undefined;
+  };
+}
+
+function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks): ServiceFactory {
+  return (_parent, id, deps): ParentService => {
+    let handler: ((entries: OutboxEntry[]) => void) | undefined;
+    const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, limits: { idleMs: 150, blockedMs: 150, stuckMs: 600_000, inactiveMs: 600_000 }, relayState: (host) => links.state(host) });
+    watcher.start();
+    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), syncLinks: () => links.sync(), ...(deps.inbox ? { inbox: deps.inbox } : {}) };
+    return {
+      tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
+      markRead: (receipts) => receipts.forEach((receipt) => watcher.markRead(receipt)),
+      onEvents: (next) => {
+        handler = next;
+      },
+      pending: () => watcher.pendingEntries(),
+      watchPane: () => () => {},
+      forget: (childId) => watcher.forget(childId),
+      stop: () => watcher.stop(),
+    };
+  };
+}
+
+interface Party {
+  client: DaemonClient;
+  events: OutboxEntry[];
+}
+
+interface Room {
+  childHome: string;
+  links: RelayLinks;
+  caller: Party;
+  far: Party;
+}
+
+function listen(client: DaemonClient): Party {
+  const events: OutboxEntry[] = [];
+  client.onEvents((entries) => {
+    events.push(...entries);
+    client.receipts(entries.filter((entry) => !entry.read).map((entry) => entry.receipt));
+  });
+  client.onMessage((message) => client.messageAck(message.id, 'queued', { via: 'claude-channel' }));
+  return { client, events };
+}
+
+async function room(t: test.TestContext): Promise<Room> {
+  // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
+  const root = fs.mkdtempSync('/tmp/bw-peer-');
+  tree(t, root);
+  assert.ok(!root.startsWith(LIVE_HOME));
+  const parentHome = path.join(root, 'parent', '.bellwether');
+  const childHome = path.join(root, 'child', '.bellwether');
+  for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome) } });
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
+  process.env['BELLWETHER_HOME'] = parentHome;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
+
+  const farHerdrServer = await startFakeHerdr({ respond: farHerdr() });
+  const near = await startFakeHerdr();
+  const farClient = new HerdrClient({
+    label: 'machine:child-box',
+    dial: (onReady) => {
+      const socket = net.createConnection(farHerdrServer.socketPath);
+      socket.on('connect', onReady);
+      return socket;
+    },
+  });
+  const nearClient = new HerdrClient({ socketPath: near.socketPath });
+  const clientFor = async (host: string): Promise<HerdrClient> => (host === LOCAL_HOST ? nearClient : (await resolve(host), farClient));
+
+  // The target's session on child-box loaded Bellwether at its start, so its adapter said hello there, which starts that machine's daemon.
+  const far = listen(await DaemonClient.connect({ harness: 'claude-code', session: FAR_SESSION, cwd: '/far/work', host: 'child-box', paneId: FAR_PANE, depth: 0, herdrSocket: farHerdrServer.socketPath, accepts: ['message', 'tools'] }, { home: childHome, socketPath: path.join(childHome, 'daemon.sock') }));
+
+  saveParent(emptyParent('claude-code', CALLER_SESSION, '/work', { paneId: 'w1:p1' }));
+  const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
+  const socketPath = path.join(parentHome, 'daemon.sock');
+  const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
+  const hello: ParentHello = { harness: 'claude-code', session: CALLER_SESSION, cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath };
+  const caller = listen(await DaemonClient.connect(hello, { socketPath, home: parentHome, spawn: false }));
+  t.after(async () => {
+    await far.client.close();
+    await caller.client.close();
+    await daemon.close();
+    await ssh.drop();
+    await stopDaemonsUnder(root, childHome);
+    await farHerdrServer.stop();
+    await near.stop();
+    process.env['BELLWETHER_HOME'] = saved.home;
+    process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
+  });
+  return { childHome, links, caller, far };
+}
+
+async function until<T>(what: string, check: () => T | undefined | false, timeoutMs = 20_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = check();
+    if (value !== undefined && value !== false) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await delay(20);
+  }
+}
+
+const peerEvents = (party: Party): OutboxEntry[] => party.events.filter((entry) => entry.event === 'peer-message');
+
+test('a session links with a session on another machine, the link stays open for the pair, and peer_send crosses it both ways', async (t) => {
+  const space = await room(t);
+  const registriesBefore = JSON.stringify(listParents().map((record) => [record.id, record.children, record.childId]));
+
+  const reply = await space.caller.client.tool('agent_peer', { target: FAR_PANE, machine: 'child-box', reason: 'to share the far build log' });
+  assert.match(reply, new RegExp(`address ${FAR_ID} on machine child-box`));
+
+  const mine = readPeerBook(CALLER_ID)?.peers.find((entry) => entry.address === FAR_ID);
+  const theirs = inHome(space.childHome, () => readPeerBook(FAR_ID)?.peers.find((entry) => entry.address === CALLER_ID));
+  assert.equal(mine?.relation, 'peer');
+  assert.equal(mine?.host, 'child-box');
+  assert.equal(theirs?.relation, 'peer');
+  assert.equal(theirs?.host, undefined, 'the far side never dials this machine, so its entry names no host');
+  assert.equal(theirs?.registryId, CALLER_ID);
+  assert.equal(mine?.token, theirs?.token);
+  assert.equal(JSON.stringify(listParents().map((record) => [record.id, record.children, record.childId])), registriesBefore, 'no registry here changed');
+  assert.equal(inHome(space.childHome, () => readParent(FAR_ID)?.children.length ?? 0), 0, 'the target holds no child it did not hold');
+  assert.equal(inHome(space.childHome, () => readParent(FAR_ID)?.childId), undefined, 'the target gained no parent');
+
+  const told = await until('the far session to hear of the link', () => peerEvents(space.far)[0]);
+  assert.match(told.text ?? '', /to share the far build log/);
+  assert.match(told.text ?? '', new RegExp(`peer_send to ${CALLER_ID}`));
+
+  // The link outlives the call: the pair alone keeps it open.
+  await until('the relay link to stay connected', () => space.links.state('child-box')?.status === 'connected');
+  space.links.sync();
+  assert.equal(space.links.state('child-box')?.status, 'connected');
+
+  const there = await space.caller.client.tool('peer_send', { to: FAR_ID, text: 'Is the far build green?' });
+  assert.match(there, /on machine child-box/);
+  await until('the far session to get the message', () => peerEvents(space.far).find((entry) => /Is the far build green\?/.test(entry.text ?? '')));
+
+  const back = await space.far.client.tool('peer_send', { to: CALLER_ID, text: 'Green since noon.' });
+  assert.match(back, /Sent to/);
+  await until('the caller to get the answer across the relay', () => peerEvents(space.caller).find((entry) => /Green since noon\./.test(entry.text ?? '')));
+
+  // A second link finds the pair and writes nothing new.
+  const again = await space.caller.client.tool('agent_peer', { target: FAR_PANE, machine: 'child-box' });
+  assert.match(again, /already/);
+  assert.equal(readPeerBook(CALLER_ID)?.peers.find((entry) => entry.address === FAR_ID)?.token, mine?.token);
+  await delay(300);
+  assert.equal(peerEvents(space.far).filter((entry) => /linked with you/.test(entry.text ?? '')).length, 1, 'the far session heard of the link once');
+});
+
+test('a far agent whose session never loaded Bellwether is refused there, and neither machine writes a book', async (t) => {
+  const space = await room(t);
+  await assert.rejects(space.caller.client.tool('agent_peer', { target: BARE_PANE, machine: 'child-box' }), /no Bellwether session/);
+  assert.equal(readPeerBook(CALLER_ID), undefined);
+  assert.equal(inHome(space.childHome, () => readPeerBook(FAR_ID)), undefined);
+});

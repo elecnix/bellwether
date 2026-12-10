@@ -30,18 +30,25 @@ export interface PeerEntry {
   token: string;
   /** When the pair formed. */
   since: string;
-  /** What the other party is to this book's owner. */
-  relation: 'former-parent' | 'freed-child';
+  /**
+   * What the other party is to this book's owner: the parent that freed it,
+   * the child it freed, or a peer that `agent_peer` linked with no change to
+   * either side's parent or children (issue #686).
+   */
+  relation: 'former-parent' | 'freed-child' | 'peer';
   /**
    * Where the other party runs, as this machine names it: `local`, or a saved
    * herdr machine. A freed child's machine leaves it out for a former parent
-   * on another machine, because it never dials that machine.
+   * on another machine, because it never dials that machine, and a linked
+   * peer's machine leaves it out for the session that linked from another
+   * machine, for the same reason: messages to that session wait in this
+   * machine's relay outbox for its daemon to collect.
    */
   host?: string;
   /**
-   * For a former parent: the registry id whose daemon reads this message. On
-   * another machine, it is also the id that daemon subscribes to in this
-   * machine's relay outbox.
+   * For a former parent or a linked peer: the registry id whose daemon reads
+   * this message. On another machine, it is also the id that daemon
+   * subscribes to in this machine's relay outbox.
    */
   registryId?: string;
   /** For a freed child: its harness kind, which names it in an event. */
@@ -117,6 +124,32 @@ export function addPeer(owner: { address: string; name: string }, entry: PeerEnt
   book.peers = [...book.peers.filter((peer) => peer.address !== entry.address), entry];
   if (freed) book.freed = freed;
   return savePeerBook(book);
+}
+
+/**
+ * The token a pair keeps when two links of it cross: the smaller of the two.
+ * A session can link a peer from its machine while that peer links back from
+ * its own, and each link writes both books, in an order the other cannot see.
+ * Each writer keeps the smaller token, so once both links end the two books
+ * hold the same one, whichever wrote last (model/PeerLink.tla).
+ */
+export function pairToken(kept: string | undefined, offered: string): string {
+  return kept !== undefined && kept < offered ? kept : offered;
+}
+
+/**
+ * Write one linked peer into an owner's book (issue #686), keeping the
+ * smaller token when the book already names that address as a linked peer,
+ * and return the entry the book now holds. An entry a freeing wrote stays as
+ * it is, because that pair already reaches each other.
+ */
+export function linkPeerEntry(owner: { address: string; name: string }, entry: PeerEntry): PeerEntry {
+  const kept = readPeerBook(owner.address)?.peers.find((peer) => peer.address === entry.address);
+  if (kept && kept.relation !== 'peer') return kept;
+  const token = pairToken(kept?.token, entry.token);
+  const written = { ...entry, token, since: kept?.since ?? entry.since };
+  addPeer(owner, written);
+  return written;
 }
 
 /** The freeing a session's child id went through, when its book on this machine records one. */
@@ -236,7 +269,7 @@ export function peerBookHolding(addresses: readonly (string | undefined)[], to: 
 
 /** The refusal for an address the caller does not hold, naming only the caller's own contacts. */
 export function unknownPeer(book: PeerBook | undefined, to: string): string {
-  if (!book?.peers.length) return `You hold no address "${to}". You hold no peer addresses: an address comes only from a freeing, which gives a parent and its freed child each other's.`;
+  if (!book?.peers.length) return `You hold no address "${to}". You hold no peer addresses: an address comes only from a freeing, which gives a parent and its freed child each other's, or from agent_peer, which links two running sessions.`;
   const contacts = book.peers.map((peer) => `${peer.name} (${peer.address})`).join(', ');
   return `You hold no address "${to}". An address comes only from the party that holds it, and your contacts: ${contacts}.`;
 }
@@ -286,6 +319,12 @@ export function peerDoctorLines(books: readonly PeerBook[] = listPeerBooks()): s
   const lines: string[] = [];
   for (const book of books) {
     for (const peer of book.peers) {
+      // A link is written on both books, and the side that holds the link's host prints it once.
+      if (peer.relation === 'peer') {
+        const where = peer.host && peer.host !== LOCAL_HOST ? ` on machine ${peer.host}` : peer.host ? '' : ' on another machine, which collects its messages here';
+        lines.push(`ok    ${book.name} (${book.address}) is linked with ${peer.name} (${peer.address})${where} since ${peer.since}; a peer, reached with peer_send`);
+        continue;
+      }
       if (peer.relation !== 'freed-child') continue;
       const where = peer.host && peer.host !== LOCAL_HOST ? ` on machine ${peer.host}` : '';
       const how = peer.askedBy === 'child' ? `${book.address}'s child ${peer.name} (${peer.address})${where} freed itself at ${peer.since}` : `${book.address} freed ${peer.name} (${peer.address})${where} at ${peer.since}`;

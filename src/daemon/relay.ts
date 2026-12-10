@@ -487,7 +487,7 @@ export class RelayOutbox {
    * registry id, which that parent's daemon subscribes to, and carries the
    * pair's token, which that daemon checks before the session sees it.
    */
-  async peer(record: RelayRecord, registryId: string, peer: NonNullable<ForwardEntry['peer']>, text: string, toName: string): Promise<string> {
+  async peer(record: Pick<RelayRecord, 'childId'>, registryId: string, peer: NonNullable<ForwardEntry['peer']>, text: string, toName: string): Promise<string> {
     const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: registryId, status: 'progress', text, at: new Date(this.now()).toISOString(), peer };
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`peer_send ${tooLong} Nothing was saved. Send a shorter message.`);

@@ -44,6 +44,7 @@ import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
 import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
@@ -391,12 +392,25 @@ export const parentTools: ToolDefinition[] = [
     },
   },
   {
-    name: PEER_SEND_TOOL,
-    description: "Send a message to a peer: an agent you hold an address for, because one of you freed the other. The daemon that holds the peer's record checks the token your record keeps for the pair, and a message whose token does not match goes nowhere. A freed child gets the message in its session, never typed into its pane; a session that does not take it gets nothing, and the reply says why. A former parent gets it as an event at its next turn. An address you do not hold is refused, and the refusal names only your own contacts. agent_send with text reaches the same peer, by the name, child id or pane it had, and its reply opens by saying the target is a peer, not a child.",
+    name: PEER_TOOL,
+    description: "Link this session with another running agent as peers, and change nothing else: neither side's parent, children, registry or watch thresholds change, and neither one's turns wake the other. The target can be on this machine or a saved herdr machine, and can be a root session, any session's child, a parent of its own children, or your own parent or child. Both sides keep the other's address and one token for the pair, and reach each other with peer_send. The target hears once, in its session, who linked with it and the address to reply to. A pair that already reaches each other, by an earlier link or a freeing, gets its address back with nothing written and nobody told again. This refuses your own pane, a pane with no agent, an agent whose session never loaded a Bellwether adapter, a session that has exited, and a machine whose Bellwether predates the link. A target on another machine keeps the relay link this machine's daemon dials, which carries only the pair's messages.",
     schema: {
       type: 'object',
       properties: {
-        to: { type: 'string', description: 'The peer\'s address, as the freeing gave it, or the name your record keeps for it.' },
+        target: { type: 'string', description: 'The agent to link with: a pane id, as w1:p5, or its herdr name; machine:pane, as child-box:w7R:p1, for one on a saved herdr machine; one of your children by name, id or pane; or a session on this machine by its address.' },
+        machine: { type: 'string', description: 'A saved herdr machine, by label or id as `herdr machine list` shows it. Omit it for this machine.' },
+        reason: { type: 'string', description: 'Why, which the target reads in its notice.' },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: PEER_SEND_TOOL,
+    description: "Send a message to a peer: an agent you hold an address for, because one of you freed the other or linked with it through agent_peer. The daemon that holds the peer's record checks the token your record keeps for the pair, and a message whose token does not match goes nowhere. A freed child gets the message in its session, never typed into its pane; a session that does not take it gets nothing, and the reply says why. A former parent, and a peer agent_peer linked, gets it as an event at its next turn. An address you do not hold is refused, and the refusal names only your own contacts. agent_send with text reaches the same peer, by the name, child id or pane it had, and its reply opens by saying the target is a peer, not a child.",
+    schema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: 'The peer\'s address, as the freeing or the link gave it, or the name your record keeps for it.' },
         text: { type: 'string', description: 'The message.' },
       },
       required: ['to', 'text'],
@@ -897,6 +911,23 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const address = holding?.address ?? ownBook?.address ?? caller.childId ?? ctx.parentId;
     const selfName = book?.name ?? address;
     return peerSend(freeHooks(ctx), { address, registryId: ctx.parentId, name: selfName }, to, text);
+  }
+
+  if (name === PEER_TOOL) {
+    const target = optionalString(args['target']);
+    if (!target) throw new Error('agent_peer needs a target');
+    const remote = ctx.remote;
+    return linkPeer(
+      {
+        clientFor: (host) => clientFor(ctx, host),
+        ...(remote?.peerLink ? { relayLink: (host: string, ask: Parameters<NonNullable<typeof remote.peerLink>>[1]) => (remote.peerLink as NonNullable<typeof remote.peerLink>)(host, ask) } : {}),
+        ...(ctx.syncLinks ? { keepLinks: () => ctx.syncLinks?.() } : {}),
+        ...(ctx.log ? { log: ctx.log } : {}),
+      },
+      ctx.parentId,
+      caller,
+      { target, ...(optionalString(args['machine']) ? { machine: optionalString(args['machine']) } : {}), ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) },
+    );
   }
 
   if (name === SESSION_NAME_CALL) {

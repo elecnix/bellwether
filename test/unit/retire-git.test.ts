@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { realRetireOps, runCommand, type Runner } from '../../src/core/retire.ts';
+import { worktreesAtRisk } from '../../src/core/move-leftovers.ts';
+import { realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
 
 const GIT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'init.defaultBranch=main'];
 
@@ -143,4 +144,141 @@ test('git refuses to remove a dirty worktree, and the error comes back', async (
   fs.writeFileSync(path.join(feat, 'b.txt'), 'changed\n');
   await assert.rejects(ops.removeWorktree(path.join(repo, '.git'), feat), /--force/);
   assert.equal(fs.existsSync(feat), true);
+});
+
+/**
+ * The layout this machine uses (issue #599): an origin, a bare clone of it at
+ * x.git that tracks origin's branches, and a linked worktree beside it on
+ * branch feat, cut from origin/main and never committed to.
+ */
+function bareLayout(t: test.TestContext): { root: string; origin: string; bare: string; feat: string } {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-retire-bare-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const origin = path.join(root, 'origin');
+  fs.mkdirSync(origin);
+  git(origin, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(origin, 'a.txt'), 'a\n');
+  git(origin, 'add', 'a.txt');
+  git(origin, 'commit', '-q', '-m', 'a');
+  const bare = path.join(root, 'x.git');
+  git(root, 'clone', '-q', '--bare', origin, bare);
+  git(root, `--git-dir=${bare}`, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+  git(root, `--git-dir=${bare}`, 'fetch', '-q', 'origin');
+  const feat = path.join(root, 'x', 'feat');
+  git(root, `--git-dir=${bare}`, 'worktree', 'add', '-q', '-b', 'feat', feat, 'origin/main');
+  return { root, origin, bare, feat };
+}
+
+/** A commit of feat's own, pushed to origin, so the work exists there too. */
+function commitAndPush(feat: string, file = 'b.txt'): string {
+  fs.writeFileSync(path.join(feat, file), `${file}\n`);
+  git(feat, 'add', file);
+  git(feat, 'commit', '-q', '-m', file);
+  git(feat, 'push', '-q', 'origin', 'feat');
+  return git(feat, 'rev-parse', 'HEAD');
+}
+
+const relayAsk = (dir: string) => ({ parentId: 'p-599', childId: 'c-599', dir, requestId: 'r-599' });
+const retireDeps = () => ({ ops: realRetireOps({ run: withPrs([]) }), busyRetries: 0, busyDelayMs: 0 });
+
+test('a branch that never moved past its base refuses retirement, though git reads its tip inside the base (issue #599)', async (t) => {
+  const { origin, bare, feat } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+  const tip = git(feat, 'rev-parse', 'HEAD');
+
+  const untouched = await ops.safety({ repo: bare, worktree: feat, branch: 'feat' });
+  assert.equal(untouched.safe, false, 'an untouched branch is not merged work');
+  assert.equal(untouched.noOwnCommit, true);
+  assert.match(untouched.how, new RegExp(`^branch feat has no commit of its own: its tip ${tip.slice(0, 12)} is a commit of origin/main`));
+
+  const answer = await retireForRelay(relayAsk(feat), retireDeps());
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.outcome === 'refused' ? answer.reason : '', /condition 3 \(work is safe\): branch feat has no commit of its own/);
+  assert.equal(fs.existsSync(feat), true, 'the worktree stays');
+  assert.equal(await ops.branchExists(bare, 'feat'), true, 'the branch stays');
+
+  // Main moves on, and the untouched branch follows it by a fast-forward: it
+  // moved, yet it still holds nothing of its own.
+  fs.writeFileSync(path.join(origin, 'later.txt'), 'later\n');
+  git(origin, 'add', 'later.txt');
+  git(origin, 'commit', '-q', '-m', 'later');
+  git(feat, 'fetch', '-q', 'origin');
+  git(feat, 'merge', '-q', '--ff-only', 'origin/main');
+  const followed = await ops.safety({ repo: bare, worktree: feat, branch: 'feat' });
+  assert.equal(followed.safe, false, 'a branch that only followed its base holds no work of its own');
+  assert.equal(followed.noOwnCommit, true);
+});
+
+test('work of its own on a remote or merged in still proves retirement, in the bare layout', async (t) => {
+  const { origin, bare, feat } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+
+  // Proof 2: a commit of its own that sits on a remote branch.
+  const tip = commitAndPush(feat);
+  git(feat, 'fetch', '-q', 'origin');
+  assert.deepEqual(await ops.safety({ repo: bare, worktree: feat, branch: 'feat' }), { safe: true, how: 'every commit on branch feat is on a remote branch', sha: tip });
+
+  // Proof 1 through a merge commit: the tip sits off the base's first-parent line.
+  git(origin, 'merge', '-q', '--no-ff', '-m', 'merge feat', 'feat');
+  git(feat, 'fetch', '-q', 'origin');
+  assert.deepEqual(await ops.safety({ repo: bare, worktree: feat, branch: 'feat' }), { safe: true, how: 'branch feat is merged into origin/main', sha: tip });
+
+  // Proof 1 through a fast-forward: the tip sits on the base's first-parent
+  // line, and the branch's reflog shows the commit was made on it.
+  git(feat, 'merge', '-q', '--ff-only', 'origin/main');
+  const second = commitAndPush(feat, 'c.txt');
+  git(origin, 'merge', '-q', '--ff-only', 'feat');
+  git(feat, 'fetch', '-q', 'origin');
+  assert.deepEqual(await ops.safety({ repo: bare, worktree: feat, branch: 'feat' }), { safe: true, how: 'branch feat is merged into origin/main', sha: second });
+
+  const answer = await retireForRelay(relayAsk(feat), retireDeps());
+  assert.equal(answer.outcome, 'removed', JSON.stringify(answer));
+  assert.equal(fs.existsSync(feat), false);
+});
+
+test('uncommitted changes refuse retirement whatever the branch shows (issue #599)', async (t) => {
+  const { origin, bare, feat } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+  commitAndPush(feat);
+  git(feat, 'fetch', '-q', 'origin');
+  assert.equal((await ops.safety({ repo: bare, worktree: feat, branch: 'feat' })).safe, true, 'the branch itself is proven');
+  fs.writeFileSync(path.join(feat, 'half.txt'), 'half\n');
+  const answer = await retireForRelay(relayAsk(feat), retireDeps());
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.outcome === 'refused' ? answer.reason : '', /^condition 2 \(clean\): .* has 1 uncommitted path\(s\): \?\? half\.txt/);
+  assert.equal(fs.existsSync(path.join(feat, 'half.txt')), true);
+});
+
+test('a stash refuses retirement whatever the branch shows, in the bare layout where git stash list needs a work tree (issue #599)', async (t) => {
+  const { origin, bare, feat } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+  commitAndPush(feat);
+  git(feat, 'fetch', '-q', 'origin');
+  fs.writeFileSync(path.join(feat, 'half.txt'), 'half\n');
+  git(feat, 'stash', 'push', '-q', '-u', '-m', 'half done');
+  assert.deepEqual(await ops.dirty(feat), []);
+  assert.deepEqual(await ops.stashes(bare, 'feat'), ['On feat: half done'], 'the stash is read from the bare repository');
+  assert.deepEqual(await ops.stashes(bare, 'main'), []);
+  const answer = await retireForRelay(relayAsk(feat), retireDeps());
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.outcome === 'refused' ? answer.reason : '', /^condition 2 \(stash\): 1 stash entry on feat \(On feat: half done\)/);
+  assert.equal(fs.existsSync(feat), true);
+});
+
+test('a move leaves nothing at risk in a branch with no commit of its own, while retirement still keeps it', async (t) => {
+  const { feat } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+  const facts = await ops.inspect(feat);
+  assert.ok(!('error' in facts) && facts.branch);
+  const retire = await workChecks(ops, { ...facts, branch: facts.branch });
+  assert.equal(retire.failing.length, 1);
+  assert.match(retire.failing[0] ?? '', /^branch feat has no commit of its own/);
+  assert.deepEqual(await worktreesAtRisk([feat], [], ops), [], 'nothing of its own can stay behind');
+
+  fs.writeFileSync(path.join(feat, 'b.txt'), 'b\n');
+  git(feat, 'add', 'b.txt');
+  git(feat, 'commit', '-q', '-m', 'b');
+  const risks = await worktreesAtRisk([feat], [], ops);
+  assert.equal(risks.length, 1, 'an unpushed commit of its own is at risk');
+  assert.match(risks[0]?.risks.join('; ') ?? '', /branch feat has 1 commit\(s\) on no remote/);
 });

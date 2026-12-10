@@ -212,11 +212,11 @@ Once herdr reports the pane gone, the daemon removes the worktree and the branch
 1. herdr lists neither the pane nor any pane in its tab.
 2. The worktree isn't a main worktree, matches the one recorded, has a clean status and no stash on its branch.
 3. One of three proofs shows the work exists elsewhere:
-   - The default branch contains the branch's tip.
+   - The default branch contains a commit the branch made itself.
    - Every commit on the branch is on a remote branch as of the last fetch.
    - GitHub shows a merged pull request whose head is the tip.
 
-   A pull request closed without merging doesn't count as a proof.
+   A pull request closed without merging doesn't count as a proof. Neither does a branch with no commit of its own, such as one cut from the default branch and never committed to: the default branch contains its tip, yet nothing shows that anyone worked on it ([#599](https://github.com/elecnix/bellwether/issues/599)). The tip of such a branch is a commit on the default branch's first-parent line. A merge commit brings a branch's own tip in beside that line, so the merge counts as the proof. A fast-forward puts the tip on the line, so the daemon reads the branch's reflog for a commit made on the branch that the tip contains. A branch that only followed the default branch by fast-forwards has none, and the refusal says so.
 4. No live child stands in the worktree or in a folder inside it, under any parent on this machine, and no process works inside it. The registry protects the working directory of a child that has not exited, whatever the process table shows, and the refusal gives that child's name, id, pane and parent session.
 
 A resume, a restart and a move each take the child's lock, and the cleanup takes the same lock from its first check to the removal. A resume that arrives during the checks waits for the verdict. When a resume already has the lock, the cleanup leaves everything in place until the next exit or daemon start. Before it removes anything, it reads the child's record again. A child that came back keeps its worktree, and its record doesn't get an outcome ([#211](https://github.com/elecnix/bellwether/issues/211)).

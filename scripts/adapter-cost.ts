@@ -221,7 +221,7 @@ export function medianCost(costs: ProcessCost[]): ProcessCost {
 }
 
 /** How far over bare Node a channel server may sit at rest, in MiB, and spend to start, in ms (issue #712). */
-export const MEMORY_MARGIN_MIB = 6;
+export const MEMORY_MARGIN_MIB = 7;
 export const CPU_MARGIN_MS = 200;
 
 /**

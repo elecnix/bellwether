@@ -143,7 +143,7 @@ Until the file specifies a session, the first daemon that needs one writes it, t
 
 The file records which of the three steps wrote it, and doctor prints that record. When several sessions answer and nothing specifies one, the daemon starts without herdr. It still serves every session. Each call that needs this machine's herdr receives an answer listing the sessions with their pane counts, along with the `bellwether machine herdr` command.
 
-#### Where a session's children open
+#### One herdr session for one session's children
 
 herdr numbers its panes within each session, so two sessions can each hold a pane `w1:p3`. To keep a pane id pointing at one pane, all of one session's live children on one machine stay in one herdr session. For a session's children on a machine, the daemon takes the first of these that gives an answer:
 
@@ -151,15 +151,21 @@ herdr numbers its panes within each session, so two sessions can each hold a pan
 2. On this machine, the herdr session that the session's own pane runs in, as of its last hello.
 3. That machine's file.
 
+The daemon stops at the first that answers.
+
 On this machine, a session in herdr session A gets its children in A, even when the file specifies B. A scheduled spawn whose owner has gone away opens beside the owner's other children, else in the herdr of the owner's last hello, else in the file's session.
 
 When a session says hello from a pane in another herdr session while its children still run in the first, the children stay where they are, and a new spawn joins them until they have all ended. The session gets one notice at that hello, and doctor prints an information line for as long as the split lasts.
 
+#### A child on another machine
+
 For a child on another machine, that machine's own file decides, through `bellwether machine herdr --print` over SSH. When the far file lacks a session, or that machine runs a release older than 0.1.36, the session in the parent's saved profile for that machine decides, and then `default`.
 
-Say the profile specifies A and the far file specifies B. The child opens in B, and the spawn's reply quotes both, with the command that changes the far file.
+Say the profile specifies A and the far file specifies B. Then the child opens in B, and the spawn's reply quotes both, with the command that changes the far file.
 
-The file also serves each caller that lacks both a pane and children on this machine: a relay command over SSH, `bellwether resume` with no flags, and doctor. The environment of the process that started the daemon has no say in any of these.
+On this machine, the file also serves each caller that lacks both a pane and children here: a relay command over SSH, `bellwether resume` with no flags, and doctor. Whatever process started the daemon, its environment has no say in any of these.
+
+#### What doctor reports
 
 Doctor prints the session and its source. It fails when the file contains a line it can't parse, or when the daemon's session isn't set. It warns when the watched session has no panes while another session on the machine has some. A reader of the empty session would miss the agents running in the others.
 

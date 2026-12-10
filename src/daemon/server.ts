@@ -295,7 +295,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     useMachineHerdr(machineResolver);
     recordLockHerdr(home, machine.socket ?? '', pid);
     // gh, git and ssh as a unit-started daemon must find them, off a PATH that may lack them (issue #551).
-    const binaries = await resolveMachineBinaries();
+    // A detached daemon's PATH is the client session's that started it, so only a foreground one, a unit's, reads its own.
+    const binaries = await resolveMachineBinaries(process.env, { servicePath: options.foreground === true });
     recordLockBinaries(home, binaries, pid);
     for (const [name, found] of Object.entries(binaries)) log('path' in found ? `${name}: ${found.path} (${found.via})` : `${name}: ${found.error}`);
   }

@@ -8,26 +8,39 @@
 //   1. The machine file's `binaries` entry, as {"binaries": {"gh": PATH}}.
 //      A path that is not an executable file is an error, never a reason to
 //      look elsewhere, because a person chose it. It is read at each call.
-//   2. The PATH this process inherited. A program found there stays a bare
-//      name, so the PATH of each run decides, as it did before.
+//   2. The service manager's PATH: the one a foreground `bellwether daemon`,
+//      as a unit runs it, inherited. A daemon a client session started
+//      detached skips this step, because that PATH is the session's, and two
+//      sessions would give two answers.
 //   3. The PATH of the user's login shell, read once at the daemon's start.
 //   4. The usual install directories (`installCandidates` in binaries.ts).
 //
-// The daemon resolves all three at its start, and pins a program that only
-// steps 3 or 4 found. `bellwether doctor` prints what the daemon found, and
-// warns by name for each program it found nowhere.
+// The daemon resolves all three at its start and keeps the full path of each
+// program it found, so no later run depends on its own PATH. `bellwether
+// doctor` prints what the daemon found and where, and warns by name for each
+// program it found nowhere. `bellwether machine binary` writes step 1 through
+// the machine file's one writer.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { executables, installCandidates, pathCandidates } from './binaries.ts';
-import { machineConfigPath, readMachineDocument } from './machine-file.ts';
+import { MACHINE_TOOLS, machineConfigPath, readMachineDocument, type MachineTool } from './machine-file.ts';
 
-/** The programs this module finds. */
-export const MACHINE_TOOLS = ['gh', 'git', 'ssh'] as const;
-export type MachineTool = (typeof MACHINE_TOOLS)[number];
+/** The programs this module finds, as the machine file lists them. */
+export { MACHINE_TOOLS, type MachineTool } from './machine-file.ts';
 
-export type ToolSource = 'machine file' | 'PATH' | 'login shell' | 'install directory';
+export type ToolSource = 'machine file' | 'service PATH' | 'login shell' | 'install directory';
+
+/**
+ * Whether the PATH this process inherited is a service manager's. A unit runs
+ * `bellwether daemon` in the foreground, and its PATH is the machine's own
+ * setting. A client session starts the daemon detached, and its PATH belongs to
+ * that session, so the lookup passes over it (issue #551).
+ */
+export interface LookupOptions {
+  servicePath: boolean;
+}
 export type ToolLocation = { path: string; via: ToolSource } | { error: string };
 
 const LOGIN_SHELL_MS = 5_000;
@@ -63,12 +76,15 @@ function loginShellPath(shell: string, env: NodeJS.ProcessEnv): Promise<{ path: 
 }
 
 /** Find one program as the file header describes, reading the login shell's PATH when the first two steps miss. */
-export async function locateTool(name: MachineTool, env: NodeJS.ProcessEnv = process.env, login?: Promise<{ path: string } | { error: string }>): Promise<ToolLocation> {
+export async function locateTool(name: MachineTool, env: NodeJS.ProcessEnv = process.env, login?: Promise<{ path: string } | { error: string }>, options: LookupOptions = { servicePath: true }): Promise<ToolLocation> {
   const chosen = named(name, env);
   if (chosen) return isExecutableFile(chosen.value) ? { path: chosen.value, via: 'machine file' } : { error: `${chosen.file} names ${name} as ${chosen.value}, which is not an executable file` };
-  const inherited = executables(pathCandidates(name, env['PATH']))[0];
-  if (inherited) return { path: inherited, via: 'PATH' };
-  const misses = [`the machine file ${machineConfigPath(env)} names none`, `the PATH this process inherited (${env['PATH'] || 'empty'}) has none`];
+  const misses = [`the machine file ${machineConfigPath(env)} names none`];
+  if (options.servicePath) {
+    const inherited = executables(pathCandidates(name, env['PATH']))[0];
+    if (inherited) return { path: inherited, via: 'service PATH' };
+    misses.push(`the service manager's PATH (${env['PATH'] || 'empty'}) has none`);
+  }
   const shell = env['SHELL'] || os.userInfo().shell || '';
   if (shell) {
     const read = await (login ?? loginShellPath(shell, env));
@@ -89,23 +105,25 @@ export async function locateTool(name: MachineTool, env: NodeJS.ProcessEnv = pro
   return { error: `no ${name} found: ${misses.join('; ')}. Name it in the machine file as "binaries": {"${name}": "/path/to/${name}"}` };
 }
 
-/** What the daemon's start found, by program: only a file it found off the inherited PATH. */
+/** What the daemon's start found, by program, as a full path. */
 const pinned = new Map<MachineTool, string>();
 
 /**
  * Find every program once, at the daemon's start, reading the login shell's
- * PATH at most once. Keeps each program found off the inherited PATH, so a
- * later run reaches it. Returns every result, for doctor.
+ * PATH at most once. Keeps the full path of each program it found, so a later
+ * run reaches that file whatever PATH the run has. Returns every result, for
+ * doctor.
  */
-export async function resolveMachineBinaries(env: NodeJS.ProcessEnv = process.env): Promise<Record<MachineTool, ToolLocation>> {
+export async function resolveMachineBinaries(env: NodeJS.ProcessEnv = process.env, options: LookupOptions = { servicePath: true }): Promise<Record<MachineTool, ToolLocation>> {
   const shell = env['SHELL'] || os.userInfo().shell || '';
   let login: Promise<{ path: string } | { error: string }> | undefined;
   const once = (): Promise<{ path: string } | { error: string }> => (login ??= shell ? loginShellPath(shell, env) : Promise.resolve({ error: 'SHELL is unset' }));
   const found = {} as Record<MachineTool, ToolLocation>;
   for (const name of MACHINE_TOOLS) {
-    const location = await locateTool(name, env, named(name, env) || executables(pathCandidates(name, env['PATH']))[0] ? undefined : once());
+    const settled = named(name, env) || (options.servicePath && executables(pathCandidates(name, env['PATH']))[0]);
+    const location = await locateTool(name, env, settled ? undefined : once(), options);
     found[name] = location;
-    if ('path' in location && (location.via === 'login shell' || location.via === 'install directory')) pinned.set(name, location.path);
+    if ('path' in location && location.via !== 'machine file') pinned.set(name, location.path);
     else pinned.delete(name);
   }
   return found;

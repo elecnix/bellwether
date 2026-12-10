@@ -12,6 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** How a session got into the file: a person's command, or a daemon that seeded it once. */
+/** The programs besides herdr that the machine file can name in `binaries` (issue #551). */
+export const MACHINE_TOOLS = ['gh', 'git', 'ssh'] as const;
+export type MachineTool = (typeof MACHINE_TOOLS)[number];
+
 export type SeededFrom = 'running-daemon' | 'starter' | 'only-answering';
 
 /** The herdr server the machine's daemon watches: a named session, or a socket path. */

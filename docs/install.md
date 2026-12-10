@@ -109,11 +109,19 @@ A service unit gives the daemon it starts a short PATH, which often leaves out `
 At its start the daemon now looks for each program in this order:
 
 1. The machine file, as `{"binaries": {"gh": "/path/to/gh"}}`. A path that is not an executable file is an error, and the search stops there.
-2. The inherited PATH.
+2. The service manager's PATH, for a unit's daemon. A unit runs `bellwether daemon` in the foreground. A daemon that a session starts in the background skips this step, because its PATH belongs to that session.
 3. The PATH of your login shell, read once.
 4. The install directories that the herdr search uses.
 
-A program the daemon found only at step 3 or 4 keeps that path for every later run. Doctor prints where the running daemon found each one, and warns for one it found nowhere, with what that costs. When retirement still can't run `gh`, its refusal says that `gh` is missing, not that the work is unmerged, and gives the machine file entry that fixes it.
+The daemon keeps the full path of each program it found, so a later run doesn't depend on any PATH. Doctor prints where the running daemon found each one. It warns for one it found nowhere, and says what that costs. When retirement still can't run `gh`, its refusal says that `gh` is missing, not that the work is unmerged, and gives the machine file entry that fixes it.
+
+To name a program yourself, run:
+
+```sh
+bellwether machine binary gh --path ~/.local/bin/gh
+```
+
+The command writes the entry through the same writer and lock as `bellwether machine herdr`, and keeps the rest of the file. It refuses a path that is not an executable file, and doesn't write anything then. `--clear` in place of `--path` removes the entry.
 
 ### Choosing which herdr session to watch
 

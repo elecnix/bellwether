@@ -14,12 +14,22 @@ const SHARED_BITS = 0o077;
 /**
  * Narrow the home, its parents, outbox and spool directories, and each file
  * and directory directly inside those three, to their owner's bits. A mode
- * that already has no group or other bit stays as it is. A symbolic link is
- * left alone, because chmod would follow it out of the home. Returns each
- * path it changed.
+ * that already has no group or other bit stays as it is. A symbolic link
+ * inside the home is left alone, because chmod would follow it out of the
+ * home. Returns each path it changed, under the home's real path.
  */
-export function tightenHome(home: string): string[] {
+export function tightenHome(given: string): string[] {
   const changed: string[] = [];
+  // A home named through a link, such as `~/.bellwether` pointing at another
+  // disk, is the directory the link names. Only that directory and what is
+  // under it change: the walk never goes up, so a home inside a shared
+  // directory leaves that directory as it is.
+  let home: string;
+  try {
+    home = fs.realpathSync(given);
+  } catch {
+    return changed;
+  }
   if (!narrow(home, changed)) return changed;
   for (const dir of [parentsDir(home), outboxDir(home), spoolDir(home)]) {
     if (!narrow(dir, changed)) continue;

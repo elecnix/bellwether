@@ -81,3 +81,39 @@ test('tightenHome leaves a narrower mode alone and skips a home it cannot find',
     assert.deepEqual(tightenHome(path.join(home, 'missing')), []);
   });
 });
+
+test('tightenHome follows no link out of the home, and leaves the directory above the home as it is', () => {
+  withUmask(0o022, (root) => {
+    const home = path.join(root, 'shared', '.bellwether');
+    fs.mkdirSync(home, { recursive: true });
+    fs.chmodSync(path.join(root, 'shared'), 0o775);
+    writeAll(home);
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside, { mode: 0o755 });
+    fs.chmodSync(outside, 0o755);
+    const target = path.join(outside, 'notes.jsonl');
+    fs.writeFileSync(target, '{}\n');
+    fs.chmodSync(target, 0o644);
+    fs.symlinkSync(target, path.join(spoolDir(home), 'linked.jsonl'));
+    fs.symlinkSync(outside, path.join(parentsDir(home), 'linked-dir'));
+    const changed = tightenHome(home);
+    assert.equal(mode(target), '644', 'a file a link inside the home points at keeps its mode');
+    assert.equal(mode(outside), '755', 'a directory a link inside the home points at keeps its mode');
+    assert.equal(mode(path.join(root, 'shared')), '775', 'the directory above the home keeps its mode');
+    assert.ok(!changed.some((file) => !file.startsWith(home)), `every path it changed is the home or under it: ${changed.join(', ')}`);
+  });
+});
+
+test('a home that is itself a link is tightened where it points, and the link is left as it is', () => {
+  withUmask(0o022, (root) => {
+    const real = path.join(root, 'real-home');
+    writeAll(real);
+    fs.chmodSync(real, 0o755);
+    fs.chmodSync(spoolPath('p1', real), 0o644);
+    const home = path.join(root, 'home-link');
+    fs.symlinkSync(real, home);
+    tightenHome(home);
+    assert.equal(mode(real), '700', 'the directory the home link names');
+    assert.equal(mode(spoolPath('p1', real)), '600', 'a spool under it');
+  });
+});

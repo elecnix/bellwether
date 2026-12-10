@@ -190,6 +190,12 @@ export interface TurnError {
   model?: string;
   /** Whether the provider refused the credential, rather than failing another way. */
   auth: boolean;
+  /**
+   * Set when the child had finished no turn its parent heard of in this pane,
+   * so the failure is its first turn there: for a child on a route, the turn
+   * that shows whether its harness got the launcher's environment (issue #681).
+   */
+  firstTurn?: true;
 }
 
 /**

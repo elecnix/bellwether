@@ -20,7 +20,7 @@ import { endConsultation, learnChild, learnTranscript, learnWorkedTurn } from '.
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
 import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
-import { routeServingModel } from './routes.ts';
+import { routedFirstTurn, routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
 import { agentNameOf, lastAssistantMessage, openCallIn, sessionFrom, type OpenCall, type TurnError } from './transcript.ts';
 import { keepsBriefs } from './brief-history.ts';
@@ -1392,7 +1392,9 @@ export class Watcher {
       // record as a failure before the parent hears of the turn, so neither
       // agent_list nor the idle event calls such a child healthy (#401).
       const failure = event === 'idle' ? this.turnError(child) : undefined;
-      const fresh = failure && failure.at !== child.turnFailed?.at ? failure : undefined;
+      // The parent has heard of no turn in this pane yet, so this one was the first there.
+      const first = child.turnNotified?.paneId !== child.paneId;
+      const fresh = failure && failure.at !== child.turnFailed?.at ? { ...failure, ...(first ? { firstTurn: true as const } : {}) } : undefined;
       if (fresh) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, fresh));
       // A turn that finished clears the failure, so the record always speaks
       // of the newest turn rather than of the last one that went wrong.
@@ -1756,7 +1758,8 @@ export class Watcher {
     const why = failure.auth
       ? `${provider}${model} did not accept its credential, so every turn it takes fails until the credential changes. ${fix}`
       : `${provider}${model} answered with an error, so the turn did not finish. It can try again on its next turn, and agent_restart starts it on the same session if the provider keeps failing.`;
-    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
+    const routed = routedFirstTurn(child, failure);
+    return `${childLabel(child)} went idle after ${this.age(Date.parse(child.startedAt))}, and its last turn failed: ${why}${routed ? ` ${routed}` : ''}\nWhat ${harnessFor(child.kind)?.label ?? 'the harness'} reported: ${failure.message}`;
   }
 
   /**

@@ -146,6 +146,12 @@ export interface LaunchWords {
    * the path, so no shell function of its name runs.
    */
   bare: boolean;
+  /**
+   * Whether the line runs its program through `env` or `command`, which take
+   * it from the path. A program named first without either is subject to a
+   * shell function of its name.
+   */
+  fromPath: boolean;
 }
 
 /**
@@ -207,7 +213,9 @@ export function launchWords(line: string): LaunchWords {
     env.push(words[index] as string);
   }
   let bare = false;
+  let fromPath = false;
   if (words[index] === 'env') {
+    fromPath = true;
     index += 1;
     while (words[index] === '-u' && words[index + 1]) {
       unset.push(words[index + 1] as string);
@@ -223,9 +231,10 @@ export function launchWords(line: string): LaunchWords {
   }
   if (words[index] === 'command' && words[index + 1]) {
     bare = true;
+    fromPath = true;
     index += 1;
   }
-  return { words: words.slice(index), env, unset, bare, ...(cwd === undefined ? {} : { cwd }) };
+  return { words: words.slice(index), env, unset, bare, fromPath, ...(cwd === undefined ? {} : { cwd }) };
 }
 
 /** The harness start a request makes, or undefined for any other request. */

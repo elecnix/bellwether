@@ -279,7 +279,8 @@ test("a child on another machine restarts behind the route that machine defines,
   assert.match(reply, /Route example-router is the one machine child-box defines in .*child\/routes\.json/, reply);
   const first = typedLines(space.far);
   assert.equal(first.length, 1, first.join('\n'));
-  assert.match(first[0] ?? '', /^example-far-router --yes --tier example-fast claude .*--resume /, 'the child machine resolved the route against its own file');
+  // The far machine types the one routed line: the launcher through `env`, after the tab's variables (issue #681).
+  assert.match(first[0] ?? '', / env (-u \S+ )*example-far-router --yes --tier example-fast claude .*--resume /, 'the child machine resolved the route against its own file');
   assert.deepEqual(child().route, { name: 'example-router', tier: 'example-fast' }, 'the record keeps the route that ran there');
 
   // A restart that leaves the route starts the harness bare there, on the same conversation.

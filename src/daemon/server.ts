@@ -3,7 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
-import { splitNotice, ownPaneHerdr } from '../core/herdr-link.ts';
+import { ownPaneFields, ownPaneHerdr, splitNotice, workflowHolderPane } from '../core/herdr-link.ts';
 import { sessionIfWhole, sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
@@ -380,8 +380,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     connected: (parentId) => services.has(parentId),
     life: async (parent) => {
       const connected = services.has(parent.id);
-      if (connected || !parent.herdrSocket) return holderLife(parent, { connected, agents: undefined });
-      const client = options.herdr ? options.herdr() : new HerdrClient({ socketPath: parent.herdrSocket });
+      const own = ownPaneHerdr(parent);
+      if (connected || !own) return holderLife(parent, { connected, agents: undefined });
+      const client = options.herdr ? options.herdr() : new HerdrClient({ socketPath: own });
       const agents = await client.agentList().catch((error: unknown) => {
         log(`could not read the agents herdr lists for session ${parent.id}, to tell whether it still runs: ${(error as Error).message}`);
         return undefined;
@@ -534,7 +535,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const followPanes = async (records: readonly ParentRecord[]): Promise<void> => {
     const reads = new Map<string, HerdrPane[] | undefined>();
     for (const record of records) {
-      const socket = record.herdrSocket;
+      const socket = ownPaneHerdr(record);
       if (!socket || record.releasedAt) continue;
       if (!reads.has(socket)) {
         const client = options.herdr ? options.herdr() : new HerdrClient({ socketPath: socket });
@@ -1506,7 +1507,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const ownerId = homeStore().workflow(holder.workflowId ?? '')?.ownerId;
     const owner = ownerId ? readParent(ownerId) : undefined;
     // A workflow's record already exists, so the service never reads the harness or session a hello would give.
-    const hello: ParentHello = { harness: (owner && sessionIfWhole(owner)?.harness) ?? 'claude-code', session: holder.id, cwd: holder.cwd, host: holder.host ?? LOCAL_HOST, depth: holder.depth ?? 1, herdrSocket: holder.herdrSocket ?? owner?.herdrSocket ?? '' };
+    const hello: ParentHello = { harness: (owner && sessionIfWhole(owner)?.harness) ?? 'claude-code', session: holder.id, cwd: holder.cwd, host: holder.host ?? LOCAL_HOST, depth: holder.depth ?? 1, ...ownPaneFields(workflowHolderPane(holder, owner) ?? '') };
     return serviceAt(hello, holder.id);
   };
   const workflowEngine: WorkflowEngine = new WorkflowEngine({
@@ -1673,7 +1674,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(entry.build ? { build: entry.build } : {}),
       protocol: entry.protocol,
       connectedAt: entry.connectedAt,
-      ...(entry.parent.herdrSocket ? { herdrSocket: entry.parent.herdrSocket } : {}),
+      ...ownPaneFields(entry.parent),
       liveChildren: record ? record.children.filter((child) => !child.exitedAt).length : 0,
       unread: service ? service.pending().length : 0,
       ...(service?.herdrConnections ? { herdrConnections: service.herdrConnections() } : {}),
@@ -2397,7 +2398,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const text = await resumeSession(new HerdrClient({ socketPath: request.herdrSocket }), request.target, { log }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
+          const text = await resumeSession(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request.target, { log }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
           log(`resume ${request.target}: ${text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {
@@ -2477,7 +2478,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const answer = await consultKnowledge(new HerdrClient({ socketPath: request.herdrSocket }), request, { log });
+          const answer = await consultKnowledge(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request, { log });
           log(`knowledge-consult ${request.target}: ${answer.text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text: answer.text });
         } catch (error) {
@@ -2511,7 +2512,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const text = await adoptFromShell(new HerdrClient({ socketPath: request.adopt.herdrSocket }), request.adopt, {
+          const text = await adoptFromShell(new HerdrClient({ socketPath: ownPaneHerdr(request.adopt) }), request.adopt, {
             sessionReach,
             watched: (registryId) => services.has(registryId),
             claim: (host, claim) => links.adopt(host, claim),
@@ -2956,7 +2957,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (hello.paneId && !stale) parentRecord.paneId = hello.paneId;
           if (hello.paneId && hello.workspaceId && !stale) parentRecord.workspaceId = hello.workspaceId;
           if (!stale) delete parentRecord.paneFollowed;
-          parentRecord.herdrSocket = hello.herdrSocket;
+          // A hello always names its pane's herdr, so this writes it on every hello.
+          Object.assign(parentRecord, ownPaneFields(hello));
           delete parentRecord.paneEnd;
           delete parentRecord.disconnectedAt;
         });
@@ -3002,7 +3004,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A session restarted on another route or model reads what changed once, in its session.
         if (!hello.childId && request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
         // A hello from another herdr session while this session's children live elsewhere here: said once, at this hello (issue #504).
-        const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, hello.herdrSocket) : undefined;
+        const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, ownPaneHerdr(hello)) : undefined;
         if (split && socket.writable) {
           socket.write(formatReply({ type: 'message', message: { id: `hs_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text: split, at: new Date().toISOString() } }));
           log(`told session ${session.parentId} that its children here stay in another herdr session`);

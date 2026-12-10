@@ -25,6 +25,7 @@ import { withConfigLock, writeConfigDocument } from './config-lock.ts';
 import { configHome, defaultSocket, HerdrClient, sessionSocket, socketOfMachineHerdr } from './herdr-client.ts';
 import { MACHINE_TOOLS, machineConfigPath, readMachineConfig, readMachineDocument, type MachineHerdr, type SeededFrom } from './machine-file.ts';
 import { bellwetherHome } from './paths.ts';
+import { ownPaneHerdr, type OwnPane } from './herdr-link.ts';
 
 /** The machine file could not be written as asked, with the reason and what to do. */
 export class MachineConfigRefused extends Error {
@@ -356,7 +357,7 @@ export interface MachineHerdrReport {
  * daemon's lock says what it watches: a socket, the empty string for none, or
  * nothing for a daemon from before the machine file.
  */
-export async function machineHerdrReport(options: { daemonLive: boolean; daemonHerdr?: string; answers?: Answers; fallback: () => string; sessions?: { session: string; harness: string; herdrSocket?: string }[] }): Promise<MachineHerdrReport> {
+export async function machineHerdrReport(options: { daemonLive: boolean; daemonHerdr?: string; answers?: Answers; fallback: () => string; sessions?: ({ session: string; harness: string } & OwnPane)[] }): Promise<MachineHerdrReport> {
   const read = readMachineConfig();
   const sessions = await answeringSessions(options.answers);
   const lines: string[] = [];
@@ -384,8 +385,9 @@ export async function machineHerdrReport(options: { daemonLive: boolean; daemonH
   // A session's children open in the herdr of that session's own pane, and the machine's session serves work no
   // local pane carries. Both are by design, so a difference is information, never a warning.
   for (const connected of options.sessions ?? []) {
-    if (!connected.herdrSocket || path.resolve(connected.herdrSocket) === path.resolve(socket)) continue;
-    lines.push(`info  herdr session: session ${connected.session} (${connected.harness}) runs in herdr ${sessionOf(connected.herdrSocket)} (${connected.herdrSocket}), so its children open there. The machine's session, ${sessionOf(socket)} (${socket}), serves a holder with no pane here: a far parent's child, a relay command, a resume with no flags and doctor`);
+    const own = ownPaneHerdr(connected);
+    if (!own || path.resolve(own) === path.resolve(socket)) continue;
+    lines.push(`info  herdr session: session ${connected.session} (${connected.harness}) runs in herdr ${sessionOf(own)} (${own}), so its children open there. The machine's session, ${sessionOf(socket)} (${socket}), serves a holder with no pane here: a far parent's child, a relay command, a resume with no flags and doctor`);
   }
   const watched = sessions.find((entry) => path.resolve(entry.socket) === path.resolve(socket));
   const fuller = sessions.filter((entry) => entry !== watched && (entry.panes ?? 0) > 0);

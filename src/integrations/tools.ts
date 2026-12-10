@@ -28,7 +28,7 @@ import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
 export { adoptTarget, type AdoptTarget } from '../core/adopt.ts';
 import { LOCAL_HOST, farSessionOf, hostOf, knownHosts, machineNames, overruledLine, type ClientFor, type FarSession } from '../core/machine.ts';
-import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import { farChildrenSession, localChildrenHerdr, ownPaneHerdr } from '../core/herdr-link.ts';
 import { sessionOf } from '../core/machine-config.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
@@ -737,7 +737,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const room = child.ownsWorkspace ? `, in workspace ${workspaceName(child)}, which Bellwether created for it` : options.workspace && child.workspaceId ? `, in workspace ${workspaceName(child)}` : '';
     const lines = [`${child.name} started as a ${child.kind} agent${where} in pane ${child.paneId}, tab ${child.tabId ?? child.paneId}${room}${child.route ? `, on route ${routeLabel(child.route)}` : ''}.`, `Bellwether watches it, and your next turn starts when it changes state.`, `herdr link: ${link}`];
     // The claim shows here, while a person can still stop it (issue #341).
-    const placed = placementNote(child.host, linked, record.herdrSocket, pinned, farSessionOf(client));
+    const placed = placementNote(child.host, linked, ownPaneHerdr(record), pinned, farSessionOf(client));
     if (placed) lines.push(placed);
     if (child.ownsWorktree && child.cwd) lines.push(`Retirement will remove its worktree ${child.cwd} and its branch once it exits, if its work is merged, on a remote branch or in a merged pull request.`);
     if (briefNote) lines.push(briefNote);

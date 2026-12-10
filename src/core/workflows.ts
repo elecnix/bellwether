@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { REGISTRY_SCHEMA, type ParentRecord } from './types.ts';
 import type { Store } from './store/interface.ts';
 import type { JournalEntry, RunnerCrash, StepPlace, StepResult, WorkflowBudget, WorkflowEnd, WorkflowRecord, WorkflowStopRequest } from './workflow-types.ts';
+import { ownPaneFields } from './herdr-link.ts';
 
 /** Every field this module alone writes, on a workflow record, a journal entry, or the parent record a workflow holds. */
 export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'stopRequest', 'runnerCrashes', 'end', 'workflowState', 'workflowStateAt', 'place', 'result', 'noticeAt'] as const;
@@ -102,7 +103,7 @@ export function ensureHolder(store: Store, record: WorkflowRecord, host: string,
     host,
     cwd: record.cwd,
     depth: ownerDepth + 1,
-    ...(herdr ? { herdrSocket: herdr } : {}),
+    ...ownPaneFields(herdr),
     children: [],
     updatedAt: new Date(now).toISOString(),
   };

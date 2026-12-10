@@ -2,7 +2,7 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
-import { childrenClient } from '../core/herdr-link.ts';
+import { childrenClient, ownPaneFields, ownPaneHerdr } from '../core/herdr-link.ts';
 import type { ActivityBook } from '../core/turn-clock.ts';
 import { HerdrClient } from '../core/herdr-client.ts';
 import { localMachineId } from '../core/machine-identity.ts';
@@ -137,15 +137,15 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   const kept = existing && existing.childId === parent.childId ? existing.maxDepth : undefined;
   const ceiling = parent.maxDepth === undefined || parent.depth === 0 ? undefined : Math.max(parent.maxDepth, kept ?? 0, grantedCeiling(parent.childId) ?? 0);
   const identity = { ...(parent.childId ? { childId: parent.childId } : {}), ...(ceiling === undefined ? {} : { maxDepth: ceiling }) };
-  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, herdrSocket: parent.herdrSocket, depth: parent.depth, ...identity }));
+  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, ...ownPaneFields(parent), depth: parent.depth, ...identity }));
   // A record an older release wrote carries no machine id, and this hello proves the session runs here (issue #309).
   if (record.machineId === undefined) mutateParent(record.id, (parentRecord) => { parentRecord.machineId = localMachineId(); });
   // A session resumed under a new spawn carries the child id and ceiling that spawn gave it.
   if (existing && Object.entries(identity).some(([key, value]) => existing[key as keyof typeof identity] !== value)) saveParent(Object.assign(existing, identity));
   // The session's own pane lives in the herdr its hello names. Its children live where src/core/herdr-link.ts
   // says, which is that herdr unless live children of this session already sit in another (issue #504).
-  const ownPane = new HerdrClient({ socketPath: parent.herdrSocket });
-  const client = childrenClient(record.id, parent.herdrSocket);
+  const ownPane = new HerdrClient({ socketPath: ownPaneHerdr(parent) });
+  const client = childrenClient(record.id, ownPaneHerdr(parent));
   // A parent's own pane, followed by the session id herdr reports (issue #479).
   // The passes that call it arrive in bursts, so one runs at a time and a later
   // one asks for a single more pass once it ends.

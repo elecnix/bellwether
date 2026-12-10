@@ -91,6 +91,17 @@ export function tornWrite(io: FileIo, paused: Paused): FileIo {
   };
 }
 
+/** A backend that appends where the file ends, so a line a crash left unfinished takes the next one with it (issue #485). */
+export function joiningAppend(io: FileIo): FileIo {
+  return {
+    ...io,
+    append(file, text) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, text);
+    },
+  };
+}
+
 /** A backend that changes a record from the copy it read first, so a write it never read is lost. */
 export class StaleStore extends FilesStore {
   private copy?: ParentRecord;

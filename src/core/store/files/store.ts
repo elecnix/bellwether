@@ -12,11 +12,11 @@
 //   than atomicity.
 // - A report is one appended line. A reader takes whole lines from a cursor,
 //   so it never reads half of a finished one, and a line a write left
-//   unfinished parses as nothing and is reported as ignored. A process that
-//   stops inside an append can leave half a line, which the next append joins
-//   and which no reader can recover. That defect, docs/storage.md calls it the
-//   second one in its survey, belongs to the spool and not to this extraction,
-//   and it is the one promise below the suite marks as unkept here.
+//   unfinished parses as nothing and is reported as unreadable, with its place
+//   and the fields it still names. A process that stops inside an append can
+//   leave half a line. The next append starts after a newline when the file
+//   does not end with one, so that half line never joins the report after it
+//   (issue #485, the second defect of the survey in docs/storage.md).
 // - `changesSince` reads a log this daemon keeps in memory, bounded to the
 //   last 1024 changes. A sequence older than that answers undefined, which
 //   means "take a snapshot": the files hold no sequence a restart can read.
@@ -62,7 +62,7 @@ import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
 import type { JobRecord } from '../../schedule-types.ts';
-import type { CommittedCursor, MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions, WatchEventDraft } from '../interface.ts';
+import type { CommittedCursor, MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, UnreadableLine, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions, WatchEventDraft } from '../interface.ts';
 import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../../watch-types.ts';
 import type { ToolSpec } from '../../plugin-tools.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../../knowledge.ts';
@@ -398,13 +398,9 @@ export class FilesStore implements Store {
     return true;
   }
 
-  /** Append one line, starting it on a line of its own when a crash left the file without a final newline. */
+  /** Append one line. The io starts it on a line of its own when a crash left the file without a final newline. */
   private appendLine(watchId: string, line: WatchLine): void {
-    const file = watchInboxPath(watchId, this.home);
-    const size = this.io.size(file);
-    const last = size > 0 ? this.io.readFrom(file, size - 1) : undefined;
-    const lead = last && last.length && last[last.length - 1] !== 0x0a ? '\n' : '';
-    this.io.append(file, `${lead}${JSON.stringify(line)}\n`);
+    this.io.append(watchInboxPath(watchId, this.home), `${JSON.stringify(line)}\n`);
   }
 
   /** The inbox as its lines leave it, read forward from where this process last stood. */
@@ -569,20 +565,26 @@ export class FilesStore implements Store {
   reportsSince(parentId: string, cursor: SpoolCursor): ReportsRead | undefined {
     const buffer = this.io.readBuffer(spoolPath(parentId, this.home));
     if (!buffer || buffer.length <= cursor.bytes) return undefined;
-    const fresh = buffer.subarray(cursor.bytes).toString('utf8');
+    const region = buffer.subarray(cursor.bytes);
     const reports: SpoolReport[] = [];
-    let ignored = 0;
-    for (const line of fresh.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        reports.push(JSON.parse(line) as SpoolReport);
-      } catch {
-        // A line a write has not finished, or one nothing can read. The
-        // cursor moves past it, which is what the watcher has always done.
-        ignored += 1;
+    const unreadable: UnreadableLine[] = [];
+    for (let start = 0; start < region.length; ) {
+      const newline = region.indexOf(0x0a, start);
+      const end = newline === -1 ? region.length : newline;
+      const line = region.subarray(start, end).toString('utf8');
+      if (line.trim()) {
+        try {
+          reports.push(JSON.parse(line) as SpoolReport);
+        } catch {
+          // A line a write has not finished, or one nothing can read. The
+          // cursor moves past it, which is what the watcher has always done,
+          // and the read says where it lies and what it still names.
+          unreadable.push({ offset: cursor.bytes + start, length: end - start, ...namedFields(line) });
+        }
       }
+      start = end + 1;
     }
-    return { reports, ignored, cursor: { bytes: buffer.length, units: cursor.units + fresh.length } };
+    return { reports, unreadable, cursor: { bytes: buffer.length, units: cursor.units + region.toString('utf8').length } };
   }
 
   reportCursor(parentId: string): SpoolCursor {
@@ -910,4 +912,18 @@ function parseWatchLine(text: string): WatchLine | undefined {
   if (line.t === 'queued' || line.t === 'read') return typeof line.id === 'string' && typeof line.at === 'string' ? (parsed as WatchLine) : undefined;
   if (line.t === 'seen') return Array.isArray(line.ids) ? (parsed as WatchLine) : undefined;
   return undefined;
+}
+
+/**
+ * The fields a line that does not parse still names, read by pattern rather
+ * than by parsing. A report is written with its child first and its receipt
+ * last, so half a line usually keeps the child and loses the receipt.
+ */
+function namedFields(line: string): Omit<UnreadableLine, 'offset' | 'length'> {
+  const fields: Omit<UnreadableLine, 'offset' | 'length'> = {};
+  for (const key of ['childId', 'childName', 'status', 'receipt'] as const) {
+    const match = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(line);
+    if (match?.[1] !== undefined) fields[key] = match[1];
+  }
+  return fields;
 }

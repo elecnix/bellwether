@@ -138,7 +138,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           node --disable-warning=ExperimentalWarning scripts/plugin-branch.ts publish "$version" \
             --tree "$RUNNER_TEMP/plugin" \
-            --remote "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            --remote "https://github.com/${GITHUB_REPOSITORY}.git"
       - name: install from the plugin tag with no node_modules and start its server
         run: |
           set -euo pipefail

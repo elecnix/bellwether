@@ -19,25 +19,26 @@
 // the tag into a scratch directory, with no node_modules, checks the manifest,
 // and runs test/integration/plugin-install.test.ts against that clone. It
 // prints the tag's commit on its last line.
+//
+// With PUSH_TOKEN in its environment, every git command it runs carries that
+// token as an http.extraheader set through git's own environment variables
+// (GIT_CONFIG_COUNT), so the token is never in a process's arguments or in a
+// remote URL, and any message this script prints has it redacted.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildPluginTree, PLUGIN_FILES } from './plugin-build.ts';
 import { runsAsScript } from './entry.ts';
+import { PLUGIN_BRANCH, pluginTag } from './plugin-tag.ts';
+
+export { PLUGIN_BRANCH, pluginTag };
 
 
-/** The branch a marketplace install takes the plugin from. */
-export const PLUGIN_BRANCH = 'plugin';
 /** The manifest that names the server the plugin starts. */
 const MANIFEST = '.claude-plugin/plugin.json';
 /** The trailer on a plugin commit that names the release commit it was built from. */
 const BUILT_FROM = 'Built-from';
-
-/** The tag on the plugin commit of a release, beside main's `v<version>`. */
-export function pluginTag(version: string): string {
-  return `plugin-v${version}`;
-}
 
 export class PluginBranchError extends Error {}
 
@@ -59,9 +60,28 @@ export interface Published {
   created: boolean;
 }
 
+/**
+ * The environment that gives git a token for github.com without a command-line
+ * argument or a URL: an Authorization header in git's environment-borne config,
+ * the way actions/checkout passes it. Empty when there is no token.
+ */
+export function tokenEnv(token: string | undefined): NodeJS.ProcessEnv {
+  if (!token) return {};
+  const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+  return { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}` };
+}
+
+/** `text` with the token, and the header that carries it, replaced. */
+export function redact(text: string, token: string | undefined): string {
+  if (!token) return text;
+  const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+  return text.split(basic).join('***').split(token).join('***');
+}
+
 function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): string {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_EDITOR: 'false', GIT_TERMINAL_PROMPT: '0', ...env } });
-  if (result.status !== 0) throw new PluginBranchError(`git ${args.join(' ')} exited ${result.status}: ${(result.stderr || result.stdout).trim()}`);
+  const token = process.env['PUSH_TOKEN'];
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_EDITOR: 'false', GIT_TERMINAL_PROMPT: '0', ...tokenEnv(token), ...env } });
+  if (result.status !== 0) throw new PluginBranchError(redact(`git ${args.join(' ')} exited ${result.status}: ${(result.stderr || result.stdout).trim()}`, token));
   return result.stdout;
 }
 
@@ -199,8 +219,9 @@ export function verifyPluginTag(options: VerifyOptions): string {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-plugin-verify-'));
   try {
     const install = path.join(scratch, 'bellwether');
-    const cloned = spawnSync('git', ['clone', '--quiet', '--depth', '1', '--branch', tag, url, install], { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
-    if (cloned.status !== 0) throw new PluginBranchError(`${tag} could not be cloned from ${url}: ${(cloned.stderr || cloned.stdout).trim()}. The release.yml run for v${version} publishes it.`);
+    const token = process.env['PUSH_TOKEN'];
+    const cloned = spawnSync('git', ['clone', '--quiet', '--depth', '1', '--branch', tag, url, install], { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...tokenEnv(token) } });
+    if (cloned.status !== 0) throw new PluginBranchError(redact(`${tag} could not be cloned from ${url}: ${(cloned.stderr || cloned.stdout).trim()}. The release.yml run for v${version} publishes it.`, token));
     const commit = git(install, ['rev-parse', 'HEAD']).trim();
     const problems = pluginCommitProblems(install, commit, version);
     if (fs.existsSync(path.join(install, 'node_modules'))) problems.push('it holds node_modules');
@@ -220,7 +241,7 @@ function runInstallTest(repo: string): (tree: string) => void {
       '--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1',
       '--import', './test/fixtures/isolation.ts', 'test/integration/plugin-install.test.ts',
     ], { cwd: repo, encoding: 'utf8', env: { ...process.env, BELLWETHER_PLUGIN_TREE: tree }, timeout: 300_000 });
-    if (result.status !== 0) throw new PluginBranchError(`the install test failed against ${tree}:\n${result.stdout}\n${result.stderr}`);
+    if (result.status !== 0) throw new PluginBranchError(redact(`the install test failed against ${tree}:\n${result.stdout}\n${result.stderr}`, process.env['PUSH_TOKEN']));
   };
 }
 
@@ -249,7 +270,7 @@ async function main(argv: string[]): Promise<number> {
     }
     return 0;
   } catch (error) {
-    process.stderr.write(`plugin-branch: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`plugin-branch: ${redact(error instanceof Error ? error.message : String(error), process.env['PUSH_TOKEN'])}\n`);
     return 1;
   }
 }

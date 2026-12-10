@@ -75,6 +75,21 @@ test('only the plugin job writes to the repository, and its token reaches only t
   assert.match(plugin, /plugin-branch\.ts verify "\$version"/, 'the job installs from the tag it pushed');
 });
 
+// A token on a command line sits in the process arguments, and git echoes a
+// remote URL that holds one in its errors. The push token reaches the push step
+// through its environment alone, and scripts/plugin-branch.ts hands it to git
+// as an http.extraheader set in git's environment (issue #734).
+test('no run line interpolates a token: the push step takes it from its environment, against the plain https remote', () => {
+  const runs = workflow.split(/\n {8}run: /).slice(1).map((step) => step.split(/\n {6}- /)[0]!);
+  assert.ok(runs.length > 0, workflow);
+  for (const run of runs) {
+    assert.doesNotMatch(run, /github\.token|secrets\.|PUSH_TOKEN|x-access-token/, `a run line names the token:\n${run}`);
+  }
+  const plugin = job(workflow, 'plugin');
+  assert.match(plugin, /^ {10}PUSH_TOKEN: \$\{\{ github\.token \}\}$/m, 'the push step holds the token in its env');
+  assert.match(plugin, /--remote "https:\/\/github\.com\/\$\{GITHUB_REPOSITORY\}\.git"/, 'the remote is the plain https URL');
+});
+
 test('the workflow pins the same action commits as ci, keeps no credentials, and caches nothing', () => {
   const uses = [...workflow.matchAll(/uses: (\S+)/g)].map((match) => match[1]!);
   assert.ok(uses.length >= 2, workflow);

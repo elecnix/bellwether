@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { PLUGIN_FILES } from '../../scripts/plugin-build.ts';
-import { PluginBranchError, pluginTag, publishPluginBranch, verifyPluginTag } from '../../scripts/plugin-branch.ts';
+import { PluginBranchError, pluginTag, publishPluginBranch, redact, tokenEnv, verifyPluginTag } from '../../scripts/plugin-branch.ts';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=example', '-c', 'user.email=example@example.com', '-c', 'init.defaultBranch=main', ...args], {
@@ -175,4 +175,26 @@ test('verify fails loudly when the plugin tag is missing, or when the install ch
     () => verifyPluginTag({ repo: s.repo, version: '0.1.36', remote: 'origin', log: () => undefined, installCheck: () => { throw new PluginBranchError('the server never answered'); } }),
     /the server never answered/,
   );
+});
+
+// The push token reaches git through its environment alone (issue #734).
+test('the token reaches git as an extraheader in its environment, and every message redacts it', async (t) => {
+  const token = 'example-token-0123456789';
+  const env = tokenEnv(token);
+  assert.equal(env['GIT_CONFIG_KEY_0'], 'http.https://github.com/.extraheader');
+  assert.equal(env['GIT_CONFIG_VALUE_0'], `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`);
+  assert.deepEqual(tokenEnv(undefined), {});
+  const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+  assert.equal(redact(`header ${basic} and ${token}`, token), 'header *** and ***');
+
+  // A git command that fails with the token set names neither form of it.
+  const s = scratch(t);
+  s.release('0.1.36');
+  const before = process.env['PUSH_TOKEN'];
+  process.env['PUSH_TOKEN'] = token;
+  t.after(() => { if (before === undefined) delete process.env['PUSH_TOKEN']; else process.env['PUSH_TOKEN'] = before; });
+  const error = await publishPluginBranch({ repo: s.repo, version: '0.1.36', remote: path.join(s.remote, 'missing.git'), build: fakeBuild('x'), log: () => undefined })
+    .then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof PluginBranchError, String(error));
+  assert.ok(!error.message.includes(token) && !error.message.includes(basic), error.message);
 });

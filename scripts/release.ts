@@ -34,7 +34,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { Feature } from '../src/daemon/features.ts';
 import { runsAsScript } from './entry.ts';
-import { pluginTag } from './plugin-branch.ts';
+import { pluginTag } from './plugin-tag.ts';
 import { ADDED_NOTES_LOG, addedBy, NOTES_DIR, parseNote, readNotes, resolvePrs, type Behavior } from './release-notes.ts';
 import { findOnPath, ghRefusal, typescriptRefusal, VERSION } from './release-runtime.js';
 import { bylineVersion, SITE_URL } from './site-version.ts';

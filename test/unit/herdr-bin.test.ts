@@ -137,3 +137,21 @@ test('a login shell that outlasts its time is ended with everything its profile 
   while (alive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(alive(pid), false, 'the process the profile started ends with the shell');
 });
+
+test('an agent a login profile starts on purpose keeps running when the shell finishes in time', async (t) => {
+  const s = space(t);
+  const pidFile = path.join(s.root, 'agent.pid');
+  // Like ssh-agent or gpg-agent started from a profile, except that this one keeps the shell's output open.
+  const shell = path.join(s.root, 'agent-shell');
+  fs.writeFileSync(shell, `#!/bin/sh\n/bin/sleep 60 &\necho $! >'${pidFile}'\nPATH='${s.herdrDir}'\nexport PATH\neval "$3"\n`, { mode: 0o755 });
+  const agents: number[] = [];
+  t.after(() => {
+    for (const pid of agents) if (alive(pid)) process.kill(pid, 'SIGKILL');
+  });
+  const started = Date.now();
+  const result = await locateHerdr({ PATH: s.emptyDir, SHELL: shell, HOME: s.root, BELLWETHER_HARNESS_DIRS: '' });
+  agents.push(Number(fs.readFileSync(pidFile, 'utf8')));
+  assert.deepEqual(result, { path: s.herdr, via: 'login shell' });
+  assert.ok(Date.now() - started < 2_000, `the lookup took ${Date.now() - started} ms, waiting on the agent's copy of its output`);
+  assert.equal(alive(agents[0] as number), true, 'a shell that finished in time has nothing ended');
+});

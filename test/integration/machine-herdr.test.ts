@@ -45,8 +45,8 @@ function pane(id: string): Record<string, unknown> {
 
 /** A scratch machine whose herdr runs two sessions: an empty default, and hosttest with every pane. */
 async function machine(t: { after: (fn: () => Promise<void>) => void }): Promise<Machine> {
-  // Under /tmp, because a Unix socket path has a length limit.
-  const root = fs.mkdtempSync('/tmp/bw-mh-');
+  // Under the temporary directory the preload owns; a Unix socket path there stays within its length limit.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-mh-'));
   tree(t, root);
   const home = path.join(root, '.bellwether');
   const config = path.join(root, 'config');

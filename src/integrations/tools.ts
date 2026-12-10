@@ -8,13 +8,14 @@ import { HerdrApiError, type HerdrClient, type HerdrPane } from '../core/herdr-c
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, sessionCeiling } from '../core/depth.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
 import { AGENT_PATCH_TOOL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
+import { holderOf } from '../core/holder.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
@@ -26,7 +27,9 @@ import { adoptPane, adoptTarget, adoptedReach, type AdoptTarget } from '../core/
 import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
 export { adoptTarget, type AdoptTarget } from '../core/adopt.ts';
-import { LOCAL_HOST, hostOf, knownHosts, machineNames, type ClientFor } from '../core/machine.ts';
+import { LOCAL_HOST, farSessionOf, hostOf, knownHosts, machineNames, overruledLine, type ClientFor, type FarSession } from '../core/machine.ts';
+import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import { sessionOf } from '../core/machine-config.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
@@ -165,8 +168,8 @@ export interface ToolContext {
   holderCheck?: HolderCheck;
 }
 
-function clientFor(ctx: ToolContext, host: string): Promise<HerdrClient> {
-  if (ctx.clientFor) return ctx.clientFor(host);
+function clientFor(ctx: ToolContext, host: string, session?: string): Promise<HerdrClient> {
+  if (ctx.clientFor) return ctx.clientFor(host, session);
   return host === LOCAL_HOST ? Promise.resolve(ctx.client) : Promise.reject(new Error(`This session cannot reach herdr machine ${host}.`));
 }
 
@@ -688,8 +691,11 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     };
     if (!optionalString(args['kind'])) throw new Error('agent_spawn needs a kind for a new child, or resume to message an earlier one.');
     if (!options.name) throw new Error('agent_spawn needs a name for a new child, or resume to message an earlier one.');
+    // Where this session's children live on that machine: beside its live ones there, else beside it (issue #504).
+    const linked = (options.host ?? LOCAL_HOST) === LOCAL_HOST ? localChildrenHerdr(record) : undefined;
+    const pinned = farChildrenSession(record, options.host ?? LOCAL_HOST);
     // Resolve the machine before anything is written, so a typo leaves no record.
-    const client = await clientFor(ctx, options.host ?? LOCAL_HOST);
+    const client = await clientFor(ctx, options.host ?? LOCAL_HOST, pinned);
     const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, channelNote, integrationNote, inheritNote, decisions } = await spawnChild(client, record, options, undefined, {
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
@@ -708,6 +714,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const room = child.ownsWorkspace ? `, in workspace ${workspaceName(child)}, which Bellwether created for it` : options.workspace && child.workspaceId ? `, in workspace ${workspaceName(child)}` : '';
     const lines = [`${child.name} started as a ${child.kind} agent${where} in pane ${child.paneId}, tab ${child.tabId ?? child.paneId}${room}${child.route ? `, on route ${routeLabel(child.route)}` : ''}.`, `Bellwether watches it, and your next turn starts when it changes state.`, `herdr link: ${link}`];
     // The claim shows here, while a person can still stop it (issue #341).
+    const placed = placementNote(child.host, linked, record.herdrSocket, pinned, farSessionOf(client));
+    if (placed) lines.push(placed);
     if (child.ownsWorktree && child.cwd) lines.push(`Retirement will remove its worktree ${child.cwd} and its branch once it exits, if its work is merged, on a remote branch or in a merged pull request.`);
     if (briefNote) lines.push(briefNote);
     if (depth.note) lines.push(depth.note);
@@ -914,7 +922,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
   }
   // Pane ids are scoped to one herdr server, so every call goes to the child's host.
-  const herdr = await clientFor(ctx, hostOf(child));
+  const herdr = await clientFor(ctx, hostOf(child), child.paneHerdr);
 
   if (name === 'agent_read') {
     // herdr reuses a closed pane's id, so a read of the recorded pane must find
@@ -1102,9 +1110,11 @@ function transcriptFromSession(parentId: string, child: ChildRecord): string | u
 }
 
 /** Who a message comes from, as the child reads it: the sender's own name under its parent, or its session. */
-function senderName(record: { harness: string; session: string; childId?: string }): string {
+function senderName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
-  return own ? `your parent, ${own}` : `your parent, ${record.harness} session ${record.session}`;
+  if (own) return `your parent, ${own}`;
+  const holder = holderOf(record);
+  return holder.kind === 'session' ? `your parent, ${holder.harness} session ${holder.session}` : `your parent, the workflow ${holder.workflowId}`;
 }
 
 /** Whether a name, id or pane given as agent is this child record. */
@@ -1230,9 +1240,11 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
     const target = child;
     await step('depth', async () => {
       const before = ceilingOf(target);
-      const text = await grantDepth(ctx.parentId, caller, { child: target, levels: depth.levels, requestId: depth.request, reason: depth.reason }, (told, message) => tellChild(ctx, told, message));
+      const text = await grantDepth(ctx.parentId, caller, { child: target, levels: depth.levels, requestId: depth.request, reason: depth.reason }, depthIO(ctx));
       const after = readParent(ctx.parentId)?.children.find((entry) => entry.id === target.id);
       const ceiling = after ? ceilingOf(after) : before;
+      const waiting = after?.depthFarGrants?.[after.depthFarGrants.length - 1];
+      if (waiting && ceiling <= before) return { outcome: `depth ${waiting.ceiling} pending on machine ${waiting.host}`, text };
       return { outcome: ceiling > before ? `depth ceiling raised to ${ceiling}` : `depth answered, ceiling still ${ceiling}`, text };
     });
   }
@@ -1282,15 +1294,41 @@ async function handFarThresholds(ctx: ToolContext, before: ChildRecord, said: st
  * comes from the chain above it, which its own parent started. A child that
  * has gone keeps the answer on its record.
  */
+/** What a depth grant needs from this session's context: the way to tell a child, and the relay to a far child's machine (issue #610). */
+function depthIO(ctx: ToolContext): DepthIO {
+  const remote = ctx.remote;
+  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}) };
+}
+
+/** Send again each depth grant this session saved for a child on a machine whose relay link just came up (issue #610). */
+export function resendDepthGrants(ctx: ToolContext, isHost: (host: string) => boolean): Promise<void> {
+  return resendFarDepth(ctx.parentId, isHost, depthIO(ctx), ctx.log);
+}
+
 async function tellChild(ctx: ToolContext, child: ChildRecord, text: string): Promise<void> {
   if (child.exitedAt || !child.paneId) return;
   const parentId = localParentOf(child.id)?.parent.id ?? ctx.parentId;
   try {
-    const outcome = await messageChild({ herdr: await clientFor(ctx, hostOf(child)), parentId, from: 'Bellwether depth grant', child, text, inbox: ctx.inbox });
+    const outcome = await messageChild({ herdr: await clientFor(ctx, hostOf(child), child.paneHerdr), parentId, from: 'Bellwether depth grant', child, text, inbox: ctx.inbox });
     ctx.log?.(`depth: told ${child.name} by ${outcome.message.path === 'session' ? `its session (${outcome.message.via})` : `keystrokes in pane ${child.paneId} (${outcome.message.reason})`}, as message ${outcome.message.id}`);
   } catch (error) {
     ctx.log?.(`depth: could not tell ${child.name} in pane ${child.paneId}: ${(error as Error).message}`);
   }
+}
+
+/**
+ * The sentence a spawn's reply gives when its child did not open in the herdr
+ * a reader expects: beside live children in another session than the caller's
+ * own pane, beside a far machine's live children rather than what its file now
+ * records, or where a far file overruled a session the saved profile named.
+ */
+export function placementNote(host: string, local: ReturnType<typeof localChildrenHerdr> | undefined, hello: string | undefined, pinned: string | undefined, far: FarSession | undefined): string | undefined {
+  if (host === LOCAL_HOST) {
+    if (!local || !('socket' in local) || local.from !== 'children' || !hello || local.socket === hello) return undefined;
+    return `It opened in herdr session ${sessionOf(local.socket)} (${local.socket}), where this session's other children here live, not in ${sessionOf(hello)}, where this session's own pane is: one session's children on one machine share one herdr session, so a new spawn joins them until they have all ended.`;
+  }
+  if (pinned) return `It opened in herdr session ${pinned} on machine ${host}, where this session's other children there live. A new spawn there joins them until they have all ended, and then takes the session that machine's file records.`;
+  return far ? overruledLine(host, far) : undefined;
 }
 
 /**

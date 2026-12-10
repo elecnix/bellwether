@@ -154,7 +154,8 @@ if (machine.denyKey) { process.stderr.write('someone@' + target + ': Permission 
 // A real ssh carries none of the parent's harness directories to the other machine.
 const inherited = { ...process.env };
 for (const key of ['CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR']) delete inherited[key];
-const env = { ...inherited, ...(machine.env || {}), HOME: machine.userHome, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: path.join(machine.home, 'daemon.sock'), FAKE_SSH_TARGET: target, PATH: dir + path.delimiter + process.env.PATH };
+// Each machine keeps its own configuration directory, which holds the herdr session its daemon watches (issue #504).
+const env = { ...inherited, BELLWETHER_CONFIG: path.join(machine.userHome, '.config', 'bellwether', 'config.json'), ...(machine.env || {}), HOME: machine.userHome, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: path.join(machine.home, 'daemon.sock'), FAKE_SSH_TARGET: target, PATH: dir + path.delimiter + process.env.PATH };
 const liveDir = path.join(dir, 'live');
 fs.mkdirSync(liveDir, { recursive: true });
 const liveFile = path.join(liveDir, String(process.pid));
@@ -200,9 +201,33 @@ remote.on('close', (code) => {
 });
 `;
 
+/**
+ * The herdr a far machine's bridge script runs: `--check` prints the bridge
+ * capability, and otherwise it pipes the connection to the socket of the
+ * session it was given, from that machine's `$HOME/herdr-sessions.json`.
+ */
+const FAKE_HERDR_BRIDGE = `#!${process.execPath}
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const session = args[args.indexOf('--session') + 1];
+if (args.includes('--check')) { process.stdout.write('herdr-api-bridge-v1\\n'); process.exit(0); }
+let map = {};
+try { map = JSON.parse(fs.readFileSync(path.join(process.env.HOME, 'herdr-sessions.json'), 'utf8')); } catch {}
+if (!map[session]) { process.stderr.write('no herdr session ' + session + ' on this machine'); process.exit(1); }
+const socket = net.createConnection(map[session]);
+process.stdin.pipe(socket);
+socket.pipe(process.stdout);
+socket.on('close', () => process.exit(0));
+socket.on('error', (error) => { process.stderr.write(error.message); process.exit(1); });
+`;
+
 function bellwetherShim(): string {
   return `#!/bin/sh
 node -e 'require("node:fs").appendFileSync(process.argv[1], JSON.stringify({ target: process.env.FAKE_SSH_TARGET, argv: process.argv.slice(2) }) + "\\n")' "$(dirname "$0")/bellwether-calls.jsonl" "$@"
+# A machine whose Bellwether predates a command answers as an older release does.
+if [ -n "$FAKE_BELLWETHER_LACKS" ] && [ "$1" = "$FAKE_BELLWETHER_LACKS" ]; then echo "unknown command $1" >&2; exit 1; fi
 exec node --disable-warning=ExperimentalWarning ${JSON.stringify(CLI)} "$@"
 `;
 }
@@ -260,6 +285,8 @@ export function installFakeSsh(t: { after: (fn: () => void | Promise<void>) => v
   fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}\n');
   fs.writeFileSync(path.join(dir, 'ssh'), SSH_SCRIPT, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'bellwether'), bellwetherShim(), { mode: 0o755 });
+  // A herdr that bridges each session to the socket the machine's $HOME/herdr-sessions.json names, ahead of any real herdr on PATH.
+  fs.writeFileSync(path.join(dir, 'herdr'), FAKE_HERDR_BRIDGE, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'machines.json'), JSON.stringify(machines));
   fs.mkdirSync(path.join(dir, 'claims'), { recursive: true });
   let generation = 0;

@@ -34,6 +34,7 @@ const DAEMON_WRITERS: Record<string, string> = {
   'src/core/give.ts': 'the relay-give request',
   'src/core/watcher.ts': "the daemon's watcher, on a pane another parent takes",
   'src/daemon/relay-judge.ts': "the daemon's far judge, which writes what a verdict told before the outbox takes it",
+  'src/core/depth.ts': 'the relay-depth request, which writes a grant from the parent on another machine',
 };
 
 const WRITE = /\b(saveRelayRecord|updateRelayRecord|removeRelayRecord)\s*\(/g;

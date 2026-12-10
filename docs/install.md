@@ -99,3 +99,61 @@ herdr sets `HERDR_BIN_PATH` in each pane it opens, so a daemon started from a he
 Doctor asks the running daemon which herdr it found and where. When the daemon found none, the `daemon herdr` line fails and lists each place it looked.
 
 To fix it, set `HERDR_BIN_PATH` in the environment of the session that starts the daemon, or put herdr on your login shell's PATH. Then run `bellwether drain`, which starts a daemon from that shell, with the new environment.
+
+### Choosing which herdr session to watch
+
+A machine can run several herdr sessions: herdr's default one, plus one for each session that `herdr --session NAME` starts.
+
+Each daemon watches exactly one session, and the machine file at `~/.config/bellwether/machine.json`, next to `config.json`, specifies which. When `BELLWETHER_CONFIG` points to another config file, the machine file is in that file's directory.
+
+```json
+{ "herdr": { "session": "hosttest" } }
+```
+
+Set the entry to a session name, or to a socket such as `{ "socket": "/path/to/herdr.sock" }`. To write it, run this command:
+
+```sh
+bellwether machine herdr --session hosttest
+```
+
+A change takes effect without a restart, because the running daemon rereads the file at each call that needs herdr.
+
+Once the file specifies a session, the daemon ignores every other source. A service unit and a session that start it with different `HERDR_SOCKET_PATH` values get a daemon that watches the same session. Before version 0.1.36, each daemon watched the session that its starter's environment pointed to.
+
+Until the file specifies a session, the first daemon that needs one writes it, taking the session from the first of these sources that gives an answer:
+
+1. During a hand-over or a `bellwether drain`, the session that the replaced daemon was watching.
+2. The socket that `HERDR_SOCKET_PATH` or `HERDR_SESSION` gives in the environment of the process that started the daemon, if herdr answers there.
+3. The one herdr session that answers on the machine.
+
+The file records which of the three steps wrote it, and doctor prints that record. When several sessions answer and nothing specifies one, the daemon starts without herdr. It still serves every session. Each call that needs this machine's herdr receives an answer listing the sessions with their pane counts, along with the `bellwether machine herdr` command.
+
+#### One herdr session for one session's children
+
+herdr numbers its panes within each session, so two sessions can each hold a pane `w1:p3`. To keep a pane id pointing at one pane, all of one session's live children on one machine stay in one herdr session. For a session's children on a machine, the daemon takes the first of these that gives an answer:
+
+1. The herdr session of that session's live children there. Each child records its herdr session when it starts, and Bellwether never resolves it again, even after the file or the session's pane moves.
+2. On this machine, the herdr session that the session's own pane runs in, as of its last hello.
+3. That machine's file.
+
+The daemon stops at the first that answers.
+
+On this machine, a session in herdr session A gets its children in A, even when the file specifies B. A scheduled spawn whose owner has gone away opens beside the owner's other children, else in the herdr of the owner's last hello, else in the file's session.
+
+When a session says hello from a pane in another herdr session while its children still run in the first, the children stay where they are, and a new spawn joins them until they have all ended. The session gets one notice at that hello, and doctor prints an information line for as long as the split lasts.
+
+#### A child on another machine
+
+For a child on another machine, that machine's own file decides, through `bellwether machine herdr --print` over SSH. When the far file lacks a session, or that machine runs a release older than 0.1.36, the session in the parent's saved profile for that machine decides, and then `default`.
+
+Say the profile specifies A and the far file specifies B. Then the child opens in B, and the spawn's reply quotes both, with the command that changes the far file.
+
+On this machine, the file also serves each caller that lacks both a pane and children here: a relay command over SSH, `bellwether resume` with no flags, and doctor. Whatever process started the daemon, its environment has no say in any of these.
+
+#### What doctor reports
+
+Doctor prints the session and its source. It fails when the file contains a line it can't parse, or when the daemon's session isn't set. It warns when the watched session has no panes while another session on the machine has some. A reader of the empty session would miss the agents running in the others.
+
+For each connected session whose pane runs in a herdr session other than the one in the file, doctor prints an information line with both, since that split is by design. It prints another for each session whose live children on another machine run in a herdr session its saved profile does not name.
+
+A command whose environment lacks a herdr variable, such as one a parent's daemon starts over SSH, reads the machine file before it falls back to herdr's default session.

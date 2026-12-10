@@ -238,7 +238,7 @@ A child that needs more depth calls `agent_request_depth` with the number of lev
 - Over the whole tree, the depth-0 session's ceiling is the limit. Anything above it gets an immediate refusal, which states the ceiling and says that only the person can raise it.
 - A refusal doesn't need a reason. Refused children get two options: do the work with fewer children, or ask the person.
 
-The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests don't work across machines. A child whose parent runs on another machine gets a refusal with the same two options.
+The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests and grants both cross machines. From a child whose parent runs elsewhere, a request waits in its own machine's relay outbox, the way a report does, so the parent reads it as a report. Grants to a far child go over the relay link, saved on the parent's record before they leave. On the child's machine, its daemon keeps whichever is larger, the ceiling it stored or the one it gets. Only once that answer arrives does the parent's side record the grant. If it never comes back, the reply calls the grant pending, and the link sends it again each time it comes up, so the child hears of it once its machine holds it. A machine that runs a release before 0.1.36 can't take a grant, and the refusal says so by name.
 
 ## Patching an agent
 
@@ -254,7 +254,7 @@ The child record stores each grant, recording the granter, the time, the number 
 
 | Field | This session, about itself | A parent, about its child | A parent, about a child on another machine |
 | -- | -- | -- | -- |
-| `depth` | refused: ask with `agent_request_depth` | allowed | refused: a depth grant does not cross machines |
+| `depth` | refused: ask with `agent_request_depth` | allowed | allowed, over the relay link to that machine |
 | `knowledge` | allowed | allowed, and the entry says the parent wrote it | refused: that machine's daemon stores the entry |
 | `watch` | refused: the thresholds are your parent's record of you | allowed | allowed, because the thresholds are on the parent's record |
 

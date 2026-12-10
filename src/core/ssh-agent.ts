@@ -15,11 +15,8 @@ import { store } from './store/index.ts';
 import { listParents } from './registry.ts';
 import type { RelayHostState } from './types.ts';
 
-/** Whether an environment names an SSH agent: SSH_AUTH_SOCK set to a path that exists. */
-export function hasAgent(env: NodeJS.ProcessEnv, exists: (file: string) => boolean = fs.existsSync): boolean {
-  const socket = env['SSH_AUTH_SOCK']?.trim();
-  return Boolean(socket && exists(socket));
-}
+export { hasAgent } from './has-agent.ts';
+import { hasAgent } from './has-agent.ts';
 
 /** The parts of a host's resolved ssh configuration that say where its key comes from. */
 export interface SshKeyConfig {

@@ -9,6 +9,7 @@ import { briefSentence, modelFlag, noTranscript } from './shared.ts';
 import { findKiloSession, kiloBriefLine, kiloDbPath, kiloLastMessage, kiloSessionState, probeKilo, requireKilo, writeKiloMcpConfig } from './kilo-store.ts';
 import type { HarnessEntry } from './types.ts';
 import type { ChildRecord } from '../types.ts';
+import { KILO } from './kinds.ts';
 
 /** The store a child's record names, or kilo's own default for a record that names none. */
 function storeOf(child: Pick<ChildRecord, 'store' | 'host'>): string | undefined {
@@ -17,11 +18,7 @@ function storeOf(child: Pick<ChildRecord, 'store' | 'host'>): string | undefined
 }
 
 export const kilo: HarnessEntry = {
-  kind: 'kilo',
-  harness: 'kilo',
-  label: 'Kilo',
-  // An older daemon does not know the kind, so a client refuses it by name.
-  since: { protocol: 4, version: '0.1.5' },
+  ...KILO,
   // kilo asks before it reads a file outside its directory, and a question at
   // startup is the interruption the brief exists to avoid.
   brief: { where: 'workdir', launch: briefSentence },

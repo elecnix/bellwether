@@ -24,8 +24,9 @@ import { localParentOf, writeReport } from './report.ts';
 import { childById, listParents, readParent } from './registry.ts';
 import type { CallerIdentity, ParentRecord } from './types.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
+import { PEER_TOOL } from './tool-names.ts';
+export { PEER_TOOL };
 
-export const PEER_TOOL = 'agent_peer';
 
 /** What the caller's daemon asks the daemon on the target's machine to write there. */
 export interface RelayPeerAsk {

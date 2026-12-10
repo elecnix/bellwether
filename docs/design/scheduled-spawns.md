@@ -146,7 +146,8 @@ A child record alone doesn't prove the agent runs. Issue [#552](https://github.c
 For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`, and it looks at the record's own pane before it relies on a session. herdr leaves the session out for a harness that keeps its own store, such as Codex, OpenCode, Kilo or Cline. A Claude Code or pi child also takes a new session after `/clear` or `/new`. So a session found in no pane never proves on its own that the child ended. The tick decides as follows:
 
 - herdr answers and a pane holds the child's session: alive. Deliver.
-- herdr answers, and an agent runs in the child's pane without a reported session: alive. Deliver.
+- herdr answers, and an agent of another kind than the record's runs in the child's pane: hold. herdr names the kind it detected, and a Codex child's pane that now runs Claude Code holds another agent.
+- herdr answers, and an agent of the record's kind runs in the child's pane without a reported session: alive. Deliver.
 - herdr answers, and an agent runs in the child's pane under another session: hold. A `/clear` in place and another agent in a reused pane id give herdr the same answer. The hold notice tells the owner, and a later change that carries the new session to the record through the adapter's hello lifts this hold.
 - herdr answers, no pane holds the session, and herdr no longer lists the child's pane or `pane.process_info` shows its shell in the foreground there: ended. Spawn.
 - herdr does not answer, the machine is not reachable, or `pane.process_info` puts a program other than the shell in front of a pane without an agent: hold.

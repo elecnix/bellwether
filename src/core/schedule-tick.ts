@@ -153,7 +153,8 @@ function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
  * on its own that the child ended.
  *
  * - A pane holding the child's session: alive, deliver.
- * - The child's pane holds an agent with no session reported: alive, deliver.
+ * - The child's pane holds an agent of another kind than the record's: hold.
+ * - The child's pane holds an agent of the record's kind with no session reported: alive, deliver.
  * - The child's pane holds an agent under another session: hold, by `otherSession`.
  * - herdr no longer lists the child's pane, or its shell holds the foreground,
  *   and no pane holds the session: ended, spawn.
@@ -178,6 +179,8 @@ async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: Chil
   if (!child.paneId) return held(`herdr holds session ${session} in no pane, and the record names no pane to look at`);
   const pane = view.panes.get(child.paneId);
   if (pane?.agent) {
+    // herdr names the agent kind it detected in the pane, and a kind other than the record's is another agent, never this child, so that fact can only hold a tick.
+    if (pane.agent !== child.kind) return { act: 'hold', evidence: `pane ${pane.paneId} runs ${pane.agent}, where the record names a ${child.kind} child`, child: ended.child };
     if (!pane.agentSessionId) return { act: 'deliver', evidence: `herdr shows ${pane.agent} in pane ${pane.paneId} and reports no session for it`, child: ended.child };
     return otherSession(child, pane, ended.child);
   }

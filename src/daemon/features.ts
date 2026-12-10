@@ -621,6 +621,13 @@ const BASE: readonly Feature[] = [
   ...brought('tool', 6, '0.1.36', {
     agent_patch: "One call patches an agent's metadata: a parent grants its child depth or sets how closely Bellwether watches it, and a session or its parent writes the knowledge paragraph. An omitted field keeps its value, and null clears one.",
   }, [749]),
+  // A link that no live work needs closes, and the daemon remembers why until a
+  // spawn opens it again or the daemon stops (issue #699). It lists that close
+  // only to a reader that asks, so an older doctor reads the open links it
+  // always did, and a daemon that predates the field ignores it.
+  ...brought('argument', 6, '0.1.36', {
+    'relay-status.closed': '`bellwether doctor` says why the daemon closed the connection to a machine: no child runs there and nothing waits, and it gives when the link closed.',
+  }, [755]),
 ];
 
 /**

@@ -1884,8 +1884,8 @@ export class NoDaemonToObserve extends Error {
 }
 
 /** The state of every connection the daemon on a socket holds to a remote host. */
-export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_MS): Promise<RelayHostState[]> {
-  const reply = await askOnce(socketPath, formatRequest({ type: 'relay-status', id: 's1' }), timeoutMs);
+export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_MS, options: { closed?: boolean } = {}): Promise<RelayHostState[]> {
+  const reply = await askOnce(socketPath, formatRequest({ type: 'relay-status', id: 's1', ...(options.closed ? { closed: true as const } : {}) }), timeoutMs);
   if (reply.type === 'relay-status') return reply.hosts;
   if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
   throw new Error(`the daemon answered ${reply.type} to a relay status request`);

@@ -115,6 +115,12 @@ export interface RelayRecord {
    */
   stuckCall?: string;
   /**
+   * When this machine found the child's run unable to report and sent its
+   * parent that verdict, so a run is told once (issue #552). A registration
+   * for a new run drops it.
+   */
+  mute?: string;
+  /**
    * The pane this machine told the parent it judges the child in, written
    * before that verdict goes in the outbox (issue #693).
    */

@@ -42,7 +42,7 @@ import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from '../core/machine.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
 import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
-import { readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
+import { listRelayRecords, readRelayParentList, readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } from '../core/pane-claims.ts';
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
@@ -670,7 +670,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
   const judgeMute = (childId: string): void => {
     const found = localParentOf(childId);
-    if (!found) return;
+    if (!found) return judgeFarMute(childId);
     const { parent, child } = found;
     const verdict = judgedForMute(child, now());
     if (verdict === 'later') return judgeMuteLater(childId);
@@ -698,8 +698,43 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log(`could not record that child ${childId} cannot report: ${(error as Error).message}`);
     }
   };
+  /**
+   * A child here whose parent runs on another machine that takes verdicts
+   * (issue #552, its far case): the same finding, sent as a verdict through
+   * the relay outbox under a receipt for this run, then marked on the relay
+   * record, so a daemon that stops between the two sends the same entry.
+   */
+  const judgeFarMute = (childId: string): void => {
+    const relay = readRelayRecord(childId);
+    if (!relay || relay.retiredAt || relay.freed || relay.mute || !readRelayParentList(relay.parentId)?.verdicts) return;
+    const reports = harnessFor(relay.kind)?.reports;
+    if (!reports || reports.via === 'none' || offersReport(childId)) {
+      refusedHellos.delete(childId);
+      return;
+    }
+    const why = refusedHellos.get(childId) ?? `no Bellwether adapter of its session has said hello to the daemon on its machine within ${Math.round(muteGraceMs / 1000)} s, so nothing offers it parent_report`;
+    refusedHellos.delete(childId);
+    const ownTools = new Set(servedTools({}).map((tool) => tool.name));
+    const lost = servedTools({ reportsTo: relay.parentId, childId }).map((tool) => tool.name).filter((name) => !ownTools.has(name));
+    const at = new Date(now()).toISOString();
+    try {
+      outbox.verdict(relay, { event: 'mute', mute: { at, why, lost } }, `mute:${relay.registeredAt}`);
+      updateRelayRecord(childId, (farRecord) => void (farRecord.mute = at));
+      log(`child ${relay.name} (${childId}) of ${relay.parentId} on another machine cannot report: ${why}`);
+    } catch (error) {
+      log(`could not send that child ${childId} cannot report: ${(error as Error).message}`);
+    }
+  };
   /** A connection of this child offers parent_report again, so the mark goes. */
   const muteHeard = (childId: string): void => {
+    const relay = readRelayRecord(childId);
+    if (relay?.mute && offersReport(childId)) {
+      refusedHellos.delete(childId);
+      outbox.verdict(relay, { event: 'heard' }, `heard:${relay.mute}`);
+      updateRelayRecord(childId, (farRecord) => void delete farRecord.mute);
+      log(`child ${childId} offers parent_report again, and its parent on another machine hears so`);
+      return;
+    }
     refusedHellos.delete(childId);
     if (!offersReport(childId) || !localParentOf(childId)?.child.mute) return;
     const found = localParentOf(childId);
@@ -2933,6 +2968,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   reconcileQuiet();
   // A daemon that starts judges each live child on this machine once the grace passes, so a child whose adapter never says hello again is told to its parent (issue #552).
   for (const record of listParents()) for (const child of record.children) if (!child.exitedAt && hostOf(child) === LOCAL_HOST) judgeMuteLater(child.id);
+  // And each child here whose parent runs on another machine, which hears the finding as a verdict.
+  for (const relay of listRelayRecords()) if (!relay.retiredAt && !relay.freed) judgeMuteLater(relay.childId);
   // The watches the daemon owns come from their presets first (issue #595), then every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
   await watchService.armDaemonWatches();
   supervisor.armAll();

@@ -56,7 +56,7 @@ export function reportsWaiting(childId: string, forwards: readonly ForwardEntry[
  * retirement and teleport requests go when the parent's daemon takes them.
  */
 export function registeredRecord(existing: RelayRecord | undefined, run: RelayRegistration, unforwarded: number): RelayRecord {
-  const { retiredAt: _retired, adopted: _adopted, paneId: _pane, session: _session, unforwarded: _count, cwd: _cwd, brief: _brief, ...kept } = existing ?? ({} as Partial<RelayRecord>);
+  const { retiredAt: _retired, adopted: _adopted, paneId: _pane, session: _session, unforwarded: _count, cwd: _cwd, brief: _brief, mute: _mute, ...kept } = existing ?? ({} as Partial<RelayRecord>);
   return {
     ...kept,
     schema: RELAY_SCHEMA,

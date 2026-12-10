@@ -1469,8 +1469,14 @@ export interface OutboxEntry {
  * from these fields, as it words its own.
  */
 export interface RelayVerdict {
-  /** `judging` says that machine judges the child in `paneId` from now on, and carries no event for the parent. */
-  event: 'judging' | 'stuck' | 'inactive' | 'idle';
+  /**
+   * `judging` says that machine judges the child in `paneId` from now on, and
+   * carries no event for the parent. `mute` says the child cannot report
+   * (issue #552), and `heard` that it can again.
+   */
+  event: 'judging' | 'stuck' | 'inactive' | 'idle' | 'mute' | 'heard';
+  /** For a mute verdict: what that machine saw, and what the child lost. */
+  mute?: ChildMute;
   /** herdr's status for the child on its own machine when the verdict was reached. */
   status?: string;
   /** When the quiet that a stuck or inactive verdict speaks for began. */

@@ -23,6 +23,7 @@ import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import type { ChildRecord, SpoolReport } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
+import { store } from '../../src/core/store/index.ts';
 import { ActivityBook } from '../../src/core/turn-clock.ts';
 import { RelayJudge } from '../../src/daemon/relay-judge.ts';
 import { saveRelayParentList } from '../../src/core/relay-records.ts';
@@ -361,4 +362,48 @@ test('#693: a far daemon sends no verdict to a parent whose daemon never said it
   for (let pass = 0; pass < 3; pass += 1) await judge.pass();
   assert.deepEqual(sent, []);
   assert.equal(readRelayRecord('c-older')?.stuckCall, undefined);
+});
+
+test('#552: a child whose parent runs on another machine and that cannot report is found on its own machine, and its parent hears it once, then hears it can again', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-mute'), kind: 'claude' } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-mute'], at: new Date().toISOString(), verdicts: true });
+  const outbox = new RelayOutbox({ ackWaitMs: 200, log: (line) => w.logs.push(line) });
+  const noLinks = links(w, { resolve: async (label) => { throw new Error(`the child's daemon tried to resolve ${label}`); } });
+  const daemon = await startDaemon({ socketPath: path.join(w.childHome, 'daemon.sock'), home: w.childHome, factory: () => stubService(), relayOutbox: outbox, links: noLinks, muteGraceMs: 200, log: (line) => w.logs.push(line) });
+  w.closers.push(() => daemon.close());
+  const told = (): RelayVerdict[] => listForwards().flatMap((entry) => (entry.verdict ? [entry.verdict] : []));
+  await until(() => told().some((verdict) => verdict.event === 'mute'), 'the mute verdict', 5_000, () => w.logs.slice(-6));
+  const [mute] = told().filter((verdict) => verdict.event === 'mute');
+  assert.match(mute?.mute?.why ?? '', /no Bellwether adapter of its session has said hello/);
+  assert.ok(mute?.mute?.lost.includes('parent_report'), JSON.stringify(mute));
+  assert.ok(readRelayRecord('c-mute')?.mute, 'the relay record marks the run');
+  await delay(500);
+  assert.equal(told().filter((verdict) => verdict.event === 'mute').length, 1, 'one finding per run');
+  await childClient(w, 'c-mute');
+  await until(() => told().some((verdict) => verdict.event === 'heard'), 'the heard verdict', 5_000);
+  assert.equal(readRelayRecord('c-mute')?.mute, undefined);
+});
+
+test("#552: the parent's watcher takes a mute verdict from another machine through the mute owner, and offers it once", async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-far-mute');
+  const mute = { at: new Date().toISOString(), why: 'no Bellwether adapter of its session has said hello', lost: ['parent_report'] };
+  const line = (receipt: string, verdict: RelayVerdict) => inHome(w.parentHome, () => store().appendReport({ parentId: PARENT_ID, childId: 'c-far-mute', childName: 'child-c-far-mute', status: 'progress', text: 'from child-box', receipt, verdict }));
+  const { client } = await farHerdr(t);
+  const offered = new Map<string, string>();
+  const watcher = inHome(w.parentHome, () => new Watcher({ client, clientFor: async () => client, parentId: PARENT_ID, tickMs: 15, screenPollMs: 0, onEntries: (list) => {
+    for (const entry of list) offered.set(entry.receipt, `${entry.event}: ${entry.text}`);
+  } }));
+  w.closers.push(() => watcher.stop());
+  watcher.start();
+  line('rv-0000000000000001', { event: 'mute', mute });
+  line('rv-0000000000000001', { event: 'mute', mute });
+  const child = () => inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-far-mute'));
+  await until(() => [...offered.values()].some((text) => text.startsWith('mute:')), 'the mute event', 5_000);
+  assert.equal([...offered.values()].filter((text) => text.startsWith('mute:')).length, 1);
+  assert.match([...offered.values()].find((text) => text.startsWith('mute:')) ?? '', /cannot report: no Bellwether adapter/);
+  assert.deepEqual(child()?.mute, mute);
+  line('rv-0000000000000002', { event: 'heard' });
+  await until(() => child()?.mute === undefined, 'the mark to go', 5_000);
 });

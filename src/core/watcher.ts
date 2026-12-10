@@ -44,7 +44,8 @@ import { removeRelayRecord } from './relay-records.ts';
 import { ClaimHeldElsewhere } from './remote.ts';
 import { releaseWorkspace } from './workspace.ts';
 import { endingOf } from './link-ending.ts';
-import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
+import { harnessSeen, muteEnded, muteFound, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
+import { muteText } from './mute.ts';
 import { agentNamed } from './placement.ts';
 import { DEFAULT_INACTIVE_MS, INACTIVE_BATCH_WAIT_MS, batchedNotice, inactiveDueAfter, releasable } from './inactivity.ts';
 import { busyAt, inactiveNoticed, judgedFarFrom, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
@@ -2030,6 +2031,19 @@ export class Watcher {
       const held = child.judgedFar?.paneId === pane ? child.judgedFar : undefined;
       const after = held?.after === undefined ? verdict.completionSeq : verdict.completionSeq === undefined ? held.after : Math.max(held.after, verdict.completionSeq);
       if (!held || held.after !== after) updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after));
+      return;
+    }
+    if (verdict.event === 'mute') {
+      // The finding of #552 for a child on another machine, written through the same owner as a local one.
+      const mute = verdict.mute;
+      if (!mute || child.mute) return;
+      updateChild(this.parentId, child.id, (entry) => muteFound(entry, mute));
+      this.offer(child, 'mute', muteText(child, mute, false));
+      this.publish();
+      return;
+    }
+    if (verdict.event === 'heard') {
+      if (child.mute) updateChild(this.parentId, child.id, (entry) => muteEnded(entry));
       return;
     }
     if (verdict.event === 'stuck') {

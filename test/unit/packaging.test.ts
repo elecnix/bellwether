@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { PLUGIN_FILES } from '../../scripts/plugin-build.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -32,8 +33,9 @@ test('the plugin names its MCP server bellwether and starts the channel its tree
     /^\$\{CLAUDE_PLUGIN_ROOT\}\/plugin\/dist\/integrations\/claude\/channel\.js$/,
     'the bellwether server must start the compiled channel from the plugin root, because a marketplace install has no node_modules',
   );
-  const file = entry.replace('${CLAUDE_PLUGIN_ROOT}', root);
-  assert.ok(fs.existsSync(path.join(file)), `${file} is missing, so the plugin's server cannot start`);
+  // Main does not track plugin/dist (issue #734). The build writes this file,
+  // and test/integration/plugin-install.test.ts starts it from a fresh build.
+  assert.ok(PLUGIN_FILES.includes(entry.replace('${CLAUDE_PLUGIN_ROOT}/plugin/dist/', '')), `${entry} is a file the plugin build writes`);
 
   const channels = plugin.channels ?? [];
   assert.ok(

@@ -18,6 +18,7 @@ import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { CLAUDE_DRAFT, CLAUDE_EMPTY, CLAUDE_GHOST, CLAUDE_GHOST_QUESTION, CODEX_GHOST, PERMISSION_DIMMED, SUGGESTION, TRUST_FAINT_ACCEPT, TYPED, paneReadAnswer } from '../fixtures/ghost-screens.ts';
+import { until } from '../fixtures/until.ts';
 
 const PANE = 'w1:p1';
 const INPUT = /send_keys|send_text|send_input|^pane\.run$|^agent\.prompt$/;
@@ -90,14 +91,6 @@ async function rig(t: test.TestContext, pane: Pane, kind = 'claude'): Promise<Ri
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: string, check: () => boolean, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(5);
-  }
-}
 
 function assertNoInput(r: Rig): void {
   assert.deepEqual(r.fake.requests.filter((request) => INPUT.test(request.method)).map((request) => request.method), []);

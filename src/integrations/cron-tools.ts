@@ -9,6 +9,7 @@ import type { HerdrClient } from '../core/herdr-client.ts';
 import { moveEndpoints, type EndpointFor } from '../core/move-endpoint.ts';
 import { readParent } from '../core/registry.ts';
 import { currentChild, lastMessage, lastMessageId, operatorNotice, readLiveness, type TickDeps } from '../core/schedule-tick.ts';
+import { holderOf } from '../core/holder.ts';
 import { addJob, allJobs, endJob, findJob, jobById, jobsOf, replaceJob, resumeJob, ScheduleRefused, SPAWN_PAUSE_LIMIT } from '../core/schedules.ts';
 import type { JobDraft, JobRecord } from '../core/schedule-types.ts';
 import type { SpawnHooks } from '../core/spawn.ts';
@@ -186,6 +187,12 @@ export interface CronOperator {
  * machine. An end or a resume tells the job's owner, in its own channel,
  * that the command line did it and which command.
  */
+/** Who holds an owner's record, for `bellwether cron list`: a session's harness and folder, or a workflow. */
+function ownerText(owner: ParentRecord): string {
+  const holder = holderOf(owner);
+  return holder.kind === 'session' ? `${holder.harness} in ${owner.cwd}` : `workflow ${holder.workflowId}`;
+}
+
 export async function cronForOperator(operator: CronOperator, ask: { op: 'list' | 'remove' | 'resume'; job?: string; stopAgent?: boolean; by: string }): Promise<string> {
   const { deps } = operator;
   const parents = deps.parents();
@@ -195,7 +202,7 @@ export async function cronForOperator(operator: CronOperator, ask: { op: 'list' 
     const blocks: string[] = [];
     for (const job of jobs) {
       const owner = parents.find((record) => record.id === job.owner);
-      const head = `owner ${job.owner}${owner ? ` (${owner.harness} in ${owner.cwd})` : ""}`;
+      const head = `owner ${job.owner}${owner ? ` (${ownerText(owner)})` : ""}`;
       blocks.push(owner ? `${await jobLines(deps, owner, job, deps.now())}\n  ${head}` : `${job.name} (${job.id}): ${job.state}, ${scheduleText(job.schedule)}, until ${job.until}.\n  ${head}, whose registry this machine no longer holds.`);
     }
     return blocks.join('\n\n');

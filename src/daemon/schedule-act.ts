@@ -5,7 +5,8 @@
 // holds, so a test can hand the decision its own.
 import { resolveRouteOn } from '../core/routes.ts';
 import type { JobRecord } from '../core/schedule-types.ts';
-import type { HerdrClient } from '../core/herdr-client.ts';
+import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import { HerdrClient } from '../core/herdr-client.ts';
 import { hostOf, LOCAL_HOST } from '../core/machine.ts';
 import type { ClientFor } from '../core/machine.ts';
 import type { RemoteOps } from '../core/remote.ts';
@@ -28,8 +29,10 @@ export interface ScheduleActOptions {
   store: Store;
   log: (line: string) => void;
   now: () => number;
-  /** The herdr this daemon runs in, and every saved machine it can reach. */
+  /** Every saved machine this daemon can reach. A child on this machine uses its owner's herdr instead (ownerClient). */
   clientFor: ClientFor;
+  /** The client for a herdr socket an owner's record names. Tests pass their own. */
+  herdrAt?: (socket: string) => HerdrClient;
   /** The daemon's way into a child's session. */
   inbox?: Inbox;
   /** The relay connections, for a child a job starts on another machine. */
@@ -50,13 +53,27 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
     log: options.log,
     parents: () => listParents(),
     liveness: options.liveness,
-    clientFor: options.clientFor,
+    clientFor: (host, owner) => ownerClient(options, host, owner),
     archived: options.archived ?? ((owner, childId) => archivedRecord(owner, childId)),
     spawn: (request) => startScheduled(options, request),
     routeRefusal: (job, name) => routeRefusal(options, job, name),
     send: (request) => pushTick(options, request),
     notify: (notice) => notifyOwner(options, notice),
   };
+}
+
+/**
+ * The herdr that holds an owner's children on a machine, by the one rule in
+ * src/core/herdr-link.ts: beside its live children there, else beside its
+ * last hello here, else the machine file's session. With none of the three,
+ * it is the daemon's own client for this machine.
+ */
+export async function ownerClient(options: Pick<ScheduleActOptions, 'clientFor' | 'herdrAt'>, host: string, owner: ParentRecord): Promise<HerdrClient> {
+  if (host !== LOCAL_HOST) return options.clientFor(host, farChildrenSession(owner, host));
+  const held = localChildrenHerdr(owner);
+  // With no child, no hello and no machine file entry, the daemon's own client for this machine decides: it reads the file at each call, or says what is unset.
+  if ('none' in held) return options.clientFor(host);
+  return options.herdrAt ? options.herdrAt(held.socket) : new HerdrClient({ socketPath: held.socket });
 }
 
 /**
@@ -95,7 +112,7 @@ async function startScheduled(options: ScheduleActOptions, request: SpawnRequest
   const host = job.spawn.machine ?? LOCAL_HOST;
   // The one mapping cron_add's preflight checks, so the tick starts the spawn that was checked.
   const spawnOptions = jobSpawnOptions(job.spawn, name, { prompt: jobBrief(job, tick), maxDepth: depth.ceiling, spawnerCeiling: depth.spawnerCeiling });
-  const client = await options.clientFor(host);
+  const client = await ownerClient(options, host, record);
   const { child } = await spawnChild(client, record, spawnOptions, undefined, {
     ...(options.remote
       ? {
@@ -106,7 +123,7 @@ async function startScheduled(options: ScheduleActOptions, request: SpawnRequest
       : {}),
     ...(options.inbox ? { inbox: options.inbox } : {}),
     from: `Bellwether, at the scheduled job ${job.name}`,
-    localWorkspaces: async () => parseWorkspaces(await options.clientFor(LOCAL_HOST).then((client) => client.workspaceList())),
+    localWorkspaces: async () => parseWorkspaces(await ownerClient(options, LOCAL_HOST, record).then((local) => local.workspaceList())),
   });
   options.adopted?.(record.id, child.id);
   options.log(`schedule: job ${job.name} started ${child.name} (${child.id}) at tick ${tick}, in pane ${child.paneId}`);
@@ -119,7 +136,7 @@ async function pushTick(options: ScheduleActOptions, request: SendRequest): Prom
   const record = ownerRecord(owner.id);
   const held = record ? childById(record, child.id) : undefined;
   if (!held) throw new Error(`${child.name} is not in ${owner.id}'s registry any more`);
-  const client: HerdrClient = await options.clientFor(hostOf(held));
+  const client: HerdrClient = await ownerClient(options, hostOf(held), record!);
   const outcome = await messageChild({
     herdr: client,
     parentId: record!.id,

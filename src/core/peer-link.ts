@@ -17,6 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { adoptTarget } from './adopt.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
+import { holderOf, requireSession, sessionIfWhole } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { sameSession } from './pane-fate.ts';
 import { linkPeerEntry, newPeerToken, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, type PeerEntry } from './peers.ts';
@@ -103,8 +104,12 @@ export function addressOf(record: ParentRecord, childId?: string): string {
 /** What a session is called to a peer: its own name, the name its parent knows it by, or herdr's name for its pane. */
 function nameOf(record: ParentRecord, paneName?: string): string {
   const asChild = record.childId ? localParentOf(record.childId)?.child.name : undefined;
-  return record.agentName ?? asChild ?? paneName ?? `${record.harness} session ${record.session}`;
+  const known = record.agentName ?? asChild ?? paneName;
+  if (known) return known;
+  const holder = holderOf(record);
+  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`;
 }
+
 
 /**
  * The registry record on this machine that a session herdr reports in a pane
@@ -113,7 +118,8 @@ function nameOf(record: ParentRecord, paneName?: string): string {
  * the pane wins.
  */
 export function recordOfSession(session: string, paneId?: string): ParentRecord | undefined {
-  const matches = listParents().filter((record) => sameSession(session, record.session));
+  // A workflow's record runs no session, so no pane holds one of its.
+  const matches = listParents().filter((record) => sameSession(session, sessionIfWhole(record)?.session ?? ''));
   return matches.find((record) => record.paneId === paneId) ?? (matches.length === 1 ? matches[0] : undefined);
 }
 
@@ -177,7 +183,7 @@ export async function acceptPeerLink(ask: RelayPeerAsk, options: { fromAfar?: bo
   const address = addressOf(target);
   if (address === ask.by) throw new Error('A session cannot link with itself. Nothing was linked.');
   const name = nameOf(target, ask.paneName);
-  const kind = target.harness;
+  const kind = requireSession(target, 'A peer link').harness;
   const known = readPeerBook(address)?.peers.find((peer) => peer.address === ask.by);
   // A probe writes nothing. A freeing's pair keeps its token to itself: the caller's own book holds the same one.
   if (!ask.token) return { address, name, kind, token: known?.relation === 'peer' ? known.token : '', already: !!known, ...(known ? { relation: known.relation, since: known.since } : {}) };
@@ -222,25 +228,27 @@ function named(record: ParentRecord, target: string, machine?: string): Named {
 export async function linkPeer(hooks: PeerLinkHooks, parentId: string, caller: CallerIdentity, input: { target: string; machine?: string; reason?: string }): Promise<string> {
   const record = readParent(parentId);
   if (!record) throw new Error(`No Bellwether registry for ${parentId}, so this session has no record to keep a peer's address.`);
+  const held = requireSession(record, 'agent_peer');
   const self = addressOf(record, caller.childId);
   const reason = input.reason?.trim() || undefined;
   const where = named(record, input.target, input.machine);
   const client = await hooks.clientFor(where.host);
   if (where.record) {
     const agents = await client.agentList();
-    const running = agents.find((pane) => sameSession(pane.agentSessionId, where.record?.session ?? ''));
-    if (!running) throw new Error(`${where.record.agentName ?? where.record.id} has exited: herdr shows no pane holding session ${where.record.session}, so there is no session to link with. Nothing was linked.`);
+    const targetSession = requireSession(where.record, 'A peer link').session;
+    const running = agents.find((pane) => sameSession(pane.agentSessionId, targetSession));
+    if (!running) throw new Error(`${where.record.agentName ?? where.record.id} has exited: herdr shows no pane holding session ${targetSession}, so there is no session to link with. Nothing was linked.`);
     where.lookup = running.paneId;
   }
   if (!where.lookup) throw new Error(`${input.target} names no pane. Nothing was linked.`);
   const pane = await liveAgent(client, where.host, where.lookup);
   const session = pane.agentSessionId;
   if (!session) throw new Error(`herdr has not reported the session in pane ${pane.paneId} on ${place(where.host)}, so nothing could find that session's record. Link it once herdr reports one. Nothing was linked.`);
-  if (where.host === LOCAL_HOST && (pane.paneId === record.paneId || sameSession(session, record.session))) throw new Error('A session cannot link with itself: that pane is your own. Nothing was linked.');
+  if (where.host === LOCAL_HOST && (pane.paneId === record.paneId || sameSession(session, held.session))) throw new Error('A session cannot link with itself: that pane is your own. Nothing was linked.');
   const here = where.host === LOCAL_HOST ? client : await hooks.clientFor(LOCAL_HOST);
   const selfName = nameOf(record, (await here.agentList().catch(() => [])).find((each) => each.paneId === record.paneId)?.name);
   const at = new Date().toISOString();
-  const base: RelayPeerAsk = { parentId: record.id, by: self, byName: selfName, byKind: record.harness, at, ...(reason ? { reason } : {}), paneId: pane.paneId, session, ...(pane.name ? { paneName: pane.name } : {}) };
+  const base: RelayPeerAsk = { parentId: record.id, by: self, byName: selfName, byKind: held.harness, at, ...(reason ? { reason } : {}), paneId: pane.paneId, session, ...(pane.name ? { paneName: pane.name } : {}) };
   const ask = (asked: RelayPeerAsk): Promise<RelayPeerAnswer> => {
     if (where.host === LOCAL_HOST) return acceptPeerLink(asked, hooks.log ? { log: hooks.log } : {});
     if (!hooks.relayLink) throw new Error(`${input.target} runs on machine ${where.host}, and this session holds no relay link to record the link there. Nothing was linked.`);

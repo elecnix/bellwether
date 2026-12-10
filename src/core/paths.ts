@@ -235,6 +235,31 @@ export function watchesDir(home = bellwetherHome()): string {
   return path.join(home, 'watches');
 }
 
+/** Every workflow's directory: its record and its journal (docs/design/workflows.md). */
+export function workflowsDir(home = bellwetherHome()): string {
+  return path.join(home, 'workflows');
+}
+
+/** One workflow's directory, mode 0700. */
+export function workflowDir(workflowId: string, home = bellwetherHome()): string {
+  return path.join(workflowsDir(home), slug(workflowId));
+}
+
+/** The workflow's record, mode 0600. */
+export function workflowRecordPath(workflowId: string, home = bellwetherHome()): string {
+  return path.join(workflowDir(workflowId, home), 'workflow.json');
+}
+
+/** The pid file of the workflow's runner, so a daemon that starts after a crash ends the runner an earlier one left. */
+export function workflowRunnerPidPath(workflowId: string, home = bellwetherHome()): string {
+  return path.join(workflowDir(workflowId, home), 'runner.pid');
+}
+
+/** The workflow's journal: one appended line per dispatch, spawn and settle. */
+export function workflowJournalPath(workflowId: string, home = bellwetherHome()): string {
+  return path.join(workflowDir(workflowId, home), 'journal.jsonl');
+}
+
 /** One watch's directory, mode 0700. */
 export function watchDir(watchId: string, home = bellwetherHome()): string {
   return path.join(watchesDir(home), slug(watchId));

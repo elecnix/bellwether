@@ -363,7 +363,7 @@ export interface RestartStall {
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
 /** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute';
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -551,6 +551,13 @@ export interface ChildRecord {
    */
   readonly host: string;
   /**
+   * The herdr the child's pane lives in, recorded at its start and never
+   * resolved again (issue #504): the socket on this machine, the session name
+   * on a far one. A holder's live children on one machine all name the same
+   * one (src/core/herdr-link.ts). A record from before 0.1.36 has none.
+   */
+  readonly paneHerdr?: string;
+  /**
    * How the child first came under this parent. An older record means spawn.
    * It stays as provenance: how the parent holds the child now is
    * `heldByAdoption` in src/core/authority.ts, which also reads `launchedAt`.
@@ -613,6 +620,13 @@ export interface ChildRecord {
   depthRequests?: DepthRequest[];
   /** Every raise of the ceiling: who granted it, when, how far and why. */
   depthGrants?: DepthGrant[];
+  /**
+   * Each grant to a child on another machine that its machine has not
+   * confirmed yet (issue #610). The grant goes here before it is sent, the
+   * relay link sends it again each time it comes up, and the answer moves it
+   * to `depthGrants`. `src/core/requests.ts` writes it.
+   */
+  readonly depthFarGrants?: readonly FarDepthGrant[];
   /**
    * Each brief the child was started on, oldest first: the spawn's prompt,
    * then each resume's. Every one has its own file on this machine, so no
@@ -1017,6 +1031,33 @@ export interface DepthRequest {
 }
 
 /**
+ * A depth grant to a child on another machine, saved on the child's record
+ * before it is sent there (issue #610). It stays until that machine answers,
+ * and the request id makes the write there happen once however often it goes.
+ */
+export interface FarDepthGrant {
+  requestId: string;
+  /** The machine the child runs on, as its record names it. */
+  host: string;
+  /** The ceiling granted: the child's depth plus the levels. */
+  ceiling: number;
+  levels: number;
+  by: string;
+  reason?: string;
+  savedAt: string;
+}
+
+/** A depth request a child on another machine made there, on its way to the daemon that holds its record (issue #610). */
+export interface FarDepthRequest {
+  /** The id the child heard, which its record here keeps. */
+  request: string;
+  levels: number;
+  /** The ceiling asked for: the child's depth plus levels. */
+  ceiling: number;
+  reason: string;
+}
+
+/**
  * One message a parent sent a child, and how it got there. `src/core/delivery.ts`
  * writes every field that says what became of it, and names its phase. `session` means
  * the child's own Bellwether server or extension put it in the session as a
@@ -1193,8 +1234,19 @@ export interface ParentRecord {
   /** The registry layout. A file without one predates version 2. */
   schema?: number;
   id: string;
-  harness: Harness;
-  session: string;
+  /**
+   * Who holds the record: a session, or a workflow whose steps are its
+   * children (docs/design/workflows.md). Absent means a session, as in every
+   * record written before workflows. src/core/workflows.ts alone writes
+   * `workflow`, and every reader asks src/core/holder.ts which it is.
+   */
+  readonly holder?: 'session' | 'workflow';
+  /** The workflow that holds the record, when `holder` is `workflow`. */
+  readonly workflowId?: string;
+  /** The harness of the session that holds the record. A workflow's record has none. Read it through holderOf. */
+  harness?: Harness;
+  /** The harness session that holds the record. A workflow's record has none. Read it through holderOf. */
+  session?: string;
   host: string;
   /**
    * The id of the machine whose daemon wrote this record, from that machine's
@@ -1502,6 +1554,8 @@ export interface SpoolReport {
    * owner (issue #629): the job that held, or paused, and how it is called.
    */
   schedule?: ScheduleNotice;
+  /** The end of a workflow the session started. */
+  workflow?: WorkflowNotice;
   /**
    * Set on a line that carries no report but the daemon's finding that a live
    * child cannot report (issue #552): what it saw, and what the child lost.
@@ -1525,6 +1579,14 @@ export interface MuteNotice extends ChildMute {
 }
 
 /** What a scheduled job's notice to its owner carries: which job, and what it did (issue #629). */
+/** The end of a workflow, told once to the session that started it (docs/design/workflows.md). */
+export interface WorkflowNotice {
+  /** The workflow's id, which is no child's id, so the notice names it under `workflow:<id>`. */
+  workflow: string;
+  name: string;
+  outcome: 'done' | 'failed' | 'stopped';
+}
+
 export interface ScheduleNotice {
   /** The job's id, which is no child's id, so the notice names it under `job:<id>`. */
   job: string;
@@ -1585,8 +1647,8 @@ export interface ModelPair {
   id: string;
 }
 
-/** How a parent's daemon stands with one remote host. */
-export type RelayLinkStatus = 'connecting' | 'connected' | 'reconnecting';
+/** How a parent's daemon stands with one remote host. `closed` is listed only to a reader that asks for closed links (issue #699). */
+export type RelayLinkStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export interface RelayHostState {
   /** The herdr machine the children run on, as their records name it. */
@@ -1596,6 +1658,10 @@ export interface RelayHostState {
   status: RelayLinkStatus;
   /** When the link entered its status. */
   since: string;
+  /** When this daemon closed the link because no live work needed it, on a `closed` entry only (issue #699). */
+  closedAt?: string;
+  /** Why it closed, in the daemon's own words. */
+  closedReason?: string;
   /**
    * Why the newest connection failed. A close that was meant is a stop, and
    * goes in `lastStoppedAt` instead, so a machine that works never reads as

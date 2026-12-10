@@ -3,7 +3,11 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { splitNotice } from '../core/herdr-link.ts';
+import { sessionIfWhole, sessionOf } from '../core/holder.ts';
+import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
+import { MemoryWatch } from './process-keeper.ts';
 import { tightenHome } from '../core/private-modes.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
@@ -21,7 +25,8 @@ import { onStoreChanged } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
+import { machineHerdrResolver, startMachineHerdr } from '../core/machine-config.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
@@ -29,7 +34,7 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
-import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
+import { acquire, isAlive, readLock, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -79,6 +84,7 @@ import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
+import { REQUEST_DEPTH_TOOL, acceptDepthRequestFromAfar, acceptFarDepth, farDepthAsked, farDepthRequest } from '../core/depth.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
@@ -87,6 +93,9 @@ import type { WatchEvent } from '../core/watch-types.ts';
 import { store as homeStore } from '../core/store/index.ts';
 import { ScheduleClock } from './schedule-clock.ts';
 import { scheduleDeps } from './schedule-act.ts';
+import { WorkflowSupervisor } from './workflow-supervisor.ts';
+import { WorkflowEngine } from './workflow-engine.ts';
+import { workflowHost } from './workflow-host.ts';
 import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
 import { archivedRecord } from '../core/exited.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
@@ -138,6 +147,13 @@ export interface DaemonOptions {
   foreground?: boolean;
   /** The process that started this daemon, which the lock records so doctor can name the session behind it (issue #131). */
   starter?: DaemonStarter;
+  /**
+   * Resolve this machine's herdr session once the lock is taken, seeding the
+   * machine file when it names none, and send every herdr read of this process
+   * that names no socket there (issue #504). The two entries that run a real
+   * daemon set it, and a test's in-process daemon does not.
+   */
+  machineHerdr?: boolean;
   /** The watch supervisor, which a test builds with its own plugin directories and waits. Default: one over this home's plugins. */
   watchSupervisor?: (onEvent: (event: WatchEvent) => void) => WatchSupervisor;
   /** How long the daemon waits, after it starts or a child's connection is refused or closes, before it calls a live child mute (issue #552). Default 60 s. */
@@ -179,6 +195,12 @@ export interface DaemonOptions {
    * with it (docs/design/scheduled-spawns.md).
    */
   scheduleClock?: ScheduleClock;
+  /** The command that starts a workflow's runner, which a test replaces with its stand-in. */
+  workflowRunner?: () => string[];
+  /** How long a runner may stay silent before the daemon ends it, shortened by a test. */
+  workflowStallMs?: number;
+  /** The wait before a crashed runner starts again, shortened by a test. */
+  workflowRestartDelay?: (crashes: number) => number;
 }
 
 export interface Daemon {
@@ -243,6 +265,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // The turn clocks of this daemon's children, which belong to it alone: a
   // process can run several daemons, and child ids repeat across homes (issue #693).
   const activity = new ActivityBook();
+  /** The one memory watch over the process groups this daemon supervises, stopped at its close. */
+  const memoryWatch = new MemoryWatch();
   const builtInTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
   // A session's tools are Bellwether's own and the plugin tools its visibility includes (docs/design/watch-plugins.md).
   let bus: PluginBus | undefined;
@@ -283,6 +307,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (await canConnect(options.socketPath)) throw new DaemonRunning(options.socketPath, home, readLock(home));
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
+
+  // Only the daemon that holds the lock may seed the machine file, so a start
+  // that finds another daemon serving never writes it (issue #504).
+  /** The resolver this daemon put on the process, which its close takes away again. */
+  let machineResolver: (() => string) | undefined;
+  if (options.machineHerdr) {
+    const machine = await startMachineHerdr({ home, log });
+    machineResolver = machineHerdrResolver(machine);
+    useMachineHerdr(machineResolver);
+    recordLockHerdr(home, machine.socket ?? '', pid);
+  }
 
   // A home a release before issue #487 wrote keeps 0644 records and 0755
   // directories until something writes them again, so the daemon narrows them
@@ -364,7 +399,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const answer = (result: ResumeAnswer): void => reply({ type: 'resume-result', key: request.key, ...result });
     void (resumeService as ResumeService).request(request, requester, answer).then(answer);
   };
-  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
+  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, memoryWatch, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
   /** The clock over the scheduled jobs, which keeps the daemon up while a job ticks (docs/design/scheduled-spawns.md). */
   const scheduleClock =
     options.scheduleClock ??
@@ -414,7 +449,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     closeResolve = resolve;
   });
 
-  const herdrOfThisMachine = options.herdr ?? (() => new HerdrClient());
+  const herdrOfThisMachine = options.herdr ?? (() => machineHerdrClient());
   /** The quiet pass that runs now. A later call asks for one more pass after it. */
   let quietRun: Promise<void> | undefined;
   let quietAgain = false;
@@ -437,9 +472,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       try {
         do {
           quietAgain = false;
-          const client = herdrOfThisMachine();
           const exits = await reconcileQuietParents({
-            client,
+            clientAt: (socket) => (options.herdr ? options.herdr() : new HerdrClient({ socketPath: socket })),
             // Once this daemon closes, every session counts as connected, so a pass in flight writes no exit.
             connected: (parentId) => closed || services.has(parentId),
             log,
@@ -447,12 +481,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             retireOps,
             retireFar: (host, ask) => links.retire(host, ask),
           });
-          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: this machine's herdr no longer lists pane ${exit.paneId}`);
+          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: the herdr of that session's last hello no longer lists pane ${exit.paneId}`);
           // The relay records: a parent's daemon said what its registry holds,
           // so a record for a child that parent dropped can go (issue #428).
           let agents: Awaited<ReturnType<HerdrClient['agentList']>> | undefined;
           try {
-            agents = await client.agentList();
+            // A far parent's children live in the session the machine file records, which this daemon's own reads dial.
+            agents = await herdrOfThisMachine().agentList();
           } catch {
             // Not being able to ask is no proof that a child stopped, so the loose match keeps its record.
           }
@@ -1348,6 +1383,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const id = parentIdOf(parent);
     const existing = services.get(id);
     if (existing) return { parentId: id, service: existing };
+    const service = serviceAt(parent, id);
+    service.onEvents((entries) => {
+      push(id, entries, service);
+      // A child that started or exited changes which hosts need a connection.
+      links.sync();
+    });
+    return { parentId: id, service };
+  };
+
+  /** The service for one parent record: a session's, or a workflow's, which no adapter connects for. */
+  const serviceAt = (parent: ParentHello, id: string): ParentService => {
     const service = factory(parent, id, {
       links,
       log,
@@ -1388,17 +1434,54 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
     });
     services.set(id, service);
-    service.onEvents((entries) => {
-      push(id, entries, service);
-      // A child that started or exited changes which hosts need a connection.
-      links.sync();
-    });
-    return { parentId: id, service };
+    return service;
   };
+
+  /**
+   * The workflows on this machine (docs/design/workflows.md). Each runs its
+   * script in a runner the supervisor keeps, and its steps are children of
+   * its own parent record, whose service the engine reads in place of an
+   * adapter.
+   */
+  const workflowSupervisor = new WorkflowSupervisor({
+    memoryWatch,
+    handlers: { onCall: (...args) => workflowEngine.handlers.onCall(...args), onPhase: (...args) => workflowEngine.handlers.onPhase?.(...args), onLog: (...args) => workflowEngine.handlers.onLog?.(...args), onReturn: (...args) => workflowEngine.handlers.onReturn(...args), onCrash: (...args) => workflowEngine.handlers.onCrash(...args) },
+    log,
+    ...(options.workflowRunner ? { command: options.workflowRunner } : {}),
+    ...(options.workflowStallMs === undefined ? {} : { stallMs: options.workflowStallMs }),
+  });
+  const holderService = (holder: ParentRecord): ParentService => {
+    const existing = services.get(holder.id);
+    if (existing) return existing;
+    const ownerId = homeStore().workflow(holder.workflowId ?? '')?.ownerId;
+    const owner = ownerId ? readParent(ownerId) : undefined;
+    // A workflow's record already exists, so the service never reads the harness or session a hello would give.
+    const hello: ParentHello = { harness: (owner && sessionIfWhole(owner)?.harness) ?? 'claude-code', session: holder.id, cwd: holder.cwd, host: holder.host ?? LOCAL_HOST, depth: holder.depth ?? 1, herdrSocket: holder.herdrSocket ?? owner?.herdrSocket ?? '' };
+    return serviceAt(hello, holder.id);
+  };
+  const workflowEngine: WorkflowEngine = new WorkflowEngine({
+    ...workflowHost({
+      store: homeStore(),
+      log,
+      now,
+      herdrAt: (socketPath) => (options.herdr ? options.herdr() : new HerdrClient({ socketPath })),
+      inbox,
+      holderService,
+      closeHolderService: (holderId) => {
+        services.get(holderId)?.stop();
+        services.delete(holderId);
+      },
+      adopted: (holderId, childId) => services.get(holderId)?.adopted?.(childId),
+    }),
+    runner: workflowSupervisor,
+    ...(options.workflowRestartDelay ? { restartDelay: options.workflowRestartDelay } : {}),
+  });
 
   const close = async (): Promise<void> => {
     if (closing) return closing;
     closed = true;
+    // A process that runs a daemon again, as a test does, must not read this one's machine file through a hook it left.
+    if (machineResolver) useMachineHerdr(undefined);
     if (drainTimer) clearInterval(drainTimer);
     for (const timer of muteTimers.values()) clearTimeout(timer);
     muteTimers.clear();
@@ -1406,7 +1489,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never
     // beside a plugin this one still runs.
     await supervisor.stopAll().catch((error: Error) => log(`could not stop every watch plugin: ${error.message}`));
+    memoryWatch.stop();
     await scheduleClock.stop().catch((error: Error) => log(`could not stop the schedule clock: ${error.message}`));
+    // A workflow stays running when its runner stops here: the next daemon replays its script from the journal.
+    await workflowEngine.drain().catch((error: Error) => log(`could not stop every workflow runner: ${error.message}`));
+    await workflowSupervisor.stopAll().catch((error: Error) => log(`could not stop every workflow runner: ${error.message}`));
     const serverClosed = new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
     for (const stops of paneWatches.values()) for (const stop of stops) stop();
     paneWatches.clear();
@@ -1494,7 +1581,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // A report for a parent on another machine waits on disk, and that parent's daemon starts this one to collect it.
     // A daemon that runs a watch stays up, as one with a relay bridge connected does: nothing else would run its plugins.
     // A job that still ticks keeps the daemon up, as an armed watch does: nothing else runs its clock.
-    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches() && !scheduleClock.holdsActiveJobs()) {
+    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches() && !scheduleClock.holdsActiveJobs() && !workflowEngine.active()) {
       log('idle: closing the daemon');
       void close();
     }
@@ -1531,6 +1618,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(entry.build ? { build: entry.build } : {}),
       protocol: entry.protocol,
       connectedAt: entry.connectedAt,
+      ...(entry.parent.herdrSocket ? { herdrSocket: entry.parent.herdrSocket } : {}),
       liveChildren: record ? record.children.filter((child) => !child.exitedAt).length : 0,
       unread: service ? service.pending().length : 0,
       ...(service?.herdrConnections ? { herdrConnections: service.herdrConnections() } : {}),
@@ -1685,7 +1773,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const text = typeof args['text'] === 'string' ? args['text'].trim() : '';
       if (!text) throw new Error('peer_send needs both to and text');
       const id = `m-${crypto.randomBytes(4).toString('hex')}`;
-      return outbox.peer({ childId: linked.address }, linked.entry.registryId, { to: linked.entry.address, token: linked.entry.token, id, name: linked.book.name, kind: own?.harness ?? 'agent' }, text, linked.entry.name);
+      return outbox.peer({ childId: linked.address }, linked.entry.registryId, { to: linked.entry.address, token: linked.entry.token, id, name: linked.book.name, kind: (own ? sessionOf(own)?.harness : undefined) ?? 'agent' }, text, linked.entry.name);
     }
     const entry = findPeer(book, to);
     if (!book || !entry || entry.relation !== 'former-parent' || entry.host || !entry.registryId) return undefined;
@@ -1705,6 +1793,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * request waits in the relay outbox for the daemon that holds the record, as
    * a retirement does, and only names, purposes and public keys cross.
    */
+  /**
+   * agent_request_depth from a child whose record belongs to another machine
+   * (issue #610): the request waits in the outbox for that machine's daemon,
+   * which writes it on the child's record and puts it in the parent's spool.
+   */
+  const relayDepthRequest = (args: Record<string, unknown>, caller: CallerIdentity): string | undefined => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.adopted || record.retiredAt) return undefined;
+    const session = listParents().find((entry) => entry.childId === childId);
+    const levels = typeof args['levels'] === 'number' ? args['levels'] : Number.NaN;
+    const asked = farDepthRequest(session, levels, typeof args['reason'] === 'string' ? args['reason'] : '');
+    if ('answer' in asked) return asked.answer;
+    return farDepthAsked(asked.ask, session?.maxDepth ?? asked.ask.ceiling - asked.ask.levels, outbox.depthRequest(record, asked.ask));
+  };
+
   const relaySecretRequest = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
@@ -1920,6 +2025,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (outcome.refused) return { refused: outcome.refused };
       log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return { answer: outcome.answer };
+    }
+    if (report.depthRequest) {
+      // Not a report: a child on that machine asks for more depth, and this daemon holds its record (issue #610).
+      acceptDepthRequestFromAfar(route.parent.id, route.child.id, report.depthRequest);
+      log(`depth request ${report.depthRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
+      return {};
     }
     if (report.secretDropped) {
       // Not a report: whether the child's adapter deleted a revoked value (issue #321).
@@ -2261,7 +2372,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const answer = await takeParentCross({ clientFor: machineClients(new HerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
+          const answer = await takeParentCross({ clientFor: machineClients(machineHerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
           log(`crossing-take: ${request.parentId} taken, pane ${answer.paneId}, told ${answer.told.length}, untold ${answer.untold.length}`);
           reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         } catch (error) {
@@ -2590,6 +2701,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'relay-depth') {
+        // A parent's daemon on another machine grants depth to a child here (issue #610): the ceiling this machine's spawns check.
+        const answer = acceptFarDepth({ parentId: request.parentId, childId: request.childId, requestId: request.requestId, ceiling: request.ceiling, by: request.by, ...(request.reason ? { reason: request.reason } : {}) });
+        log(`relay-depth ${request.requestId} from ${request.parentId} for child ${request.childId}: ${'refused' in answer ? `refused: ${answer.refused}` : `ceiling ${answer.ceiling}`}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
       if (request.type === 'relay-peer') {
         // A session on another machine links with a session this machine runs, as peers (issue #686): the target's side of the pair goes here.
         try {
@@ -2738,7 +2856,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-status') {
-        reply({ type: 'relay-status', id: request.id, hosts: links.states() });
+        reply({ type: 'relay-status', id: request.id, hosts: links.states({ closed: request.closed === true }) });
         return;
       }
       if (request.type === 'hello') {
@@ -2808,6 +2926,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
         // A session restarted on another route or model reads what changed once, in its session.
         if (!hello.childId && request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
+        // A hello from another herdr session while this session's children live elsewhere here: said once, at this hello (issue #504).
+        const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, hello.herdrSocket) : undefined;
+        if (split && socket.writable) {
+          socket.write(formatReply({ type: 'message', message: { id: `hs_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text: split, at: new Date().toISOString() } }));
+          log(`told session ${session.parentId} that its children here stay in another herdr session`);
+        }
         // A child's session that reconnects, after a hand-over or a restart of its server, takes again what it has not read.
         // An adopted session's adapter, which says hello without a child id, takes them by the adoption of its pane.
         const replayTo = childIdOf(attached.get(socket) as Attached);
@@ -2886,13 +3010,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
           const caller = effectiveCaller(request.caller ?? {}, hello);
+          // An adapter older than agent_patch still calls the three names it
+          // replaced, and keeps their old meaning for as long as this daemon
+          // serves that adapter (issue #593). A newer adapter's call to one is refused by name.
+          ({ tool: request.tool, args: request.args } = translateCall(request.tool, request.args, attached.get(socket)?.client));
           // A plugin's tool goes to the plugin that declared it, never to Bellwether's own tools.
           if (bus?.isPluginTool(request.tool) && hello) {
             const text = await bus.call(sessionKeyOf(hello), request.tool, request.args);
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.
@@ -2949,6 +3077,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   supervisor.armAll();
   // The clock reads every job at its first pass, which is the catch-up tick for each job that came due while no daemon ran (docs/design/scheduled-spawns.md).
   void scheduleClock.start().catch((error: Error) => log(`the schedule clock stopped: ${error.message}`));
+  // Each workflow a daemon left running replays in a new runner, and an end whose notice never went out sends it now.
+  workflowEngine.resumeAll();
   // A watch the daemon owns hears of each machine that gains or loses child records.
   const stopMachines = onStoreChanged(() => supervisor.tellMachines());
 

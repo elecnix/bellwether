@@ -14,7 +14,8 @@ import { configPath } from '../../src/core/channel-config.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { defaultDaemonSocket } from '../../src/daemon/client.ts';
-import { boundsConcurrency, LIVE_HOME, LIVE_SOCKET, LiveBellwetherError } from '../fixtures/isolation.ts';
+import { boundsConcurrency, LIVE_HERDR, LIVE_HOME, LIVE_SOCKET, LiveBellwetherError, LiveHerdrError } from '../fixtures/isolation.ts';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
 
 test('every test script loads the isolation preload', () => {
   assert.ok((globalThis as { __bellwetherIsolation?: string }).__bellwetherIsolation, 'run the tests with --import ./test/fixtures/isolation.ts');
@@ -111,6 +112,18 @@ test('a connection to the live daemon socket is refused before it leaves the pro
   assert.throws(() => net.connect({ path: LIVE_SOCKET }), LiveBellwetherError);
   const server = net.createServer();
   assert.throws(() => server.listen(LIVE_SOCKET), LiveBellwetherError);
+});
+
+// A test that reaches the operator's herdr can open tabs among the agents it
+// runs: a workflow step once did, through a client on the default socket.
+test("a connection to the live herdr's sockets is refused, and the default herdr socket is a scratch path", () => {
+  for (const target of [path.join(LIVE_HERDR, 'herdr.sock'), path.join(LIVE_HERDR, 'sessions', 'example', 'herdr.sock')]) {
+    assert.throws(() => net.createConnection(target), LiveHerdrError);
+    assert.throws(() => net.connect({ path: target }), LiveHerdrError);
+  }
+  const socket = path.resolve(String(process.env['HERDR_SOCKET_PATH']));
+  assert.ok(socket.startsWith(path.resolve(os.tmpdir())), `the default herdr socket is ${socket}`);
+  assert.equal(new HerdrClient().socketPath, socket, 'a client built with no socket reaches the scratch path');
 });
 
 test('the channel config resolves under the scratch root, never the operator\'s own', (t) => {

@@ -23,6 +23,7 @@ import { knowledgeName, type KnowledgeEntry, type KnowledgeRelation } from './kn
 import { learnConsulted, parentRelater, type Relater } from './knowledge-lineage.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
+import { holderOf } from './holder.ts';
 import { herdrView, paneHolding, sameSession } from './pane-fate.ts';
 import { parentId, emptyParent, listParents, readParent, saveParent } from './registry.ts';
 import { localParentOf } from './report.ts';
@@ -84,7 +85,11 @@ export function consultingSession(request: Pick<ConsultRequest, 'from' | 'paneId
   for (const target of named) {
     const direct = readParent(target);
     if (direct) return parentRelater(direct);
-    const bySession = listParents().find((record) => sameSession(record.session, target));
+    const bySession = listParents().find((record) => {
+      // A workflow's record has no session for a request to name.
+      const holder = holderOf(record);
+      return holder.kind === 'session' && sameSession(holder.session, target);
+    });
     if (bySession) return parentRelater(bySession);
     const held = localParentOf(target);
     const own = held?.child.session ? readParent(parentId(held.child.kind, held.child.session.value)) : undefined;

@@ -24,6 +24,7 @@
 import { heldByAdoption, refusal as authorityRefusal } from './authority.ts';
 import { unreadBrief } from './brief-history.ts';
 import { withChildLock } from './child-lock.ts';
+import { holderOf, requireSession, sessionIfWhole } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { localMachineId } from './machine-identity.ts';
 import { isMoving } from './move-plan.ts';
@@ -117,8 +118,12 @@ interface Recipient {
 /** The name a session goes by in a notice: the name its own parent gave it, the name its harness gave it, or its id. */
 export function sessionName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child : undefined;
-  return own?.name ?? record.agentName ?? `${record.harness} session ${record.id}`;
+  const known = own?.name ?? record.agentName;
+  if (known) return known;
+  const holder = holderOf(record);
+  return holder.kind === 'session' ? `${holder.harness} session ${record.id}` : `workflow ${holder.workflowId}`;
 }
+
 
 /** The session id inside a spelling a record keeps, which can be a transcript path. */
 function sessionIdentityOf(session: string): string {
@@ -132,7 +137,7 @@ function sessionIdentityOf(session: string): string {
 function registriesOf(session: string | undefined, addresses: readonly (string | undefined)[]): ParentRecord[] {
   return listParents().filter(
     (record) =>
-      (session !== undefined && record.session === session) ||
+      (session !== undefined && sessionIfWhole(record)?.session === session) ||
       addresses.includes(record.id) ||
       (record.childId !== undefined && addresses.includes(record.childId)) ||
       (record.peerAddress !== undefined && addresses.includes(record.peerAddress)),
@@ -380,6 +385,8 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
   if (why) throw new GiveRefused(why);
   const recipient = how === 'returned' ? returningTo(child, to) : recipientFor(giver, to, hellos, child);
   if (recipient.id === giver.id) throw new GiveRefused(`This session cannot give ${child.name} to itself. Nothing changed.`);
+  const recipientHolder = holderOf(recipient.record);
+  if (recipientHolder.kind === 'workflow') throw new GiveRefused(`${recipient.name} is the workflow ${recipientHolder.workflowId}, whose children are the steps its script starts, so it takes no child given to it. Nothing changed.`);
   if (recipient.id === child.id) throw new GiveRefused(`This session cannot give ${child.name} to itself. Nothing changed.`);
   if (belowChild(giver, child, recipient.record)) throw new GiveRefused(`${recipient.name} sits below ${child.name} in the tree, so giving ${child.name} to it would make the tree a loop. Nothing changed.`);
   const at = new Date().toISOString();
@@ -423,13 +430,14 @@ async function giveUnderLock(hooks: GiveHooks, giverId: string, childId: string,
   // A child on another machine has its relay record moved too, because that record is what routes its reports. A
   // refusal there puts the local move back, so a session that cannot change the machine it does not own changes nothing.
   let doubt: string | undefined;
+  const giverSession = sessionIfWhole(giver)?.session;
   if (host !== LOCAL_HOST) {
     if (!hooks.relayGive) {
       undoGive(giver.id, recipient.id, child);
       throw new GiveRefused(`${child.name} runs on machine ${host}, and this session holds no relay link to record the move there. Nothing changed.`);
     }
     try {
-      await hooks.relayGive(host, { from: giver.id, to: recipient.id, toName: recipient.name, childId: child.id, at, ...(note ? { reason: note } : {}), ...(giver.session ? { fromSession: giver.session } : {}), depth: newDepth, maxDepth });
+      await hooks.relayGive(host, { from: giver.id, to: recipient.id, toName: recipient.name, childId: child.id, at, ...(note ? { reason: note } : {}), ...(giverSession ? { fromSession: giverSession } : {}), depth: newDepth, maxDepth });
     } catch (error) {
       const why = (error as Error).message.replace(/\.$/, '');
       if (hooks.relayLost?.(error) !== true) {
@@ -495,6 +503,7 @@ function undoGive(giverId: string, recipientId: string, child: ChildRecord): voi
 export async function giveChild(hooks: GiveHooks, giverId: string, input: { child: string; to: string; reason?: string }, hellos: readonly string[] = []): Promise<string> {
   const giver = readParent(giverId);
   if (!giver) throw new Error(`No Bellwether registry for ${giverId}.`);
+  requireSession(giver, 'agent_give');
   const child = giver.children.find((entry) => entry.id === input.child || entry.name === input.child || entry.paneId === input.child);
   if (!child) throw new GiveRefused(`No child of this session matches "${input.child}". Call agent_list to see them. Nothing changed.`);
   const to = input.to?.trim();
@@ -602,7 +611,7 @@ function readdressForwards(childId: string, from: string, to: string): number {
 
 /** Put the child's own registry here at the depth it now sits at, which a request it makes is answered from. */
 function adoptOwnRegistry(ask: RelayGiveAsk): string | undefined {
-  const registries = ask.fromSession ? listParents().filter((record) => record.session === ask.fromSession) : [];
+  const registries = ask.fromSession ? listParents().filter((record) => sessionIfWhole(record)?.session === ask.fromSession) : [];
   for (const record of registries) {
     if (!record.children.some((child) => child.id === ask.childId)) continue;
     mutateParent(record.id, (kept) => {

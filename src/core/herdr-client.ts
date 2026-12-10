@@ -5,6 +5,7 @@
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { readMachineConfig, type MachineHerdr } from './machine-file.ts';
 import { detectModal } from './modal.ts';
 import { parseScreen, type Screen } from './screen.ts';
 
@@ -98,22 +99,53 @@ export function configHome(): string {
   return process.env['XDG_CONFIG_HOME'] ?? path.join(os.homedir(), '.config');
 }
 
-function sessionSocket(session: string): string {
-  return path.join(configHome(), 'herdr', 'sessions', session, 'herdr.sock');
+/** The socket of a named herdr session, under herdr's config root. */
+export function sessionSocket(session: string, root: string = configHome()): string {
+  return path.join(root, 'herdr', 'sessions', session, 'herdr.sock');
+}
+
+/** The socket of herdr's default session. */
+export function defaultSocket(root: string = configHome()): string {
+  return path.join(root, 'herdr', 'herdr.sock');
+}
+
+/** The socket a machine file's herdr entry names. */
+export function socketOfMachineHerdr(herdr: MachineHerdr): string {
+  if ('socket' in herdr) return herdr.socket;
+  return herdr.session === 'default' ? defaultSocket() : sessionSocket(herdr.session);
+}
+
+/**
+ * The daemon's own herdr, when this process is a daemon (issue #504). A daemon
+ * watches the session its machine file names, never the one its starter's
+ * environment happens to name, and it throws the refusal that says how to name
+ * one when the machine has none yet.
+ */
+let machineHerdr: (() => string) | undefined;
+
+/** Make every herdr read in this process that names no socket of its own go to the machine's session. Only the daemon's entry calls it. */
+export function useMachineHerdr(resolve: (() => string) | undefined): void {
+  machineHerdr = resolve;
 }
 
 /**
  * herdr's documented socket order: an explicit path, then the session flag,
- * then HERDR_SOCKET_PATH, then HERDR_SESSION, then the default session.
+ * then HERDR_SOCKET_PATH, then HERDR_SESSION, then the default session. A
+ * daemon puts its machine's session in place of the last three, and a command
+ * with no herdr variable, such as one a parent's daemon runs over SSH, reads
+ * the machine file before it takes the default (issue #504).
  */
 export function resolveSocketPath(options: { session?: string; socketPath?: string } = {}): string {
   if (options.socketPath) return options.socketPath;
   if (options.session) return sessionSocket(options.session);
+  if (machineHerdr) return machineHerdr();
   const fromEnv = process.env['HERDR_SOCKET_PATH'];
   if (fromEnv) return fromEnv;
   const envSession = process.env['HERDR_SESSION'];
   if (envSession) return sessionSocket(envSession);
-  return path.join(configHome(), 'herdr', 'herdr.sock');
+  const named = readMachineConfig().herdr;
+  if (named) return socketOfMachineHerdr(named);
+  return defaultSocket();
 }
 
 class NdjsonFrames {
@@ -363,6 +395,24 @@ export function parsePane(value: unknown): HerdrPane | undefined {
 }
 
 /** A thin typed wrapper over one herdr server, local or on a saved machine. */
+/**
+ * This machine's herdr, resolved at each connection rather than once (issue
+ * #504). A daemon whose machine file names no session still builds this
+ * client, and each request then fails with MachineHerdrUnset, which names the
+ * command, where the caller can record it; a session named later takes effect
+ * at the next request, without a new client.
+ */
+export function machineHerdrClient(): HerdrClient {
+  return new HerdrClient({
+    label: 'this machine',
+    dial: (onReady) => {
+      const connection = net.createConnection(resolveSocketPath());
+      connection.on('connect', onReady);
+      return connection;
+    },
+  });
+}
+
 export class HerdrClient {
   /** The local socket, or a `machine:` label for a client that dials a bridge. */
   readonly socketPath: string;

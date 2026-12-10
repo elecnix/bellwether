@@ -1250,7 +1250,7 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
     if (options.reason) writeDaemonLog(`handing over: ${options.reason}`, home);
     // The next daemon watches the herdr session this one watched, when no machine file names one yet (issue #504).
     // Loaded on demand, so an adapter that never hands a daemon over never pays for the machine file's writer.
-    (await import('../core/machine-config.ts')).seedFromRunningDaemon(old, { home, log: (message) => writeDaemonLog(message, home) });
+    (await import('../core/machine-seed.ts')).seedFromRunningDaemon(old, { home, log: (message) => writeDaemonLog(message, home) });
     await askOnce(socketPath, formatRequest({ type: 'drain' }), START_TIMEOUT_MS).catch(() => undefined);
     await waitForRelease(home, socketPath, timeoutMs);
     const note = (message: string): void => {
@@ -1904,7 +1904,7 @@ export async function stopDaemon(socketPath: string): Promise<boolean> {
 async function drainSocket(socketPath: string): Promise<void> {
   const home = path.dirname(socketPath);
   // The next daemon watches the herdr session this one watched, when no machine file names one yet (issue #504).
-  (await import('../core/machine-config.ts')).seedFromRunningDaemon(readLock(home), { home, log: (message) => writeDaemonLog(message, home) });
+  (await import('../core/machine-seed.ts')).seedFromRunningDaemon(readLock(home), { home, log: (message) => writeDaemonLog(message, home) });
   await askOnce(socketPath, formatRequest({ type: 'drain' }), START_TIMEOUT_MS).catch(() => undefined);
   await waitForRelease(path.dirname(socketPath), socketPath, HANDOVER_TIMEOUT_MS);
 }

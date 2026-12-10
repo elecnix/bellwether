@@ -1,0 +1,103 @@
+// Tier 1: the test runner bounds each file (issue #583). node --test bounds a
+// test and never a file, so a file whose tests pass but which leaves a handle
+// open stalls the whole run. These cases run scripts/test-run.ts on fixture
+// files and fail when a file can outlive its bound, when the failure leaves
+// out the file's name or its handles, or when a process a file started keeps
+// running after the file ends.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { parseArgs } from '../../scripts/test-run.ts';
+
+const root = path.resolve(import.meta.dirname, '../..');
+const runner = path.join(root, 'scripts', 'test-run.ts');
+const preload = path.join(root, 'test', 'fixtures', 'isolation.ts');
+
+/** A directory of fixture test files, removed when the case ends. */
+function fixtures(t: test.TestContext, files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-test-run-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body);
+  return dir;
+}
+
+/** Run the runner on the files under `dir`, with the given bound, and give its exit code, output and time. */
+function runOn(dir: string, fileTimeoutMs: number): Promise<{ code: number; output: string; ms: number }> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      ['--disable-warning=ExperimentalWarning', runner, '--concurrency=2', `--file-timeout=${fileTimeoutMs}`, '--test-timeout=20000', '--import', preload, '--disable-warning=ExperimentalWarning', `${dir}/*.test.mjs`],
+      { cwd: root, timeout: 60_000 },
+      (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, output: `${stdout}${stderr}`, ms: Date.now() - started }),
+    );
+  });
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('a file that passes its one test and leaves an interval running fails the run inside its bound, by name, with its handles', async (t) => {
+  const dir = fixtures(t, {
+    'open-interval.test.mjs': "import test from 'node:test';\ntest('passes, and leaves an interval running', () => { setInterval(() => {}, 1000); });\n",
+    'fine.test.mjs': "import test from 'node:test';\ntest('passes and ends', () => {});\n",
+  });
+  const run = await runOn(dir, 2_000);
+  assert.equal(run.code, 1, run.output);
+  assert.ok(run.ms < 15_000, `the run took ${run.ms} ms, so the bound did not hold`);
+  assert.match(run.output, /✖ \S*open-interval\.test\.mjs did not exit within its bound of 2 s/);
+  assert.match(run.output, /\[test-run\] open handles: \[[^\]]*"Timeout"/, 'the handles that keep the file open');
+  assert.match(run.output, /2 files, 1 passed, 1 failed\.\n {2}✖ \S*open-interval\.test\.mjs: ended at its bound/);
+  assert.match(run.output, /✔ \S*fine\.test\.mjs/);
+});
+
+test('a process a file started, detached from it, ends with the file', async (t) => {
+  const dir = fixtures(t, {});
+  const pidFile = path.join(dir, 'daemon.pid');
+  fs.writeFileSync(
+    path.join(dir, 'leaves-daemon.test.mjs'),
+    [
+      "import { spawn } from 'node:child_process';",
+      "import fs from 'node:fs';",
+      "import test from 'node:test';",
+      "test('starts a detached process, as a client starts a daemon', () => {",
+      `  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });`,
+      '  child.unref();',
+      `  fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+      '});',
+      '',
+    ].join('\n'),
+  );
+  const run = await runOn(dir, 20_000);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  t.after(() => {
+    if (alive(pid)) process.kill(pid, 'SIGKILL');
+  });
+  assert.equal(run.code, 0, run.output);
+  assert.equal(alive(pid), false, `process ${pid} outlived the file that started it`);
+  assert.match(run.output, /leaves-daemon\.test\.mjs left 1 process running, which the runner ended:\n {2}\S*node -e setInterval/);
+});
+
+test('a failing test fails the run and names its file', async (t) => {
+  const dir = fixtures(t, { 'red.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert';\ntest('fails', () => assert.equal(1, 2));\n" });
+  const run = await runOn(dir, 20_000);
+  assert.equal(run.code, 1, run.output);
+  assert.match(run.output, /1 file, 0 passed, 1 failed\.\n {2}✖ \S*red\.test\.mjs\n/);
+});
+
+test('the runner passes test flags to each file and refuses a flag it does not know', () => {
+  const parsed = parseArgs(['--concurrency=3', '--file-timeout', '5000', '--test-timeout=100', '--import', './a.ts', '--test-name-pattern=x', 'test/**/*.test.ts']);
+  assert.deepEqual(parsed, { concurrency: 3, fileTimeoutMs: 5000, nodeFlags: ['--test-timeout=100', '--import', './a.ts', '--test-name-pattern=x'], patterns: ['test/**/*.test.ts'] });
+  assert.throws(() => parseArgs(['--concurrency=0', 'a.test.ts']), /positive whole number/);
+  assert.throws(() => parseArgs(['--fast', 'a.test.ts']), /does not know --fast/);
+  assert.throws(() => parseArgs(['--concurrency=2']), /at least one file/);
+});

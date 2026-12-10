@@ -13,10 +13,12 @@ The run goes through these steps in order:
 1. The script opens a pull request that moves the version, and merges it once CI passes.
 2. A tarball of the merged commit gets installed twice, to prove it installs.
 3. Then the tag `v<version>` goes out at that commit.
-4. Next, the `release` workflow stages the tagged commit on npm, with provenance.
+4. Next, the `release` workflow stages the tagged commit on npm, with provenance. That run also builds the Claude Code plugin's tree from that commit and publishes it to the `plugin` branch, tagged `plugin-v<version>`.
 5. Once the account owner approves the staged version, npm serves it.
-6. The Homebrew formula and the Claude Code marketplace pin move to it.
+6. The Homebrew formula moves to it. Then an install from `plugin-v<version>`, with no `node_modules`, has to start the plugin's server before the Claude Code marketplace pin moves to that tag.
 7. Last, the documentation site shows the version.
+
+A release ends only once npm serves the version and the tag `plugin-v<version>` exists. Its `plugin.json` must declare the version, and an install from it must start the plugin's server. The marketplace pin must name that tag and its commit, and the site must show the version. [The plugin branch](#the-plugin-branch) gives the plugin's part.
 
 ## Running it over SSH
 
@@ -32,7 +34,7 @@ The run goes through these steps in order:
 
 The trust allows `npm stage publish` and no direct publish, as npm advises, so each version waits for the account owner's approval at [the staged packages page](https://www.npmjs.com/settings/elecnix/staged-packages). npm offers this account a passkey rather than an authenticator app, so the approval happens in a browser. No npm token sits in the workflow, and the releasing machine doesn't need an npm login, since it only reads the registry. npm attaches provenance on its own, because the repository and the package are public.
 
-The workflow starts when a tag that matches `v*` reaches GitHub. It refuses a tag whose version differs from `package.json` or `.claude-plugin/plugin.json`, and a tagged commit that `origin/main` doesn't carry.
+The workflow starts when a tag that matches `v*` reaches GitHub. A `plugin-v*` tag doesn't match it. It refuses a tag whose version differs from `package.json` or `.claude-plugin/plugin.json`, and a tagged commit that `origin/main` doesn't carry.
 
 The workflow then runs `npm ci` and stages the version with npm 12, because trusted publishing needs npm 11.5.1 or later. When npm already serves the version, the workflow stages nothing and passes, so a rerun after the approval is safe. Last, it reads `npm view` every 10 seconds for up to a minute. A staged version that npm doesn't serve yet still ends the run green, with a notice that gives the approval page, the stage line from npm's output, and the rerun to start after the approval.
 
@@ -46,7 +48,7 @@ Each run reads where the release stands, then takes it to the end:
 
    Then the script bumps `Formula/bellwether.rb` in `elecnix/homebrew-tap`. It downloads the tarball and writes the new `url` and `sha256` on a `bellwether-<version>` branch through the GitHub API. Then it opens the pull request and merges it once the tap's CI passes. The script leaves a formula alone when the formula already points at the version, or when the version is older than npm's `latest`. A failed tag push stops the run before the formula moves, so a rerun repeats both.
 
-   Then the script moves the `bellwether` entry's `ref` in `elecnix/claude-plugins`'s `.claude-plugin/marketplace.json` to `v<version>`, on the same branch name, through the same API calls. A Claude Code session installs the plugin from that ref. When a release leaves the ref behind, it reaches the Homebrew tap and the daemon, but not a session started from the marketplace, and that session runs an adapter older than the daemon. When the ref already points at the version, a rerun leaves it alone. Pass `--skip-pin` to leave the pin for a person.
+   Then the script installs the plugin from `plugin-v<version>` and stops the run there unless the server starts. [The plugin branch](#the-plugin-branch) gives that check. Next, it moves the `bellwether` entry in `elecnix/claude-plugins`'s `.claude-plugin/marketplace.json` to that tag: `ref` names `plugin-v<version>` and `sha` names its commit. It does this on the same branch name, through the same API calls. A Claude Code session installs the plugin from that ref. When a release leaves the ref behind, it reaches the Homebrew tap and the daemon, but not a session started from the marketplace, and that session runs an adapter older than the daemon. When the entry already specifies the tag and its commit, a rerun leaves it alone. Pass `--skip-pin` to leave the pin for a person.
 
    Next, it reads [the documentation site](https://elecnix.github.io/bellwether/) until the byline on its first page shows the version. The `pages` workflow deploys the site from `main`, which carries the version since the release pull request merged. It reads the page every 30 seconds for up to 15 minutes, because a deploy takes about two minutes and GitHub Pages lets a CDN serve a cached copy for ten more.
 
@@ -68,13 +70,26 @@ Each run reads where the release stands, then takes it to the end:
 
 3. While a pull request from `release/<version>` is open, the script waits for its CI with `gh monitor`. Once every check passes, it squash-merges. A failing check stops it and leaves the pull request open.
 
-4. With none of those in place, the script refuses a checkout with uncommitted changes, and an `origin/main` whose last `ci` run didn't pass. Next, it creates the `release-<version>` worktree from `origin/main` and runs `npm ci`. It then stops on any pull request merged since the last release that has no line, as [Each merged pull request needs a line](#each-merged-pull-request-needs-a-line) describes. After that it checks that Vale runs and that the vendored prose styles are complete, then runs typecheck, the three test tiers and `doctor`. The unit tier fails while the plugin's compiled tree under `plugin/` is behind `src/`, so a release commit includes the tree it built. Then it bumps the version in `package.json` and `package-lock.json` and pushes `release/<version>` with a pull request. From there, it continues as in step 3.
+4. With none of those in place, the script refuses a checkout with uncommitted changes, and an `origin/main` whose last `ci` run didn't pass. Next, it creates the `release-<version>` worktree from `origin/main` and runs `npm ci`. It then stops on any pull request merged since the last release that has no line, as [Each merged pull request needs a line](#each-merged-pull-request-needs-a-line) describes. After that it checks that Vale runs and that the vendored prose styles are complete, then runs typecheck, the three test tiers and `doctor`. The integration tier builds the plugin's tree from `src/` and starts its server from a copy with no `node_modules`, so a change that breaks the plugin fails there. Then it bumps the version in `package.json` and `package-lock.json` and pushes `release/<version>` with a pull request. From there, it continues as in step 3.
 
    The prose gate in the unit tier needs Vale and the styles that `.vale.ini` applies. Git holds the styles under `.github/vale/styles`, so a new worktree has them and nothing downloads a rule. `scripts/check-vale-styles.sh` checks the copy before the tests start. When Vale doesn't run or a style directory has no rules, the run stops there, and its error says what to install or restore.
 
    Typecheck, tests and `doctor` run by hand in a new worktree need only `npm ci` first.
 
 Run it again after any stop, whether a failed check, a timeout or a closed terminal, and it resumes from the same stage. The script runs on the machine's `gh` login, which needs write access to the three repositories. It doesn't use an npm login, a token or an Actions secret.
+
+## The plugin branch
+
+A Claude Code marketplace install copies one ref of this repository and doesn't install anything beside it, so that ref has to hold the plugin's compiled tree. `main` doesn't track that tree: two pull requests that both change `src/` would otherwise conflict in its bundles. A unit test fails a branch that tracks a file under `plugin/dist`.
+
+The `plugin` job of `release.yml` runs after the npm job, on the tagged commit, with `contents: write`:
+
+1. `node scripts/plugin-branch.ts publish <version>` builds the tree, and commits the release commit's files with the tree added. That commit's first parent is the previous `plugin` commit, its last parent is the release commit, and a `Built-from:` trailer names the release commit. One atomic push, never forced, sends the branch and the tag `plugin-v<version>`. The first release finds no `plugin` branch and starts it, with the release commit as the only parent.
+2. `node scripts/plugin-branch.ts verify <version>` clones `plugin-v<version>` into a scratch directory with no `node_modules`. It checks that `package.json` and `.claude-plugin/plugin.json` declare the version and that the tree is complete. Then it runs `test/integration/plugin-install.test.ts` against the clone, which starts the manifest's server and reaches its daemon. It prints the tag's commit.
+
+Any failed step turns the run red, and the release script then stops before the pin. On a rerun, the script finds the tag and checks that its tree came from this release commit. It doesn't push, because a tag the marketplace may pin never moves. A tag built from another commit stops the run with both commits named. Rerun a red job with `gh run rerun <run id> -R elecnix/bellwether --failed`.
+
+`plugin.json` declares the version on every plugin commit, so Claude Code's update check, which compares versions, sees each release.
 
 After the release, follow [upgrading.md](upgrading.md) on each machine.
 

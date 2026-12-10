@@ -34,7 +34,12 @@ export interface FileIo {
   identity(file: string): string | undefined;
   /** Write a temp file and rename it over the target: a reader opens the old or the new, never a half-written one. */
   writeAtomic(file: string, text: string, options?: WriteOptions): void;
-  /** Append one line. A process that stops here leaves the bytes it wrote. */
+  /**
+   * Append one line, on a line of its own. A process that stops here leaves the
+   * bytes it wrote, and the next append starts after a newline when the file
+   * does not end with one, so the half line never takes the next line with it
+   * (issue #485).
+   */
   append(file: string, text: string): void;
   remove(file: string): boolean;
   /** Remove a directory and everything under it. */
@@ -115,7 +120,15 @@ export function systemIo(): FileIo {
     },
     append(file, text) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.appendFileSync(file, text);
+      const fd = fs.openSync(file, 'a+');
+      try {
+        const size = fs.fstatSync(fd).size;
+        const last = Buffer.alloc(1);
+        const lead = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a ? '\n' : '';
+        fs.writeFileSync(fd, `${lead}${text}`);
+      } finally {
+        fs.closeSync(fd);
+      }
     },
     remove(file) {
       try {

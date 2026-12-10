@@ -1431,6 +1431,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(entry.build ? { build: entry.build } : {}),
       protocol: entry.protocol,
       connectedAt: entry.connectedAt,
+      ...(entry.parent.herdrSocket ? { herdrSocket: entry.parent.herdrSocket } : {}),
       liveChildren: record ? record.children.filter((child) => !child.exitedAt).length : 0,
       unread: service ? service.pending().length : 0,
       ...(service?.herdrConnections ? { herdrConnections: service.herdrConnections() } : {}),

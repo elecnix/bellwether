@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { MachineHerdrUnset, machineConfigPath, machineHerdrResolver, readMachineConfig, seedMachineHerdr, setMachineHerdr, socketOfRunningDaemon, startMachineHerdr } from '../../src/core/machine-config.ts';
+import { LAST_PROTOCOL_WITHOUT_LOCK_HERDR, MachineHerdrUnset, machineConfigPath, machineHerdrResolver, readMachineConfig, seedMachineHerdr, setMachineHerdr, socketOfRunningDaemon, startMachineHerdr } from '../../src/core/machine-config.ts';
 import { resolveSocketPath } from '../../src/core/herdr-client.ts';
+import { MIN_DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 
 interface Scratch {
   home: string;
@@ -181,4 +182,11 @@ test('the session a running daemon watches is read from its environment', async 
   t.after(() => child.kill());
   await new Promise((resolve) => child.once('spawn', resolve));
   assert.equal(socketOfRunningDaemon(child.pid as number), space.socket('hosttest'));
+});
+
+test('the hand-over reads an older daemon\'s environment only while a daemon from before the machine file can still be handed over', () => {
+  // A daemon from before 0.1.36 records no herdr in its lock and speaks protocol 6 at most. Once a breaking bump
+  // raises MIN_DAEMON_PROTOCOL past that, no such daemon can be handed over: delete socketOfRunningDaemon's
+  // environment read in seedFromRunningDaemon, LAST_PROTOCOL_WITHOUT_LOCK_HERDR, and this case, together (#751).
+  assert.ok(MIN_DAEMON_PROTOCOL <= LAST_PROTOCOL_WITHOUT_LOCK_HERDR, `MIN_DAEMON_PROTOCOL is ${MIN_DAEMON_PROTOCOL}: remove the environment read of a pre-0.1.36 daemon from src/core/machine-config.ts, and this case`);
 });

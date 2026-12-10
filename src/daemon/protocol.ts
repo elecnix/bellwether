@@ -1426,6 +1426,12 @@ export interface SessionInfo {
   connectedAt: string;
   childId?: string;
   paneId?: string;
+  /**
+   * The herdr socket of the session's own pane, as its hello said, which its
+   * children open in. Added without a protocol bump: a daemon that predates
+   * it leaves it out (#751).
+   */
+  herdrSocket?: string;
   /** Children of this parent that have not exited. */
   liveChildren: number;
   /** Events that wait for this parent to read them. */

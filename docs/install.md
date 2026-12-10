@@ -124,8 +124,17 @@ Until the file specifies a session, the first daemon that needs one writes it, t
 2. The socket that `HERDR_SOCKET_PATH` or `HERDR_SESSION` gives in the environment of the process that started the daemon, if herdr answers there.
 3. The one herdr session that answers on the machine.
 
-The file records which of the three steps wrote it, and doctor prints that record. When several sessions answer and nothing specifies one, the daemon starts without herdr. It still serves every session. Each call that needs this machine's herdr receives an answer listing the sessions with their pane counts, along with the `bellwether machine herdr` command. A session's adapter still tells the daemon which herdr its pane runs in, so its children open beside it.
+The file records which of the three steps wrote it, and doctor prints that record. When several sessions answer and nothing specifies one, the daemon starts without herdr. It still serves every session. Each call that needs this machine's herdr receives an answer listing the sessions with their pane counts, along with the `bellwether machine herdr` command.
+
+The daemon takes a herdr from one of these, by the work at hand:
+
+- A session's children open in the herdr that session's own pane runs in, because a child's tab belongs beside its parent.
+- The machine file specifies the herdr for work that no local session's pane carries: a child whose parent runs on another machine, a relay command over SSH, `bellwether resume` with no flags, doctor, and a scheduled spawn whose owner has no connection.
+
+Each source covers only its own scope, and the environment of the process that started the daemon has no say in either. So when a session runs in herdr session A and the file specifies B, that session's children open in A. A child that a parent on another machine starts here opens in the session that parent's saved machine profile specifies, and in `default` when the profile specifies none.
 
 Doctor prints the session and its source. It fails when the file contains a line it can't parse, or when the daemon's session isn't set. It warns when the watched session has no panes while another session on the machine has some. A reader of the empty session would miss the agents running in the others.
+
+For each connected session whose pane runs in a herdr session other than the one in the file, doctor prints an information line with both, since that split is by design.
 
 A command whose environment lacks a herdr variable, such as one a parent's daemon starts over SSH, reads the machine file before it falls back to herdr's default session.

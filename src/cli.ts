@@ -356,7 +356,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   for (const line of outboxReportLines({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
   // The herdr session this machine's daemon watches, from the machine file (issue #504).
   const daemonHerdr = daemonLive ? readLock(bellwetherHome())?.herdr : undefined;
-  const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath() });
+  const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
+  const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
   for (const line of machine.lines) console.log(`  ${line}`);
   failures += machine.failures;
   const socket = machine.socket;

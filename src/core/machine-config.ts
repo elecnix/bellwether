@@ -258,6 +258,17 @@ export function socketOfRunningDaemon(pid: number): string | undefined {
 }
 
 /**
+ * The newest protocol a daemon from before the machine file speaks: one that
+ * records no `herdr` in its lock. The environment read in
+ * seedFromRunningDaemon serves only a hand-over from such a daemon, so it
+ * lasts as long as a client still speaks down to this protocol. Once a
+ * breaking bump in PROTOCOL_HISTORY raises MIN_DAEMON_PROTOCOL past it,
+ * test/unit/machine-config.test.ts fails, and that change removes
+ * socketOfRunningDaemon, this constant and the case together.
+ */
+export const LAST_PROTOCOL_WITHOUT_LOCK_HERDR = 6;
+
+/**
  * Seed the file from the daemon a hand-over or a drain is about to stop, so
  * the next daemon watches what it watched. Leaves a file that names a session,
  * or holds a line it cannot read, as it was.
@@ -266,6 +277,9 @@ export function seedFromRunningDaemon(running: { pid: number; herdr?: string } |
   if (!running || readMachineConfig().herdrKey) return;
   const pid = running.pid;
   // A daemon of this release says what it watched, and the empty string is a daemon with none, which seeds nothing.
+  // Only a daemon from before the machine file lacks the field. Reading its environment is a one-time read of our
+  // own daemon's setting at a hand-over, and it goes when hand-overs from such a daemon do:
+  // see LAST_PROTOCOL_WITHOUT_LOCK_HERDR, whose gate in test/unit/machine-config.test.ts fails on that bump.
   const socket = running.herdr !== undefined ? running.herdr : socketOfRunningDaemon(pid);
   if (!socket) return;
   try {
@@ -289,7 +303,7 @@ export interface MachineHerdrReport {
  * daemon's lock says what it watches: a socket, the empty string for none, or
  * nothing for a daemon from before the machine file.
  */
-export async function machineHerdrReport(options: { daemonLive: boolean; daemonHerdr?: string; answers?: Answers; fallback: () => string }): Promise<MachineHerdrReport> {
+export async function machineHerdrReport(options: { daemonLive: boolean; daemonHerdr?: string; answers?: Answers; fallback: () => string; sessions?: { session: string; harness: string; herdrSocket?: string }[] }): Promise<MachineHerdrReport> {
   const read = readMachineConfig();
   const sessions = await answeringSessions(options.answers);
   const lines: string[] = [];
@@ -313,6 +327,12 @@ export async function machineHerdrReport(options: { daemonLive: boolean; daemonH
   } else {
     socket = options.fallback();
     lines.push(`info  herdr session: ${read.file} records none yet. The next daemon to start seeds it from the daemon it replaces, its starter's environment or the one session that answers, and otherwise starts without herdr. Sessions here: ${listSessions(sessions)}`);
+  }
+  // A session's children open in the herdr of that session's own pane, and the machine's session serves work no
+  // local pane carries. Both are by design, so a difference is information, never a warning.
+  for (const connected of options.sessions ?? []) {
+    if (!connected.herdrSocket || path.resolve(connected.herdrSocket) === path.resolve(socket)) continue;
+    lines.push(`info  herdr session: session ${connected.session} (${connected.harness}) runs in herdr ${sessionOf(connected.herdrSocket)} (${connected.herdrSocket}), so its children open there. The machine's session, ${sessionOf(socket)} (${socket}), serves work without a local session's pane: a far parent's child, a relay command, a resume with no flags and doctor`);
   }
   const watched = sessions.find((entry) => path.resolve(entry.socket) === path.resolve(socket));
   const fuller = sessions.filter((entry) => entry !== watched && (entry.panes ?? 0) > 0);

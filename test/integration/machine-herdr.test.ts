@@ -2,17 +2,25 @@
 // processes and two fake herdr sessions under one config root (issue #504).
 // Before this, each daemon took the session its starter's environment named,
 // so two starters gave two daemons that watched two different servers.
+// The fake harness registers itself on import, ahead of the daemon modules that list the kinds they serve.
+import { FAKE_KIND } from '../fixtures/fake-harness.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { daemonResume, drainAndStart } from '../../src/daemon/client.ts';
+import os from 'node:os';
+import { DaemonClient, daemonResume, drainAndStart } from '../../src/daemon/client.ts';
+import { resolveSocketPath } from '../../src/core/herdr-client.ts';
+import { machineHerdrReport, setMachineHerdr } from '../../src/core/machine-config.ts';
+import { emptyParent, saveParent } from '../../src/core/registry.ts';
 import { DAEMON_ENTRY, readLock } from '../../src/daemon/lock.ts';
-import { canConnect } from '../../src/daemon/server.ts';
+import { canConnect, startDaemon as startInProcess } from '../../src/daemon/server.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { fakeWorld } from '../fixtures/fake-world.ts';
+import { isolate } from '../fixtures/isolated.ts';
 import { tree } from '../fixtures/tree.ts';
 
 const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
@@ -158,4 +166,37 @@ test('doctor names the seeded session and where it came from, and says when it h
   const report = await run(['doctor'], space.env);
   assert.match(report.stdout, /ok {4}herdr session: default, from .*machine\.json \(seeded on .*, because the environment of the process that started the daemon named it, and it answered\)/);
   assert.match(report.stdout, /warn {2}herdr session default holds no pane, while hosttest \(2 panes\) on this machine does/);
+});
+
+// bw-design's rule for point 4 of #751: a session's children live in that
+// session's herdr, and the machine file is for work no local session's pane
+// carries. Neither falls back to the other.
+test('a session in herdr A whose machine file records B spawns its child in A, while the daemon\'s own reads go to B', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-machine-scope-');
+  const worldA = fakeWorld('w1');
+  const fakeA = await startFakeHerdr({ respond: (request) => worldA.respond(request) });
+  worldA.emit = (frame) => fakeA.send(frame);
+  const worldB = fakeWorld('w1');
+  const fakeB = await startFakeHerdr({ respond: (request) => worldB.respond(request) });
+  worldB.emit = (frame) => fakeB.send(frame);
+  setMachineHerdr({ socket: fakeB.socketPath });
+  const socketPath = path.join(home, 'daemon.sock');
+  const daemon = await startInProcess({ socketPath, home, pruneEveryMs: false, sessionWaitMs: 300, machineHerdr: true });
+  const session = `parent-${path.basename(root)}`;
+  saveParent(emptyParent('claude-code', session, root, { paneId: 'w1:p0', workspaceId: 'w1' }));
+  const parent = await DaemonClient.connect({ harness: 'claude-code', session, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fakeA.socketPath }, { socketPath, home, spawn: false });
+  t.after(async () => {
+    await parent.close();
+    await daemon.close();
+    await fakeA.stop();
+    await fakeB.stop();
+  });
+  await parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'beside', prompt: 'Stay beside your parent.' });
+  assert.ok(fakeA.requests.some((request) => request.method === 'tab.create'), 'the child\'s tab opened in the herdr its parent runs in');
+  assert.ok(!fakeB.requests.some((request) => request.method === 'tab.create'), 'nothing opened in the session the machine file records');
+  assert.equal(resolveSocketPath(), fakeB.socketPath, 'a read that names no socket goes to the machine file');
+  // Doctor names both, as information: the session's own herdr and the machine's.
+  const report = await machineHerdrReport({ daemonLive: true, daemonHerdr: fakeB.socketPath, sessions: [{ session, harness: 'claude-code', herdrSocket: fakeA.socketPath }], fallback: () => fakeB.socketPath });
+  assert.ok(report.lines.some((line) => line.startsWith(`info  herdr session: session ${session} (claude-code) runs in herdr `) && line.includes(fakeA.socketPath) && line.includes(fakeB.socketPath)), report.lines.join('\n'));
+  assert.equal(report.failures, 0);
 });

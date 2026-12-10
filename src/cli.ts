@@ -26,6 +26,7 @@ import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
 import { machineHerdrReport, machineHerdrSession, setMachineBinary, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
+import { ensureWorktree } from './core/repo-base.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
@@ -796,6 +797,23 @@ async function cronCommand(verb: string | undefined, named: string | undefined, 
  * watches into the machine file (issue #504). A running daemon reads the file
  * at each call, so nothing restarts.
  */
+/**
+ * A workflow step's worktree on this machine (issue #717): `worktree ensure`
+ * builds it from the workflow's base, or returns the one an earlier call made
+ * for the same place. The caller prints the JSON, which a parent on another
+ * machine reads over SSH.
+ */
+function worktreeCommand(verb: string | undefined, flags: Flags): number {
+  if (verb !== 'ensure') throw new Error('worktree takes one verb, ensure: --cwd DIR --base COMMIT --workflow ID --place PLACE');
+  const cwd = str(flags, 'cwd');
+  const base = str(flags, 'base');
+  const workflow = str(flags, 'workflow');
+  const place = str(flags, 'place');
+  if (!cwd || !base || !workflow || !place) throw new Error('worktree ensure needs --cwd, --base, --workflow and --place');
+  console.log(JSON.stringify(ensureWorktree({ cwd, base, workflow, place })));
+  return 0;
+}
+
 function machineCommand(verb: string | undefined, flags: Flags, name?: string): number {
   if (verb === 'binary') {
     // Where this machine's daemon runs gh, git or ssh, for a daemon whose service PATH lacks one (issue #551).
@@ -1079,6 +1097,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
+  if (command === 'worktree') return worktreeCommand(positional[0], flags);
   if (command === 'machine') return machineCommand(positional[0], flags, positional[1]);
   if (command === 'channels') return await channelsCommand(positional[0], positional.slice(1), bellwetherHome());
   if (command === 'report') return report(rest);

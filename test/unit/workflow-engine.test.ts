@@ -133,6 +133,13 @@ test('a step starts as a child of the workflow, its report answers the call, and
   assert.match(r.notices[0]?.text ?? '', /is done/);
 });
 
+test("a start records the repository and the commit its worktrees build from, read once (issue #717)", () => {
+  const r = rig();
+  r.deps.repoBase = (cwd) => (cwd === '/work' ? { repo: '/work', commit: 'a'.repeat(40) } : undefined);
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  assert.deepEqual(r.deps.store.workflow(record.id)?.base, { repo: '/work', commit: 'a'.repeat(40) });
+});
+
 test('a runner crash replays the script: the settled step answers from the journal, the live one is reattached, and nothing spawns twice', async () => {
   const r = rig();
   const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });

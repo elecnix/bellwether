@@ -1,0 +1,70 @@
+// Tier 1: the worktree a workflow step builds from its base (issue #717). A
+// scratch repository stands in for the step's machine. The call is idempotent
+// for one place, refuses a repository that moved off the base, refuses a path
+// or a branch that belongs to someone else, and never clones.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ensureWorktree, repoBaseAt, WorktreeRefused } from '../../src/core/repo-base.ts';
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+}
+
+function repository(): { repo: string; base: string; root: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-worktree-'));
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(repo, 'config', 'user.name', 'Test');
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'one\n');
+  git(repo, 'add', 'file.txt');
+  git(repo, 'commit', '-q', '-m', 'one');
+  return { repo, base: git(repo, 'rev-parse', 'HEAD'), root: path.join(root, 'worktrees') };
+}
+
+test('a worktree is built once from the recorded base, and the same place returns it without a second one', () => {
+  const { repo, base, root } = repository();
+  const ask = { cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root };
+  const first = ensureWorktree(ask);
+  assert.equal(first.created, true);
+  assert.equal(git(first.dir, 'rev-parse', 'HEAD'), base);
+  assert.equal(git(first.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), first.branch);
+  const again = ensureWorktree(ask);
+  assert.deepEqual(again, { ...first, created: false });
+  assert.equal(fs.readdirSync(path.join(root, 'wf_abc')).length, 1, 'one worktree for the place');
+});
+
+test('a repository that moved off the base is refused, and nothing is built', () => {
+  const { repo, base, root } = repository();
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'two\n');
+  git(repo, 'commit', '-q', '-am', 'two');
+  assert.throws(() => ensureWorktree({ cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root }), (error: unknown) => error instanceof WorktreeRefused && /stands at .*, and the workflow's base is/.test(error.message));
+  assert.equal(fs.existsSync(path.join(root, 'wf_abc')), false);
+});
+
+test("another worktree at the place's path or branch is refused rather than replaced", () => {
+  const { repo, base, root } = repository();
+  const ask = { cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root };
+  ensureWorktree(ask);
+  // A different base at the same place is not this step's worktree.
+  fs.writeFileSync(path.join(repo, 'file.txt'), 'two\n');
+  git(repo, 'commit', '-q', '-am', 'two');
+  const moved = git(repo, 'rev-parse', 'HEAD');
+  assert.throws(() => ensureWorktree({ ...ask, base: moved }), WorktreeRefused);
+});
+
+test('a directory that is not in a repository is refused by name, and Bellwether clones nothing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-notrepo-'));
+  assert.throws(() => ensureWorktree({ cwd: dir, base: 'a'.repeat(40), workflow: 'wf_abc', place: '0:aaaaaaaaaa:1' }), /not in a git repository .* clones nothing/);
+});
+
+test('a workflow start records the repository and its commit, and reads nothing when the folder is not one', () => {
+  const { repo, base } = repository();
+  assert.deepEqual(repoBaseAt(repo), { repo, commit: base });
+  assert.equal(repoBaseAt(fs.mkdtempSync(path.join(os.tmpdir(), 'bw-notrepo2-'))), undefined);
+});

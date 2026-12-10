@@ -36,7 +36,7 @@ export interface EngineDeps {
   /** The runner's supervisor. */
   runner: { start(start: RunnerStart): void; stop(workflowId: string): Promise<void>; isRunning(workflowId: string): boolean };
   /** Start a step as a child of the workflow's record. `beforeRecord` must run right before the child record lands. */
-  spawnStep(holder: ParentRecord, call: AgentCall & { name: string; cwd: string }, beforeRecord: (child: ChildRecord) => void): Promise<ChildRecord>;
+  spawnStep(holder: ParentRecord, call: AgentCall & { name: string; cwd: string; place: StepPlace }, beforeRecord: (child: ChildRecord) => void): Promise<ChildRecord>;
   /** Stop a step and retire it, as agent_stop does. */
   stopStep(holder: ParentRecord, child: ChildRecord): Promise<void>;
   /** Why the owner may not have a step started for it now, or nothing when it may. */
@@ -51,6 +51,8 @@ export interface EngineDeps {
   ownerPlace(ownerId: string): { host: string; depth: number; herdr?: string } | undefined;
   /** Wait before a restart; a test shortens it. */
   restartDelay?(crashes: number): number;
+  /** The repository and commit at a directory, which a step's worktree builds from (issue #717). */
+  repoBase?(cwd: string): { repo: string; commit: string } | undefined;
 }
 
 export interface StartRequest {
@@ -118,7 +120,8 @@ export class WorkflowEngine {
     if (!place) throw new Error('This session has no record on this machine, so it cannot own a workflow here. `bellwether doctor` shows why.');
     const refusal = this.deps.ownerRefusal(request.ownerId);
     if (refusal) throw new Error(`The workflow cannot start: ${refusal}.`);
-    const record = startWorkflow(this.deps.store, { ownerId: request.ownerId, script: request.script, cwd: request.cwd, budget: request.budget, host: place.host, ownerDepth: place.depth, now: this.deps.now(), ...(place.herdr ? { herdr: place.herdr } : {}), ...(request.args === undefined ? {} : { args: request.args }), ...(request.name ? { name: request.name } : {}) });
+    const base = this.deps.repoBase?.(request.cwd);
+    const record = startWorkflow(this.deps.store, { ownerId: request.ownerId, script: request.script, cwd: request.cwd, budget: request.budget, ...(base ? { base } : {}), host: place.host, ownerDepth: place.depth, now: this.deps.now(), ...(place.herdr ? { herdr: place.herdr } : {}), ...(request.args === undefined ? {} : { args: request.args }), ...(request.name ? { name: request.name } : {}) });
     this.run(record);
     return record;
   }
@@ -264,7 +267,7 @@ export class WorkflowEngine {
     };
     this.wait(live, place, frame.request, reply);
     try {
-      const child = await this.deps.spawnStep(holder, { ...frame.args, name: stepName(record, place), cwd: frame.args.cwd ?? record.cwd }, beforeRecord);
+      const child = await this.deps.spawnStep(holder, { ...frame.args, name: stepName(record, place), cwd: frame.args.cwd ?? record.cwd, place }, beforeRecord);
       recordSpawned(this.deps.store, id, place, child.id, this.deps.now());
       // The spawn returns once the brief is read and a turn began, so a fast
       // step may have reported already: its event found no place, and the
@@ -410,7 +413,7 @@ export class WorkflowEngine {
   private notify(record: WorkflowRecord): void {
     if (record.workflowState !== 'ended' || !record.end || record.noticeAt) return;
     try {
-      this.deps.notifyOwner(record, `workflow-end-${record.id}`, endText(record));
+      this.deps.notifyOwner(record, `workflow-end-${record.id}`, endText(record, keptWorktrees(this.deps.store, record)));
     } catch (error) {
       // The end stays without its notice, and the next daemon writes the notice under the same receipt.
       this.deps.log(`workflow ${record.id}: could not tell its owner: ${(error as Error).message}`);
@@ -440,12 +443,28 @@ export function reportText(text: string): string {
   return newline >= 0 && /^\S.* reported [^\n]*:$/.test(text.slice(0, newline)) ? text.slice(newline + 1) : text;
 }
 
+/**
+ * The worktrees a workflow's steps kept, each once, as its end event names
+ * them (issue #717). Retirement decides per child under the usual proofs, so a
+ * worktree whose work is not pushed or whose files are dirty stays, and the
+ * owner reads why in the same event that ends the workflow.
+ */
+export function keptWorktrees(store: Store, record: WorkflowRecord): string[] {
+  const holder = store.parent(record.holderId);
+  return (holder?.children ?? [])
+    .filter((child) => child.ownsWorktree && (child.retireOutcome === 'refused' || child.retireOutcome === 'partial'))
+    .map((child) => `${child.name}'s worktree ${child.cwd ?? 'its directory'} stays: ${child.retireReason ?? 'retirement kept it'}`);
+}
+
 /** What the owner reads when its workflow ends. */
-export function endText(record: WorkflowRecord): string {
+export function endText(record: WorkflowRecord, kept: readonly string[] = []): string {
   const end = record.end;
   if (!end) return `Workflow ${record.name ?? record.id} ended.`;
   const label = `Workflow ${record.name ?? record.id} (${record.id})`;
-  if (end.outcome === 'done') return `${label} is done. Its result:\n${JSON.stringify(end.result ?? null, null, 2)}`;
-  if (end.outcome === 'stopped') return `${label} stopped${end.reason ? `: ${end.reason}` : ''}.`;
-  return `${label} failed${end.reason ? `: ${end.reason}` : ''}.`;
+  const body = end.outcome === 'done'
+    ? `${label} is done. Its result:\n${JSON.stringify(end.result ?? null, null, 2)}`
+    : end.outcome === 'stopped'
+      ? `${label} stopped${end.reason ? `: ${end.reason}` : ''}.`
+      : `${label} failed${end.reason ? `: ${end.reason}` : ''}.`;
+  return kept.length ? `${body}\n${kept.join('\n')}` : body;
 }

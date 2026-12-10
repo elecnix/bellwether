@@ -82,8 +82,8 @@ export interface WorkflowToolsOptions {
 const LATER: Record<string, string> = {
   name: 'A saved script, started by its name, comes with #718; pass the script itself.',
   schema: "A result's schema comes with #718.",
-  machine: 'A step on another machine comes with #717.',
-  isolation: "A step's own worktree comes with #717.",
+  machine: "A step names its machine in its agent call, as agent(prompt, { machine: 'name' }).",
+  isolation: "A step's own worktree is set in its agent call, as agent(prompt, { isolation: 'worktree' }).",
 };
 
 const KNOWN = new Set(['script', 'args', 'cwd', 'label', 'max_steps', 'max_concurrent', 'wall_minutes']);

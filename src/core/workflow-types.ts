@@ -60,6 +60,8 @@ export interface WorkflowRecord {
   /** The working directory each step starts in unless the script names another. */
   readonly cwd: string;
   readonly budget: WorkflowBudget;
+  /** The repository and commit the workflow records at its start, which a step's worktree builds from (issue #717). */
+  readonly base?: { repo: string; commit: string };
   readonly createdAt: string;
   readonly workflowState: WorkflowState;
   readonly workflowStateAt: string;

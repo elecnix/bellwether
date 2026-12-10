@@ -231,8 +231,8 @@ export function stuckCallTold(record: ChildRecord, id: string): void {
  * counting after turn `after`. The record keeps the pane, so a child that runs in another pane later is
  * judged here again until that machine says so for the new one.
  */
-export function judgedFarFrom(record: ChildRecord, paneId: string, at: string, after: number | undefined, epoch: number): void {
-  writable(record).judgedFar = { paneId, since: at, ...(after === undefined ? {} : { after }), epoch };
+export function judgedFarFrom(record: ChildRecord, paneId: string, at: string, after: number | undefined, epoch: number, covers?: ('blocked' | 'exited')[]): void {
+  writable(record).judgedFar = { paneId, since: at, ...(after === undefined ? {} : { after }), epoch, ...(covers?.length ? { covers } : {}) };
 }
 
 /**

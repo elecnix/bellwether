@@ -68,6 +68,17 @@ Each event enters the relay outbox under a receipt made from what it tells, such
 
 The thresholds of `agent_spawn` and of the `watch` field of `agent_patch` reach that machine too: a spawn passes them to `relay-register`, and a patch of a live child sends them over the connection. When that machine can't take them, the reply says so and names the thresholds it keeps.
 
+### Dialogs and the end of a pane
+
+Once a machine's daemon also reports the dialogs and ends of every child it judges, the parent's daemon stops subscribing to that machine's herdr ([#762](https://github.com/elecnix/bellwether/issues/762)). The daemon there reads each child's pane in its own herdr and sends two more events through the relay outbox:
+
+- A `blocked` event carries the dialog's text and the last lines of the screen. The parent's daemon words it as it words its own, and Bellwether still never answers a permission question. It answers one kind of dialog, a Claude Code startup question for a child it started. That answer goes back as a `relay-answer` request, and the daemon on the child's machine types it into its own pane. The decisions it made come back with the reply, and the parent's daemon writes them on the child's record.
+- An `exited` event says how the pane ended, with the exit code when herdr gave one. It starts the child's retirement and the cleanup of its files on that machine, once, just as an exit the parent's daemon read itself does.
+
+The hand-over starts when the parent's subscribe lists `relay-report.ends` among what it takes and the daemon there says in its `judging` entry that it covers the pane's dialogs and its end. Even then the parent keeps its subscription until it has told every turn up to the one that entry counts after, since those turns are still its own to tell. Older daemons never claim that coverage, and for them nothing changes. If the daemon there hands judging back with a `released` entry, the parent's daemon opens its subscription again and reads the pane from a snapshot.
+
+A pane can end while the daemon there is down. When it starts again it finds the pane gone and sends the exit as `missing`. Each exit has a receipt made from the pane and the run, and the relay record notes the exit only after the entry is in the outbox. However often either side restarts, the parent hears one exit. [model/FarJudge.tla](https://github.com/elecnix/bellwether/blob/main/model/FarJudge.tla) checks that the parent records a pane's end once, and that the far daemon's entry reports a pane that ends after the parent dropped its subscription.
+
 ## Messages to a child there
 
 `agent_send` to a `claude`, `pi` or `omp` child on another machine puts the message in the child's session, as it does on this machine. Over the connection it already holds for reports, the parent's daemon sends `relay-message`. The daemon on the child's machine pushes the message to the child's own Bellwether server or extension there, and its result says whether the session took it.

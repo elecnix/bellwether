@@ -42,6 +42,7 @@ import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { tree } from '../fixtures/tree.ts';
+import { CHANNEL_WITHOUT_PROMPT, PERMISSION_QUESTION } from '../fixtures/claude-screens.ts';
 
 import { ACTIVITY_NOTICE } from '../../src/core/tool-names.ts';
 
@@ -205,12 +206,12 @@ async function until(check: () => boolean, what: string, timeoutMs = 20_000, sta
 const EMPTY_PROMPT = '\u276f \n  \u23f5\u23f5 auto mode on (shift+tab to cycle)\n';
 
 /** A herdr on child-box that holds the child's pane, at rest on an empty prompt. */
-async function farHerdr(t: test.TestContext): Promise<{ herdr: Awaited<ReturnType<typeof startFakeHerdr>>; client: HerdrClient }> {
+async function farHerdr(t: test.TestContext, options: { status?: string; screen?: string } = {}): Promise<{ herdr: Awaited<ReturnType<typeof startFakeHerdr>>; client: HerdrClient }> {
   const agent = (status: string): Record<string, unknown> => ({ pane_id: 'w1:p5', workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: 'term-5', agent: 'claude', agent_status: status, completion_seq: status === 'idle' ? 1 : 0, state_change_seq: 1 });
-  let status = 'working';
+  let status = options.status ?? 'working';
   const herdr = await startFakeHerdr({
     respond: (request) => {
-      if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, EMPTY_PROMPT) };
+      if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, options.screen ?? EMPTY_PROMPT) };
       if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [agent(status)] } };
       if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: agent(status) } };
       if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [agent(status)] } } };
@@ -549,4 +550,227 @@ test('#693: a far judge whose herdr goes away hands judging back, and nothing it
   await delay(100);
   assert.deepEqual(escaped, [], 'a subscription herdr ended is handled, not left unhandled');
   assert.equal(readRelayRecord('c-gone')?.judging, undefined);
+});
+
+/** A far judge in this process that keeps each verdict with its receipt. */
+function keptJudge(w: World, clock: () => number): { judge: RelayJudge; sent: { verdict: RelayVerdict; key: string }[] } {
+  const sent: { verdict: RelayVerdict; key: string }[] = [];
+  const judge = new RelayJudge({ activity: new ActivityBook(), sink: { verdict: (_record, verdict, key) => void sent.push({ verdict, key }) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: clock, tickMs: 3_600_000 });
+  w.closers.push(() => judge.stop());
+  return { judge, sent };
+}
+
+const exitedOf = <T extends { verdict: RelayVerdict }>(sent: T[]): T[] => sent.filter(({ verdict }) => verdict.event === 'exited');
+
+test('#762: a far judge whose parent takes ends says what it covers, and tells a pane that closed as one exited verdict, once across its own restart', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-end'), kind: 'pi' } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-end'], at: new Date().toISOString(), verdicts: true, ends: true });
+  const { herdr } = await farHerdr(t);
+  const { judge, sent } = keptJudge(w, () => Date.now());
+  judge.follow({}, 'c-end', 'w1:p5', { session: 'session-c-end', herdr: herdr.socketPath });
+  await herdr.waitFor('agent.list');
+  await passUntil(judge, () => sent.some(({ verdict }) => verdict.event === 'judging'));
+  assert.deepEqual(sent.find(({ verdict }) => verdict.event === 'judging')?.verdict.covers, ['blocked', 'exited']);
+  herdr.send({ event: 'pane_closed', data: { pane_id: 'w1:p5', exit_code: 0 } });
+  await until(() => exitedOf(sent).length > 0, 'the exited verdict', 5_000, () => sent);
+  const [exit] = exitedOf(sent);
+  assert.deepEqual([exit?.verdict.paneId, exit?.verdict.epoch, exit?.verdict.end?.how, exit?.verdict.end?.code], ['w1:p5', 1, 'closed', 0]);
+  assert.equal(exit?.key, `exited:w1:p5:${readRelayRecord('c-end')?.registeredAt}`);
+  assert.equal(readRelayRecord('c-end')?.endTold, 'w1:p5', 'the record notes the exit after the entry');
+  // A daemon that starts again follows no pane that ended, and tells nothing.
+  const again = keptJudge(w, () => Date.now());
+  again.judge.resume();
+  await delay(300);
+  await again.judge.pass();
+  assert.deepEqual(again.sent, []);
+  assert.equal(exitedOf(sent).length, 1);
+});
+
+test('#762: a far judge whose parent does not take ends covers nothing and tells no exit', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-noends'), kind: 'pi' } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-noends'], at: new Date().toISOString(), verdicts: true });
+  const { herdr } = await farHerdr(t);
+  const { judge, sent } = keptJudge(w, () => Date.now());
+  judge.follow({}, 'c-noends', 'w1:p5', { session: 'session-c-noends', herdr: herdr.socketPath });
+  await herdr.waitFor('agent.list');
+  await passUntil(judge, () => sent.some(({ verdict }) => verdict.event === 'judging'));
+  assert.equal(sent.find(({ verdict }) => verdict.event === 'judging')?.verdict.covers, undefined);
+  herdr.send({ event: 'pane_closed', data: { pane_id: 'w1:p5' } });
+  await delay(300);
+  await judge.pass();
+  assert.deepEqual(exitedOf(sent), []);
+});
+
+test("#762: a far daemon that starts again and finds the pane gone tells the exit it owed, as missing", async (t) => {
+  const w = world(t, 'child');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  saveRelayRecord({ ...relayRecord('c-lost'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-lost', herdr: herdr.socketPath }, turnTold: { seq: 0, paneId: 'w1:p5' } } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-lost'], at: new Date().toISOString(), verdicts: true, ends: true });
+  const { judge, sent } = keptJudge(w, () => Date.now());
+  judge.resume();
+  await until(() => exitedOf(sent).length > 0, 'the exited verdict', 5_000, () => sent);
+  assert.equal(exitedOf(sent)[0]?.verdict.end?.how, 'missing');
+  assert.ok(sent.every(({ verdict }) => verdict.event !== 'released'), 'a pane that ended is no hand-back');
+  assert.equal(readRelayRecord('c-lost')?.endTold, 'w1:p5');
+});
+
+test('#762: a far judge reads the dialog a blocked child is on and tells it once, with its text and its screen', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-ask'), kind: 'pi' } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-ask'], at: new Date().toISOString(), verdicts: true, ends: true });
+  const { herdr } = await farHerdr(t, { status: 'blocked', screen: PERMISSION_QUESTION });
+  let clock = Date.now();
+  const { judge, sent } = keptJudge(w, () => clock);
+  judge.follow({}, 'c-ask', 'w1:p5', { session: 'session-c-ask', herdr: herdr.socketPath });
+  await herdr.waitFor('agent.list');
+  await passUntil(judge, () => sent.some(({ verdict }) => verdict.event === 'judging'));
+  clock += 10_000;
+  await passUntil(judge, () => sent.some(({ verdict }) => verdict.event === 'blocked'));
+  clock += 10_000;
+  await passUntil(judge, () => false, 5);
+  const blocked = sent.filter(({ verdict }) => verdict.event === 'blocked');
+  assert.equal(blocked.length, 1, JSON.stringify(sent));
+  assert.match(blocked[0]?.verdict.line ?? '', /Do you want to proceed/);
+  assert.match(blocked[0]?.verdict.screen ?? '', /rm -rf build/);
+  assert.deepEqual([blocked[0]?.verdict.paneId, blocked[0]?.verdict.epoch], ['w1:p5', 1]);
+  assert.equal(herdr.requests.filter((request) => request.method === 'agent.send_keys').length, 0, 'the judge reports a dialog and never answers it');
+});
+
+/** The parent's watcher over a far child that its machine judges and ends for, with the far herdr counted. */
+async function endedFarWatcher(t: test.TestContext, w: World, extra: Partial<ChildRecord> = {}, options: Partial<ConstructorParameters<typeof Watcher>[0]> = {}) {
+  const at = new Date().toISOString();
+  parentHolds(w, 'c-ends', { harnessSeenAt: at, turnNotified: { seq: 0, paneId: 'w1:p5' }, judgedFar: { paneId: 'w1:p5', since: at, after: 0, epoch: 1, covers: ['blocked', 'exited'] }, ...extra } as Partial<ChildRecord>);
+  const { herdr, client } = await farHerdr(t);
+  const offered = new Map<string, string>();
+  const cleanups: string[] = [];
+  const watcher = inHome(w.parentHome, () => new Watcher({ client, clientFor: async () => client, parentId: PARENT_ID, limits: { idleMs: 40, blockedMs: 20, stuckMs: 60_000 }, tickMs: 15, screenPollMs: 0, cleanupRemote: async (child) => void cleanups.push(child.id), onEntries: (list) => {
+    for (const entry of list) offered.set(entry.receipt, `${entry.event}: ${entry.text}`);
+  }, ...options }));
+  w.closers.push(() => watcher.stop());
+  watcher.start();
+  const line = (receipt: string, verdict: RelayVerdict) => inHome(w.parentHome, () => store().appendReport({ parentId: PARENT_ID, childId: 'c-ends', childName: 'child-c-ends', status: 'progress', text: 'from child-box', receipt, verdict }));
+  const child = () => inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-ends'));
+  return { herdr, client, offered, cleanups, watcher, line, child };
+}
+
+test('#762: a parent holds no connection to a far herdr while its machine judges and ends for every child there, and takes the far exit once', async (t) => {
+  const w = world(t);
+  const { herdr, offered, cleanups, line, child } = await endedFarWatcher(t, w);
+  await delay(600);
+  assert.equal(herdr.connectionCount, 0, `the watcher dialled the far herdr: ${JSON.stringify(herdr.requests.map((request) => request.method))}`);
+  line('rv-00000000000000e1', { event: 'exited', epoch: 1, paneId: 'w1:p5', end: { how: 'closed', at: new Date().toISOString(), code: 3 } });
+  line('rv-00000000000000e1', { event: 'exited', epoch: 1, paneId: 'w1:p5', end: { how: 'closed', at: new Date().toISOString(), code: 3 } });
+  await until(() => child()?.exitedAt !== undefined, 'the exit to reach the record', 5_000, () => [...offered.values()]);
+  await delay(300);
+  assert.deepEqual([child()?.paneEnd?.how, child()?.paneEnd?.code], ['closed', 3]);
+  assert.equal([...offered.values()].filter((text) => text.startsWith('exited:')).length, 1, [...offered.values()].join('\n---\n'));
+  assert.deepEqual(cleanups, ['c-ends'], 'the relay cleanup starts once, from the verdict');
+});
+
+test('#762: a far exit verdict from an epoch that machine handed back is not heard', async (t) => {
+  const w = world(t);
+  const { line, child, offered } = await endedFarWatcher(t, w, { judgedFar: { paneId: 'w1:p5', since: new Date().toISOString(), after: 0, epoch: 2, covers: ['blocked', 'exited'] }, farReleased: 1 } as Partial<ChildRecord>);
+  line('rv-00000000000000e2', { event: 'exited', epoch: 1, paneId: 'w1:p5', end: { how: 'closed', at: new Date().toISOString() } });
+  await delay(500);
+  assert.equal(child()?.exitedAt, undefined);
+  assert.deepEqual([...offered.values()].filter((text) => text.startsWith('exited:')), []);
+});
+
+test("#762: a far daemon that never said it covers ends keeps the parent's own subscription", async (t) => {
+  const w = world(t);
+  const { herdr, watcher } = await endedFarWatcher(t, w, { judgedFar: { paneId: 'w1:p5', since: new Date().toISOString(), after: 0, epoch: 1 } } as Partial<ChildRecord>);
+  await until(() => watcher.subscribedPanes('child-box') !== undefined, 'the subscription of a far daemon that predates ends', 5_000);
+  assert.ok(herdr.connectionCount > 0);
+});
+
+test("#762: a parent keeps its subscription until it has told the turns up to the one the far machine counts after", async (t) => {
+  const w = world(t);
+  const { watcher } = await endedFarWatcher(t, w, { judgedFar: { paneId: 'w1:p5', since: new Date().toISOString(), after: 2, epoch: 1, covers: ['blocked', 'exited'] }, turnNotified: { seq: 1, paneId: 'w1:p5' } } as Partial<ChildRecord>);
+  await until(() => watcher.subscribedPanes('child-box') !== undefined, 'the subscription while a turn is untold', 5_000);
+});
+
+test('#762: a far dialog the parent answers goes as a relay request, and the parent types nothing into the far pane', async (t) => {
+  const w = world(t);
+  const asked: string[] = [];
+  const { herdr, line, offered } = await endedFarWatcher(t, w, {}, { answerFar: async (child: ChildRecord) => (asked.push(child.id), []) });
+  line('rv-00000000000000b1', { event: 'blocked', epoch: 1, paneId: 'w1:p5', status: 'blocked', line: 'WARNING: Loading development channels', screen: CHANNEL_WITHOUT_PROMPT });
+  await until(() => asked.length > 0, 'the answer to go to the far machine', 5_000, () => [...offered.values()]);
+  await delay(300);
+  assert.deepEqual(asked, ['c-ends']);
+  assert.deepEqual([...offered.values()].filter((text) => text.startsWith('blocked:')), [], 'a startup question the parent answers is no event');
+  assert.equal(herdr.connectionCount, 0);
+});
+
+test('#762: a far dialog a person owns reaches the parent as one blocked event with its text, and nothing is typed', async (t) => {
+  const w = world(t);
+  const asked: string[] = [];
+  const { herdr, line, offered } = await endedFarWatcher(t, w, {}, { answerFar: async (child: ChildRecord) => (asked.push(child.id), []) });
+  line('rv-00000000000000b2', { event: 'blocked', epoch: 1, paneId: 'w1:p5', status: 'blocked', line: 'Bash command: Do you want to proceed?', screen: PERMISSION_QUESTION });
+  await until(() => [...offered.values()].some((text) => text.startsWith('blocked:')), 'the blocked event', 5_000);
+  const blocked = [...offered.values()].filter((text) => text.startsWith('blocked:'));
+  assert.equal(blocked.length, 1);
+  assert.match(blocked[0] ?? '', /Do you want to proceed/);
+  assert.deepEqual(asked, []);
+  assert.equal(herdr.connectionCount, 0);
+});
+
+test('#762: a startup answer travels as a relay request that the far daemon types into its own pane', async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-ans');
+  let answered = false;
+  const herdr = await startFakeHerdr({
+    respond: (request) => {
+      if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, answered ? EMPTY_PROMPT : CHANNEL_WITHOUT_PROMPT) };
+      if (request.method === 'agent.send_keys') {
+        answered = true;
+        return { result: { type: 'ok' } };
+      }
+      if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [{ pane_id: 'w1:p5', agent: 'claude', agent_status: answered ? 'idle' : 'blocked', completion_seq: 0, state_change_seq: 1 }] } };
+      return undefined;
+    },
+  });
+  t.after(() => herdr.stop());
+  inHome(w.childHome, () => saveRelayRecord({ ...relayRecord('c-ans'), judging: 'w1:p5', judgedIn: { session: 'session-c-ans', herdr: herdr.socketPath } } as RelayRecord));
+  const { links: relayLinks } = await parentDaemon(w);
+  await until(() => connected(relayLinks), 'the parent to connect to child-box');
+  const decisions = await relayLinks.answer('child-box', { parentId: PARENT_ID, childId: 'c-ans' });
+  assert.ok(herdr.requests.some((request) => request.method === 'agent.send_keys'), 'the far daemon typed the answer');
+  assert.ok(Array.isArray(decisions));
+  await assert.rejects(relayLinks.answer('child-box', { parentId: 'someone-else', childId: 'c-ans' }), /holds no running child c-ans for parent someone-else/);
+});
+
+test("#762: across two daemons, a far child's machine takes over its dialogs and its end, the parent drops its subscription there, and the far exit reaches the parent once", async (t) => {
+  const w = world(t);
+  const session = '7f3c2a10-aaaa-bbbb-cccc-000000000762';
+  const cwd = '/work/far-ended';
+  farTranscript(w, cwd, session, 'the far machine judged this turn');
+  parentHolds(w, 'c-e2e', { cwd, session: { kind: 'id', value: session }, harnessSeenAt: new Date().toISOString() });
+  inHome(w.childHome, () => saveRelayRecord({ ...relayRecord('c-e2e'), cwd }));
+  const { herdr, client } = await farHerdr(t);
+  const { links: relayLinks } = await parentDaemon(w);
+  await until(() => connected(relayLinks), 'the parent to connect to child-box');
+  const offered = new Map<string, string>();
+  const cleanups: string[] = [];
+  const watcher = inHome(w.parentHome, () => new Watcher({ client, clientFor: async () => client, parentId: PARENT_ID, limits: { idleMs: 40, blockedMs: 20, stuckMs: 60_000 }, tickMs: 15, screenPollMs: 0, relayState: (host) => relayLinks.state(host), cleanupRemote: async (child) => void cleanups.push(child.id), onEntries: (list) => {
+    for (const entry of list) offered.set(entry.receipt, `${entry.event}: ${entry.text}`);
+  } }));
+  w.closers.push(() => watcher.stop());
+  watcher.start();
+  const adapter = await DaemonClient.connect(
+    { harness: 'claude-code', session, cwd, host: 'child-box', depth: 1, herdrSocket: herdr.socketPath, childId: 'c-e2e', paneId: 'w1:p5' },
+    { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock'), spawn: false },
+  );
+  w.closers.push(() => adapter.close());
+  const child = () => inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-e2e'));
+  await until(() => child()?.judgedFar?.covers?.join() === 'blocked,exited', 'the parent to learn that child-box covers dialogs and the end', 20_000, () => ({ judged: child()?.judgedFar, verdicts: verdicts(w) }));
+  await until(() => watcher.subscribedPanes('child-box') === undefined, 'the parent to drop its subscription on the far herdr', 10_000);
+  herdr.send({ event: 'pane_closed', data: { pane_id: 'w1:p5', exit_code: 0 } });
+  await until(() => child()?.exitedAt !== undefined, 'the far exit to reach the parent', 15_000, () => ({ verdicts: verdicts(w), logs: w.logs.slice(-6) }));
+  await delay(500);
+  assert.equal([...offered.values()].filter((text) => text.startsWith('exited:')).length, 1, [...offered.values()].join('\n---\n'));
+  assert.equal(verdicts(w).filter((verdict) => verdict.event === 'exited').length, 1);
+  assert.deepEqual(cleanups, ['c-e2e']);
 });

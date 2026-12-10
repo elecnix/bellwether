@@ -42,6 +42,7 @@
 //   reportPending    run       reportPending                            every start
 //   closing          run       closingPane                              paneClosed, every start, runFailedToRestart
 //   restartInDoubt   run       answerLost                               doubtSettled, every start
+//   mute             run       muteFound                                muteEnded, every start
 //   exitedAt         end       runEnds, runAwaitsPane                   every start but runAwaitsPane, runContinues, runOpens
 //   exitCode         end       runEnds                                  every start, runContinues
 //   paneEnd          end       runEnds, tabClosed                       every start, runContinues
@@ -69,7 +70,7 @@
 // field with either lifetime is cleared by all five paths without any of them
 // naming it.
 import { LOCAL_HOST } from './machine.ts';
-import type { AgentStatus, ChildRecord, ChildSession, CrossingFailure, PaneEnd, RestartFailure, RestartInDoubt } from './types.ts';
+import type { AgentStatus, ChildMute, ChildRecord, ChildSession, CrossingFailure, PaneEnd, RestartFailure, RestartInDoubt } from './types.ts';
 
 export type Lifetime = 'start' | 'run' | 'end' | 'child';
 
@@ -110,15 +111,18 @@ export const LIFETIMES = {
   maxDepth: 'child',
   depthRequests: 'child',
   depthGrants: 'child',
+  depthFarGrants: 'child',
   briefs: 'child',
   messages: 'child',
   secrets: 'child',
   lastReport: 'child',
   noAdapter: 'child',
   reportPending: 'run',
+  mute: 'run',
   turnNotified: 'child',
   turnBaseline: 'child',
   turnFailed: 'child',
+  stuckCall: 'child',
   lastBusyAt: 'child',
   // The channels a session's own command line loaded, which its restarts keep (issue #517).
   channels: 'child',
@@ -446,6 +450,16 @@ export function harnessSeen(record: ChildRecord, at: string): void {
 export function reportPending(record: ChildRecord, pending: boolean): void {
   if (pending) writable(record).reportPending = true;
   else delete writable(record).reportPending;
+}
+
+/** No connection of this run offers parent_report, and the parent was told (issue #552). */
+export function muteFound(record: ChildRecord, mute: ChildMute): void {
+  writable(record).mute = mute;
+}
+
+/** A connection of this run offers parent_report again. */
+export function muteEnded(record: ChildRecord): void {
+  delete writable(record).mute;
 }
 
 /** A copy of the record with another incarnation, for a reader that acts on it elsewhere, such as the files on the machine a child left. Never stored. */

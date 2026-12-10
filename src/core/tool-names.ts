@@ -11,13 +11,12 @@ export const PEER_SEND_TOOL = 'peer_send';
 export const GIVE_TOOL = 'agent_give';
 export const RETURN_TOOL = 'agent_return';
 export const REQUEST_DEPTH_TOOL = 'agent_request_depth';
-export const GRANT_DEPTH_TOOL = 'agent_grant_depth';
-export const KNOWLEDGE_WRITE_TOOL = 'knowledge_write';
 export const PEER_TOOL = 'agent_peer';
 export const RESTART_TOOL = 'agent_restart';
 export const RETIRE_TOOL = 'request_retirement';
 export const SEARCH_AGENT_TOOL = 'search_agent';
-export const WATCH_TOOL = 'agent_watch';
+/** One call patches an agent's depth, watch thresholds and knowledge paragraph (issue #593). */
+export const AGENT_PATCH_TOOL = 'agent_patch';
 /** The tool a child calls to ask for a value. */
 export const SECRET_REQUEST_TOOL = 'secret_request';
 /** The tool a parent calls to have a value sealed to a child, from its own environment or a ciphertext it already holds. */
@@ -33,6 +32,13 @@ export const WATCH_REMOVE_TOOL = 'watch_remove';
 export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL] as const;
 /** The call a child's adapter makes when its harness opens or closes a dialog. */
 export const PROMPT_NOTICE = 'child_prompt';
+/**
+ * The call a child's adapter makes for each event of its turn (issue #693). No
+ * model sees it. The daemon folds the event into the clock of the caller's
+ * child id and pane, as its hello named them, with no registry read, because
+ * it comes once per tool call.
+ */
+export const ACTIVITY_NOTICE = 'child_activity';
 /**
  * The call a session's own adapter makes when its harness names the session
  * after its hello, because pi runs the extension loaded with `-e` before the

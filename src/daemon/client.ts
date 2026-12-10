@@ -127,6 +127,24 @@ export function daemonEnv(env: NodeJS.ProcessEnv, home: string, socketPath: stri
   return next;
 }
 
+/** A directory's device and inode, which a directory made again at the same path does not keep, or undefined when it is gone. */
+function directoryIdentity(dir: string): string | undefined {
+  try {
+    const stat = fs.statSync(dir);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A client that was connected found its home removed, so it starts no daemon there (issue #728). */
+export class HomeRemoved extends Error {
+  constructor(home: string) {
+    super(`Bellwether's home ${home} was removed after this session connected to it, so this session starts no daemon there; restart the session to start Bellwether with a new home.`);
+    this.name = 'HomeRemoved';
+  }
+}
+
 /** A daemon that refused this client's hello, with the range it said it serves. */
 class ProtocolMismatch extends Error {
   readonly daemonProtocol: number | undefined;
@@ -222,6 +240,12 @@ export class DaemonClient {
   private sequence = 0;
   private stopped = false;
   private reconnecting = false;
+  /**
+   * The home's device and inode when a daemon first answered this client's
+   * hello. From then on the client starts a daemon only in that same
+   * directory, and never makes the home again (issue #728).
+   */
+  private connectedHome: string | undefined;
   private lastEvents: OutboxEntry[] = [];
   /** The parent's live children, as the daemon sent them with its newest push or hello. */
   private lastRoster: RosterChild[] | undefined;
@@ -352,6 +376,13 @@ export class DaemonClient {
       this.reaching = undefined;
       return;
     } catch (error) {
+      if (error instanceof HomeRemoved) {
+        // Retries would only meet the same answer. A call still tries once, in case a session started Bellwether there again.
+        if (reaching.timer) clearTimeout(reaching.timer);
+        this.reaching = undefined;
+        this.log(error.message);
+        return;
+      }
       reaching.lastError = (error as Error).message;
       reaching.nextAt = Date.now() + Math.min(this.retryBaseMs * 2 ** Math.max(0, reaching.attempts - 1), REACH_CAP_MS);
       if (Date.now() >= reaching.until) {
@@ -390,6 +421,7 @@ export class DaemonClient {
 
   /** Take what a hello said, and tell the adapter when the tools it offers changed. */
   private adopt(hello: Hello): void {
+    this.connectedHome ??= directoryIdentity(this.home);
     const before = this.offer ? this.tools() : undefined;
     Object.assign(this, { parentId: hello.parentId, pid: hello.pid, daemon: hello.daemon, offer: hello.offer, spoken: hello.spoken, served: hello.served });
     if (!before) return;
@@ -1092,6 +1124,11 @@ export class DaemonClient {
 
   /** Start a daemon, with a marker so two clients do not start two. */
   private startDaemon(): Promise<void> {
+    // A home is state that only its daemon writes. A client that was connected
+    // and finds its home gone starts no daemon, which would make the home
+    // again: a person or a test removed it on purpose (issue #728). A first
+    // start, with no home yet, still makes one.
+    if (this.connectedHome !== undefined && directoryIdentity(this.home) !== this.connectedHome) return Promise.reject(new HomeRemoved(this.home));
     // A record a drain left decides which entry starts, so a session that reconnects first cannot bring an older install back.
     return startDaemonProcess(this.home, this.socketPath, this.entry, describeSelf(this.selfDescription()), { identity: this.identity, log: this.log });
   }
@@ -1765,7 +1802,8 @@ export async function postAdopt(adopt: AdoptRequest['adopt'], options: ConnectOp
 export async function observeDaemon(options: ConnectOptions & Omit<ObserveRequest, 'type'> & { onEvent: (events: TopologyEvent[]) => void; onSnapshot?: (snapshot: Topology) => void }): Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }> {
   const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
-  if (options.spawn !== false) await ensureDaemon(home, socketPath, options.entry, options.log);
+  // An observer is a view, and starting a daemon is an act, so it connects to
+  // the daemon that runs or to none (issue #728).
   const observer: ObserveRequest = { type: 'observe', observer: options.observer, token: options.token, ...(options.machines?.length ? { machines: options.machines } : {}) };
   let settled = false;
   const stream = await new Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }>((resolve, reject) => {
@@ -1829,7 +1867,7 @@ export async function observeDaemon(options: ConnectOptions & Omit<ObserveReques
         }
       }
     });
-    socket.on('error', (error) => fail(new Error(`the daemon on ${socketPath} did not answer: ${error.message}`)));
+    socket.on('error', (error: NodeJS.ErrnoException) => fail(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? new NoDaemonToObserve(socketPath) : new Error(`the daemon on ${socketPath} did not answer: ${error.message}`)));
     socket.on('close', () => {
       if (!settled) fail(new Error(`the daemon on ${socketPath} closed the connection before it answered`));
       finish();
@@ -1838,9 +1876,19 @@ export async function observeDaemon(options: ConnectOptions & Omit<ObserveReques
   return stream;
 }
 
+/** No daemon listens on the socket an observer names, which it never starts one on (issue #728). */
+export class NoDaemonToObserve extends Error {
+  readonly socketPath: string;
+  constructor(socketPath: string) {
+    super(`no daemon answers on ${socketPath}, so this observer waits for one, and attaches when one starts`);
+    this.name = 'NoDaemonToObserve';
+    this.socketPath = socketPath;
+  }
+}
+
 /** The state of every connection the daemon on a socket holds to a remote host. */
-export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_MS): Promise<RelayHostState[]> {
-  const reply = await askOnce(socketPath, formatRequest({ type: 'relay-status', id: 's1' }), timeoutMs);
+export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_MS, options: { closed?: boolean } = {}): Promise<RelayHostState[]> {
+  const reply = await askOnce(socketPath, formatRequest({ type: 'relay-status', id: 's1', ...(options.closed ? { closed: true as const } : {}) }), timeoutMs);
   if (reply.type === 'relay-status') return reply.hosts;
   if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
   throw new Error(`the daemon answered ${reply.type} to a relay status request`);

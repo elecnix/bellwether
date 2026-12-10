@@ -2,7 +2,7 @@
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
 import type { HerdrLocation } from '../core/herdr-bin.ts';
-import type { CallerIdentity, ChildRoute, CrossList, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
+import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
@@ -866,6 +866,28 @@ export interface WatchAckRequest {
 }
 
 /**
+ * From a parent's daemon on another machine: write a depth grant for a child
+ * this machine runs (issue #610). The daemon here keeps the largest ceiling
+ * it was sent, by request id, and raises the child's session record to it. The
+ * answer is a result whose text is the JSON of `FarDepthAnswer` in
+ * `src/core/depth.ts`. Added without a protocol bump: a daemon that predates
+ * it answers unknown_type, and the grant is refused by name.
+ */
+export interface RelayDepthRequest {
+  type: 'relay-depth';
+  id: string;
+  /** The parent's registry id, which the child's relay record names. */
+  parentId: string;
+  childId: string;
+  /** The grant's id, which makes the write there happen once however often it arrives. */
+  requestId: string;
+  /** The ceiling granted: the child's depth plus the levels. */
+  ceiling: number;
+  by: string;
+  reason?: string;
+}
+
+/**
  * From a parent's daemon on another machine: register a watch for a child it
  * started there, which this machine's daemon runs and delivers to the child's
  * session here. The answer is a result whose text is the `watch_add` reply.
@@ -1016,6 +1038,12 @@ export interface PluginRevokeRequest {
 export interface RelayStatusRequest {
   type: 'relay-status';
   id: string;
+  /**
+   * Whether to list the links this daemon closed for no live work, as `closed`
+   * entries. A doctor from before the feature never asks, so it reads the
+   * open links it always did (issue #699).
+   */
+  closed?: true;
 }
 
 /** Who is connected and on which code, for `bellwether doctor`. Added without a protocol bump. */
@@ -1174,7 +1202,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1222,6 +1250,7 @@ export const REQUEST_TYPES = [
   'crossing-tell',
   'watch-ack',
   'relay-watch',
+  'relay-depth',
   'watch-remove',
   'relay-register',
   'relay-cleanup',
@@ -1563,6 +1592,13 @@ export interface RelayReport {
    * predates the field still shows the parent what the child asked for.
    */
   secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey; instance?: string };
+  /**
+   * Set on an entry that asks the parent's daemon to record a depth request
+   * from a child on this machine, whose record that daemon holds (issue #610).
+   * Its status and text read as a request for input, for a parent's daemon
+   * that predates the field.
+   */
+  depthRequest?: FarDepthRequest;
   /** Set on an entry that carries no report but what a child's adapter did with a grant, which the parent's record keeps (issue #209). */
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value (issue #321). */
@@ -1621,7 +1657,17 @@ function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
+    ...(depthRequestOf(value['depthRequest']) ? { depthRequest: depthRequestOf(value['depthRequest']) } : {}),
   };
+}
+
+/** A far child's depth request inside a forwarded report, when it carries every field (issue #610). */
+function depthRequestOf(value: unknown): FarDepthRequest | undefined {
+  if (!isRecord(value)) return undefined;
+  const request = text(value['request']);
+  const { levels, ceiling } = value;
+  if (!request || typeof levels !== 'number' || typeof ceiling !== 'number') return undefined;
+  return { request, levels, ceiling, reason: text(value['reason']) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2050,7 +2096,7 @@ export function parseRequest(line: string): DaemonRequest {
     case 'relay-status': {
       const id = text(value['id']);
       if (!id) throw new ProtocolError('invalid_status', 'a relay status request needs an id');
-      return { type: 'relay-status', id };
+      return { type: 'relay-status', id, ...(value['closed'] === true ? { closed: true as const } : {}) };
     }
     case 'observe': {
       const observer = text(value['observer']);
@@ -2177,6 +2223,17 @@ export function parseRequest(line: string): DaemonRequest {
       const watch = text(value['watch']);
       if (!id || !watch) throw new ProtocolError('invalid_watch_remove', 'a watch-remove request needs an id and the watch');
       return { type: 'watch-remove', id, watch };
+    }
+    case 'relay-depth': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const requestId = text(value['requestId']);
+      const by = text(value['by']);
+      const ceiling = value['ceiling'];
+      if (!id || !parentId || !childId || !requestId || !by || typeof ceiling !== 'number' || !Number.isInteger(ceiling) || ceiling < 1) throw new ProtocolError('invalid_relay_depth', 'a relay-depth request needs an id, a parentId, a childId, the grant\'s request id, who granted it and a whole ceiling of 1 or more');
+      const reason = text(value['reason']);
+      return { type: 'relay-depth', id, parentId, childId, requestId, ceiling, by, ...(reason ? { reason } : {}) };
     }
     case 'relay-watch': {
       const id = text(value['id']);

@@ -10,10 +10,11 @@
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { processInfoOf, type ProcessInfo } from './start-check.ts';
 import { ancestry, type Liveness } from './ancestry.ts';
-import { holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, recordSpawn, adoptPending, clearPending, pausesAfter, HOLD_NOTICE_TICKS, HOLD_NOTICE_MS, PENDING_SETTLE_MS } from './schedules.ts';
+import { holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, clearUnread, recordSpawn, adoptPending, clearPending, pausesAfter, HOLD_NOTICE_TICKS, HOLD_NOTICE_MS, PENDING_SETTLE_MS } from './schedules.ts';
 import type { ChildMessage, ChildRecord, ParentRecord } from './types.ts';
 import type { JobAction, JobCurrent, JobRecord, TickWindow } from './schedule-types.ts';
 import { wordOf } from './delivery.ts';
+import { AgentNotInPane } from './send.ts';
 import { herdrView, paneHolding, type HerdrView } from './pane-fate.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import type { Store } from './store/interface.ts';
@@ -160,6 +161,9 @@ function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
  * - The child's pane holds an agent of another kind than the record's: hold.
  * - The child's pane holds an agent of the record's kind with no session reported: alive, deliver.
  * - The child's pane holds an agent under another session: hold, by `otherSession`.
+ * - herdr lists the child's pane with no agent while a program other than the
+ *   shell holds it: deliver through the one send path agent_send takes, so
+ *   herdr's own answer decides, and a refusal holds (issue #735).
  * - herdr no longer lists the child's pane, or its shell holds the foreground,
  *   and no pane holds the session: ended, spawn.
  * - Anything else, a herdr that does not answer included: hold.
@@ -197,7 +201,8 @@ async function askHerdr(deps: TickDeps, owner: ParentRecord, child: ChildRecord,
     return held(`herdr lists pane ${child.paneId} with no agent and did not say what runs in it: ${(error as Error).message}`);
   }
   if (!info) return held(`herdr lists pane ${child.paneId} with no agent and did not say what runs in it`);
-  if (info.foregroundGroup !== info.shellPid) return held(`herdr lists pane ${child.paneId} with no agent, and a program other than its shell holds it`);
+  // A program holds the pane and herdr names no agent: the tick sends as agent_send does, and herdr's answer decides (issue #735).
+  if (info.foregroundGroup !== info.shellPid) return { act: 'deliver', evidence: `herdr lists pane ${child.paneId} with no agent, and a program other than its shell holds it`, child: ended.child };
   return { act: 'spawn', evidence: `its shell holds pane ${child.paneId}, herdr ${unheld}, and no adapter of it is connected`, ...ended };
 }
 
@@ -230,15 +235,27 @@ export async function runJobTick(deps: TickDeps, job: JobRecord, window: TickWin
   }
 
   const verdict = await readLiveness(deps, owner, job);
-  if (verdict.act === 'hold') {
-    const streak = holdNoticeNow(job, now);
-    if (!streak) return { action: 'held', evidence: verdict.evidence };
-    deps.notify({ job, ...(verdict.child ? { childId: verdict.child.id } : {}), kind: 'held', text: heldNotice(job, verdict.child, streak, verdict.evidence), receipt: heldReceipt(job, streak) });
-    return { action: 'held', evidence: verdict.evidence, notified: true };
+  if (verdict.act === 'hold') return holdTick(deps, job, now, verdict.child, verdict.evidence, (streak) => heldNotice(job, verdict.child, streak, verdict.evidence));
+  if (verdict.act === 'deliver' && verdict.child) {
+    const child = verdict.child;
+    const delivered = await deliverTick(deps, job, owner, child, window, now, verdict.evidence);
+    if (!('refused' in delivered)) return delivered;
+    // A delivery that could not go holds like any other, so the streak counts it and its notice reaches the owner once.
+    const { refused, ...held } = delivered;
+    const notice = refused instanceof AgentNotInPane ? (streak: { ticks: number; since: string }) => agentlessNotice(job, child, streak, refused.message) : (streak: { ticks: number; since: string }) => heldNotice(job, child, streak, held.evidence ?? refused.message);
+    return holdTick(deps, job, now, child, held.evidence ?? refused.message, notice);
   }
-  if (verdict.act === 'deliver' && verdict.child) return deliverTick(deps, job, owner, verdict.child, window, now, verdict.evidence);
   const ended = job.current ? { reported: verdict.reported ?? false } : undefined;
   return spawnTick(deps, job, owner, ended, now, verdict.evidence);
+}
+
+/** A tick that holds: the evidence, and the owner's notice once the streak reaches its threshold. */
+function holdTick(deps: TickDeps, job: JobRecord, now: number, child: ChildRecord | undefined, evidence: string, notice: (streak: { ticks: number; since: string }) => string): TickOutcome {
+  const withChild = child ? { childId: child.id } : {};
+  const streak = holdNoticeNow(job, now);
+  if (!streak) return { action: 'held', ...withChild, evidence };
+  deps.notify({ job, ...withChild, kind: 'held', text: notice(streak), receipt: heldReceipt(job, streak) });
+  return { action: 'held', ...withChild, evidence, notified: true };
 }
 
 /** The child a stopped tick started, when its mark still stands; `wait` while the window gives that spawn time to write its record. */
@@ -260,7 +277,7 @@ async function adoptStopped(deps: TickDeps, job: JobRecord, owner: ParentRecord,
 }
 
 /** Step 4, alive: one message, or nothing while the last one still waits unread. */
-async function deliverTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, child: ChildRecord, window: TickWindow, now: number, evidence: string): Promise<TickOutcome> {
+async function deliverTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, child: ChildRecord, window: TickWindow, now: number, evidence: string): Promise<TickOutcome | (TickOutcome & { refused: Error })> {
   const previous = job.unreadTick ? (child.messages ?? []).find((message) => message.id === job.unreadTick) : undefined;
   if (previous && stillUnread(previous, child, now)) {
     return { action: 'coalesced', childId: child.id, evidence: `the tick message ${previous.id} is ${wordOf(previous)}` };
@@ -273,7 +290,10 @@ async function deliverTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, 
     const word = await deps.send({ job, owner, child, text, id });
     return { action: 'delivered', childId: child.id, evidence: `${evidence}, and the message went as ${word}` };
   } catch (error) {
-    return { action: 'held', childId: child.id, evidence: `its message could not go: ${(error as Error).message}` };
+    // A message the record calls undelivered never left, so the job stops naming it as unread.
+    const kept = deps.parents().find((record) => record.id === owner.id)?.children.find((entry) => entry.id === child.id)?.messages?.find((message) => message.id === id);
+    if (kept && wordOf(kept) === 'undelivered') clearUnread(deps.store, job.id, id);
+    return { action: 'held', childId: child.id, evidence: `its message could not go: ${(error as Error).message}`, refused: error as Error };
   }
 }
 
@@ -398,6 +418,18 @@ export function heldNotice(job: JobRecord, child: ChildRecord | undefined, strea
   return [
     `Job ${job.name} (${job.id}) held on ${streak.ticks} ticks in a row, since ${streak.since}, because it cannot tell whether ${whose} still runs: ${evidence}.`,
     'It neither sent a tick nor started a child, so nothing was lost and nothing started twice. Bellwether asks again at the next due time, and `bellwether doctor` lists the job until a tick decides.',
+  ].join(' ');
+}
+
+/**
+ * What the owner reads when herdr refused the job's tick messages because it
+ * sees no agent in the child's pane (issue #735). Nothing is typed into a pane
+ * whose program herdr cannot name, so the job holds until the pane changes.
+ */
+export function agentlessNotice(job: JobRecord, child: ChildRecord, streak: { ticks: number; since: string }, refusal: string): string {
+  return [
+    `Job ${job.name} (${job.id}) held on ${streak.ticks} ticks in a row, since ${streak.since}: herdr lists pane ${child.paneId} with no agent, so nothing can be sent to it (${refusal.replace(/[.\s]+$/, '')}).`,
+    `A pane still starting clears by itself at the next tick. When you know ${child.name} (${child.id}) is healthy, restart it with agent_restart, or stop it with agent_stop so the next tick starts another.`,
   ].join(' ');
 }
 

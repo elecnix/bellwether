@@ -11,6 +11,8 @@ import { drainLeftover, drainNotice, readDrain, type DrainRecord } from '../core
 import { isBellwetherPlugin } from '../core/tool-source.ts';
 import { harnesses } from '../core/harnesses/index.ts';
 import { listParents } from '../core/registry.ts';
+import { muteDoctorLine } from '../core/mute.ts';
+import type { ChildMute } from '../core/types.ts';
 import { daemonSessions, startingMarker } from './client.ts';
 import { compareVersions, decideHandOver, type HandOverDecision } from './handover.ts';
 import { FEATURES, missingFrom, unknownTo, type DaemonOffer, type Feature } from './features.ts';
@@ -69,6 +71,13 @@ export interface UpgradeInput {
    * however many times its sessions restart (issue #449).
    */
   claudePlugins?: readonly PluginInstall[];
+  /**
+   * The live children on this machine that hold no connection offering
+   * parent_report, as the daemon found them and told their parents (issue
+   * #552): a child whose adapter predates the daemon, or whose server never
+   * said hello again after the daemon started.
+   */
+  muteChildren?: { parentId: string; childId: string; name: string; mute: ChildMute }[];
 }
 
 /**
@@ -206,6 +215,9 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
   // A session that carries no inbox channel is online and mute (issue #635).
   const gap = inboxGap(input.sessions);
   if (gap.length) input.inboxGap = gap;
+  // A live child the daemon found unable to report, by name (issue #552).
+  const muteChildren = listParents().flatMap((record) => record.children.filter((child) => child.mute && !child.exitedAt).map((child) => ({ parentId: record.id, childId: child.id, name: child.name, mute: child.mute as ChildMute })));
+  if (muteChildren.length) input.muteChildren = muteChildren;
   return input;
 }
 
@@ -667,6 +679,8 @@ export function describeUpgrade(input: UpgradeInput, options: DescribeOptions = 
   // Claude Code's installed plugin, compared once with the daemon, rather than
   // once per session that runs it (issue #449).
   const daemonBuildId = sessions && namesCommit(sessions.daemon.build) ? sessions.daemon.build : undefined;
+  // One line per live child that cannot report, which its parent was told once (issue #552).
+  for (const entry of input.muteChildren ?? []) lines.push(warn(muteDoctorLine(entry)));
   if (input.claudePlugins?.length) lines.push(...describeClaudePlugins(input.claudePlugins, daemonVersion, daemonBuildId));
 
   if (leftovers.length) {

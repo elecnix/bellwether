@@ -8,14 +8,10 @@ import { LOCAL_HOST } from '../machine.ts';
 import { findOpenCodeSession, newOpenCodeSessionId, openCodeArgs, openCodeBriefLine, openCodeDbPath, openCodeLastMessage, openCodeSessionState, probeOpenCode, requireOpenCodeV2, writeOpenCodeMcpConfig } from '../opencode.ts';
 import { briefSentence, noTranscript } from './shared.ts';
 import type { HarnessEntry } from './types.ts';
+import { OPENCODE } from './kinds.ts';
 
 export const opencode: HarnessEntry = {
-  kind: 'opencode',
-  harness: 'opencode',
-  label: 'OpenCode',
-  // An older daemon lists opencode as a kind but starts it with a sentence
-  // that OpenCode 2 reads as a directory, so the child never gets its brief.
-  since: { protocol: 4, version: '0.1.5' },
+  ...OPENCODE,
   // OpenCode reads outside its directory only after a question, and a
   // question at startup is the interruption the brief exists to avoid.
   brief: { where: 'workdir', launch: briefSentence },

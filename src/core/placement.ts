@@ -48,6 +48,7 @@
 //   free.ts             firstPlacement
 //   tools.ts            parentNamed (a parent record, from the session's own adapter)
 import type { ChildRecord, ParentRecord } from './types.ts';
+import { SESSION_NAME_CALL } from './tool-names.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
 export const PLACEMENT_FIELDS = ['startedAt', 'workspaceId', 'workspaceLabel', 'ownsWorkspace', 'agentName'] as const;
@@ -146,13 +147,7 @@ export function agentNamed(record: ChildRecord, name: string | undefined): void 
   if (name) writable(record).agentName = name;
 }
 
-/**
- * The call a session's own adapter makes when its harness names the session
- * after its hello, because pi runs the extension loaded with `-e` before the
- * extension that mints the name. It is not a tool any model sees, and a daemon
- * that predates it answers `unknown_tool`, which the adapter ignores.
- */
-export const SESSION_NAME_CALL = 'session_name';
+export { SESSION_NAME_CALL };
 
 /**
  * The name a session's own harness gives it, on the record of that session. A

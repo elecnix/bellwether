@@ -11,7 +11,7 @@ import { listForwards, newReportReceipt, retireAnswerReceipt, readRelayRecord, r
 import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
-import type { ReportStatus, ReportVia } from '../core/types.ts';
+import type { FarDepthRequest, ReportStatus, ReportVia } from '../core/types.ts';
 import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport } from './protocol.ts';
 
 export interface RelayOutboxOptions {
@@ -214,6 +214,31 @@ export class RelayOutbox {
       return `The parent runs on another machine, and its daemon is not connected to this one now. The request is ${saved}, and it is sent when that daemon connects. Do not ask again.`;
     }
     return `Asked the parent on another machine for ${ask.name}, as request ${ask.request}. The answer crosses back when it comes; do not ask again.`;
+  }
+
+  /**
+   * A child on this machine asked for more depth, and the daemon that holds
+   * its record runs on another machine (issue #610): the request waits in the
+   * outbox as a report does. It answers whether a parent's daemon took it now.
+   */
+  depthRequest(record: RelayRecord, ask: FarDepthRequest): boolean {
+    const entry: ForwardEntry = {
+      receipt: newReportReceipt(),
+      childId: record.childId,
+      parentId: record.parentId,
+      status: 'needs-input',
+      text: `${record.name} asks for depth ${ask.ceiling}, request ${ask.request}: ${ask.reason}`,
+      at: new Date(this.now()).toISOString(),
+      depthRequest: ask,
+    };
+    const tooLong = overLong(entry);
+    if (tooLong) throw new Error(`agent_request_depth ${tooLong} Nothing was sent. Give a shorter reason.`);
+    saveForward(entry);
+    this.settleRecord(entry.childId, false);
+    const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
+    for (const listener of listeners) listener.send(toReport(entry));
+    if (!listeners.length) this.log(`relay: kept the depth request ${ask.request} of child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
+    return listeners.length > 0;
   }
 
   /**
@@ -544,7 +569,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.depthRequest ? { depthRequest: entry.depthRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */

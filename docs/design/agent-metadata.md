@@ -51,7 +51,7 @@ A target that gives the caller's own name, id or pane patches the caller itself.
 
 | Field | This session, about itself | A parent, about its child | A parent, about a child on another machine |
 |---|---|---|---|
-| `depth` | refused (A) | allowed | refused (B) |
+| `depth` | refused (A) | allowed | allowed, over the relay (B) |
 | `knowledge` | allowed | allowed | refused (C) |
 | `watch` | refused (D) | allowed | allowed, because the thresholds are on the parent's record |
 | `name` | refused (E) | refused (E) | refused (E) |
@@ -65,9 +65,9 @@ Each refusal gives the field and the actor:
 Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session raises its own. Ask with agent_request_depth, naming the work that needs the levels, and your parent answers with agent_patch on you. Nothing changed.
 ```
 
-**(B)**
+**(B)** Issue [#610](https://github.com/elecnix/bellwether/issues/610) sends a grant of depth to a child on another machine over the relay, so this case refuses only a machine whose release predates the `relay-depth` request:
 ```text
-Field depth, about reviewer on machine child-box: refused, because a depth grant does not cross machines. Its parent there grants it, or this tree stops where it is. Nothing changed.
+Field depth, about reviewer on machine child-box: refused, because machine child-box runs bellwether 0.1.35, which does not serve relay-depth: that takes the relay-depth request, which came with bellwether 0.1.36. Update @elecnix/bellwether on machine child-box.
 ```
 
 **(C)**

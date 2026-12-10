@@ -167,11 +167,12 @@ test('knowledge: a session writes its own, a parent writes its child\'s, and nul
   assert.equal(entry.description, undefined);
 });
 
-test('a child on another machine: watch is allowed, depth and knowledge are refused by machine', async (t) => {
+test('a child on another machine: watch is allowed, depth goes over the relay, and knowledge is refused by machine', async (t) => {
   const { root } = await tree(t);
   await patch(root, { agent: 'reviewer-far', watch: { inactive_minutes: 2 } });
   assert.equal(record(root, 'child-far').inactiveMs, 120_000, 'the thresholds are on the parent\'s record');
-  await assert.rejects(patch(root, { agent: 'reviewer-far', depth: { levels: 2 } }), /^Error: Field depth, about reviewer-far on machine child-box: refused, because a depth grant does not cross machines\./);
+  // This session holds no relay, so the grant cannot reach that machine. test/integration/remote-depth.test.ts crosses it (issue #610).
+  await assert.rejects(patch(root, { agent: 'reviewer-far', depth: { levels: 2 } }), /^Error: reviewer-far: field depth failed: Field depth, about reviewer-far on machine child-box: refused, because this daemon holds no relay link to machine child-box\. Nothing changed\.$/);
   assert.equal(record(root, 'child-far').maxDepth, 2);
   await assert.rejects(patch(root, { agent: 'reviewer-far', knowledge: PARTS }), /^Error: Field knowledge, about reviewer-far on machine child-box: refused\. That machine's daemon stores the entry/);
 });

@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -68,8 +69,8 @@ function inHome<T>(home: string, fn: () => T): T {
 }
 
 function world(t: test.TestContext, here: 'parent' | 'child' = 'parent', childEnv?: Record<string, string>): World {
-  // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-relay-');
+  // Under the root the preload owns, which keeps a Unix socket path short.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-relay-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));

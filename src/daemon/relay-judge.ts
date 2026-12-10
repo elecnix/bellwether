@@ -71,7 +71,8 @@ interface Judged {
   client: HerdrClient;
   status: AgentStatus;
   completionSeq?: number;
-  state?: ClassifierState;
+  /** The classifier's state for the pane, which a restart rebuilds from the relay record. */
+  classifier?: ClassifierState;
   subscription?: Subscription;
   abort: AbortController;
   cursor?: TranscriptCursor;
@@ -262,7 +263,7 @@ export class RelayJudge {
     // A parent's daemon that never said it takes verdicts judges the child
     // itself, so this machine stays silent and keeps no state for it.
     if (!readRelayParentList(record.parentId)?.verdicts) {
-      delete judged.state;
+      delete judged.classifier;
       return;
     }
     // Before the first verdict for a pane, the parent learns that this
@@ -291,16 +292,16 @@ export class RelayJudge {
       });
       this.send(record, `judging:${judged.paneId}:${epoch}:${after ?? 'none'}`, { event: 'judging', paneId: judged.paneId, epoch, ...(after === undefined ? {} : { completionSeq: after }) });
       judged.announced = true;
-      delete judged.state;
+      delete judged.classifier;
       return this.judge(judged);
     }
     const now = this.now();
-    const state = judged.state ?? seedOf(record, judged, now);
+    const state = judged.classifier ?? seedOf(record, judged, now);
     const turn = this.turnOf(record, judged, state);
     const call = turn.call;
     const observation = { status: judged.status, ...(judged.completionSeq === undefined ? {} : { completionSeq: judged.completionSeq }), busy: false, ...(turn.movedAt === undefined ? {} : { movedAt: turn.movedAt }), ...(call ? { call } : {}), inCall: call !== undefined };
     const { state: next, event } = advance(state, observation, now, limitsOf(record));
-    judged.state = next;
+    judged.classifier = next;
     if (event === 'stuck') {
       const named = next.firedStuckCall !== undefined && next.firedStuckCall !== state.firedStuckCall ? call : undefined;
       const quietSince = new Date(next.lastBusyAt).toISOString();

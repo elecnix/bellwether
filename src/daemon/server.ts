@@ -638,6 +638,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const muteGraceMs = options.muteGraceMs ?? MUTE_GRACE_MS;
   const muteTimers = new Map<string, NodeJS.Timeout>();
+  /** What the daemon last saw go wrong for a child, by child id: a refused hello or a closed connection, which a finding quotes. */
   const refusedHellos = new Map<string, string>();
   const judgeMuteLater = (childId: string): void => {
     if (muteTimers.has(childId) || closed) return;
@@ -1104,9 +1105,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // A child whose last connection that offered parent_report just closed is judged once the grace passes: its harness may be ending, or restarting, or gone mute (issue #552).
     const leaving = attached.get(socket);
     const leavingChild = leaving ? childIdOf(leaving) : undefined;
-    const offered = leavingChild ? offersReport(leavingChild) : false;
+    // A closing socket is no longer writable, so the leaving connection's own tool list says whether it offered the tool.
+    const offered = leaving !== undefined && leavingChild !== undefined && sessionTools(leaving.parent).some((tool) => tool.name === 'parent_report');
     const wasAttached = attached.delete(socket);
-    if (leavingChild && offered && !offersReport(leavingChild)) judgeMuteLater(leavingChild);
+    if (leavingChild && offered && !offersReport(leavingChild)) {
+      refusedHellos.set(leavingChild, `its last connection to this machine's daemon that offered parent_report closed at ${new Date(now()).toISOString()}, and none came back within ${Math.round(muteGraceMs / 1000)} s`);
+      judgeMuteLater(leavingChild);
+    }
     if (wasAttached) topologyChanged();
     observers.delete(socket);
     childLeft(socket);

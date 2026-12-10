@@ -157,3 +157,13 @@ test('a mute child whose own server comes back loses the mark, and the parent is
   await sleep(GRACE_MS * 3);
   assert.equal(muteEvents(space).length, 1);
 });
+
+test("a child whose own server leaves and never comes back is told to its parent, with the time it left", async (t) => {
+  const space = await room(t);
+  const own = await DaemonClient.connect(space.childHello(), { socketPath: space.socketPath, home: space.home, spawn: false });
+  await sleep(GRACE_MS * 2);
+  assert.equal(muteEvents(space).length, 0, 'a connected child is not mute');
+  await own.close();
+  const [event] = await until('the mute event', () => muteEvents(space).length > 0 && muteEvents(space));
+  assert.match(event?.text ?? '', /its last connection to this machine's daemon that offered parent_report closed at/);
+});

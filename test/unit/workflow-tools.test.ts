@@ -10,9 +10,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { emptyParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { store } from '../../src/core/store/index.ts';
-import { startWorkflow } from '../../src/core/workflows.ts';
+import { endWorkflow, startWorkflow } from '../../src/core/workflows.ts';
 import type { WorkflowRecord } from '../../src/core/workflow-types.ts';
-import { DEFAULT_CAPS, WorkflowTools, machineCaps, type ToolEngine } from '../../src/daemon/workflow-tools.ts';
+import { configPath } from '../../src/core/channel-config.ts';
+import { DEFAULT_CAPS, WorkflowTools, capsPath, machineCaps, type ToolEngine } from '../../src/daemon/workflow-tools.ts';
 import { childRecord } from '../fixtures/two-machines.ts';
 
 let owners = 0;
@@ -115,4 +116,36 @@ test("a stop reaches the engine for the caller's own workflow only", async () =>
   const own = store().workflows().find((entry) => entry.ownerId === mine) as WorkflowRecord;
   await tools.stop(mine, { workflow: own.id, reason: 'not needed' });
   assert.deepEqual(fake.stopped, [own.id]);
+});
+
+test("the caps file sits beside the machine's config document, and has no variable of its own", () => {
+  assert.equal(capsPath({ BELLWETHER_CONFIG: '/etc/example/config.json' }), '/etc/example/workflows.json');
+  assert.equal(capsPath({ XDG_CONFIG_HOME: '/home/example/.config' }), '/home/example/.config/bellwether/workflows.json');
+  assert.equal(path.dirname(capsPath({ XDG_CONFIG_HOME: '/x' })), path.dirname(configPath({ XDG_CONFIG_HOME: '/x' })));
+  assert.equal(capsPath({ BELLWETHER_WORKFLOWS: '/elsewhere/caps.json', XDG_CONFIG_HOME: '/x' }), '/x/bellwether/workflows.json', 'BELLWETHER_WORKFLOWS is not read');
+});
+
+test("a start refuses a label one of the caller's running workflows has, naming it; an ended one's label is free, and then means the running one", async () => {
+  const fake = engine();
+  const tools = new WorkflowTools({ store: store(), engine: fake, caps: () => DEFAULT_CAPS });
+  const mine = owner();
+  const theirs = owner();
+  tools.start(mine, {}, { script: 'return 1;', label: 'nightly' });
+  const first = store().workflows().find((entry) => entry.ownerId === mine) as WorkflowRecord;
+  assert.throws(() => tools.start(mine, {}, { script: 'return 2;', label: 'nightly' }), new RegExp(`nightly.*${first.id}`));
+  assert.equal(fake.started.length, 1, 'nothing started');
+  tools.start(theirs, {}, { script: 'return 3;', label: 'nightly' });
+  endWorkflow(store(), first.id, { outcome: 'done', result: null });
+  tools.start(mine, {}, { script: 'return 4;', label: 'nightly' });
+  const second = store().workflows().find((entry) => entry.ownerId === mine && entry.id !== first.id) as WorkflowRecord;
+  await tools.stop(mine, { workflow: 'nightly' });
+  assert.deepEqual(fake.stopped, [second.id], 'the label means the running workflow');
+});
+
+test('a session with no record on this machine hears what it can act on, not an internal', () => {
+  const tools = new WorkflowTools({ store: store(), engine: engine(), caps: () => DEFAULT_CAPS });
+  assert.throws(
+    () => tools.start(`wf-tools-absent-${process.pid}`, {}, { script: 'return 1;' }),
+    (error: Error) => /This session has no record on this machine/.test(error.message) && /bellwether doctor/.test(error.message) && !/registry/.test(error.message),
+  );
 });

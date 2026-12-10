@@ -77,13 +77,14 @@ test('a workflow of five real pi steps ends with five results across a daemon sw
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ defaultProvider: 'example-lab', defaultModel: 'example-model' }));
   };
   piConfig(agent);
-  // The machine's caps allow the five steps at once.
+  // The machine's caps allow the five steps at once. The file sits beside the
+  // config document BELLWETHER_CONFIG names, as the daemon looks for it.
   const caps = path.join(root, 'workflows.json');
   fs.writeFileSync(caps, JSON.stringify({ maxSteps: STEPS, maxConcurrent: STEPS, wallMinutes: 30 }));
   // Every lab pane inherits the herdr server's environment, so the steps find
   // this home, this socket and this pi configuration.
-  const saved = Object.fromEntries(['BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET', 'BELLWETHER_WORKFLOWS', 'PI_CODING_AGENT_DIR', 'PI_OFFLINE'].map((key) => [key, process.env[key]]));
-  Object.assign(process.env, { BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: socket, BELLWETHER_WORKFLOWS: caps, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1' });
+  const saved = Object.fromEntries(['BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET', 'BELLWETHER_CONFIG', 'PI_CODING_AGENT_DIR', 'PI_OFFLINE'].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: socket, BELLWETHER_CONFIG: path.join(root, 'config.json'), PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1' });
   const lab = await startLab();
   // A pane's pi reads its configuration under the lab's home, whatever this process's PI_CODING_AGENT_DIR says.
   piConfig(path.join(lab.root, '.pi', 'agent'));

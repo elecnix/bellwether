@@ -66,7 +66,9 @@ Every step is a child of the workflow's own record, not of the owner. `agent_lis
 
 The daemon keeps a journal of every call. After a crash of the runner, or a restart of the daemon, it starts the script again and answers each call that already settled from the journal, so a finished step never runs twice.
 
-The caps come from `~/.config/bellwether/workflows.json`, or the file `BELLWETHER_WORKFLOWS` names: `maxSteps`, `maxConcurrent` and `wallMinutes`, 20, 4 and 240 when the file leaves one out. A start can lower each one with `max_steps`, `max_concurrent` and `wall_minutes`, and never raise it. A call past a cap settles as null, with the reason in the journal.
+The caps come from `workflows.json` beside the machine's `config.json`, in `~/.config/bellwether` unless `BELLWETHER_CONFIG` names another document: `maxSteps`, `maxConcurrent` and `wallMinutes`, 20, 4 and 240 when the file leaves one out. A start can lower each one with `max_steps`, `max_concurrent` and `wall_minutes`, and never raise it. A call past a cap settles as null, with the reason in the journal.
+
+A `label` names one running workflow of its owner, so `workflow_start` refuses a label that one of the caller's running workflows already has, and names that workflow. Once that workflow ends, a new one can take the label, and `workflow_list` and `workflow_stop` then read the label as the running one.
 
 The owner hears of the end once, as a `workflow` event with the script's return value or its error. That holds after a return, a throw and a `workflow_stop` alike.
 

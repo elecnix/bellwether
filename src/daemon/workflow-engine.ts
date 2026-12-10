@@ -115,7 +115,7 @@ export class WorkflowEngine {
   /** Start a workflow: its record, its parent record, the watch on its steps and its runner. */
   start(request: StartRequest): WorkflowRecord {
     const place = this.deps.ownerPlace(request.ownerId);
-    if (!place) throw new Error(`There is no session ${request.ownerId} on this machine to own a workflow.`);
+    if (!place) throw new Error('This session has no record on this machine, so it cannot own a workflow here. `bellwether doctor` shows why.');
     const refusal = this.deps.ownerRefusal(request.ownerId);
     if (refusal) throw new Error(`The workflow cannot start: ${refusal}.`);
     const record = startWorkflow(this.deps.store, { ownerId: request.ownerId, script: request.script, cwd: request.cwd, budget: request.budget, host: place.host, ownerDepth: place.depth, now: this.deps.now(), ...(place.herdrSocket ? { herdrSocket: place.herdrSocket } : {}), ...(request.args === undefined ? {} : { args: request.args }), ...(request.name ? { name: request.name } : {}) });

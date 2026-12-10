@@ -2,8 +2,8 @@
 // workflow_start, workflow_list and workflow_stop. A session's call reaches
 // them through its service; the engine runs what they start.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { configPath } from '../core/channel-config.ts';
 import { readParent } from '../core/registry.ts';
 import type { Store } from '../core/store/interface.ts';
 import type { CallerIdentity } from '../core/types.ts';
@@ -21,12 +21,13 @@ export interface WorkflowCaps {
 /** The caps of a machine whose operator wrote none. */
 export const DEFAULT_CAPS: WorkflowCaps = { maxSteps: 20, maxConcurrent: 4, wallMinutes: 240 };
 
-/** The machine's caps file: `~/.config/bellwether/workflows.json`, or the file BELLWETHER_WORKFLOWS names. */
+/**
+ * The machine's caps file, `workflows.json` beside the machine's config
+ * document, so the directory BELLWETHER_CONFIG names holds it too: the
+ * machine's configuration has one location rule (`machine.json` follows it).
+ */
 export function capsPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env['BELLWETHER_WORKFLOWS'];
-  if (override) return override;
-  const config = env['XDG_CONFIG_HOME'] || path.join(os.homedir(), '.config');
-  return path.join(config, 'bellwether', 'workflows.json');
+  return path.join(path.dirname(configPath(env)), 'workflows.json');
 }
 
 /** The machine's caps, the defaults for each one its file leaves out. A file that does not parse, or a cap that is no positive whole number, is refused by name. */
@@ -106,7 +107,7 @@ export class WorkflowTools {
     const stepOf = this.workflowOfStep(caller);
     if (stepOf) throw new WorkflowToolRefused(`This session is a step of the workflow ${stepOf.name ?? stepOf.id}, and a step cannot start a workflow: its caps would multiply the workflow's.`);
     const owner = readParent(ownerId);
-    if (!owner) throw new WorkflowToolRefused(`There is no registry for ${ownerId} on this machine to own a workflow.`);
+    if (!owner) throw new WorkflowToolRefused('This session has no record on this machine, so it cannot own a workflow here. `bellwether doctor` shows why.');
     if (owner.holder === 'workflow') throw new WorkflowToolRefused('A workflow cannot start a workflow.');
     const machine = this.caps();
     const budget: WorkflowBudget = {
@@ -116,6 +117,9 @@ export class WorkflowTools {
     };
     const cwd = typeof args['cwd'] === 'string' && args['cwd'] ? args['cwd'] : owner.cwd;
     const label = typeof args['label'] === 'string' && args['label'] ? args['label'] : undefined;
+    // A label names one running workflow of its owner, so workflow_stop by label never ends the wrong one.
+    const taken = label ? this.store.workflows().find((record) => record.ownerId === ownerId && record.name === label && record.workflowState !== 'ended') : undefined;
+    if (taken) throw new WorkflowToolRefused(`This session already runs a workflow labelled ${JSON.stringify(label)}: ${taken.id}. Pick another label, or stop that one first with workflow_stop.`);
     const record = this.engine.start({ ownerId, script, cwd, budget, ...(args['args'] === undefined ? {} : { args: args['args'] }), ...(label ? { name: label } : {}) });
     return `Started workflow ${record.id}${label ? ` (${label})` : ''} in ${cwd}, with a budget of ${budget.maxSteps} steps, ${budget.maxConcurrent} at once, ${Math.round((budget.wallMs ?? 0) / 60_000)} minutes. Its end arrives as one event with the script's result. workflow_list shows its steps, and workflow_stop ends it.`;
   }
@@ -155,7 +159,10 @@ export class WorkflowTools {
   }
 
   private own(ownerId: string, target: string): WorkflowRecord {
-    const found = this.store.workflows().find((record) => record.ownerId === ownerId && (record.id === target || record.name === target));
+    const mine = this.store.workflows().filter((record) => record.ownerId === ownerId);
+    // An id names one workflow. A label names the running workflow that has it, and else the newest that ended with it.
+    const byLabel = mine.filter((record) => record.name === target);
+    const found = mine.find((record) => record.id === target) ?? byLabel.find((record) => record.workflowState !== 'ended') ?? byLabel.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     if (!found) throw new WorkflowToolRefused(`This session has no workflow ${JSON.stringify(target)}. workflow_list names its workflows.`);
     return found;
   }

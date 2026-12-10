@@ -583,10 +583,10 @@ const BASE: readonly Feature[] = [
   // unknown_type, which the caller refuses by name, with nothing written.
   ...brought('tool', 6, '0.1.36', {
     agent_peer: "A session links with any running agent, here or on another machine, as a peer it reaches with peer_send, and neither side's parent or children change.",
-  }),
+  }, [689]),
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
-  }),
+  }, [689]),
 ];
 
 /**

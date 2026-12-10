@@ -34,8 +34,13 @@ export interface FileIo {
   identity(file: string): string | undefined;
   /** Write a temp file and rename it over the target: a reader opens the old or the new, never a half-written one. */
   writeAtomic(file: string, text: string, options?: WriteOptions): void;
-  /** Append one line. A process that stops here leaves the bytes it wrote. */
-  append(file: string, text: string): void;
+  /**
+   * Append one line, on a line of its own. A process that stops here leaves the
+   * bytes it wrote, and the next append starts after a newline when the file
+   * does not end with one, so the half line never takes the next line with it
+   * (issue #485).
+   */
+  append(file: string, text: string, options?: WriteOptions): void;
   remove(file: string): boolean;
   /** Remove a directory and everything under it. */
   removeTree(dir: string): void;
@@ -113,9 +118,22 @@ export function systemIo(): FileIo {
       if (options.mode !== undefined) fs.chmodSync(temp, options.mode);
       fs.renameSync(temp, file);
     },
-    append(file, text) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.appendFileSync(file, text);
+    append(file, text, options = {}) {
+      const dir = path.dirname(file);
+      fs.mkdirSync(dir, { recursive: true, ...(options.dirMode === undefined ? {} : { mode: options.dirMode }) });
+      if (options.dirMode !== undefined) fs.chmodSync(dir, options.dirMode);
+      const fd = fs.openSync(file, 'a+', options.mode);
+      try {
+        // An append keeps the file it finds, so a mode the caller names is set on that file each time:
+        // a spool an older release left at 0644 narrows at its next report (issue #487).
+        if (options.mode !== undefined) fs.fchmodSync(fd, options.mode);
+        const size = fs.fstatSync(fd).size;
+        const last = Buffer.alloc(1);
+        const lead = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a ? '\n' : '';
+        fs.writeFileSync(fd, `${lead}${text}`);
+      } finally {
+        fs.closeSync(fd);
+      }
     },
     remove(file) {
       try {
@@ -194,11 +212,11 @@ export function crashingIo(inner: FileIo, stopAt: number, options: { tear?: bool
       }
       throw new StoreCrashed(stopAt);
     },
-    append(file, text) {
-      if (!step()) return inner.append(file, text);
+    append(file, text, opts) {
+      if (!step()) return inner.append(file, text, opts);
       if (options.tear) {
-        inner.mkdirp(path.dirname(file));
-        inner.append(file, text.slice(0, Math.ceil(text.length / 2)));
+        inner.mkdirp(path.dirname(file), opts?.dirMode);
+        inner.append(file, text.slice(0, Math.ceil(text.length / 2)), opts);
       }
       throw new StoreCrashed(stopAt);
     },

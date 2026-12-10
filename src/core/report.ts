@@ -7,6 +7,7 @@ import { mcpDir, registryPath, relayChildPath } from './paths.ts';
 import { listParents, readParent, updateChild } from './registry.ts';
 import { giftedHolder } from './give.ts';
 import { store } from './store/index.ts';
+import type { UnreadableLine } from './store/interface.ts';
 import { MODAL_LINE_LIMIT } from './modal.ts';
 import { readRelayRecord, type RelayRecord } from './relay-records.ts';
 import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, ReportVia, SpoolReport } from './types.ts';
@@ -149,6 +150,17 @@ export function localParentOf(childId: string): { parent: ParentRecord; child: C
     if (child) return { parent, child };
   }
   return undefined;
+}
+
+/**
+ * The daemon log's line for a spool line that does not parse: the file, the
+ * bytes the line takes and what it still names, so a person can find the
+ * report it held, which never reached the parent (issue #485).
+ */
+export function unreadableSpoolLine(file: string, line: UnreadableLine): string {
+  const child = line.childId ? `child ${line.childId}${line.childName ? ` (${line.childName})` : ''}` : line.childName ? `child ${line.childName}` : undefined;
+  const named = [child, line.status ? `status ${line.status}` : undefined, line.receipt ? `receipt ${line.receipt}` : undefined].filter(Boolean).join(', ');
+  return `ignored an unreadable spool line at bytes ${line.offset} to ${line.offset + line.length} of ${file}, ${named ? `which names ${named}` : 'which names no child'}. The report it held did not reach the parent.`;
 }
 
 /** Whether the parent's spool already holds a report with this receipt. */

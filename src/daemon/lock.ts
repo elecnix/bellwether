@@ -175,7 +175,7 @@ export type AcquireResult = { kind: 'acquired' } | { kind: 'held'; record: LockR
  * daemon from one a checkout started without asking the daemon.
  */
 export function acquire(home: string, socketPath: string, pid = process.pid, alive = isAlive, started: LockOrigin = {}): AcquireResult {
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const target = lockPath(home);
   const record: LockRecord = { pid, startedAt: Date.now(), protocol: started.protocol ?? DAEMON_PROTOCOL, version: BELLWETHER_VERSION, socket: socketPath, build: BELLWETHER_BUILD_ID };
   if (started.entry) {

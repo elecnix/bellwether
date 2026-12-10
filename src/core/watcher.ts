@@ -27,7 +27,8 @@ import { agentNameOf, lastAssistantMessage, openCallIn, sessionFrom, type OpenCa
 import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
-import { reportViaLine } from './report.ts';
+import { reportViaLine, unreadableSpoolLine } from './report.ts';
+import { spoolPath } from './paths.ts';
 import { closedAfterKeptRestart, sameSession } from './pane-fate.ts';
 import { resumedChildFor } from './adopted-session.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
@@ -1900,7 +1901,7 @@ export class Watcher {
     this.spoolBytes = read.cursor.bytes;
     this.spoolOffset = read.cursor.units;
     store().markReportsRead(this.parentId, read.cursor);
-    for (let ignored = 0; ignored < read.ignored; ignored += 1) this.log('ignored an unreadable spool line');
+    for (const line of read.unreadable) this.log(unreadableSpoolLine(spoolPath(this.parentId), line));
     for (const report of read.reports) this.acceptReport(report);
   }
 

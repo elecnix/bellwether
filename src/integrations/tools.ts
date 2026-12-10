@@ -1201,7 +1201,7 @@ async function farDepartureCheck(ctx: ToolContext, child: ChildRecord, workflows
       return await departure(host, ask(phase));
     } catch (error) {
       if (phase === 'release') throw error;
-      throw new Error(`${child.name} runs on machine ${host}, which did not answer the stop ($(error: ${(error as Error).message})), so agent_stop closed nothing. Try again once the link is back.`);
+      throw new Error(`${child.name} runs on machine ${host}, which did not answer the stop (${(error as Error).message}), so agent_stop closed nothing. Try again once the link is back.`);
     }
   };
   return {

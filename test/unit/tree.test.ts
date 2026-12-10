@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -77,7 +78,7 @@ test('a hook the case registers later runs before the removal, so the tree is st
   // The order two-machines.ts and its cases meet: the tree first, the stops
   // second. A removal that trusts the registration order runs first and leaves
   // those hooks with a tree that is already gone.
-  const root = fs.mkdtempSync('/tmp/bw-tree-hooks-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-tree-hooks-'));
   const cleanup = tree(t, root);
   const saw: boolean[] = [];
   t.after(() => {
@@ -94,7 +95,7 @@ test('a hook the case registers later runs before the removal, so the tree is st
 let writerRoot = '';
 
 test('the removal stops a writer the case stops in a later hook, so the tree does not come back', async (t) => {
-  const root = fs.mkdtempSync('/tmp/bw-tree-writer-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-tree-writer-'));
   writerRoot = root;
   const cleanup = tree(t, root);
   const writer = await busyWriter(root);
@@ -114,7 +115,7 @@ test('the case before this one left no tree behind, and the writer\'s last write
 });
 
 test('a writer that lands after the tree was removed makes the removal pass again, and the tree stays gone', async () => {
-  const root = fs.mkdtempSync('/tmp/bw-tree-late-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-tree-late-'));
   // Not registered as a writer: the tree's removal cannot know about it, so it
   // must wait out the write it can see rather than trust one successful walk.
   const writer = await lateWriter(root, 20);

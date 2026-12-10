@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -60,7 +61,7 @@ function inHome<T>(home: string, fn: () => T): T {
  */
 function world(t: test.TestContext, away: Away): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-doctor-reach-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-doctor-reach-'));
   tree(t, root);
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');

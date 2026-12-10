@@ -7,7 +7,7 @@
 // doubling wait, and says so to the owner in a health event. It never runs a
 // plugin inside the daemon, so a plugin that throws or spins cannot stop the
 // registry, the outbox or the relay.
-import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +18,9 @@ import type { Store } from '../core/store/interface.ts';
 import { findPlugin, missingBinaries, readPresets, redactSecrets, resolveSecret, validateParams, WatchRefused, type FoundPlugin, type PluginRoots, type SecretReaders } from '../core/watch-plugins.ts';
 import { FrameError, FrameSplitter, InflightWindow, formatDaemonFrame, lineEvent, parsePluginFrame, type DaemonFrame, type PluginFrame, type ToolCaller } from '../core/watch-protocol.ts';
 import { CALL_TIMEOUT_MS } from '../core/plugin-tools.ts';
-import { commitCursor, commitPluginEvent, inboxAtCap, inboxBelowHalf, recordExit, recordRestart, setWatchState } from '../core/watches.ts';
+import { backoffWait, daemonMemoryWatch, endLeftover, killGroup, MemoryWatch, writePidFile } from './process-keeper.ts';
+import { commitCursor, commitPluginEvent, inboxAtCap, inboxBelowHalf, recordExit, recordRestart, setWatchState, warnWatch } from '../core/watches.ts';
+import { BELLWETHER_VERSION } from '../core/version.ts';
 import type { WatchEvent, WatchRecord, WatchState } from '../core/watch-types.ts';
 
 /** How long a plugin has to finish its frame in flight and exit after `stop`. */
@@ -58,6 +60,10 @@ export interface SupervisorOptions {
   onResume?: (watchId: string, request: Extract<PluginFrame, { type: 'resume-request' }>, reply: (frame: Extract<DaemonFrame, { type: 'resume-result' }>) => void) => void;
   /** The other machines a watch hears of in `init` and in `machines`, or nothing for a watch that hears of none. */
   machinesFor?: (record: WatchRecord) => string[] | undefined;
+  /** The memory watch over plugins whose manifest sets a ceiling. Defaults to the daemon's one watch. */
+  memoryWatch?: MemoryWatch;
+  /** How often a memory watch of the supervisor's own samples, which a test shortens. */
+  memoryCheckMs?: number;
 }
 
 /** What the supervisor holds for one running plugin. */
@@ -96,6 +102,8 @@ interface Slot {
   stderrTail: string[];
   /** The machines the run last heard of, so `tellMachines` sends only a change. */
   machines?: string;
+  /** The unknown manifest keys this supervisor already warned of, so a restart does not warn again. */
+  warnedKeys?: string;
 }
 
 export class WatchSupervisor {
@@ -107,6 +115,7 @@ export class WatchSupervisor {
   private readonly now: () => number;
   private readonly onEvent: (event: WatchEvent) => void;
   private readonly options: SupervisorOptions;
+  private readonly memory: MemoryWatch;
   private closed = false;
 
   constructor(options: SupervisorOptions = {}) {
@@ -115,6 +124,7 @@ export class WatchSupervisor {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.onEvent = options.onEvent ?? (() => {});
+    this.memory = options.memoryWatch ?? (options.memoryCheckMs !== undefined ? new MemoryWatch({ intervalMs: options.memoryCheckMs }) : daemonMemoryWatch);
   }
 
   /** Start every watch on this machine that is not done, as a daemon does when it starts. */
@@ -381,6 +391,7 @@ export class WatchSupervisor {
   }
 
   private spawnRun(record: WatchRecord, plugin: FoundPlugin, secrets: Record<string, string>, slot: Slot): void {
+    this.warnUnknownKeys(record, plugin, slot);
     endOrphan(record.id, this.log);
     const stateDir = watchStateDir(record.id);
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -415,7 +426,8 @@ export class WatchSupervisor {
       this.log(`watch ${record.id}: plugin ${plugin.manifest.name} did not start: ${error.message}`);
       run.refused ??= `the command did not start: ${error.message}`;
     });
-    if (child.pid) writePidFile(record.id, child.pid, plugin.manifest.command);
+    if (child.pid) writePidFile(watchPidPath(record.id), child.pid, plugin.manifest.command);
+    if (child.pid && plugin.manifest.memoryMb !== undefined) this.keepUnder(run, child.pid, plugin.manifest.memoryMb);
     child.stdout.on('data', (chunk: Buffer) => this.readOutput(run, chunk));
     child.stderr.on('data', (chunk: Buffer) => this.readStderr(run, chunk));
     child.on('close', (code, signal) => {
@@ -445,6 +457,29 @@ export class WatchSupervisor {
       this.setState(record.id, 'running');
       this.spoke(record.id);
     }
+  }
+
+  /** Tell the owner once which manifest keys this daemon ignores, so a plugin written for a newer release says why it behaves as an older one. */
+  private warnUnknownKeys(record: WatchRecord, plugin: FoundPlugin, slot: Slot): void {
+    const keys = plugin.manifest.unknownKeys;
+    if (!keys.length || slot.warnedKeys === keys.join(',')) return;
+    slot.warnedKeys = keys.join(',');
+    const named = keys.length === 1 ? keys[0] : `${keys.slice(0, -1).join(', ')} and ${keys.at(-1)}`;
+    const text = `its manifest sets ${named}, which this daemon (Bellwether ${BELLWETHER_VERSION}) does not know and ignores; a newer release may use ${keys.length === 1 ? 'it' : 'them'}`;
+    this.log(`watch ${record.id}: ${text}`);
+    const event = warnWatch(this.storeOf(), record.id, 'manifest', text, this.now());
+    if (event) this.onEvent(event);
+  }
+
+  /** Watch a run's process group against the ceiling its manifest sets, and end it as a crash past that. */
+  private keepUnder(run: Run, pid: number, ceilingMb: number): void {
+    this.memory.keep(pid, ceilingMb, (usedMb) => {
+      if (run.stopping) return;
+      const reason = `the plugin used ${usedMb} MiB, over the ${ceilingMb} MiB ceiling its manifest sets`;
+      this.log(`watch ${run.watchId}: ${reason}`);
+      run.refused ??= reason;
+      killGroup(pid, 'SIGKILL');
+    });
   }
 
   private send(run: Run, frame: DaemonFrame): void {
@@ -637,6 +672,7 @@ export class WatchSupervisor {
     this.spoke(run.watchId);
     slot.stderrTail = run.stderrTail;
     fs.rmSync(watchPidPath(run.watchId), { force: true });
+    if (run.child.pid) this.memory.release(run.child.pid);
     if (run.plugin.manifest.exclusive === 'machine') this.startWaitingExclusive(run.plugin.manifest.name);
     const record = this.storeOf().watch(run.watchId);
     if (!record || run.stopping || this.closed || record.watchState === 'done') return;
@@ -654,7 +690,7 @@ export class WatchSupervisor {
       this.retryIn(run.watchId, this.options.backoffMaxMs ?? BACKOFF_MAX_MS);
       return;
     }
-    const wait = Math.min((this.options.backoffStartMs ?? BACKOFF_START_MS) * 2 ** (slot.crashes - 1), this.options.backoffMaxMs ?? BACKOFF_MAX_MS);
+    const wait = backoffWait(slot.crashes, this.options.backoffStartMs ?? BACKOFF_START_MS, this.options.backoffMaxMs ?? BACKOFF_MAX_MS);
     if (record.watchState !== 'stalled') this.setState(run.watchId, 'degraded', `${why}; the supervisor starts it again in ${wait < 1000 ? `${wait} ms` : `${Math.round(wait / 1000)} s`}`);
     this.log(`watch ${run.watchId}: plugin exited with ${how}; starting it again in ${wait} ms`);
     this.retryIn(run.watchId, wait);
@@ -666,85 +702,10 @@ export function instanceOf(record: Pick<WatchRecord, 'id' | 'instance'>): string
   return record.instance ?? `bw-${record.id}`;
 }
 
-/** End a whole process group, ignoring one that is already gone. */
-function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (!pid) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Already gone.
-    }
-  }
-}
-
-interface PidFile {
-  pid: number;
-  startTime: string;
-  command: string[];
-}
-
-/** When a process started, as the OS reports it, so a reused pid never reads as the plugin. */
-export function processStartTime(pid: number): string | undefined {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    // The command may hold spaces and parentheses, so the fields count from the last ')'.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return fields[19];
-  } catch {
-    // Not Linux, or not there.
-  }
-  try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The command line of a running process, as the OS reports it. */
-function processCommand(pid: number): string[] | undefined {
-  try {
-    return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
-  } catch {
-    // Not Linux, or not there.
-  }
-  try {
-    const out = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out ? out.split(/\s+/) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function writePidFile(watchId: string, pid: number, command: string[]): void {
-  const record: PidFile = { pid, startTime: processStartTime(pid) ?? '', command };
-  fs.mkdirSync(path.dirname(watchPidPath(watchId)), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(watchPidPath(watchId), `${JSON.stringify(record)}\n`, { mode: 0o600 });
-}
-
 /**
  * End a plugin a crashed daemon left running, before a new one starts, so at
- * most one process runs a watch. Only a process whose pid, start time and
- * command all match the pid file is ended: a pid the OS gave to another
- * program is left alone.
+ * most one process runs a watch.
  */
 export function endOrphan(watchId: string, log: (message: string) => void = () => {}): boolean {
-  let recorded: PidFile;
-  try {
-    recorded = JSON.parse(fs.readFileSync(watchPidPath(watchId), 'utf8')) as PidFile;
-  } catch {
-    return false;
-  }
-  fs.rmSync(watchPidPath(watchId), { force: true });
-  if (!recorded.pid || !recorded.startTime) return false;
-  if (processStartTime(recorded.pid) !== recorded.startTime) return false;
-  const command = processCommand(recorded.pid);
-  const first = recorded.command[0] ? path.basename(recorded.command[0]) : '';
-  if (!command || !command.some((part) => path.basename(part) === first) || !recorded.command.slice(1).every((part) => command.includes(part))) return false;
-  log(`watch ${watchId}: ending the plugin process ${recorded.pid} an earlier daemon left running`);
-  killGroup(recorded.pid, 'SIGKILL');
-  return true;
+  return endLeftover(watchPidPath(watchId), `watch ${watchId}`, log);
 }

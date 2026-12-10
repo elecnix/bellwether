@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -32,7 +33,7 @@ interface Machine {
 }
 
 function machine(t: { after: (fn: () => Promise<void>) => void }): Machine {
-  const root = fs.mkdtempSync('/tmp/bw-unit-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-unit-'));
   tree(t, root);
   const home = path.join(root, '.bellwether');
   fs.mkdirSync(home, { recursive: true });

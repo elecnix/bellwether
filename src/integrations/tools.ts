@@ -392,8 +392,8 @@ async function runCronTool(ctx: ToolContext, name: string, args: Record<string, 
     clientFor: (host: string) => clientFor(ctx, host),
     ...(ctx.endpointFor ? { endpointFor: ctx.endpointFor } : {}),
     spawnHooks: { resolveRemoteRoute: routeThere(ctx), localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()) },
-    // stop_agent is the caller's explicit ask, so a busy agent stops too, as agent_stop with force does.
-    stop: (childId: string) => runBellwetherTool(ctx, 'agent_stop', { child: childId, force: true }, caller),
+    // The same act as the owner's own agent_stop without force: a busy agent keeps running, and the owner forces the stop itself when it means to.
+    stop: (childId: string) => runBellwetherTool(ctx, 'agent_stop', { child: childId }, caller),
   };
   if (name === CRON_ADD_TOOL) return cronAdd(call, args);
   if (name === CRON_LIST_TOOL) return cronList(call);

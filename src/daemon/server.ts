@@ -866,7 +866,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }),
       archived: (owner, childId) => archivedRecord(owner, childId),
       adopted: (owner, childId) => services.get(owner)?.adopted?.(childId),
-      stopChild: (owner, childId) => stopForOwner(owner, childId, false),
+      // The scheduled stop reads agent_stop's refusal as the check that left the agent running.
+      stopChild: async (owner, childId) => {
+        const text = await stopForOwner(owner, childId);
+        if (/so agent_stop refused to close it/.test(text)) throw new Error(text.split('\n')[0]?.replace(/\. Pass force to close it anyway\.?$/, '') ?? text);
+        return text;
+      },
     });
   }
 
@@ -874,16 +879,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * Stop a child of an owner as the owner's agent_stop would, through the
    * owner's service. An owner that has not connected since this daemon started
    * gets its service from its registry record, as its hello would make it, so
-   * a job's stop never waits for its owner to come back (issue #631). A stop
-   * without force that agent_stop refuses throws with its words.
+   * a job's stop never waits for its owner to come back (issue #631). It never
+   * forces, so agent_stop's refusal of a busy agent comes back as its text.
    */
-  async function stopForOwner(owner: string, childId: string, force: boolean): Promise<string> {
+  async function stopForOwner(owner: string, childId: string): Promise<string> {
     const record = readParent(owner);
     if (!record) throw new Error(`this machine holds no registry for ${owner}, so nothing can stop ${childId} on its behalf`);
     const service = services.get(owner) ?? serviceFor(helloOf(record)).service;
-    const text = await service.tool('agent_stop', { child: childId, ...(force ? { force: true } : {}) }, {});
-    if (!force && /so agent_stop refused to close it/.test(text)) throw new Error(text.split('\n')[0]?.replace(/\. Pass force to close it anyway\.?$/, '') ?? text);
-    return text;
+    // Never forced: a busy agent keeps running, and agent_stop says why (bw-design, #630 and #631).
+    return service.tool('agent_stop', { child: childId }, {});
   }
 
   /** The hello a session would send, from its registry record. */
@@ -2248,8 +2252,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const text = await cronForOperator({
             deps: scheduleTickDeps(),
             wake: () => scheduleClock.wake(),
-            // A person asked for the stop by name, so it closes a busy agent too, as agent_stop with force does.
-            stop: (owner, childId) => stopForOwner(owner, childId, true),
+            // The owner's own agent_stop without force: a busy agent keeps running (bw-design, #630).
+            stop: (owner, childId) => stopForOwner(owner, childId),
           }, request);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {

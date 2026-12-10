@@ -16,7 +16,7 @@ The design behind it, with its reasons, is in [the design page](design/scheduled
 | --- | --- |
 | `cron_add` | Schedules a job, or replaces the session's job of that name with `replace: true`. |
 | `cron_list` | Lists the session's jobs: schedule, state, next due time, current agent, last tick, and why a paused job paused. |
-| `cron_remove` | Ends a job at once. Its running agent gets one last message, and `stop_agent: true` stops it as `agent_stop` does. |
+| `cron_remove` | Ends a job at once. Its running agent gets one last message, and `stop_agent: true` stops it as `agent_stop` without force does, so an agent in a turn keeps running. |
 
 `cron_add` takes the name, the schedule, the end, the brief, the tick text and the retire condition. The schedule is `cron`, a five-field expression read in `zone` (UTC when absent), or `every`, an interval such as `15m` or `2h`. The job's agents start with the arguments `agent_spawn` takes: `kind`, `cwd`, `machine`, `via`, `model`, `provider`, `key_file`, `workspace` and `workspace_label`, under the same descriptions.
 

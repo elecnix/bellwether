@@ -7,7 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { emptyParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { parentId } from '../../src/core/paths.ts';
+import type { ChildRecord } from '../../src/core/types.ts';
 import { store } from '../../src/core/store/index.ts';
 import { DaemonClient, daemonCron } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
@@ -95,4 +97,24 @@ test('a person lists, ends and resumes a job from the shell, and its owner hears
   assert.match(told, /a person on this machine resumed it with `bellwether cron resume nightly-triage`/);
   assert.match(told, new RegExp(`a person on this machine ended it with \`bellwether cron remove ${record?.id}\``));
   await assert.rejects(daemonCron({ op: 'remove', job: 'no-such-job', by: 'bellwether cron remove no-such-job' }, options), /this machine has no job "no-such-job"/);
+});
+
+test('a stop that cron_remove or the shell asks for is agent_stop without force, so a working agent keeps running', async (t) => {
+  const { parent, job, home, socketPath, root } = await session(t);
+  await parent.tool('cron_add', job);
+  const [record] = store().jobs();
+  const ownerId = `claude-code-${`parent-${path.basename(root)}`}`;
+  const now = new Date().toISOString();
+  const working = (id: string): ChildRecord => ({ id, name: id, kind: 'claude', harness: 'claude', paneId: 'w1:p7', host: 'local', origin: 'spawn', startedAt: now, lastStatus: 'working', statusChangedAt: now, lastBusyAt: now, depth: 1, cwd: root }) as unknown as ChildRecord;
+  const owner = readParent(ownerId) ?? readParent(parentId(`claude-code`, `parent-${path.basename(root)}`));
+  assert.ok(owner, 'the session has a registry record');
+  upsertChild(owner.id, working('c-1'));
+  store().updateJob(record?.id ?? '', (entry) => ({ ...entry, current: { childId: 'c-1', spawnedAt: now, tick: 1 } }));
+  assert.match(await parent.tool('cron_remove', { name: 'nightly-triage', stop_agent: true }), /c-1 is working, so agent_stop refused to close it\./);
+  assert.ok(readParent(owner.id)?.children.some((entry) => entry.id === 'c-1' && !entry.retireRequestedAt), 'the working agent keeps running, with no retirement asked');
+
+  await parent.tool('cron_add', { ...job, replace: true });
+  const options = { socketPath, home, spawn: false };
+  assert.match(await daemonCron({ op: 'remove', job: 'nightly-triage', stopAgent: true, by: 'bellwether cron remove nightly-triage --stop-agent' }, options), /c-1 is working, so agent_stop refused to close it\./);
+  assert.ok(readParent(owner.id)?.children.some((entry) => entry.id === 'c-1' && !entry.retireRequestedAt));
 });

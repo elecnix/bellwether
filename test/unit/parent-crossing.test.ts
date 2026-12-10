@@ -21,14 +21,14 @@ import type { ChildRecord, CrossFile, CrossList, ParentRecord } from '../../src/
 import { archiveChild } from '../../src/core/exited.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 
-process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-');
+process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-'));
 const home = process.env['BELLWETHER_HOME'] as string;
-const claude = fs.mkdtempSync('/tmp/bw-cross-claude-');
+const claude = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-claude-'));
 process.env['CLAUDE_CONFIG_DIR'] = claude;
 process.env['BELLWETHER_HARNESS_DIRS'] = '';
 process.env['PATH'] = ['/usr/bin', '/bin'].join(path.delimiter);
 
-const CWD = fs.mkdtempSync('/tmp/bw-cross-work-');
+const CWD = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-work-'));
 const SESSION = 'sess-cross';
 
 function sha(data: Buffer): string {
@@ -152,7 +152,7 @@ const deps = (far: CrossingFar, target: ReturnType<typeof fakeTarget>): ParentCr
 // model/ParentCrossing.tla: CStart, CCopy, HRelay, HRelease, DTake.
 test('the crossing runs the model order: reach, copy, relay, stop, release, take', async () => {
   delete process.env['BELLWETHER_HOME'];
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-run-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-run-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar();
@@ -174,7 +174,7 @@ test('the crossing runs the model order: reach, copy, relay, stop, release, take
 
 // model: CStart's reach guard, and the refusal it makes before CCopy.
 test('a machine the destination cannot contact refuses the whole move, naming it, before anything is copied', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-reach-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-reach-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar({ unreachable: ['faraway'] });
@@ -191,7 +191,7 @@ test('a machine the destination cannot contact refuses the whole move, naming it
 
 // model: CCopy fails, so the crossing never reaches HRelease, and Abandon clears the mark.
 test('a destination that cannot take the list leaves this session serving, with no mark', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-copyfail-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-copyfail-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar({ fail: 'copy' });
@@ -205,7 +205,7 @@ test('a destination that cannot take the list leaves this session serving, with 
 
 // model: the step before HRelease fails, so ParentUnmoved holds without an undo.
 test('a pane that will not close stops before the release, and this machine keeps serving', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-close-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-close-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar();
@@ -220,7 +220,7 @@ test('a pane that will not close stops before the release, and this machine keep
 
 // model: HRelease ran, so the source cannot undo; the mark and the failure line are what stays.
 test('a destination that fails after the release leaves a readable tombstone that names it', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-takefail-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-takefail-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar({ fail: 'take' });
@@ -234,7 +234,7 @@ test('a destination that fails after the release leaves a readable tombstone tha
 
 // model: Abandon, the undo for a source that still serves.
 test('a crossing a stopped daemon left before the release is undone by the next one', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-abandon-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-abandon-'));
   writeSession();
   const record = parentRecord({ crossing: { stage: 'copied', from: 'here', to: 'box', at: new Date().toISOString() } });
   const far = fakeFar();
@@ -246,7 +246,7 @@ test('a crossing a stopped daemon left before the release is undone by the next 
 
 // model: DTell and DCommit, run by the next daemon.
 test('a crossing interrupted after the take is finished by telling each machine, and only then is the mark cleared', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-finish-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-finish-'));
   writeSession();
   const machines = [{ host: 'box', ids: ['child-far'] }];
   const record = parentRecord({ machineId: 'machine-here', crossing: { stage: 'taken', from: 'elsewhere', to: 'here', at: new Date().toISOString(), machines } });
@@ -294,7 +294,7 @@ test('the machine side answers whether it still serves a tree, and drops a stage
 
 // model: CStart's guards run before CCopy, so each refusal leaves the crossing at that point.
 test('a session that leaves work behind is refused unless the caller accepts the loss', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-left-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-left-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar();
@@ -312,7 +312,7 @@ test('a session that leaves work behind is refused unless the caller accepts the
 });
 
 test('a session that already runs at the destination is refused before anything is copied', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-running-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-running-'));
   writeSession();
   const record = parentRecord();
   const far = fakeFar({ running: 'w9:p7' });
@@ -335,7 +335,7 @@ test('a pi pair the destination does not offer is refused, naming the pair and t
 
 // The edges: what doctor says about a tombstone, and the notice a session reads where it lands (issue #383).
 test('doctor tells a moved session as info, and an unfinished crossing as a fail', () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-doctor-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-doctor-'));
   writeSession();
   const done = parentRecord({ releasedAt: '2026-11-29T01:00:00.000Z', releasedTo: 'box' });
   const finished = movedSessionLines([readParent(done.id) as ParentRecord]);
@@ -361,7 +361,7 @@ test('the notice a moved session reads comes once, and names both machines', () 
 });
 
 test('the crossing carries the archive, so a resume by name still finds an exited child on the destination (issue #447)', async () => {
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-archive-');
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-archive-'));
   writeSession();
   const record = parentRecord();
   const exited = child({ id: 'child-gone', name: 'gone', exitedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString() });

@@ -53,6 +53,10 @@ import {
   resumeKeysDir,
   watchDir,
   watchesDir,
+  workflowDir,
+  workflowJournalPath,
+  workflowRecordPath,
+  workflowsDir,
   watchInboxPath,
   watchRecordPath,
 } from '../../paths.ts';
@@ -62,6 +66,7 @@ import type { ArchivedChild } from '../../exited.ts';
 import type { ForwardEntry, RelayParentList, RelayRecord } from '../../relay-records.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../../types.ts';
 import type { JobRecord } from '../../schedule-types.ts';
+import type { JournalEntry, WorkflowRecord } from '../../workflow-types.ts';
 import type { CommittedCursor, MetaKind, MetaRecord, ReportsRead, SpoolCursor, Store, UnreadableLine, StoreChange, StoreCheck, StoreSelection, StoreSnapshot, ArchiveOptions, WatchEventDraft } from '../interface.ts';
 import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../../watch-types.ts';
 import type { ToolSpec } from '../../plugin-tools.ts';
@@ -293,6 +298,69 @@ export class FilesStore implements Store {
 
   removeJob(id: string): boolean {
     return this.io.remove(schedulePath(id, this.home));
+  }
+
+  // Workflows: one directory per workflow, mode 0700, with the record, mode
+  // 0600, and the journal, one appended line per entry. A line a crash left
+  // half written parses as nothing, and the next append starts a line of its
+  // own, as the watch inbox does.
+
+  workflow(id: string): WorkflowRecord | undefined {
+    const record = this.readJson<WorkflowRecord>(workflowRecordPath(id, this.home));
+    return record && record.id === id ? record : undefined;
+  }
+
+  workflows(): WorkflowRecord[] {
+    return this.io
+      .list(workflowsDir(this.home))
+      .flatMap((dir) => {
+        const record = this.readJson<WorkflowRecord>(path.join(workflowsDir(this.home), dir, 'workflow.json'));
+        return record && typeof record.id === 'string' && path.basename(workflowDir(record.id, this.home)) === dir ? [record] : [];
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  putWorkflow(record: WorkflowRecord): WorkflowRecord {
+    this.writePrivate(workflowRecordPath(record.id, this.home), record);
+    return record;
+  }
+
+  updateWorkflow(id: string, change: (record: WorkflowRecord) => WorkflowRecord): WorkflowRecord | undefined {
+    const record = this.workflow(id);
+    if (!record) return undefined;
+    return this.putWorkflow(change(record));
+  }
+
+  appendJournal(id: string, entry: JournalEntry): void {
+    if (!this.workflow(id)) throw new Error(`no workflow ${id} in this store`);
+    const file = workflowJournalPath(id, this.home);
+    const size = this.io.size(file);
+    const last = size > 0 ? this.io.readFrom(file, size - 1) : undefined;
+    const lead = last && last.length && last[last.length - 1] !== 0x0a ? '\n' : '';
+    this.io.append(file, `${lead}${JSON.stringify(entry)}\n`);
+  }
+
+  journal(id: string): JournalEntry[] {
+    const text = this.io.readFrom(workflowJournalPath(id, this.home), 0);
+    if (!text) return [];
+    return text
+      .toString('utf8')
+      .split('\n')
+      .flatMap((line) => {
+        if (!line.trim()) return [];
+        try {
+          const entry = JSON.parse(line) as JournalEntry;
+          return entry && typeof entry === 'object' && typeof entry.type === 'string' ? [entry] : [];
+        } catch {
+          return [];
+        }
+      });
+  }
+
+  removeWorkflow(id: string): boolean {
+    if (!this.workflow(id)) return false;
+    this.io.removeTree(workflowDir(id, this.home));
+    return true;
   }
 
   // Watches: one directory per watch, mode 0700, with the record, mode 0600,

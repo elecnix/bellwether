@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
 import { MemoryWatch } from './process-keeper.ts';
@@ -1710,7 +1711,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const text = typeof args['text'] === 'string' ? args['text'].trim() : '';
       if (!text) throw new Error('peer_send needs both to and text');
       const id = `m-${crypto.randomBytes(4).toString('hex')}`;
-      return outbox.peer({ childId: linked.address }, linked.entry.registryId, { to: linked.entry.address, token: linked.entry.token, id, name: linked.book.name, kind: own?.harness ?? 'agent' }, text, linked.entry.name);
+      return outbox.peer({ childId: linked.address }, linked.entry.registryId, { to: linked.entry.address, token: linked.entry.token, id, name: linked.book.name, kind: (own ? sessionOf(own)?.harness : undefined) ?? 'agent' }, text, linked.entry.name);
     }
     const entry = findPeer(book, to);
     if (!book || !entry || entry.relation !== 'former-parent' || entry.host || !entry.registryId) return undefined;

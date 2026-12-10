@@ -21,6 +21,7 @@ import { hasRelayRecord } from './relay-records.ts';
 import { store } from './store/index.ts';
 import { restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
 import { retirementGivenUp, retirementPending } from './retire.ts';
+import { holderOf, sessionOf } from './holder.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 
 const HOUR_MS = 60 * 60_000;
@@ -137,6 +138,8 @@ export interface ParentFacts {
 /** Each condition that makes a parent record live, with the reason it gives. */
 function liveReason(facts: ParentFacts): string | undefined {
   const { record } = facts;
+  // A workflow's record has no session to go quiet: src/core/workflows.ts ends it with its workflow, and the session-idle prune never removes it.
+  if (holderOf(record).kind === 'workflow') return 'a workflow holds it, and the record goes when the workflow ends';
   if (facts.connected) return 'its session is connected';
   const live = record.children.filter((child) => !child.exitedAt).length;
   if (live) return `${live} child${live === 1 ? '' : 'ren'} still running`;
@@ -473,7 +476,7 @@ function runningChildrenByOwner(): Map<string, number> {
   const counts = new Map<string, number>();
   for (const record of listParents()) {
     const live = record.children.filter((each) => !each.exitedAt).length;
-    for (const key of [record.id, record.childId, record.peerAddress, record.session]) if (key) counts.set(key, live);
+    for (const key of [record.id, record.childId, record.peerAddress, sessionOf(record)?.session]) if (key) counts.set(key, live);
   }
   return counts;
 }

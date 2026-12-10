@@ -7,6 +7,7 @@
 //
 // This module is pure: the records, the link states and the clock come in as
 // arguments, which is how the model and the tests state what changed.
+import { holderOf } from './holder.ts';
 import { acquiredBy, heldByAdoption } from './authority.ts';
 import { endingOf } from './link-ending.ts';
 import type { Departure, ParentRecord, RelayHostState } from './types.ts';
@@ -158,9 +159,11 @@ export function topologyOf(input: TopologyInput): Topology {
   const children: TopologyChild[] = [];
   const peers: TopologyPeer[] = [];
   for (const parent of [...input.parents].sort((a, b) => a.id.localeCompare(b.id))) {
+    // A workflow's record has no harness and no session: it shows as the workflow that holds its steps.
+    const holder = holderOf(parent);
     sessions.push({
       id: parent.id,
-      harness: parent.harness,
+      harness: holder.kind === 'session' ? holder.harness : 'workflow',
       host: hostOf(parent.host),
       cwd: parent.cwd,
       depth: parent.depth,
@@ -177,7 +180,7 @@ export function topologyOf(input: TopologyInput): Topology {
       children.push({
         id: child.id,
         parentId: parent.id,
-        parentSession: `${parent.harness}:${parent.session}`,
+        parentSession: holder.kind === 'session' ? `${holder.harness}:${holder.session}` : `workflow:${holder.workflowId}`,
         name: child.name,
         kind: child.kind,
         harness: child.harness,

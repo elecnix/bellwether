@@ -16,8 +16,9 @@
 \* The questions are which order of the steps can dispatch one place twice,
 \* dispatch a call that settled, give a replay another answer than the first
 \* run had, leave a running step with no holder or under a workflow that ended,
-\* spend past the budget, act after the owner lost the standing to act, or tell
-\* the owner of the end twice.
+\* spend past the budget, act after the owner lost the standing to act, tell
+\* the owner of the end twice, or keep a workflow running after its owner
+\* retired.
 EXTENDS Naturals, FiniteSets
 
 \* N is how many calls the script makes, and HintCall is the one among them
@@ -40,9 +41,12 @@ EXTENDS Naturals, FiniteSets
 \* AuthorityAtStart checks the owner's standing once, when the workflow starts.
 \* SendBeforeRecord pushes the end event to the owner before the end and the
 \* event reach the store.
+\* RetireIgnoresWorkflows lets the owner retire whatever its workflows do,
+\* without stopping them or refusing.
 CONSTANTS N, HintCall, A, K, MaxSteps, MaxConc, T, Crashes,
           SpawnBeforeJournal, NoLock, ReplyBeforeSettle, HintLive, RunnerHolds,
-          EndBeforeStop, BudgetInRunner, AuthorityAtStart, SendBeforeRecord
+          EndBeforeStop, BudgetInRunner, AuthorityAtStart, SendBeforeRecord,
+          RetireIgnoresWorkflows
 
 Calls == 1..N
 StepCalls == Calls \ {HintCall}
@@ -78,8 +82,9 @@ NoValue == 99
 \* spent, runnerSpent: steps started, counted by the daemon and by the runner.
 \* ownerMay, wfMay: the owner's standing to start a step now, and a copy
 \*   taken at the workflow's start.
+\* ownerRetired: the owner's session retired.
 \* spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget,
-\*   beyondOwner: what the invariants read.
+\*   beyondOwner, actedRetired: what the invariants read.
 VARIABLES daemonUp, runnerUp, gen, crashes,
           issued, seen, reqs,
           hIdx, hStage, hKid, lock,
@@ -88,8 +93,9 @@ VARIABLES daemonUp, runnerUp, gen, crashes,
           pendingSettle, inbox,
           wfState, endQueued, endSent, announced,
           clock, runnerStart, spent, runnerSpent,
-          ownerMay, wfMay,
-          spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget, beyondOwner
+          ownerMay, wfMay, ownerRetired,
+          spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget, beyondOwner,
+          actedRetired
 
 procVars == <<daemonUp, runnerUp, gen, crashes>>
 runnerVars == <<issued, seen, reqs>>
@@ -98,8 +104,9 @@ journalVars == <<jAtt, jSt, jKid, jVal>>
 kidVars == <<kSt, kCall, kAtt, kHolder, kGen>>
 endVars == <<wfState, endQueued, endSent, announced>>
 budgetVars == <<clock, runnerStart, spent, runnerSpent>>
-authVars == <<ownerMay, wfMay>>
-ghostVars == <<spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget, beyondOwner>>
+authVars == <<ownerMay, wfMay, ownerRetired>>
+ghostVars == <<spawnsOf, settledEver, redispatched, firstSeen, diverged, overBudget, beyondOwner,
+               actedRetired>>
 
 vars == <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
           endVars, budgetVars, authVars, ghostVars>>
@@ -143,6 +150,7 @@ Init ==
   /\ runnerSpent = 0
   /\ ownerMay = TRUE
   /\ wfMay = TRUE
+  /\ ownerRetired = FALSE
   /\ spawnsOf = [i \in Calls |-> [a \in Attempts |-> 0]]
   /\ settledEver = {}
   /\ redispatched = FALSE
@@ -150,6 +158,7 @@ Init ==
   /\ diverged = FALSE
   /\ overBudget = FALSE
   /\ beyondOwner = FALSE
+  /\ actedRetired = FALSE
 
 \* The script reaches call i and the runner asks the daemon for it. The script
 \* is deterministic given its answers, so a new runner asks for the calls in
@@ -162,8 +171,10 @@ Issue(i) ==
   /\ \A j \in Calls : j < i => j \in issued
   /\ issued' = issued \cup {i}
   /\ reqs' = reqs \cup {i}
+  /\ actedRetired' = (actedRetired \/ ownerRetired)
   /\ UNCHANGED <<procVars, seen, handlerVars, journalVars, kidVars, pendingSettle, inbox,
-                 endVars, budgetVars, authVars, ghostVars>>
+                 endVars, budgetVars, authVars, spawnsOf, settledEver, redispatched,
+                 firstSeen, diverged, overBudget, beyondOwner>>
 
 \* A handler takes a request under the workflow's lock and reads the journal.
 \* A settled call needs nothing: Reply answers it from the journal.
@@ -213,7 +224,8 @@ Begin(h, i) ==
                       /\ UNCHANGED <<hKid, jKid>>
      ELSE UNCHANGED <<handlerVars, journalVars, settledEver>>
   /\ UNCHANGED <<procVars, issued, seen, kidVars, pendingSettle, inbox, endVars, budgetVars,
-                 authVars, spawnsOf, redispatched, firstSeen, diverged, overBudget, beyondOwner>>
+                 authVars, spawnsOf, redispatched, firstSeen, diverged, overBudget, beyondOwner,
+                 actedRetired>>
 
 \* A step that ended without a report leaves its call to the next place, or,
 \* once the places run out, settles it as a failure the script reads as null.
@@ -240,7 +252,8 @@ Retry(h, i) ==
             /\ settledEver' = settledEver \cup {i}
             /\ UNCHANGED <<jAtt, jKid, handlerVars>>
   /\ UNCHANGED <<procVars, runnerVars, kidVars, pendingSettle, inbox, endVars, budgetVars,
-                 authVars, spawnsOf, redispatched, firstSeen, diverged, overBudget, beyondOwner>>
+                 authVars, spawnsOf, redispatched, firstSeen, diverged, overBudget, beyondOwner,
+                 actedRetired>>
 
 \* The spawn path writes the step's child record, with the workflow as its
 \* holder. The budget and the owner's standing are read in the same step as
@@ -271,6 +284,7 @@ Spawn(h) ==
                /\ overBudget' = (overBudget \/ spent >= MaxSteps \/ clock >= T
                                  \/ Cardinality(Running) >= MaxConc)
                /\ beyondOwner' = (beyondOwner \/ ~ownerMay)
+               /\ actedRetired' = (actedRetired \/ ownerRetired)
                /\ hStage' = [hStage EXCEPT ![h] = "spawned"]
                /\ hKid' = [hKid EXCEPT ![h] = k]
                /\ UNCHANGED <<hIdx, lock, journalVars, settledEver>>
@@ -281,7 +295,7 @@ Spawn(h) ==
                /\ hIdx' = [hIdx EXCEPT ![h] = 0]
                /\ lock' = Release(h)
                /\ UNCHANGED <<jAtt, jKid, hKid, kidVars, spent, runnerSpent, spawnsOf,
-                              redispatched, overBudget, beyondOwner>>
+                              redispatched, overBudget, beyondOwner, actedRetired>>
   /\ UNCHANGED <<procVars, runnerVars, pendingSettle, inbox, endVars, authVars,
                  clock, runnerStart, firstSeen, diverged>>
 
@@ -329,7 +343,8 @@ Settle(i) ==
   /\ kSt' = [kSt EXCEPT ![jKid[i]] = "gone"]
   /\ UNCHANGED <<procVars, runnerVars, handlerVars, jAtt, jKid, kCall, kAtt, kHolder, kGen,
                  pendingSettle, inbox, endVars, budgetVars, authVars,
-                 spawnsOf, redispatched, firstSeen, diverged, overBudget, beyondOwner>>
+                 spawnsOf, redispatched, firstSeen, diverged, overBudget, beyondOwner,
+                 actedRetired>>
 
 \* The runner hears a result. In the design it reads one the journal holds,
 \* which is also the whole of a replay. ReplyBeforeSettle hands over the
@@ -361,7 +376,7 @@ Reply(i) ==
   /\ settledEver' = settledEver \cup {i}
   /\ UNCHANGED <<procVars, issued, reqs, handlerVars, jAtt, jKid, kCall, kAtt, kHolder, kGen,
                  inbox, endVars, budgetVars, authVars, spawnsOf, redispatched, overBudget,
-                 beyondOwner>>
+                 beyondOwner, actedRetired>>
 
 LateSettle(i) ==
   /\ daemonUp
@@ -449,21 +464,47 @@ OwnerLoses ==
   /\ ownerMay
   /\ ownerMay' = FALSE
   /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle, inbox,
-                 endVars, budgetVars, wfMay, ghostVars>>
+                 endVars, budgetVars, wfMay, ownerRetired, ghostVars>>
 
 \* The workflow starts to end: the script returned or threw, the owner called
 \* workflow_stop, the owner's retirement chose to stop it, or the wall time ran
 \* out. The runner goes, and the steps stop one by one.
-StopWorkflow ==
-  /\ daemonUp
-  /\ wfState = "running"
+StopEffect ==
   /\ wfState' = "stopping"
   /\ runnerUp' = FALSE
   /\ reqs' = {}
   /\ kHolder' = Orphaned
   /\ UNCHANGED <<daemonUp, gen, crashes, issued, seen, handlerVars, journalVars,
                  kSt, kCall, kAtt, kGen, pendingSettle, inbox, endQueued, endSent, announced,
-                 budgetVars, authVars, ghostVars>>
+                 budgetVars, ownerMay, wfMay, ghostVars>>
+
+StopWorkflow ==
+  /\ daemonUp
+  /\ wfState = "running"
+  /\ StopEffect
+  /\ UNCHANGED ownerRetired
+
+\* The owner's session retires. Its retirement names what becomes of its
+\* workflows: with `workflows: 'stop'` (stop TRUE) a running workflow starts
+\* to stop, through the same path as workflow_stop, and its steps and its end
+\* follow from StopStep and EndWorkflow. Without it, the daemon refuses the
+\* retirement while the workflow has not ended, and nothing changes.
+\* RetireIgnoresWorkflows lets the retirement through and leaves the workflow
+\* running.
+OwnerRetires ==
+  /\ daemonUp
+  /\ ~ownerRetired
+  /\ ownerRetired' = TRUE
+  /\ IF RetireIgnoresWorkflows
+       THEN UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars, pendingSettle,
+                        inbox, endVars, budgetVars, ownerMay, wfMay, ghostVars>>
+       ELSE \E stop \in BOOLEAN :
+              IF wfState = "running"
+                THEN stop /\ StopEffect
+                ELSE /\ (stop \/ wfState = "ended")
+                     /\ UNCHANGED <<procVars, runnerVars, handlerVars, journalVars, kidVars,
+                                    pendingSettle, inbox, endVars, budgetVars, ownerMay, wfMay,
+                                    ghostVars>>
 
 StopStep(k) ==
   /\ daemonUp
@@ -521,7 +562,7 @@ Next ==
   \/ \E k \in Kids : Report(k) \/ Exit(k) \/ StopStep(k)
   \/ RunnerCrash \/ RunnerStart \/ DaemonCrash \/ DaemonStart
   \/ Tick \/ OwnerLoses \/ HintArrives
-  \/ StopWorkflow \/ EndWorkflow \/ RecordEnd \/ DeliverEnd
+  \/ StopWorkflow \/ OwnerRetires \/ EndWorkflow \/ RecordEnd \/ DeliverEnd
 
 Spec == Init /\ [][Next]_vars
 
@@ -552,5 +593,12 @@ NoActBeyondOwner == ~beyondOwner
 EndEventOnce ==
   /\ endSent <= 1
   /\ wfState = "ended" => (endSent + (IF endQueued THEN 1 ELSE 0)) = 1
+
+\* Once the owner retired, its workflow has ended or is stopping, and the
+\* runner never asks for another call nor does the daemon start another step
+\* for it.
+NoWorkflowOfRetiredOwner ==
+  /\ ownerRetired => wfState \in {"stopping", "ended"}
+  /\ ~actedRetired
 
 ====

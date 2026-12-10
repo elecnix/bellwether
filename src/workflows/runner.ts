@@ -18,12 +18,11 @@ import vm from 'node:vm';
 import { HEARTBEAT_MS, type AgentCall, type FromRunner, type ToRunner } from './protocol.ts';
 
 /** The options of `agent` this release passes to the daemon. */
-const AGENT_OPTIONS = ['harness', 'name', 'cwd', 'via', 'model', 'machine'] as const;
+const AGENT_OPTIONS = ['harness', 'name', 'cwd', 'via', 'model', 'machine', 'isolation'] as const;
 
 /** Options a later issue adds, refused by name until then. */
 const LATER_OPTIONS: Record<string, string> = {
   schema: '#718 adds a result schema',
-  isolation: '#717 adds a worktree per step',
 };
 
 /** The same value with every object's keys in order, so a hash does not depend on the order a script wrote them. */
@@ -126,6 +125,7 @@ class Runner {
           if (typeof value !== 'string') throw new Error(`agent's ${key} option is a string`);
           (args as unknown as Record<string, string>)[key] = value;
         }
+        if (args.isolation !== undefined && args.isolation !== 'worktree') throw new Error(`agent's isolation option takes 'worktree', not ${JSON.stringify(args.isolation)}`);
         return answer(this.call('agent', args));
       },
       parallel: (items: unknown, fn: unknown): Promise<unknown> => {

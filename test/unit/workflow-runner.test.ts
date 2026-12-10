@@ -171,7 +171,7 @@ test('a return value JSON cannot carry ends as a throw that says so', async () =
 });
 
 test('the options a later issue adds are refused by name', async () => {
-  for (const [option, issue] of [['schema', '#718'], ['isolation', '#717']] as const) {
+  for (const [option, issue] of [['schema', '#718']] as const) {
     const run = startRunner(`return await agent('x', { ${option}: 'value' });`);
     const end = await run.next(isEnd);
     assert.equal(end.type, 'throw', option);
@@ -187,6 +187,19 @@ test("a step's machine reaches the daemon with its call, so the step runs there 
   run.send({ type: 'result', request: call.request, ok: true, value: 'there' });
   const end = await run.next(isEnd);
   assert.deepEqual(end, { type: 'return', value: 'there' });
+});
+
+test("a step's isolation reaches the daemon with its call, and any other value is refused (issue #717)", async () => {
+  const run = startRunner("return await agent('x', { isolation: 'worktree' });");
+  const call = (await run.next(isCall)) as Extract<FromRunner, { type: 'call' }>;
+  assert.equal((call.args as { isolation?: string }).isolation, 'worktree');
+  run.send({ type: 'result', request: call.request, ok: true, value: 'in a worktree' });
+  const end = await run.next(isEnd);
+  assert.deepEqual(end, { type: 'return', value: 'in a worktree' });
+  const bad = startRunner("return await agent('x', { isolation: 'container' });");
+  const ended = await bad.next(isEnd);
+  assert.equal(ended.type, 'throw');
+  assert.match((ended as { error: string }).error, /isolation option takes 'worktree'/);
 });
 
 test('a script in a loop that never yields stops the heartbeat', async () => {

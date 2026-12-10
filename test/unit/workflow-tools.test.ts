@@ -69,8 +69,8 @@ test('a machine without a caps file gives the defaults, and a malformed one is r
 test('a start refuses what later issues add, each naming its issue, and a missing script', () => {
   const tools = new WorkflowTools({ store: store(), engine: engine(), caps: () => DEFAULT_CAPS });
   const ownerId = owner();
-  assert.throws(() => tools.start(ownerId, {}, { script: 'return 1;', machine: 'far' }), /#717/);
-  assert.throws(() => tools.start(ownerId, {}, { script: 'return 1;', isolation: 'worktree' }), /#717/);
+  assert.throws(() => tools.start(ownerId, {}, { script: 'return 1;', machine: 'far' }), /agent call/);
+  assert.throws(() => tools.start(ownerId, {}, { script: 'return 1;', isolation: 'worktree' }), /agent call/);
   assert.throws(() => tools.start(ownerId, {}, { script: 'return 1;', schema: {} }), /#718/);
   assert.throws(() => tools.start(ownerId, {}, { name: 'nightly' }), /#718/);
   assert.throws(() => tools.start(ownerId, {}, {}), /needs a script/);

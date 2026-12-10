@@ -28,6 +28,8 @@ export interface AgentCall {
   model?: string;
   /** The machine the step runs on, as agent_spawn takes it. This machine when absent. */
   machine?: string;
+  /** A worktree of the run's base for this step. The one isolation this release takes. */
+  isolation?: 'worktree';
 }
 
 /** Daemon to runner. */

@@ -14,9 +14,11 @@ import type { WorkflowRecord } from '../core/workflow-types.ts';
 import { parseWorkspaces } from '../core/workspace.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
 import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import { ensureWorktree } from '../core/repo-base.ts';
+import { placeKey } from '../core/workflows.ts';
 import type { FarRoute } from '../core/routes.ts';
 import type { RegisterRemote } from '../core/spawn.ts';
-import type { EngineDeps } from './workflow-engine.ts';
+import { StepRefused, type EngineDeps } from './workflow-engine.ts';
 import type { ParentService } from './service.ts';
 
 /** The harness a step runs when its call names none. */
@@ -40,6 +42,7 @@ export interface WorkflowHostOptions {
     registerRemote?: (holder: ParentRecord, ...rest: Parameters<RegisterRemote>) => ReturnType<RegisterRemote>;
     resolveRemoteRoute?: FarRoute;
     cleanupRemote?: (child: ChildRecord) => Promise<void>;
+    worktree?: (host: string, ask: { cwd: string; base: string; workflow: string; place: string }) => Promise<{ dir: string; branch: string; created: boolean }>;
   };
   inbox?: Inbox;
   /** The service that watches a workflow's parent record, started when none runs. */
@@ -72,6 +75,8 @@ export function ownerRefusal(ownerId: string): string | undefined {
  * machine's default socket can reach another session's server, so a record
  * with none of the three gets a refusal rather than that default.
  */
+const hostOfCall = (machine: string | undefined): string => machine ?? LOCAL_HOST;
+
 function stepHerdrOf(options: WorkflowHostOptions, holder: ParentRecord): HerdrClient {
   const chosen = localChildrenHerdr(holder);
   if ('none' in chosen) throw new Error(`the workflow's record ${holder.id} has no herdr for a step: ${chosen.none}`);
@@ -86,16 +91,33 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
     now: options.now,
     spawnStep: async (holder, call, beforeRecord) => {
       const depth = childCeiling(holder, undefined);
+      // A step that asks for a worktree builds it on its machine from the commit the workflow recorded at its start (issue #717).
+      let cwd = call.cwd;
+      let ownsWorktree = false;
+      if (call.isolation === 'worktree') {
+        const workflow = holder.workflowId ? options.store.workflow(holder.workflowId) : undefined;
+        if (!workflow?.base) throw new StepRefused(`the workflow's directory ${workflow?.cwd ?? holder.cwd} was not in a git repository when the workflow started, so a step cannot build a worktree from its base`);
+        const ask = { cwd: call.cwd, base: workflow.base.commit, workflow: workflow.id, place: placeKey(call.place) };
+        try {
+          const made = hostOfCall(call.machine) === LOCAL_HOST ? ensureWorktree(ask) : await (options.far as NonNullable<WorkflowHostOptions['far']>).worktree?.(call.machine as string, ask) ?? (() => { throw new StepRefused(`the step ${call.name} asks for a worktree on machine ${call.machine}, and this daemon holds no way to build one there`); })();
+          cwd = made.dir;
+          ownsWorktree = true;
+          options.log(`workflow ${holder.workflowId}: built step ${call.name} a worktree ${made.dir}${made.created ? '' : ' (the one its earlier attempt made)'}`);
+        } catch (error) {
+          if (error instanceof StepRefused) throw error;
+          throw new StepRefused(`the step ${call.name} could not get a worktree: ${(error as Error).message}`);
+        }
+      }
       const spawnOptions: SpawnOptions = {
         kind: call.harness ?? DEFAULT_STEP_KIND,
         name: call.name,
-        cwd: call.cwd,
+        cwd,
         prompt: call.prompt,
         host: call.machine ?? LOCAL_HOST,
         maxDepth: depth.ceiling,
         spawnerCeiling: depth.spawnerCeiling,
-        // The workflow's directory existed before the step did, so retirement leaves it alone.
-        ownsWorktree: false,
+        // A step's own worktree is the workflow's to remove under the usual proofs; any other directory existed before the step (issue #717).
+        ownsWorktree,
         ...(call.via === undefined ? {} : { via: call.via }),
         ...(call.model === undefined ? {} : { model: call.model }),
       };

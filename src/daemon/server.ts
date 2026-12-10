@@ -104,6 +104,7 @@ import { WorkflowEngine } from './workflow-engine.ts';
 import { workflowHost } from './workflow-host.ts';
 import { WorkflowTools } from './workflow-tools.ts';
 import { answerDeparture } from './relay-departure.ts';
+import { repoBaseAt } from '../core/repo-base.ts';
 import { ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
 import { archivedRecord } from '../core/exited.ts';
@@ -1586,8 +1587,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         registerRemote: (holder, child, brief, settings, channels) => remote.register(holder, child, brief, settings, channels),
         resolveRemoteRoute: (host, request) => remote.route(host, request),
         cleanupRemote: (child) => remote.cleanup(child),
+        worktree: (host, ask) => remote.worktree ? remote.worktree(host, ask) : Promise.reject(new Error(`this daemon holds no way to build a worktree on machine ${host}`)),
       },
     }),
+    repoBase: repoBaseAt,
     runner: workflowSupervisor,
     ...(options.workflowRestartDelay ? { restartDelay: options.workflowRestartDelay } : {}),
   });

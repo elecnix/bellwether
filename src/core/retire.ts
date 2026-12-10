@@ -15,6 +15,8 @@
 // finishes the job without doing any step twice.
 import { store } from './store/index.ts';
 import { namedWorkflows, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowStopper } from './workflow-departure.ts';
+import { toolPath } from './tool-path.ts';
+import { machineConfigPath } from './machine-file.ts';
 import { holderOf } from './holder.ts';
 import { refusal } from './authority.ts';
 import { execFile } from 'node:child_process';
@@ -67,6 +69,11 @@ export interface Safety {
    * nothing is at risk either.
    */
   noOwnCommit?: true;
+  /**
+   * A program the proof needed and could not run, as gh off a service unit's
+   * PATH (issue #551). The work may well be safe; the proof could not ask.
+   */
+  missingTool?: 'gh' | 'git';
 }
 
 /**
@@ -1237,6 +1244,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
   const branchLeft = intent.stage !== 'branch-deleted' && (await ops.branchExists(intent.repo, intent.branch));
   if (branchLeft) {
     const safety = await ops.safety({ repo: intent.repo, worktree: worktreeDone ? undefined : intent.worktree, branch: intent.branch, defaultBranch: intent.defaultBranch });
+    if (!safety.safe && safety.missingTool) return refuse(`condition 3 (work is safe): ${safety.how}. Name ${safety.missingTool} in ${machineConfigPath()} as "binaries": {"${safety.missingTool}": "/path/to/${safety.missingTool}"}, or put it on the PATH of the daemon's service unit, and the next pass proves the work again; \`bellwether doctor\` shows where the daemon looked`);
     if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. ${safety.noOwnCommit ? 'If the worktree holds nothing you want, remove it and the branch by hand.' : 'Push the branch or merge it, then remove the worktree and the branch by hand.'}`);
     proof = safety.how;
     head = safety.sha ? { sha: safety.sha, branch: intent.branch, ...(safety.pr !== undefined ? { pr: safety.pr } : {}) } : undefined;
@@ -1368,7 +1376,7 @@ export type Runner = (command: string, args: string[], cwd?: string) => Promise<
 export const runCommand: Runner = (command, args, cwd) =>
   new Promise((resolve) => {
     execFile(
-      command,
+      command === 'gh' || command === 'git' ? toolPath(command) : command,
       args,
       { cwd, timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } },
       (error, stdout, stderr) => {
@@ -1377,6 +1385,20 @@ export const runCommand: Runner = (command, args, cwd) =>
       },
     );
   });
+
+/** A run whose program could not start at all, as execFile reports a missing binary. */
+function notRunnable(result: Run): boolean {
+  return result.code === 127 && /ENOENT|not found/.test(result.stderr);
+}
+
+function firstLine(result: Run): string {
+  return (result.stderr || result.stdout).trim().split('\n')[0] ?? '';
+}
+
+/** The clause a proof gives when gh could not run (issue #551). */
+function ghMissing(why: string, branch: string): string {
+  return `gh is not installed where this daemon can find it (${why}), so Bellwether could not look for a merged pull request on branch ${branch}`;
+}
 
 function realpath(dir: string): string {
   try {
@@ -1441,9 +1463,10 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
     return false;
   };
 
-  /** The pull requests whose head is the tip, or none when gh cannot list them. */
-  const prsWithTip = async (branch: string, sha: string, cwd: string): Promise<{ number: number; state: string }[]> => {
+  /** The pull requests whose head is the tip, none when gh cannot list them, or why gh could not run at all. */
+  const prsWithTip = async (branch: string, sha: string, cwd: string): Promise<{ number: number; state: string }[] | { missing: string }> => {
     const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], cwd);
+    if (notRunnable(listed)) return { missing: firstLine(listed) };
     if (listed.code !== 0) return [];
     try {
       return (JSON.parse(listed.stdout) as { number: number; state: string; headRefOid: string }[]).filter((entry) => entry.headRefOid === sha);
@@ -1515,7 +1538,9 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
         if (ancestor.code === 0) {
           if (await ownCommitIn(repo, branch, sha, base)) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
           const unmoved = `branch ${branch} has no commit of its own: its tip ${sha.slice(0, 12)} is a commit of ${base}, and no commit on its reflog was made on it, so being inside ${base} proves nothing about its work`;
-          const merged = (await prsWithTip(branch, sha, worktree && fs.existsSync(worktree) ? worktree : repo)).find((entry) => entry.state === 'MERGED');
+          const listed = await prsWithTip(branch, sha, worktree && fs.existsSync(worktree) ? worktree : repo);
+          if ('missing' in listed) return { safe: false, how: `${unmoved}, and ${ghMissing(listed.missing, branch)}`, sha, noOwnCommit: true, missingTool: 'gh' };
+          const merged = listed.find((entry) => entry.state === 'MERGED');
           if (merged) return { safe: true, how: `branch ${branch} is pushed and pull request #${merged.number} is merged`, sha, pr: merged.number };
           return { safe: false, how: unmoved, sha, noOwnCommit: true };
         }
@@ -1527,6 +1552,7 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const offRemote = Number.isNaN(unpushed) ? `git could not count the commits of branch ${branch} that sit on no remote` : `branch ${branch} has ${unpushed} commit(s) on no remote`;
       // Proof 3: a merged pull request whose head is the tip, as a squash merge leaves it.
       const pr = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], worktree && fs.existsSync(worktree) ? worktree : repo);
+      if (notRunnable(pr)) return { safe: false, how: `${offRemote}, and ${ghMissing(firstLine(pr), branch)}`, missingTool: 'gh' };
       if (pr.code !== 0) return { safe: false, how: `${offRemote}, is not merged into ${base ?? 'a default branch'}, and gh could not list its pull requests (${(pr.stderr || pr.stdout).trim().split('\n')[0]})` };
       let prs: { number: number; state: string; headRefOid: string }[] = [];
       try {

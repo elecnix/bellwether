@@ -12,6 +12,7 @@
 // parent last held every report that waited there. `bellwether doctor` and
 // the daemon log both show it, and a parent's reads of a remote child's
 // transcript go over the same connection.
+import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
@@ -218,7 +219,7 @@ export class RelayLinks {
 
   constructor(options: RelayLinksOptions = {}) {
     this.resolve = options.resolve ?? resolveMachine;
-    this.ssh = options.ssh ?? 'ssh';
+    this.ssh = options.ssh ?? toolPath('ssh');
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.initialDelayMs = options.initialDelayMs ?? 1_000;

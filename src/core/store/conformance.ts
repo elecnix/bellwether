@@ -316,10 +316,6 @@ export const CONFORMANCE: StoreCase[] = [
   {
     name: 'a report written after a call that stopped inside an append is readable',
     promise: 'crash',
-    unkept: {
-      backend: 'files',
-      why: 'A crash inside an append leaves half a line, and the next append joins it, so the report that follows cannot be read. Issue #485 records the repair at the writer, and docs/storage.md leaves it out of the extraction step.',
-    },
     run(harness) {
       const store = harness.fresh();
       store.saveParent(parentRecord('p1'));
@@ -361,6 +357,24 @@ export const CONFORMANCE: StoreCase[] = [
       next.appendReport(report('p1', 'r1'));
       const read = next.reportsSince('p1', EMPTY_CURSOR);
       assert.equal(read?.reports.length, 1, 'the retry wrote the report once');
+    },
+  },
+  {
+    name: 'a report whose append stopped partway applies once when it is tried again',
+    promise: 'once',
+    run(harness) {
+      const store = harness.fresh();
+      store.saveParent(parentRecord('p1'));
+      const crashing = harness.crashing(0, { tear: true });
+      assert.throws(() => crashing.appendReport(report('p1', 'r1', 'the retried one')));
+      const next = harness.reopen();
+      assert.equal(next.hasReport('p1', 'r1'), false, 'half a line holds no receipt, so the retry is taken');
+      assert.equal(next.appendReport(report('p1', 'r1', 'the retried one')).duplicate, false);
+      next.appendReport(report('p1', 'r2', 'the next one'));
+      assert.equal(next.appendReport(report('p1', 'r1', 'the retried one')).duplicate, true, 'a second retry finds the first');
+      assert.equal(next.appendReport(report('p1', 'r2', 'the next one')).duplicate, true, 'the report after the retry keeps its receipt');
+      const read = next.reportsSince('p1', EMPTY_CURSOR);
+      assert.deepEqual(read?.reports.map((entry) => entry.text), ['the retried one', 'the next one']);
     },
   },
   {
@@ -650,7 +664,7 @@ export const CONFORMANCE: StoreCase[] = [
       assert.deepEqual(store.workflow('w1'), workflowRecord('w1'));
       assert.deepEqual(store.workflows().map((record) => record.id), ['w1', 'w2'], 'every workflow on the machine, oldest first');
       harness.second().updateWorkflow('w1', (workflow) => ({ ...workflow, runnerCrashes: [{ at: workflow.createdAt, cause: 'memory' }] }));
-      const changed = store.updateWorkflow('w1', (record) => ({ ...record, workflowState: 'stopping' }));
+      const changed = store.updateWorkflow('w1', (workflow) => ({ ...workflow, workflowState: 'stopping' }));
       assert.equal(changed?.runnerCrashes.length, 1, 'the change ran against the record a second writer left');
       store.appendJournal('w1', dispatchEntry(0));
       store.appendJournal('w1', dispatchEntry(1));

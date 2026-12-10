@@ -131,6 +131,20 @@ test('a guarded copy, a git copy with the guard, and settings with no Bellwether
   assert.deepEqual(guardlessPiCopies(none), []);
 });
 
+test('a copy built as bundles carries the guard inside its extension, and passes (issue #712)', (t) => {
+  const { agentDir, copy } = piAgent(t, 'npm:@elecnix/bellwether', 'npm/node_modules/@elecnix/bellwether', false);
+  fs.mkdirSync(path.join(copy, 'dist', 'integrations', 'pi'), { recursive: true });
+  fs.writeFileSync(path.join(copy, 'dist', 'integrations', 'pi', 'extension.js'), `var a="${PI_EXTENSION_ENV}";`);
+  assert.deepEqual(guardlessPiCopies(agentDir), []);
+});
+
+test('a bundled extension that does not name the guard still counts as guardless', (t) => {
+  const { agentDir, copy } = piAgent(t, 'npm:@elecnix/bellwether', 'npm/node_modules/@elecnix/bellwether', false);
+  fs.mkdirSync(path.join(copy, 'dist', 'integrations', 'pi'), { recursive: true });
+  fs.writeFileSync(path.join(copy, 'dist', 'integrations', 'pi', 'extension.js'), 'export default function () {}');
+  assert.deepEqual(guardlessPiCopies(agentDir), [copy]);
+});
+
 test('a guardless git copy is found too', (t) => {
   const { agentDir, copy } = piAgent(t, 'git:github.com/elecnix/bellwether', 'git/github.com/elecnix/bellwether', false);
   assert.deepEqual(guardlessPiCopies(agentDir), [copy]);

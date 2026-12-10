@@ -52,7 +52,7 @@ Any session connected to a newer daemon gains its tools without a restart. The C
 
 Each adapter sends its session's identity with every call: the herdr pane it runs in, and the child id its spawn gave it. The daemon resolves that identity against its child records, so a `parent_report` goes to the parent whose registry lists the child, whichever process made the call. When no record matches, the error gives the pane and the path of the MCP config file the spawn should have written.
 
-The Claude Code server speaks MCP over stdio, so every log line goes to stderr and stdout carries only the protocol. It exits when stdin closes.
+The Claude Code server speaks MCP over stdio through its own handler in `src/integrations/claude/mcp-server.ts`, with no SDK (issue #712). Every log line goes to stderr, because stdout carries only the protocol. It exits when stdin closes.
 
 ## Layout
 
@@ -61,8 +61,8 @@ src/core/          herdr client, registry, watcher, classifier, outbox, spawn, r
 src/daemon/        the daemon: protocol, server, client, lock, relay, parent service
 src/integrations/  the tool list, shared by both adapters, with pi/ and claude/
 bin/               the bellwether command and MCP server, run from the sources in a checkout
-dist/              the compiled JavaScript that npm publishes, built by `npm run build`
-plugin/dist/       the compiled JavaScript the Claude Code plugin runs, built by `npm run plugin:build`, ignored on main and published to the `plugin` branch
+dist/              one bundle per entry point, which npm publishes, built by `npm run build` from scripts/bundle.ts
+plugin/dist/       the same bundles, which the Claude Code plugin runs, built by `npm run plugin:build`, ignored on main and published to the `plugin` branch
 scripts/           the release script, the site build and the phase 0 probe scripts
 docs/              user topics, probe results and test briefs
 site/              the documentation site's page template and stylesheet
@@ -88,6 +88,8 @@ A direct `node --test` skips that setting and takes Node's default, one file per
 `test/fixtures/isolation.ts` fails each file of a `node --test` run that doesn't pass `--test-concurrency`, and `test/unit/isolation.test.ts` fails on a package script that leaves the flag out. To run one file, pass `--test-concurrency=2`.
 
 Each tier runs its files through `scripts/test-run.ts`, one process per file. `node --test` bounds each test with `--test-timeout` and never a file, so a file whose tests pass while a socket, an interval or a reconnecting client keeps its process alive would hold the whole run (issue #583). The runner gives each file `BELLWETHER_TEST_FILE_TIMEOUT_MS`, 15 minutes by default. Past it, the runner prints the file's name and the open handles that the preload reports, ends the file and fails the run. Each file runs in a process group of its own, with a token in its environment that every process it starts inherits, a detached daemon included. When the file ends, the runner ends that group and every process whose environment holds the token, and lists each process it ended.
+
+`test/fixtures/isolation.ts` makes and removes each file's temporary root (issue #605). It creates `bwt-XXXXXX` under the inherited temporary directory and sets `TMPDIR` to it, so every root a case makes with `os.tmpdir()` lands inside, and the preload removes the whole root when the process exits, after a failure too. Make a root with `os.tmpdir()` and never with a literal `/tmp`, which `test/unit/scratch-roots.test.ts` refuses. Once a file and everything it started have ended, the runner fails the file when its root is still on disk, and names what it held. The preload refuses a `TMPDIR` inside the checkout, where a test's fake scripts would load as ES modules (issue #579). A write that fails with `EDQUOT` reports the quota rather than a defect in the code. On macOS the default temporary directory is too long for a case's socket paths, so there the root goes under `/tmp`.
 
 `model/check.sh` runs the TLA+ checker under a memory ceiling, `EVERYSTATE_MEMORY`, 4G by default. `everystate` keeps every state it has seen in memory, so a configuration with no bound on its states grows until the machine swaps. On 2026-11-27 one run reached 19.8 GB on a 32 GB machine, filled its swap and froze the desktop for two minutes, until the kernel's OOM killer stopped it. Run the checker through `model/check.sh` or `model/run-all.sh`, never as a bare `everystate`.
 

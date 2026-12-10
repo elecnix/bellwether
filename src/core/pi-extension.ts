@@ -225,9 +225,18 @@ export function piSettingsLoad(source: string, cwd: string | undefined, agentDir
   return undefined;
 }
 
-/** Whether a Bellwether copy carries the stand-down guard, built or in its sources. */
+/**
+ * Whether a Bellwether copy carries the stand-down guard: in its sources, in a
+ * build of one file per module, or inside a bundled extension, which names the
+ * variable the guard reads (issue #712).
+ */
 function hasGuard(dir: string): boolean {
-  return fs.existsSync(path.join(dir, 'dist', 'core', 'pi-extension.js')) || fs.existsSync(path.join(dir, 'src', 'core', 'pi-extension.ts'));
+  if (fs.existsSync(path.join(dir, 'dist', 'core', 'pi-extension.js')) || fs.existsSync(path.join(dir, 'src', 'core', 'pi-extension.ts'))) return true;
+  try {
+    return fs.readFileSync(path.join(dir, 'dist', 'integrations', 'pi', 'extension.js'), 'utf8').includes(PI_EXTENSION_ENV);
+  } catch {
+    return false;
+  }
 }
 
 /** Every Bellwether copy pi's user settings load, and whether it carries the stand-down guard. */

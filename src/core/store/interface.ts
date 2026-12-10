@@ -83,13 +83,29 @@ export interface MetaRecord<T> {
 }
 
 /**
+ * A line of a parent's reports that parsed as none, such as the half line an
+ * append that stopped partway left (issue #485). It says where the line lies
+ * and the fields its text still names, so a person can find the report it held.
+ */
+export interface UnreadableLine {
+  /** Where the line starts, in bytes from the start of the reports. */
+  offset: number;
+  /** The line's length in bytes, without its newline. */
+  length: number;
+  childId?: string;
+  childName?: string;
+  status?: string;
+  receipt?: string;
+}
+
+/**
  * What one read of a parent's reports found. `reports` are the entries the
- * region held, in arrival order, and `ignored` counts the lines that parsed as
+ * region held, in arrival order, and `unreadable` the lines that parsed as
  * none, which the watcher logs once each. `cursor` is where the next read begins.
  */
 export interface ReportsRead {
   reports: SpoolReport[];
-  ignored: number;
+  unreadable: UnreadableLine[];
   cursor: SpoolCursor;
 }
 

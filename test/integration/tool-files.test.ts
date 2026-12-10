@@ -23,7 +23,7 @@ const GONE_CHANNEL = '/gone/brew/Cellar/bellwether/0.1.9/libexec/lib/node_module
 
 function space(t: test.TestContext): { home: string; socket: string } {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const home = fs.mkdtempSync('/tmp/bw-toolfiles-');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-toolfiles-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
   t.after(() => {

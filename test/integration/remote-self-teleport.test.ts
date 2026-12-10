@@ -44,7 +44,7 @@ interface World {
 
 function world(t: test.TestContext): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-tport-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-tport-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));

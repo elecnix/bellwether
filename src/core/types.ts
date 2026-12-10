@@ -362,7 +362,8 @@ export interface RestartStall {
 
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'workflow';
+/** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -647,6 +648,13 @@ export interface ChildRecord {
    * idle event for the same turn.
    */
   readonly reportPending?: boolean;
+  /**
+   * Set when this run of a live child holds no connection to its machine's
+   * daemon that offers parent_report, and its parent was told (issue #552).
+   * A hello that offers the tool clears it, and so does every start. Written
+   * only by `src/core/incarnation.ts`.
+   */
+  readonly mute?: ChildMute;
   /**
    * The newest turn the parent heard about, by a report or an idle event, and
    * the pane that ran it. The watcher compares each finished turn against it
@@ -1501,6 +1509,26 @@ export interface SpoolReport {
   schedule?: ScheduleNotice;
   /** The end of a workflow the session started. */
   workflow?: WorkflowNotice;
+  /**
+   * Set on a line that carries no report but the daemon's finding that a live
+   * child cannot report (issue #552): what it saw, and what the child lost.
+   */
+  mute?: MuteNotice;
+}
+
+/** Why a live child cannot report, as its parent was told (issue #552). */
+export interface ChildMute {
+  /** When the daemon found it. */
+  at: string;
+  /** What the daemon saw: a refused hello, a server connected without the child id, or no connection at all. */
+  why: string;
+  /** The tools the child's session no longer offers. */
+  lost: string[];
+}
+
+/** What the daemon tells a parent about a child that cannot report (issue #552). */
+export interface MuteNotice extends ChildMute {
+  childId: string;
 }
 
 /** What a scheduled job's notice to its owner carries: which job, and what it did (issue #629). */

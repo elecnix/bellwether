@@ -674,7 +674,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
       holdEvents(record, held);
     });
     try {
-      const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, brief: first, text: prompt, from: hooks.from ?? parent.id, inbox: hooks.inbox, fatal: entry.startupFatal, signal });
+      const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, brief: first, text: prompt, from: hooks.from ?? parent.id, inbox: hooks.inbox, fatal: entry.startupFatal, signal, detectWithinMs: options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS });
       briefDelivered(first, handed.delivery);
       briefNote = handed.note;
     } catch (error) {

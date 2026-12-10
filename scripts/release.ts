@@ -7,13 +7,15 @@
 // second run after an interruption continues from the stage that stopped:
 //
 //   1. The version is on npm: push the tag if it is missing, bump the Homebrew
-//      formula in the tap and the marketplace pin, then wait for the
+//      formula in the tap, install the plugin from its plugin-v<version> tag
+//      and move the marketplace pin to that tag, then wait for the
 //      documentation site to name the version, and stop.
 //   2. origin/main carries the version: build that commit, install its tarball
 //      into throwaway global prefixes as a user would, then push the tag
 //      v<version> at it. The release workflow (.github/workflows/release.yml)
 //      stages the tagged commit through npm's trusted publishing, so this
-//      machine needs no npm login. Wait for that run, then read npm briefly:
+//      machine needs no npm login, and publishes the plugin's built tree to the
+//      plugin branch as plugin-v<version> (scripts/plugin-branch.ts). Wait for that run, then read npm briefly:
 //      once it serves the version, go on as in step 1. Until the account
 //      owner approves the stage on npmjs.com, return awaiting-approval with
 //      the approval page, and the run after the approval starts at step 1.
@@ -32,6 +34,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import type { Feature } from '../src/daemon/features.ts';
 import { runsAsScript } from './entry.ts';
+import { pluginTag } from './plugin-tag.ts';
 import { ADDED_NOTES_LOG, addedBy, NOTES_DIR, parseNote, readNotes, resolvePrs, type Behavior } from './release-notes.ts';
 import { findOnPath, ghRefusal, typescriptRefusal, VERSION } from './release-runtime.js';
 import { bylineVersion, SITE_URL } from './site-version.ts';
@@ -40,7 +43,7 @@ export const PACKAGE = '@elecnix/bellwether';
 export const REPO = 'elecnix/bellwether';
 export const TAP = 'elecnix/homebrew-tap';
 export const FORMULA = 'Formula/bellwether.rb';
-/** The marketplace that installs the Claude Code plugin, which pins a tag. */
+/** The marketplace that installs the Claude Code plugin, which pins the plugin tag and its sha. */
 export const PIN_REPO = 'elecnix/claude-plugins';
 export const MARKETPLACE = '.claude-plugin/marketplace.json';
 /**
@@ -1151,28 +1154,34 @@ class Release {
   }
 
   /**
-   * Move the marketplace's bellwether entry to this release's tag. The Claude
-   * Code plugin installs from that ref, so a release that leaves it behind
-   * reaches the Homebrew tap and the daemon but not a session started from the
-   * marketplace: that session runs an adapter older than the daemon until a
-   * person notices and bumps the pin by hand. The marketplace file is small and
-   * JSON, so the entry is rewritten in place, one ref string, and the rest of
-   * the document is kept as it is.
+   * Move the marketplace's bellwether entry to this release's plugin tag. Main
+   * holds no built tree (issue #734): the release workflow publishes it to the
+   * plugin branch as plugin-v<version>, and the entry pins that tag with its
+   * sha, so an install takes the released tree and a tag that moved would not
+   * be followed. Before the pin moves, the tag is cloned into a scratch
+   * directory with no node_modules and the manifest's server is started there,
+   * so the pin never names a tree that does not start. A release that leaves
+   * the pin behind reaches the Homebrew tap and the daemon but not a session
+   * started from the marketplace: that session runs an adapter older than the
+   * daemon until a person notices. The marketplace file is small and JSON, so
+   * the entry is rewritten in place and the rest of the document is kept.
    */
   private async bumpPin(): Promise<{ pin: 'current' | 'merged' | 'skipped'; pinPr?: string }> {
     if (this.options.skipPin) return { pin: 'skipped' };
-    const ref = `v${this.version}`;
+    const ref = pluginTag(this.version);
+    const sha = await this.verifyPluginTag();
     const file = await this.readMarketplace('main');
-    const doc = JSON.parse(file.text) as { plugins?: Array<{ name?: string; source?: { ref?: string } }> };
+    const doc = JSON.parse(file.text) as { plugins?: Array<{ name?: string; source?: { ref?: string; sha?: string } }> };
     const entry = doc.plugins?.find((plugin) => plugin.name === 'bellwether');
     if (!entry || !entry.source) throw new ReleaseError(`${PIN_REPO} has no bellwether plugin entry in ${MARKETPLACE}`);
-    if (entry.source.ref === ref) return { pin: 'current' };
+    if (entry.source.ref === ref && entry.source.sha === sha) return { pin: 'current' };
 
     const pinBranch = `bellwether-${this.version}`;
     let pr = await this.findPr(PIN_REPO, pinBranch);
     if (pr?.state === 'CLOSED') throw new ReleaseError(`${pr.url} was closed without a merge. Reopen it, or delete ${pinBranch} in ${PIN_REPO}, then run again.`);
     if (!pr) {
       entry.source.ref = ref;
+      entry.source.sha = sha;
       const text = `${JSON.stringify(doc, null, 2)}\n`;
       const exists = await this.deps.run('gh', ['api', `repos/${PIN_REPO}/git/ref/heads/${pinBranch}`]);
       if (exists.code !== 0) {
@@ -1185,7 +1194,7 @@ class Release {
           '-f', `message=bellwether ${this.version}`, '-f', `branch=${pinBranch}`, '-f', `sha=${onBranch.sha}`,
           '-f', `content=${Buffer.from(text).toString('base64')}`]);
       }
-      const body = await this.tempFile('pin-body.md', `The marketplace's bellwether entry moves to the ${ref} tag, the release npm now serves, so a session installed from the marketplace runs the same build as the daemon.\n`);
+      const body = await this.tempFile('pin-body.md', `The marketplace's bellwether entry moves to the ${ref} tag at ${sha}, the plugin tree built from v${this.version}, the release npm now serves, so a session installed from the marketplace runs the same build as the daemon. The release installed that tag with no node_modules and started its server before it opened this pull request.\n`);
       try {
         await this.must('gh', ['pr', 'create', '-R', PIN_REPO, '--base', 'main', '--head', pinBranch, '--title', `bellwether ${this.version}`, '--body-file', body.file]);
       } finally {
@@ -1197,6 +1206,24 @@ class Release {
     }
     await this.mergeWhenGreen(PIN_REPO, pr);
     return { pin: 'merged', pinPr: pr.url };
+  }
+
+  /**
+   * Install the plugin from its tag, as a marketplace install takes it, and
+   * start the manifest's server there. Returns the tag's commit. A tag that is
+   * missing or does not start stops the release before the pin moves.
+   */
+  private async verifyPluginTag(): Promise<string> {
+    const tag = pluginTag(this.version);
+    const top = (await this.must('git', ['rev-parse', '--show-toplevel'], { cwd: this.deps.cwd })).trim();
+    const result = await this.deps.run(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/plugin-branch.ts', 'verify', this.version], { cwd: top });
+    const sha = result.stdout.trim().split('\n').at(-1) ?? '';
+    if (result.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+      const detail = (result.stderr || result.stdout).trim();
+      throw new ReleaseError(`${tag} did not install and start${detail ? `:\n${detail}` : ''}\nThe marketplace pin stays where it is. The ${RELEASE_WORKFLOW} run for v${this.version} publishes ${tag}; read its plugin job, rerun it with gh run rerun <run id> -R ${REPO} --failed, then run the release again.`);
+    }
+    this.deps.log(`installed ${tag} at ${sha} with no node_modules, and its server started`);
+    return sha;
   }
 
   private async readMarketplace(ref: string): Promise<{ text: string; sha: string }> {

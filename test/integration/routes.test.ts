@@ -111,6 +111,11 @@ function pane(rig: Rig, paneId: string): FakePane {
   return found;
 }
 
+/** The assignments of a typed routed line that set the tab's own variables, which every routed start names. */
+function tabAssignments(started: FakePane): string[] {
+  return (started.assignments ?? []).filter((word) => word.startsWith('BELLWETHER_'));
+}
+
 /** Everything Bellwether wrote under its home, as one string. */
 function homeContents(): string {
   const out: string[] = [];
@@ -140,7 +145,8 @@ test('via a route starts the launcher in front of claude, on the default tier, a
   assert.deepEqual(record.route, { name: 'example-router', tier: 'example-deep' });
 
   const started = pane(r, record.paneId);
-  assert.deepEqual(started.assignments, []);
+  // The line names the tab's own variables in front of the launcher, as every routed start does (issue #681).
+  assert.deepEqual(tabAssignments(started), started.assignments, 'the line assigns only the variables the tab carries');
   assert.deepEqual(started.launcher, ['example-router', '--yes', '--model', 'example-deep']);
   assert.equal(started.agent, 'claude');
   const mcp = path.join(bellwetherHome(), 'mcp', `${record.id}.json`);
@@ -274,7 +280,7 @@ test('the record carries the route and the key file path, and the key itself app
   const record = child(r, 'tenant');
   assert.deepEqual(record.route, { name: 'example-router', tier: 'example-deep', keyFile: r.keyFile });
   const started = pane(r, record.paneId);
-  assert.deepEqual(started.assignments, [`EXAMPLE_ROUTER_KEY=$(cat ${r.keyFile})`]);
+  assert.deepEqual(started.assignments?.filter((word) => !tabAssignments(started).includes(word)), [`EXAMPLE_ROUTER_KEY=$(cat ${r.keyFile})`]);
   assert.doesNotMatch(started.typed ?? '', new RegExp(KEY_VALUE));
   assert.doesNotMatch(JSON.stringify(r.fake.requests), new RegExp(KEY_VALUE), 'no herdr request carries the key');
   assert.doesNotMatch(homeContents(), new RegExp(KEY_VALUE), 'nothing Bellwether wrote holds the key');
@@ -394,7 +400,8 @@ test('a resume that names no route keeps the one the child ran on, with its key 
   await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.' });
   const record = child(r, 'worker');
   assert.deepEqual(record.route, { name: 'example-router', tier: 'example-fast', keyFile: r.keyFile });
-  assert.deepEqual(pane(r, record.paneId).assignments, [`EXAMPLE_ROUTER_KEY=$(cat ${r.keyFile})`]);
+  const resumed = pane(r, record.paneId);
+  assert.deepEqual(resumed.assignments?.filter((word) => !tabAssignments(resumed).includes(word)), [`EXAMPLE_ROUTER_KEY=$(cat ${r.keyFile})`]);
 });
 
 test('a routed child and a bare child run side by side, and both report', async (t) => {

@@ -12,7 +12,7 @@ import type { Store } from './store/interface.ts';
 import type { JournalEntry, RunnerCrash, StepPlace, StepResult, WorkflowBudget, WorkflowEnd, WorkflowRecord, WorkflowStopRequest } from './workflow-types.ts';
 
 /** Every field this module alone writes, on a workflow record, a journal entry, or the parent record a workflow holds. */
-export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'stopRequest', 'runnerCrashes', 'end', 'workflowStateAt', 'place', 'result'] as const;
+export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'stopRequest', 'runnerCrashes', 'end', 'workflowState', 'workflowStateAt', 'place', 'result', 'noticeAt'] as const;
 
 /** Same-cause runner crashes in a row that end the workflow as failed. */
 export const SAME_CAUSE_CRASHES = 3;
@@ -44,13 +44,15 @@ export interface StartWorkflow {
   id?: string;
   name?: string;
   ownerId: string;
-  scriptHash: string;
+  script: string;
   args?: unknown;
   cwd: string;
   budget: WorkflowBudget;
   host: string;
   /** The depth of the owner, so the steps sit one below the workflow's record. */
   ownerDepth: number;
+  /** The herdr socket of the owner's session, which the steps start in and the workflow's watcher follows. */
+  herdrSocket?: string;
   now?: number;
 }
 
@@ -69,7 +71,8 @@ export function startWorkflow(store: Store, start: StartWorkflow): WorkflowRecor
     ...(start.name ? { name: start.name } : {}),
     ownerId: start.ownerId,
     holderId: holderIdFor(id),
-    scriptHash: start.scriptHash,
+    scriptHash: crypto.createHash('sha256').update(start.script).digest('hex'),
+    script: start.script,
     ...(start.args !== undefined ? { args: start.args } : {}),
     cwd: start.cwd,
     budget: start.budget,
@@ -79,12 +82,12 @@ export function startWorkflow(store: Store, start: StartWorkflow): WorkflowRecor
     runnerCrashes: [],
   };
   store.putWorkflow(record);
-  ensureHolder(store, record, start.host, start.ownerDepth, start.now);
+  ensureHolder(store, record, start.host, start.ownerDepth, start.now, start.herdrSocket);
   return record;
 }
 
 /** Write the workflow's parent record when it is missing, as after a crash between the two writes of a start. */
-export function ensureHolder(store: Store, record: WorkflowRecord, host: string, ownerDepth: number, now = Date.now()): ParentRecord {
+export function ensureHolder(store: Store, record: WorkflowRecord, host: string, ownerDepth: number, now = Date.now(), herdrSocket?: string): ParentRecord {
   const existing = store.parent(record.holderId);
   if (existing) return existing;
   const holder: ParentRecord = {
@@ -95,6 +98,7 @@ export function ensureHolder(store: Store, record: WorkflowRecord, host: string,
     host,
     cwd: record.cwd,
     depth: ownerDepth + 1,
+    ...(herdrSocket ? { herdrSocket } : {}),
     children: [],
     updatedAt: new Date(now).toISOString(),
   };
@@ -206,6 +210,11 @@ export function endWorkflow(store: Store, id: string, end: Omit<WorkflowEnd, 'at
     const at = new Date(now).toISOString();
     return { ...record, workflowState: 'ended', workflowStateAt: at, end: { at, ...end } };
   });
+}
+
+/** Record that the end's notice reached the owner's spool, once. */
+export function recordNotice(store: Store, id: string, now = Date.now()): void {
+  store.updateWorkflow(id, (record) => (record.workflowState !== 'ended' || record.noticeAt ? record : { ...record, noticeAt: new Date(now).toISOString() }));
 }
 
 /** Remove an ended workflow: its record, its journal, and the parent record that held its steps. */

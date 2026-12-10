@@ -118,7 +118,7 @@ export function jobRecord(id: string, extra: Partial<JobRecord> = {}): JobRecord
 /** A workflow record as a start writes it, with a synthetic owner and script hash. */
 export function workflowRecord(id: string, extra: Partial<WorkflowRecord> = {}): WorkflowRecord {
   const at = new Date(0).toISOString();
-  return { id, ownerId: 'pi-session-owner', holderId: `workflow-${id}`, scriptHash: 'example-hash', cwd: '/tmp/work', budget: { maxSteps: 4, maxConcurrent: 2 }, createdAt: at, workflowState: 'running', workflowStateAt: at, runnerCrashes: [], ...extra };
+  return { id, ownerId: 'pi-session-owner', holderId: `workflow-${id}`, scriptHash: 'example-hash', script: 'return 1;', cwd: '/tmp/work', budget: { maxSteps: 4, maxConcurrent: 2 }, createdAt: at, workflowState: 'running', workflowStateAt: at, runnerCrashes: [], ...extra };
 }
 
 /** A journal entry that marks a place, with a synthetic hash. */

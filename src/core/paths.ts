@@ -250,6 +250,11 @@ export function workflowRecordPath(workflowId: string, home = bellwetherHome()):
   return path.join(workflowDir(workflowId, home), 'workflow.json');
 }
 
+/** The pid file of the workflow's runner, so a daemon that starts after a crash ends the runner an earlier one left. */
+export function workflowRunnerPidPath(workflowId: string, home = bellwetherHome()): string {
+  return path.join(workflowDir(workflowId, home), 'runner.pid');
+}
+
 /** The workflow's journal: one appended line per dispatch, spawn and settle. */
 export function workflowJournalPath(workflowId: string, home = bellwetherHome()): string {
   return path.join(workflowDir(workflowId, home), 'journal.jsonl');

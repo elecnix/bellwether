@@ -7,10 +7,10 @@
 import crypto from 'node:crypto';
 import type { Store } from './store/interface.ts';
 import { comesDue, countDue, MIN_PERIOD_MS, nextDue, parseSchedule, ScheduleError, type ParsedSchedule } from './schedule-time.ts';
-import type { JobDraft, JobEndedBy, JobHistoryEntry, JobHold, JobPending, JobRecord } from './schedule-types.ts';
+import type { JobDraft, JobEndedBy, JobHistoryEntry, JobHold, JobPending, JobRecord, JobStop } from './schedule-types.ts';
 
 /** The fields only this module writes, which the ownership gate scans for. */
-export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport', 'hold', 'endedAt', 'endedBy'] as const;
+export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport', 'hold', 'endedAt', 'endedBy', 'stopDueAt', 'stopChild', 'stop'] as const;
 
 /** How many ticks a job keeps. */
 export const JOB_HISTORY_LIMIT = 50;
@@ -28,6 +28,10 @@ export const PENDING_SETTLE_MS = 5 * 60_000;
 export const SPAWN_PAUSE_LIMIT = 3;
 /** How many jobs one owner may hold active or paused at once. */
 export const JOB_ACTIVE_LIMIT = 10;
+/** How long after its until the daemon stops a job's agent that still runs (issue #631). */
+export const JOB_STOP_DELAY_MS = 3_600_000;
+/** How long cron_list keeps showing an ended job before the prune removes it (issue #631). */
+export const ENDED_JOB_KEEP_MS = 7 * 86_400_000;
 
 /** Thrown to the caller whose call the design refuses. */
 export class ScheduleRefused extends Error {
@@ -106,7 +110,8 @@ export function checkDraft(draft: Pick<JobDraft, 'until' | 'schedule'>, now: num
 export function replaceJob(store: Store, id: string, draft: JobDraft, now = Date.now()): JobRecord {
   const { until, due } = checkDraft(draft, now);
   const written = store.updateJob(id, (job) => {
-    const { endedAt: _endedAt, endedBy: _endedBy, ...kept } = job;
+    // A replace brings the job back with its agent, so a stop the end scheduled no longer applies.
+    const { endedAt: _endedAt, endedBy: _endedBy, stopDueAt: _stopDueAt, stopChild: _stopChild, ...kept } = job;
     return {
       ...kept,
       schedule: draft.schedule,
@@ -132,12 +137,49 @@ export function replaceJob(store: Store, id: string, draft: JobDraft, now = Date
  * it, and the id of the last message to its agent, so the message names the
  * same id however often it goes.
  */
-export function endJob(store: Store, id: string, by: JobEndedBy, now = Date.now(), lastMessage?: string): JobRecord {
+export function endJob(store: Store, id: string, by: JobEndedBy, now = Date.now(), lastMessage?: string, options: { stopChild?: string } = {}): JobRecord {
   const before = store.job(id);
   if (!before) throw new ScheduleRefused(`no job ${id} in this store, so there is nothing to end.`);
   if (before.state === 'ended') throw new ScheduleRefused(`job ${before.name} (${id}) already ended at ${before.endedAt ?? 'an earlier time'}.`);
-  const written = store.updateJob(id, (job) => (job.state === 'ended' ? job : { ...job, state: 'ended' as const, endedAt: new Date(now).toISOString(), endedBy: by, ...(lastMessage ? { unreadTick: lastMessage } : {}) }));
+  const written = store.updateJob(id, (job) => (job.state === 'ended' ? job : { ...job, state: 'ended' as const, endedAt: new Date(now).toISOString(), endedBy: by, ...(lastMessage ? { unreadTick: lastMessage } : {}), ...(options.stopChild ? { stopDueAt: new Date(now + JOB_STOP_DELAY_MS).toISOString(), stopChild: options.stopChild } : {}) }));
   if (!written || written.state !== 'ended') throw new ScheduleRefused(`job ${id} could not be ended.`);
+  return written;
+}
+
+/**
+ * Remove each job that ended a week ago or more, which cron_list has shown
+ * since. A job whose stop still waits stays, whatever its age.
+ */
+export function pruneEndedJobs(store: Store, now: number): string[] {
+  const removed: string[] = [];
+  for (const job of allJobs(store)) {
+    if (job.state !== 'ended' || job.stopDueAt) continue;
+    if (now - Date.parse(job.endedAt ?? job.until) < ENDED_JOB_KEEP_MS) continue;
+    if (store.removeJob(job.id)) removed.push(job.id);
+  }
+  return removed;
+}
+
+/** The ended jobs whose stop is due by now, for the clock's pass. */
+export function jobsToFinish(store: Store, now: number): JobRecord[] {
+  return allJobs(store).filter((job) => job.state === 'ended' && job.stopDueAt && Date.parse(job.stopDueAt) <= now);
+}
+
+/** The ended jobs still waiting on their stop, which keep the daemon up and time its clock. */
+export function jobsAwaitingStop(store: Store): JobRecord[] {
+  return allJobs(store).filter((job) => job.state === 'ended' && Boolean(job.stopDueAt));
+}
+
+/**
+ * What the stop an hour after the until did. It writes once: a second
+ * outcome for the same end finds no stop due and is refused, so the owner
+ * hears of the stop once (model/Schedule.tla, StopOnce).
+ */
+export function recordStop(store: Store, id: string, stop: JobStop): JobRecord {
+  const before = store.job(id);
+  if (!before?.stopDueAt) throw new ScheduleRefused(`job ${before?.name ?? id} has no stop due, so there is no outcome to record.`);
+  const written = store.updateJob(id, (job) => (job.stopDueAt ? { ...job, stopDueAt: null, stopChild: null, stop } : job));
+  if (!written) throw new ScheduleRefused(`job ${id} could not record its stop.`);
   return written;
 }
 

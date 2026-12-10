@@ -3,8 +3,8 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
-import { splitNotice, ownPaneHerdr } from '../core/herdr-link.ts';
-import { sessionIfWhole, sessionOf } from '../core/holder.ts';
+import { localChildrenHerdr, ownPaneHerdr, splitNotice } from '../core/herdr-link.ts';
+import { requireSession, sessionIfWhole, sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
 import { MemoryWatch } from './process-keeper.ts';
@@ -57,7 +57,7 @@ import { nextStart } from '../core/next-start.ts';
 import { clearDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
-import type { CallerIdentity, OutboxEntry, ParentRecord } from '../core/types.ts';
+import type { CallerIdentity, ChildRecord, OutboxEntry, ParentRecord } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
@@ -80,6 +80,8 @@ import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
 import { cronForOperator } from '../integrations/cron-tools.ts';
+import { endOwnedJobs, settleEnd } from '../core/schedule-end.ts';
+import { pruneEndedJobs } from '../core/schedules.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
@@ -423,6 +425,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       now,
       // A tick reads the registry, the sessions connected here and the owner's spool, which only the daemon holds (issue #629).
       act: (job, window) => runJobTick(scheduleTickDeps(), job, window),
+      // The end of a job: at its until, and the stop an hour later (issue #631).
+      finish: (job, at) => settleEnd(scheduleTickDeps(), job, at),
     });
   /** A connection as the watch service sees it. */
   const watchConnection = (socket: net.Socket, entry: Attached): OwnerConnection => ({
@@ -950,7 +954,52 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }),
       archived: (owner, childId) => archivedRecord(owner, childId),
       adopted: (owner, childId) => services.get(owner)?.adopted?.(childId),
+      // The scheduled stop reads agent_stop's refusal as the check that left the agent running.
+      stopChild: async (owner, childId) => {
+        const text = await stopForOwner(owner, childId);
+        if (/so agent_stop refused to close it/.test(text)) throw new Error(text.split('\n')[0]?.replace(/\. Pass force to close it anyway\.?$/, '') ?? text);
+        return text;
+      },
     });
+  }
+
+  /**
+   * Stop a child of an owner as the owner's agent_stop would, through the
+   * owner's service. An owner that has not connected since this daemon started
+   * gets its service from its registry record, as its hello would make it, so
+   * a job's stop never waits for its owner to come back (issue #631). It never
+   * forces, so agent_stop's refusal of a busy agent comes back as its text.
+   */
+  async function stopForOwner(owner: string, childId: string): Promise<string> {
+    const record = readParent(owner);
+    if (!record) throw new Error(`this machine holds no registry for ${owner}, so nothing can stop ${childId} on its behalf`);
+    const service = services.get(owner) ?? serviceFor(helloOf(record)).service;
+    // Never forced: a busy agent keeps running, and agent_stop says why (bw-design, #630 and #631).
+    return service.tool('agent_stop', { child: childId }, {});
+  }
+
+  /**
+   * The hello a session would send, from its registry record, on the herdr
+   * herdr-link.ts chooses for its children here. A workflow's record and a
+   * session with nowhere to find its children throw, and the stop leaves the
+   * agent running with that reason.
+   */
+  function helloOf(record: ParentRecord): ParentHello {
+    const holder = requireSession(record, "a scheduled job's stop");
+    const link = localChildrenHerdr(record);
+    if ('none' in link) throw new Error(`the owner ${record.id} has no herdr to stop its agent in: ${link.none}`);
+    return {
+      harness: holder.harness,
+      session: holder.session,
+      cwd: record.cwd,
+      host: record.host,
+      depth: record.depth,
+      herdrSocket: link.socket,
+      ...(record.paneId ? { paneId: record.paneId } : {}),
+      ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+      ...(record.childId ? { childId: record.childId } : {}),
+      ...(record.maxDepth === undefined ? {} : { maxDepth: record.maxDepth }),
+    };
   }
   const inbox: Inbox = async (parentId, child, message, options = {}) => {
     const host = hostOf(child);
@@ -1468,6 +1517,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       watches: watchService,
       // The cron tools read and write jobs the clock ticks, and wake it for a new due time (issue #630).
       schedules: { deps: () => scheduleTickDeps(), wake: () => scheduleClock.wake() },
+      // A retiring session's jobs end with it, under whichever registry record its session keeps (issue #631).
+      endJobs: async (child: ChildRecord) => {
+        for (const own of ownRecordsOf(child.session?.value, [child.id])) await endOwnedJobs(scheduleTickDeps(), own.id, now());
+      },
       // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
       ownRecords: (child) => ownRecordIds(child.id),
       // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
@@ -1587,6 +1640,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A far child that exits takes its relay record, and its consultation ends with it (issue #501).
         for (const key of endStaleConsultations(consultationHolds)) log(`knowledge: cleared a consultation marker on ${key}, whose child no record holds`);
         for (const id of pruneWatches(homeStore(), now())) log(`watch ${id}: its source ended a day ago and its last event was read, so the prune removed it`);
+        for (const id of pruneEndedJobs(homeStore(), now())) log(`schedule: job ${id} ended a week ago, so the prune removed it`);
       } catch (error) {
         log(`prune failed: ${(error as Error).message}`);
       }
@@ -2377,11 +2431,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const text = await cronForOperator({
             deps: scheduleTickDeps(),
             wake: () => scheduleClock.wake(),
-            stop: async (owner, childId) => {
-              const service = services.get(owner);
-              if (!service) return `The agent ${childId} keeps running: its owner's session has not connected to this daemon since it started, so stop it with agent_stop from that session.`;
-              return service.tool('agent_stop', { child: childId }, {});
-            },
+            // The owner's own agent_stop without force: a busy agent keeps running (bw-design, #630).
+            stop: (owner, childId) => stopForOwner(owner, childId),
           }, request);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {

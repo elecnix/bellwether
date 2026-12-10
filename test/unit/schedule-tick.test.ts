@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import type { HerdrClient, HerdrPane } from '../../src/core/herdr-client.ts';
-import { addJob, recordTick, markPending, HOLD_NOTICE_MS } from '../../src/core/schedules.ts';
+import { addJob, endJob, recordTick, markPending, HOLD_NOTICE_MS } from '../../src/core/schedules.ts';
 import { messagePushed, messageSending } from '../../src/core/delivery.ts';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { runJobTick, tickMessageId, tickText, jobBrief, stillUnread, childName, MESSAGE_ANSWER_MS, type TickDeps } from '../../src/core/schedule-tick.ts';
@@ -28,6 +28,7 @@ import { typedLaunchStub } from '../fixtures/typed-launch.ts';
 import { promptsDir } from '../../src/core/paths.ts';
 import { messageRead } from '../../src/core/delivery.ts';
 import { cronRemove } from '../../src/integrations/cron-tools.ts';
+import { endOwnedJobs, settleEnd } from '../../src/core/schedule-end.ts';
 
 /** Mark a message read the way an adapter's receipt does. */
 function deliveryRead(message: ChildMessage, at: string): void {
@@ -576,7 +577,7 @@ test('a tick message says how many due times it stands for, and the brief ends w
   assert.match(text, /This tick stands for 7 due times, .*of which 2 waited while the last message was unread/);
   const brief = jobBrief({ ...job, brief: 'The job brief.', until: '2026-12-31T23:59:00.000Z' } as JobRecord, 3);
   assert.match(brief, /^The job brief\.\n\nYou were started by the scheduled job nightly-triage, tick 3\./);
-  assert.match(brief, /The job ends at 2026-12-31T23:59:00\.000Z\.$/);
+  assert.match(brief, /The job ends at 2026-12-31T23:59:00\.000Z\. Then you get one last message, and an hour later Bellwether stops you, unless your worktree holds uncommitted or unpushed work or an open pull request\.$/);
 });
 
 test('a job notice reaches the owner as one outbox event that a later state never replaces', async () => {
@@ -739,4 +740,109 @@ test('a job whose route no longer resolves holds without a start, and its owner 
   after = await tick(run, after, Date.parse(after.nextDueAt) + HOLD_NOTICE_MS);
   assert.equal(run.notices.length, 1);
   assert.match(run.notices[0]?.text ?? '', /^Job nightly-triage \(j-[0-9a-f]{8}\) held on 3 ticks in a row, since .*: its agent cannot start, because nightly-triage-1 was not started: route example-router is not defined in the routes file\. Put the route back, or call cron_add with the name nightly-triage, replace: true and another via\./);
+});
+
+/** A job whose live agent c-1 the registry names, as the tick tests set one up. */
+function liveJob(run: Space, extra: Partial<JobDraft> = {}): JobRecord {
+  const job = addJob(run.store, draft(run.owner.id, { until: new Date(AT + 2 * HOUR).toISOString(), ...extra }), AT);
+  upsertChild(run.owner.id, child('c-1', { session: { kind: 'id', value: 'pi-holder-session' } }));
+  return run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT).toISOString(), tick: 1 } })) as JobRecord;
+}
+
+test('a job past its until ends, its live agent gets the last message once, and its stop is due an hour later', async () => {
+  const run = space({ answer: 'running' });
+  const job = liveJob(run);
+  assert.equal((await settleEnd(run.deps, job, AT + HOUR)).action, 'none', 'nothing ends before the until');
+  const at = AT + 2 * HOUR;
+  const outcome = await settleEnd(run.deps, run.store.job(job.id) as JobRecord, at);
+  assert.equal(outcome.action, 'ended');
+  const ended = run.store.job(job.id);
+  assert.equal(ended?.state, 'ended');
+  assert.equal(ended?.endedBy, 'until');
+  assert.equal(ended?.stopChild, 'c-1');
+  assert.equal(ended?.stopDueAt, new Date(at + HOUR).toISOString());
+  assert.deepEqual(run.sends.map((sent) => sent.id), [`${job.id}-end`]);
+  assert.match(run.sends[0]?.text ?? '', /^The scheduled job nightly-triage has ended: it reached its end, 2026-12-04T17:00:00\.000Z\./);
+  assert.match(run.sends[0]?.text ?? '', /An hour from now Bellwether stops you, unless your work is unfinished/);
+  assert.deepEqual(run.notices.map((notice) => notice.kind), ['ended']);
+  assert.match(run.notices[0]?.text ?? '', /^Job nightly-triage \(j-[0-9a-f]{8}\) ended at its until, 2026-12-04T17:00:00\.000Z\. Its agent c-1 \(c-1\) gets the last message, and Bellwether stops it at 2026-12-04T18:00:00\.000Z unless its work is unfinished\./);
+  assert.equal((await settleEnd(run.deps, run.store.job(job.id) as JobRecord, at + 1_000)).action, 'none', 'the message the child holds is not sent again');
+  assert.equal(run.sends.length, 1);
+});
+
+test('a last message a stopped daemon never sent goes once at the next pass', async () => {
+  const run = space({ answer: 'running' });
+  const job = liveJob(run);
+  // The end wrote the id, then the daemon stopped before the push.
+  endJob(run.store, job.id, 'until', AT + 2 * HOUR, `${job.id}-end`, { stopChild: 'c-1' });
+  assert.equal((await settleEnd(run.deps, run.store.job(job.id) as JobRecord, AT + 2 * HOUR + 1_000)).action, 'told');
+  assert.deepEqual(run.sends.map((sent) => sent.id), [`${job.id}-end`]);
+  await settleEnd(run.deps, run.store.job(job.id) as JobRecord, AT + 2 * HOUR + 2_000);
+  assert.equal(run.sends.length, 1);
+});
+
+test('at the stop, an agent the proofs allow is stopped, and one they refuse is left running, each told to the owner once', async () => {
+  for (const verdict of [{ outcome: 'stopped' as const, text: 'Closed c-1.' }, { outcome: 'left' as const, reason: 'the worktree has 2 uncommitted path(s): a.ts, b.ts', text: 'left' }]) {
+    const run = space({ answer: 'running' });
+    const job = liveJob(run);
+    const asked: string[] = [];
+    run.deps.stopAgent = async (_owner, target) => {
+      asked.push(target.id);
+      return verdict;
+    };
+    await settleEnd(run.deps, job, AT + 2 * HOUR);
+    run.notices.length = 0;
+    assert.equal((await settleEnd(run.deps, run.store.job(job.id) as JobRecord, AT + 3 * HOUR - 1)).action, 'none', 'the stop waits its hour');
+    const outcome = await settleEnd(run.deps, run.store.job(job.id) as JobRecord, AT + 3 * HOUR);
+    assert.equal(outcome.action, verdict.outcome);
+    assert.deepEqual(asked, ['c-1']);
+    const after = run.store.job(job.id);
+    assert.equal(after?.stopDueAt, null);
+    assert.equal(after?.stop?.outcome, verdict.outcome);
+    assert.equal(run.notices.length, 1);
+    if (verdict.outcome === 'stopped') assert.match(run.notices[0]?.text ?? '', /^Job nightly-triage \(j-[0-9a-f]{8}\) stopped its agent c-1 \(c-1\), an hour after the job ended at its until\./);
+    else assert.match(run.notices[0]?.text ?? '', /^Job nightly-triage \(j-[0-9a-f]{8}\) left its agent c-1 \(c-1\) running, an hour after the job ended at its until, because the worktree has 2 uncommitted path\(s\): a\.ts, b\.ts\. The job stays ended\. Stop the agent yourself with agent_stop when you want it gone\./);
+    assert.equal((await settleEnd(run.deps, run.store.job(job.id) as JobRecord, AT + 4 * HOUR)).action, 'none', 'the stop happens once');
+    assert.deepEqual(asked, ['c-1']);
+  }
+});
+
+test('an agent that ended before its stop is not stopped, and a job whose agent had ended needs no stop at all', async () => {
+  const run = space({ answer: 'running' });
+  const job = liveJob(run);
+  let asked = 0;
+  run.deps.stopAgent = async () => {
+    asked += 1;
+    return { outcome: 'stopped', text: '' };
+  };
+  await settleEnd(run.deps, job, AT + 2 * HOUR);
+  updateChild(run.owner.id, 'c-1', (entry) => Object.assign(entry, { retiredAt: new Date(AT + 2 * HOUR + 60_000).toISOString() }));
+  assert.equal((await settleEnd(run.deps, run.store.job(job.id) as JobRecord, AT + 3 * HOUR)).action, 'gone');
+  assert.equal(asked, 0);
+  assert.equal(run.store.job(job.id)?.stop?.outcome, 'gone');
+  assert.match(run.notices.at(-1)?.text ?? '', /had nothing to stop an hour after it ended at its until: its agent c-1 \(c-1\) had ended\.$/);
+
+  const quiet = space({ answer: 'running' });
+  const empty = addJob(quiet.store, draft(quiet.owner.id, { until: new Date(AT + 2 * HOUR).toISOString() }), AT);
+  await settleEnd(quiet.deps, empty, AT + 2 * HOUR);
+  assert.equal(quiet.store.job(empty.id)?.stopDueAt ?? null, null);
+  assert.equal(quiet.sends.length, 0);
+});
+
+test('the owner\'s retirement ends each of its jobs that is active or paused, tells each live agent once, and schedules no stop', async () => {
+  const run = space({ answer: 'running' });
+  const job = liveJob(run);
+  const paused = addJob(run.store, draft(run.owner.id, { name: 'weekly-report' }), AT);
+  run.store.updateJob(paused.id, (record) => ({ ...record, state: 'paused' }));
+  const done = addJob(run.store, draft(run.owner.id, { name: 'old-job' }), AT);
+  endJob(run.store, done.id, 'remove', AT);
+  const ended = await endOwnedJobs(run.deps, run.owner.id, AT + HOUR);
+  assert.deepEqual(ended.sort(), [job.id, paused.id].sort());
+  for (const id of [job.id, paused.id]) {
+    assert.equal(run.store.job(id)?.endedBy, 'retire');
+    assert.equal(run.store.job(id)?.stopDueAt ?? null, null, 'the agent follows the retirement\'s children answer, not a stop of the job\'s');
+  }
+  assert.equal(run.store.job(done.id)?.endedBy, 'remove', 'a job already ended keeps what ended it');
+  assert.deepEqual(run.sends.map((sent) => sent.id), [`${job.id}-end`]);
+  assert.match(run.sends[0]?.text ?? '', /^The scheduled job nightly-triage has ended: the session that owned it retired\./);
 });

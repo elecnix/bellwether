@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { openStore } from '../../src/core/store/index.ts';
-import { addJob, jobsOf } from '../../src/core/schedules.ts';
+import { addJob, endJob, jobsOf, recordStop } from '../../src/core/schedules.ts';
 import type { JobDraft } from '../../src/core/schedule-types.ts';
 import { ScheduleClock, TIMER_MAX_SLEEP_MS } from '../../src/daemon/schedule-clock.ts';
 
@@ -307,4 +307,39 @@ test('a stop waits for the tick in flight, so a spawn inside it is never cut in 
   await stopping;
   assert.equal(store.job(job.id)?.history.length, 1, 'the tick recorded before the stop resolved');
   await run;
+});
+
+test('a pass ends a job past its until before any tick, wakes for the until and the stop, and stays up while a stop waits', async () => {
+  const store = freshStore();
+  const until = AT + 90 * 60_000;
+  const job = addJob(store, draft({ until: new Date(until).toISOString(), schedule: { every: '1h' } }), AT);
+  const clock = scripted(AT + 30 * 60_000);
+  const finished: string[] = [];
+  const ticks: string[] = [];
+  const runner = new ScheduleClock({
+    store,
+    now: clock.now,
+    sleep: async () => {},
+    act: async (current) => {
+      ticks.push(current.id);
+      return 'noop';
+    },
+    finish: async (current, now) => {
+      finished.push(`${current.state}@${new Date(now).toISOString()}`);
+      if (current.state !== 'ended') endJob(store, current.id, 'until', now, undefined, { stopChild: 'c-1' });
+      else recordStop(store, current.id, { at: new Date(now).toISOString(), childId: 'c-1', outcome: 'stopped' });
+    },
+  });
+  assert.equal(runner.sleepMs(), 30 * 60_000 > TIMER_MAX_SLEEP_MS ? TIMER_MAX_SLEEP_MS : 30 * 60_000);
+  clock.set(until);
+  await runner.pass();
+  assert.deepEqual(finished, [`active@${new Date(until).toISOString()}`]);
+  assert.deepEqual(ticks, [], 'a job past its until takes no tick, though its due time passed');
+  assert.equal(runner.holdsActiveJobs(), true, 'a stop that waits keeps the daemon up');
+  assert.equal(runner.earliestDueAt(), until + 3_600_000);
+  clock.set(until + 3_600_000);
+  await runner.pass();
+  assert.deepEqual(finished.slice(1), [`ended@${new Date(until + 3_600_000).toISOString()}`]);
+  assert.equal(runner.holdsActiveJobs(), false);
+  assert.equal(store.job(job.id)?.stop?.outcome, 'stopped');
 });

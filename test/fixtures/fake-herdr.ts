@@ -33,6 +33,8 @@ export interface FakeHerdrOptions {
   hold?: (request: RecordedRequest) => boolean;
   /** The status herdr reports after it detects a typed start: idle by default, or null for none. */
   statusAfterStart?: string | null;
+  /** Listen here, such as a named session's place under herdr's config root, instead of a fresh directory. */
+  socketPath?: string;
 }
 
 export interface FakeHerdr {
@@ -288,8 +290,9 @@ function refuseUnsafeArguments(request: RecordedRequest): { error: { code: strin
 }
 
 export async function startFakeHerdr(options: FakeHerdrOptions = {}): Promise<FakeHerdr> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-fake-'));
-  const socketPath = path.join(root, 'herdr.sock');
+  const root = options.socketPath ? path.dirname(options.socketPath) : fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-fake-'));
+  if (options.socketPath) fs.mkdirSync(root, { recursive: true });
+  const socketPath = options.socketPath ?? path.join(root, 'herdr.sock');
   const requests: RecordedRequest[] = [];
   const connections = new Set<net.Socket>();
   let seen = 0;

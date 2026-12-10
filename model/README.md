@@ -36,6 +36,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Secrets.tla` | One child's secret ledger across two adapter processes of its session: the request, the sealed grant, the plaintext, and the refusal, with the hello that ends what the earlier process held |
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `ChannelConfig.tla` | The machine's channel list moving from a text file to the JSON config (issue #572): the daemon's migration and `channels add` as two writers of one document, the lock and the rename they share, the read-back before the text file goes, a crash between the two writes, and the 0.1.25 daemon that still reads the old file |
+| `MachineConfig.tla` | The herdr session a machine's daemon watches, in `machine.json` (issue #504): `bellwether machine herdr` and a seeding process as two writers of one file, the lock and the rename they share, starters whose environments name different sessions, a person who removes the file, and the daemon that reads it at each call |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
@@ -51,6 +52,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
 | `RelayRecord.tla` | One relay record on a child's machine (issue #486): the child's last report in the relay outbox, the acknowledgement the daemon settles in two steps, `relay-cleanup`'s count, read and write, and the resume's `relay-register`, written from a process of their own or through the daemon |
 | `Subscribe.tla` | What a parent's daemon puts on the relay wire (issue #465): the child list in its registry, the list the link recorded as sent, the list the other machine keeps, the subscribe in flight, the link's three states, and the reconcile a change and a hello each ask for |
+| `DepthRelay.tla` | A depth grant to a child on another machine (issue #610): the parent's saved grant, the send, the far write that keeps the larger ceiling once per request id, the answer that records the grant, the hello that keeps the larger ceiling, a lost message and a parent daemon that stops |
 | `Workflow.tla` | One workflow ([docs/design/workflows.md](../docs/design/workflows.md), issue #715): the runner's calls, the journal's mark, spawn and record, the settle before the reply, the reattach and the next attempt, an inbox read, the budget and the owner's standing at each dispatch, the end and its event, and a runner or a daemon that stops between any two steps |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
@@ -574,6 +576,23 @@ The spec has two entries, two actors, and one lock. Four constants turn one guar
 
 Each of `ChannelConfig-<Invariant>.cfg` runs one invariant against the change, and each `ChannelConfig<Assumption>-<Invariant>.cfg` turns one guard off. `ChannelConfig.cfg` runs all four together. The spec does not model the `unattributed` list, because no launch reads it: its lines never reach a launch line, and `doctor` is what asks a person to file or delete each one.
 
+### The machine's herdr session, at the change for issue #504
+
+Before this change, a daemon took its herdr session from the environment of whichever process started it. One machine could then run two daemons that watched two different sessions ([#504](https://github.com/elecnix/bellwether/issues/504)). `machine.json` now records the session.
+
+A person sets it with `bellwether machine herdr`. A starting daemon, or a client that hands one over, seeds it once, when the file has no `herdr` key. Both writers touch the file, and `MachineConfig.tla` checks the pair. Each starter in the spec seeds a different session, the case that the issue reported.
+
+`Unlocked` is a seed that reads the file without the lock. `SeedOverwrites` is a seed that writes whatever its copy says.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `PersonWins` | Breaks `Take, Take, Command, Seed` with `Unlocked` on | **Holds**, 3,108 distinct states, at the commit that adds the spec | **The seed reads its copy under the command's lock.** If a seed read an empty file before the command wrote, then wrote after it, the seed would replace the person's session. |
+| `OneSeed` | Breaks `Take, Seed, Take, Seed` with `SeedOverwrites` on | **Holds**, 3,108 states | **A seed writes only when the file has no `herdr` key.** The second starter reads the first one's session and leaves it. Both environments then get one session. |
+
+Each `MachineConfig-<Invariant>.cfg` runs one invariant against the change. Each `MachineConfig<Assumption>-<Invariant>.cfg` turns one guard off. `MachineConfig.cfg` runs both together.
+
+The spec leaves out a line the reader cannot parse. Both writers treat that line as a `herdr` key: the seed leaves it in place, and the command refuses until a person fixes the file.
+
 ### A consultation's marker, before its release
 
 A consultation resumes a retired session as a child of the session that asked, and its turns are answers about the work rather than the work itself (issue [#501](https://github.com/elecnix/bellwether/issues/501)). One end-of-turn event feeds `knownAsOf`, so the only thing that separates the two kinds of turn is the `consulting` marker the resume writes on the entry before the harness starts.
@@ -736,3 +755,17 @@ The default run gives up the second stop, so it never sees two crashes of the ru
 Each `Workflow-<Invariant>.cfg` runs one, and the calibrations are `WorkflowSpawnBeforeJournal-DispatchOnce.cfg`, `WorkflowNoLock-DispatchOnce.cfg`, `WorkflowReplyBeforeSettle-SettledNeverDispatched.cfg`, `WorkflowReplyBeforeSettle-ReplayDeterminism.cfg`, `WorkflowHintLive-ReplayDeterminism.cfg`, `WorkflowRunnerHolds-StepsHeld.cfg`, `WorkflowEndBeforeStop-EndedNoLiveStep.cfg`, `WorkflowBudgetInRunner-WithinBudget.cfg`, `WorkflowAuthorityAtStart-NoActBeyondOwner.cfg`, `WorkflowSendBeforeRecord-EndEventOnce.cfg`, `WorkflowNoReceipt-EndEventOnce.cfg` and `WorkflowRetireIgnoresWorkflows-NoWorkflowOfRetiredOwner.cfg`. The counts speak for `Workflow.tla` with `SpoolNotice` and `MarkNoticed`, the commit on `feat-716-workflow-engine` that adds them.
 
 The spec leaves out steps on another machine and a step's worktree, which [#717](https://github.com/elecnix/bellwether/issues/717) adds, a result's schema and the hash of an edited script, which [#718](https://github.com/elecnix/bellwether/issues/718) adds, and the owner's move and freeing, which refuse or stop the workflow before any of these steps.
+
+### A depth grant across machines
+
+Issue [#610](https://github.com/elecnix/bellwether/issues/610) lets a parent grant depth to a child that runs on another machine. The parent's daemon keeps the child's record, and the daemon on the child's machine keeps the ceiling the child's next spawn reads, on the child session's own record there. A grant writes both over a relay link that can lose a message either way, and the parent's daemon can stop between any two steps. `DepthRelay.tla` models two grants, the second lower than the first, so a write out of order is one that would lower the ceiling, and a hello that brings the ceiling the spawn put in the environment.
+
+The order the code follows is the order `depth.ts` writes: `farDepthSaved` puts the grant on the child record, `relay-depth` sends it, `acceptFarDepth` keeps the larger ceiling once per request id, and the answer records the grant through `settle` before `farDepthAnswered` drops the saved grant. The service sends each saved grant again when the link comes up.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `PendingBeforeFarWrite` | Breaks in 5 states, on `Grant, FarWrite`, with `SendFirst` on | **Holds**, 100 distinct states | **The parent saves the grant before it sends it.** Every ceiling the far machine holds is recorded at the parent or still saved there, so a crash never leaves a raise the parent doesn't know of. |
+| `NeverLowers` | Breaks in 37 states, on `Grant, Send, FarWrite, Grant, Send, FarWrite`, with `NoMax` on | **Holds**, 100 distinct states | **The far write keeps the larger ceiling.** A grant that arrives late never takes a level back. |
+| `GrantHolds` | Breaks in 27 states, on `Grant, Send, FarWrite, Settle, Hello`, with `HelloLowers` on | **Holds**, 100 distinct states | **A hello keeps the larger of its environment's ceiling and the record's.** The parent never records a grant the far machine doesn't hold. |
+
+These rows speak for commit fce50522. `DepthRelay.cfg` runs the three invariants together, `DepthRelay-PendingBeforeFarWrite.cfg`, `DepthRelay-NeverLowers.cfg` and `DepthRelay-GrantHolds.cfg` run each one, and the calibrations are `DepthRelaySendFirst-PendingBeforeFarWrite.cfg`, `DepthRelayNoMax-NeverLowers.cfg` and `DepthRelayHelloLowers-GrantHolds.cfg`.

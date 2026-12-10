@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
 import { MemoryWatch } from './process-keeper.ts';
 import { tightenHome } from '../core/private-modes.ts';
@@ -2869,6 +2870,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
           const caller = effectiveCaller(request.caller ?? {}, hello);
+          // An adapter older than agent_patch still calls the three names it
+          // replaced, and keeps their old meaning for as long as this daemon
+          // serves that adapter (issue #593). A newer adapter's call to one is refused by name.
+          ({ tool: request.tool, args: request.args } = translateCall(request.tool, request.args, attached.get(socket)?.client));
           // A plugin's tool goes to the plugin that declared it, never to Bellwether's own tools.
           if (bus?.isPluginTool(request.tool) && hello) {
             const text = await bus.call(sessionKeyOf(hello), request.tool, request.args);

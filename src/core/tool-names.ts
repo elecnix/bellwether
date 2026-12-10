@@ -11,13 +11,12 @@ export const PEER_SEND_TOOL = 'peer_send';
 export const GIVE_TOOL = 'agent_give';
 export const RETURN_TOOL = 'agent_return';
 export const REQUEST_DEPTH_TOOL = 'agent_request_depth';
-export const GRANT_DEPTH_TOOL = 'agent_grant_depth';
-export const KNOWLEDGE_WRITE_TOOL = 'knowledge_write';
 export const PEER_TOOL = 'agent_peer';
 export const RESTART_TOOL = 'agent_restart';
 export const RETIRE_TOOL = 'request_retirement';
 export const SEARCH_AGENT_TOOL = 'search_agent';
-export const WATCH_TOOL = 'agent_watch';
+/** One call patches an agent's depth, watch thresholds and knowledge paragraph (issue #593). */
+export const AGENT_PATCH_TOOL = 'agent_patch';
 /** The tool a child calls to ask for a value. */
 export const SECRET_REQUEST_TOOL = 'secret_request';
 /** The tool a parent calls to have a value sealed to a child, from its own environment or a ciphertext it already holds. */

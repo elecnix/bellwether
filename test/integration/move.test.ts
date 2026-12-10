@@ -12,6 +12,7 @@ import { acquired } from '../../src/core/authority.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,6 +36,7 @@ import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { findBinaries } from '../../src/core/session-state.ts';
 import { store } from '../../src/core/store/index.ts';
@@ -101,7 +103,7 @@ async function machine(t: test.TestContext, root: string, name: string, workspac
 
 async function world(t: test.TestContext, respond: { here?: Parameters<typeof machine>[4]; box?: Parameters<typeof machine>[4] } = {}): Promise<World> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-move-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-move-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const here = await machine(t, root, 'here', 'w1', respond.here);
   const box = await machine(t, root, 'box', 'w9', respond.box);
@@ -135,11 +137,15 @@ async function world(t: test.TestContext, respond: { here?: Parameters<typeof ma
     const found = findBinaries(name);
     assert.deepEqual(found, [path.join(bin, name)], `a ${name} outside the test's own fakes is reachable, so a case that needs it missing cannot pass: ${found.join(', ')}`);
   }
-  t.after(() => {
+  t.after(async () => {
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    // relay-bridge starts the far machine's daemon, which waits out its idle
+    // time by design, so the case stops every daemon under its root before it
+    // removes the root (issue #583).
+    await stopDaemonsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   });
   const parentId = saveParent(emptyParent('claude-code', 'mover', '/work', { workspaceId: 'w1' })).id;

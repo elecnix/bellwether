@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +19,7 @@ import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { relayHostsPath } from '../../src/core/paths.ts';
 import { emptyParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import type { ChildRecord, RelayHostState } from '../../src/core/types.ts';
+import { attemptClause } from '../../src/core/machine-reach.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { installFakeSsh, type FakeSsh, type SshStep } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -29,7 +31,7 @@ const profiles: MachineProfile[] = [{ id: HOST, label: HOST, target: HOST, sessi
 const resolve = async (label: string): Promise<MachineProfile> => pickMachine(profiles, label);
 
 /** How the daemon on the child's machine ends the connection it is given. */
-type Ending = 'drain' | 'mismatch';
+type Ending = 'drain' | 'mismatch' | 'stay';
 
 interface Far {
   /** How many relay subscriptions it answered. */
@@ -42,7 +44,8 @@ interface Far {
  * far end. `drain` answers the relay and closes the connection, which is what
  * a daemon drained for a hand-over does: the bridge leaves with status 0. Its
  * first connection closes and later ones stay open, so a case reads one stop.
- * `mismatch` refuses the subscription, which is a failed handshake.
+ * `mismatch` refuses the subscription, which is a failed handshake. `stay`
+ * answers the relay and keeps the connection open, as a daemon at work does.
  */
 async function farDaemon(socketPath: string, ending: Ending): Promise<Far> {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
@@ -69,7 +72,7 @@ async function farDaemon(socketPath: string, ending: Ending): Promise<Far> {
         socket.write(`${JSON.stringify({ type: 'relay-hello', protocol: 6, pid: process.pid, waiting: 0, version: '0.1.17', build: 'abcdefabcdef12' })}\n`);
         socket.write(`${JSON.stringify({ type: 'relay-drained', sent: 0 })}\n`);
         // The daemon drained and went away, so the bridge on that machine leaves.
-        if (answered === 1) socket.end();
+        if (answered === 1 && ending === 'drain') socket.end();
       }
     });
   });
@@ -101,9 +104,9 @@ function childRecord(): ChildRecord {
  * between them retried a minute apart, so a case reads the ending it caused
  * rather than the attempt that followed it.
  */
-async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = []): Promise<Room> {
+async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], tune: { now?: () => number; initialDelayMs?: number; defaultDelays?: boolean; log?: (line: string) => void } = {}): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-ending-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-ending-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -117,7 +120,18 @@ async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = []): 
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   upsertChild(PARENT_ID, childRecord());
   const log: string[] = [];
-  const links = new RelayLinks({ resolve, initialDelayMs: 60_000, maxDelayMs: 60_000, readTimeoutMs: 5_000, heartbeatMs: 1_000, log: (line) => log.push(line) });
+  const links = new RelayLinks({
+    resolve,
+    // A case about the backoff itself takes the daemon's own delays.
+    ...(tune.defaultDelays ? {} : { initialDelayMs: tune.initialDelayMs ?? 60_000, maxDelayMs: 60_000 }),
+    readTimeoutMs: 5_000,
+    heartbeatMs: 1_000,
+    ...(tune.now ? { now: tune.now } : {}),
+    log: (line) => {
+      log.push(line);
+      tune.log?.(line);
+    },
+  });
   t.after(async () => {
     links.stop();
     await far.stop();
@@ -132,9 +146,9 @@ async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = []): 
 }
 
 /** The record a later daemon reads, as `~/.bellwether/relay/hosts.json` keeps it. */
-function stored(room_: Room): { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastDrainAt?: string } {
+function stored(room_: Room): { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastDrainAt?: string; lastConnectedAt?: string; lastAttemptAt?: string } {
   const file = relayHostsPath();
-  const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastDrainAt?: string }>;
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastDrainAt?: string; lastConnectedAt?: string; lastAttemptAt?: string }>;
   const entry = kept[HOST] ?? {};
   return entry;
 }
@@ -212,4 +226,117 @@ test('a failed handshake keeps the error, and records no stop', async (t) => {
   assert.equal(ended?.lastStoppedAt, undefined, 'a refused handshake is never a stop');
   assert.deepEqual(stored(w).lastStopReason, undefined, 'the stored record names no stop');
   assert.match(stored(w).lastError ?? '', /protocol_mismatch/);
+});
+
+test('failed reconnects under an earlier clock keep the last connection time, and record the newest attempt (issue #514)', async (t) => {
+  // The clock reads the connection's time until the link drops. Each failure after that moves it to a time before the
+  // connection, a minute later each, so a field written from the clock at a failure would move backwards. The fourth
+  // failure and every later one read the third's time, so the case reads one answer however many retries run first.
+  const connectedAt = Date.parse('2026-11-30T21:26:29.526Z');
+  const earlier = Date.parse('2026-11-30T21:07:29.846Z');
+  let clock = connectedAt;
+  let failures = 0;
+  const w = await room(t, 'stay', [], {
+    now: () => clock,
+    initialDelayMs: 20,
+    log: (line) => {
+      if (!/relay: (lost|could not reach) machine/.test(line)) return;
+      failures += 1;
+      if (failures <= 3) clock = earlier + (failures - 1) * 60_000;
+    },
+  });
+  await until(() => state(w.links)?.status === 'connected', 'the link to connect', () => state(w.links));
+  assert.equal(state(w.links)?.lastConnectedAt, new Date(connectedAt).toISOString());
+
+  w.ssh.plan(Array.from({ length: 50 }, () => 'refuse' as const));
+  await w.ssh.drop();
+  // The drop, then three refused reconnects.
+  await until(() => (state(w.links)?.attempts ?? 0) >= 4, 'three failed reconnects after the drop', () => state(w.links));
+
+  const newestFailure = new Date(earlier + 2 * 60_000).toISOString();
+  const live = state(w.links);
+  assert.equal(live?.lastConnectedAt, new Date(connectedAt).toISOString(), 'the link keeps the time it last connected');
+  assert.equal(live?.lastAttemptAt, newestFailure, 'the attempt field holds the newest failure');
+  const kept = stored(w);
+  assert.equal(kept.lastConnectedAt, new Date(connectedAt).toISOString(), 'hosts.json keeps the time the machine was last up');
+  // An attempt is what this daemon is doing now, so it lives in the link and reaches doctor through relay-status: a stored one would only go stale.
+  assert.equal(kept.lastAttemptAt, undefined, 'hosts.json keeps no attempt time');
+  assert.equal(attemptClause(live?.lastAttemptAt), `last tried ${newestFailure}`, 'doctor reads the attempt from the live link');
+});
+
+test('a daemon that restarts reads the last connection from hosts.json, and has not tried the machine until its first attempt ends (issue #514)', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-restart-'));
+  assert.ok(!root.startsWith(LIVE_HOME));
+  const home = path.join(root, '.bellwether');
+  fs.mkdirSync(home, { recursive: true });
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
+  process.env['BELLWETHER_HOME'] = home;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(home, 'daemon.sock');
+  saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
+  upsertChild(PARENT_ID, childRecord());
+  // What an earlier daemon left, an attempt time included, as a build of this branch before review wrote it.
+  fs.mkdirSync(path.dirname(relayHostsPath()), { recursive: true });
+  fs.writeFileSync(relayHostsPath(), JSON.stringify({ [HOST]: { lastConnectedAt: '2026-11-30T21:26:29.526Z', lastAttemptAt: '2026-12-01T00:11:02.000Z', lastError: 'ssh child-box bellwether relay-bridge exited with 255: ssh: connect to host child-box port 22: No route to host' } }));
+  // herdr names the machine, and the attempt that follows never ends, so the case reads the state before any attempt has.
+  let calls = 0;
+  const links = new RelayLinks({ resolve: (label) => (++calls === 1 ? resolve(label) : new Promise<MachineProfile>(() => {})), initialDelayMs: 60_000, maxDelayMs: 60_000 });
+  t.after(() => {
+    links.stop();
+    process.env['BELLWETHER_HOME'] = saved.home;
+    process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  links.start(() => ({ refused: 'this case takes no reports' }));
+  await until(() => state(links) !== undefined && calls >= 2, 'the link to open and start its first attempt', () => state(links));
+
+  const now = state(links);
+  assert.equal(now?.lastConnectedAt, '2026-11-30T21:26:29.526Z', 'the last connection outlives the daemon');
+  assert.equal(now?.lastAttemptAt, undefined, 'an attempt an earlier daemon made is not one this daemon made');
+  assert.equal(attemptClause(now?.lastAttemptAt), 'not tried since this daemon started');
+});
+
+test('a dead first attempt and a working second one bring the link up inside the cap, through a connection of its own (issue #528)', async (t) => {
+  // The daemon's own delays: the case fails if the retry after one dead attempt waits longer than the cap.
+  const w = await room(t, 'stay', ['refuse'], { defaultDelays: true });
+  await until(() => state(w.links)?.status === 'connected', 'the link to come up on its second attempt', () => state(w.links));
+
+  const up = state(w.links);
+  assert.ok(up?.lastConnectedAt, 'the second attempt connected');
+  assert.ok(w.log.some((line) => /could not reach machine child-box/.test(line)), `the first attempt failed: ${w.log.join('\n')}`);
+  const calls = w.ssh.calls();
+  assert.equal(calls.length, 2, 'one dead attempt, one that held');
+  for (const argv of calls) {
+    assert.ok(argv.includes('ControlPath=none'), `every attempt opens its own connection: ${argv.join(' ')}`);
+    assert.ok(argv.includes('ControlMaster=no'), `and none leaves a master behind: ${argv.join(' ')}`);
+  }
+});
+
+test('a link whose children have all exited, with nothing waiting, closes within one pass and says why (issue #699)', async (t) => {
+  const w = await room(t, 'stay', [], { defaultDelays: true });
+  await until(() => state(w.links)?.status === 'connected', 'the link to connect', () => state(w.links));
+  const connectedAt = state(w.links)?.lastConnectedAt;
+
+  // The child exits. The pass that follows drains the machine once, for a report the child may have left, and then nothing needs the link.
+  // That close already held before issue #699: what this case adds is the reason the daemon gives for it.
+  upsertChild(PARENT_ID, { ...childRecord(), exitedAt: new Date().toISOString() });
+  w.links.sync();
+  await until(() => state(w.links) === undefined, 'the link to close', () => w.links.states());
+  await until(() => w.ssh.open() === 0, 'every ssh process for the machine to end', () => w.ssh.open());
+
+  // The open links a watcher and an observer read leave it out, and a reader that asks for closed links gets the reason.
+  assert.equal(w.links.states().some((entry) => entry.host === HOST), false, 'a closed link is not an open one');
+  const closed = w.links.states({ closed: true }).find((entry) => entry.host === HOST);
+  assert.equal(closed?.status, 'closed');
+  assert.ok(closed?.closedAt, 'it says when it closed');
+  assert.match(closed?.closedReason ?? '', /^no live work: /, 'and why, from the daemon\'s own memory');
+  assert.deepEqual(closed?.children, []);
+  // The drain's own hello is the newest connection, so the close keeps that one or a later one.
+  assert.ok(Date.parse(closed?.lastConnectedAt ?? '') >= Date.parse(connectedAt ?? ''), 'the last connection stays beside the close');
+
+  // A spawn on that machine opens the link again, and the close is no longer news.
+  upsertChild(PARENT_ID, { ...childRecord(), id: 'child-far-2', name: 'second-mate' });
+  w.links.sync();
+  await until(() => state(w.links)?.status === 'connected', 'the link to open again for the new child', () => w.links.states({ closed: true }));
+  assert.equal(w.links.states({ closed: true }).filter((entry) => entry.host === HOST).length, 1, 'one entry for the machine');
+  assert.equal(state(w.links)?.closedReason, undefined, 'the open link carries no close');
 });

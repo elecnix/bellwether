@@ -362,7 +362,8 @@ export interface RestartStall {
 
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule';
+/** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -515,6 +516,12 @@ export interface ChildRecord {
    * record as it is: this says what went wrong last, not what runs now.
    */
   readonly turnFailed?: TurnError;
+  /**
+   * The id of the tool call the last stuck event named, so one call that stays
+   * open is told once, across a daemon that starts again (issue #693). A call
+   * id names one call of one run, so a later run's calls never match it.
+   */
+  readonly stuckCall?: string;
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */
@@ -607,6 +614,13 @@ export interface ChildRecord {
   /** Every raise of the ceiling: who granted it, when, how far and why. */
   depthGrants?: DepthGrant[];
   /**
+   * Each grant to a child on another machine that its machine has not
+   * confirmed yet (issue #610). The grant goes here before it is sent, the
+   * relay link sends it again each time it comes up, and the answer moves it
+   * to `depthGrants`. `src/core/requests.ts` writes it.
+   */
+  readonly depthFarGrants?: readonly FarDepthGrant[];
+  /**
    * Each brief the child was started on, oldest first: the spawn's prompt,
    * then each resume's. Every one has its own file on this machine, so no
    * resume writes over a brief the child may not have read. A record written
@@ -647,6 +661,13 @@ export interface ChildRecord {
    * idle event for the same turn.
    */
   readonly reportPending?: boolean;
+  /**
+   * Set when this run of a live child holds no connection to its machine's
+   * daemon that offers parent_report, and its parent was told (issue #552).
+   * A hello that offers the tool clears it, and so does every start. Written
+   * only by `src/core/incarnation.ts`.
+   */
+  readonly mute?: ChildMute;
   /**
    * The newest turn the parent heard about, by a report or an idle event, and
    * the pane that ran it. The watcher compares each finished turn against it
@@ -1000,6 +1021,33 @@ export interface DepthRequest {
   decidedBy?: string;
   /** For a refusal, what the child was told. */
   refusal?: string;
+}
+
+/**
+ * A depth grant to a child on another machine, saved on the child's record
+ * before it is sent there (issue #610). It stays until that machine answers,
+ * and the request id makes the write there happen once however often it goes.
+ */
+export interface FarDepthGrant {
+  requestId: string;
+  /** The machine the child runs on, as its record names it. */
+  host: string;
+  /** The ceiling granted: the child's depth plus the levels. */
+  ceiling: number;
+  levels: number;
+  by: string;
+  reason?: string;
+  savedAt: string;
+}
+
+/** A depth request a child on another machine made there, on its way to the daemon that holds its record (issue #610). */
+export interface FarDepthRequest {
+  /** The id the child heard, which its record here keeps. */
+  request: string;
+  levels: number;
+  /** The ceiling asked for: the child's depth plus levels. */
+  ceiling: number;
+  reason: string;
 }
 
 /**
@@ -1488,6 +1536,26 @@ export interface SpoolReport {
    * owner (issue #629): the job that held, or paused, and how it is called.
    */
   schedule?: ScheduleNotice;
+  /**
+   * Set on a line that carries no report but the daemon's finding that a live
+   * child cannot report (issue #552): what it saw, and what the child lost.
+   */
+  mute?: MuteNotice;
+}
+
+/** Why a live child cannot report, as its parent was told (issue #552). */
+export interface ChildMute {
+  /** When the daemon found it. */
+  at: string;
+  /** What the daemon saw: a refused hello, a server connected without the child id, or no connection at all. */
+  why: string;
+  /** The tools the child's session no longer offers. */
+  lost: string[];
+}
+
+/** What the daemon tells a parent about a child that cannot report (issue #552). */
+export interface MuteNotice extends ChildMute {
+  childId: string;
 }
 
 /** What a scheduled job's notice to its owner carries: which job, and what it did (issue #629). */
@@ -1550,8 +1618,8 @@ export interface ModelPair {
   id: string;
 }
 
-/** How a parent's daemon stands with one remote host. */
-export type RelayLinkStatus = 'connecting' | 'connected' | 'reconnecting';
+/** How a parent's daemon stands with one remote host. `closed` is listed only to a reader that asks for closed links (issue #699). */
+export type RelayLinkStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export interface RelayHostState {
   /** The herdr machine the children run on, as their records name it. */
@@ -1561,6 +1629,10 @@ export interface RelayHostState {
   status: RelayLinkStatus;
   /** When the link entered its status. */
   since: string;
+  /** When this daemon closed the link because no live work needed it, on a `closed` entry only (issue #699). */
+  closedAt?: string;
+  /** Why it closed, in the daemon's own words. */
+  closedReason?: string;
   /**
    * Why the newest connection failed. A close that was meant is a stop, and
    * goes in `lastStoppedAt` instead, so a machine that works never reads as
@@ -1570,7 +1642,16 @@ export interface RelayHostState {
   /** When the newest connection stopped, rather than failed, and why it stopped. */
   lastStoppedAt?: string;
   lastStopReason?: string;
+  /** When a far daemon last answered the relay. Only a hello writes it, so a failed attempt never moves it (issue #514). */
   lastConnectedAt?: string;
+  /**
+   * When the newest attempt ended, failed or stopped, by this daemon's clock.
+   * It answers when the relay last tried the machine, which `lastConnectedAt`
+   * must not, and a hello clears it with the ending it belongs to. It lives in
+   * the link's memory and never in `relay/hosts.json`, so a daemon that
+   * restarted has none until its first attempt ends (issue #514).
+   */
+  lastAttemptAt?: string;
   /** When the parent last held every report that waited on that machine. */
   lastDrainAt?: string;
   /** Attempts that ended without a connection since the last one held, whether they failed or stopped. */

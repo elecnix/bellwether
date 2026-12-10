@@ -8,10 +8,12 @@ import { HerdrApiError, type HerdrClient, type HerdrPane } from '../core/herdr-c
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { GRANT_DEPTH_TOOL, REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, describeDepth, grantDepth, raiseTree, requestDepth } from '../core/depth.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
+import { AGENT_PATCH_TOOL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
+import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
@@ -61,11 +63,12 @@ import { quietAge } from '../core/roster.ts';
 import { cleanupLeft } from '../core/cleanup-pending.ts';
 import { SECRET_CALL_NAMES, SECRET_DROPPED_NOTICE, SECRET_GRANT_TOOL, SECRET_KEY_NOTICE, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, SECRET_TAKEN_NOTICE, secretDropped, secretFind, secretKey, secretOpen, secretRequest, secretRevoke, secretSeal, secretTaken } from '../core/secret-actions.ts';
 import { describeSecrets } from '../core/secrets.ts';
-import { WATCH_TOOL, changeWatch, describeWatch } from '../core/watch.ts';
-import { KNOWLEDGE_WRITE_TOOL, knowledgeParts, writeChildKnowledge, writeOwnKnowledge } from '../core/knowledge-write.ts';
+import { changeWatch, checkWatch, describeWatch, watchLine, watchedClosely } from '../core/watch.ts';
+import { writeChildKnowledge, writeOwnKnowledge } from '../core/knowledge-write.ts';
+import { KnowledgeRefused, checkKnowledgeShape } from '../core/knowledge-shape.ts';
 import { knowledgeTarget, resumeKnowledgeHere, resumeKnowledgeThere, type KnowledgeResumeRequest } from '../core/knowledge-resume.ts';
-import { parentRelater } from '../core/knowledge-lineage.ts';
-import { knowledgeName } from '../core/knowledge.ts';
+import { cardOfSession, parentRelater } from '../core/knowledge-lineage.ts';
+import { knowledgeKey, knowledgeName, type KnowledgeEntry } from '../core/knowledge.ts';
 import { SEARCH_AGENT_EMPTY, SEARCH_AGENT_TOOL, describeSearch, gatherAgents, rankAgents, type HerdrListing } from '../core/agent-search.ts';
 import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
@@ -76,14 +79,14 @@ import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 
 export {
-  childTools, fallbackTools, knowledgeTools, parentTools, retireTools, secretChildTools, secretParentTools, servedTools, toolNames, toolSchema, toolsFor, UnknownTool, watchTools,
+  childTools, fallbackTools, parentTools, patchTools, retireTools, secretChildTools, secretParentTools, servedTools, toolNames, toolSchema, toolsFor, UnknownTool, watchTools,
   type ToolDefinition, type ToolScope,
 } from './tool-definitions.ts';
 import { UnknownTool, toolNames } from './tool-definitions.ts';
 
 /** Every call the daemon runs: the tools, and the notices an adapter sends that no model sees. */
 export function daemonCallNames(): string[] {
-  return [...toolNames(), PROMPT_NOTICE, SESSION_NAME_CALL, ...SECRET_CALL_NAMES];
+  return [...toolNames(), PROMPT_NOTICE, ACTIVITY_NOTICE, SESSION_NAME_CALL, ...SECRET_CALL_NAMES];
 }
 
 export interface ToolContext {
@@ -93,6 +96,11 @@ export interface ToolContext {
   clientFor?: ClientFor;
   parentId: string;
   watcher: Watcher;
+  /**
+   * The daemon's turn clocks, which a child's adapter fills with the events of
+   * its turn and the watcher reads (issue #693). Each daemon has its own.
+   */
+  activity?: ActivityBook;
   /**
    * Drop a freed child from the watcher of the parent whose registry changed,
    * whoever asked: a child that frees itself runs the call from its own
@@ -288,9 +296,11 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   // A child that is crossing to another machine is unreachable, not exited (issue #219 was the same confusion for a far claim).
   const crossing = isMoving(child) ? crossingState(child) : undefined;
   const noAdapter = child.noAdapter && !child.exitedAt && heldByAdoption(child) ? ', no adapter' : '';
+  // A live child that holds no connection offering parent_report cannot report, so its silence means nothing (issue #552).
+  const mute = child.mute && !child.exitedAt ? `, cannot report since ${child.mute.at}` : '';
   // A child whose last turn failed on its provider is not healthy, whatever herdr says it is doing (#401).
   const failing = child.turnFailed && !child.exitedAt ? `, last turn failed${child.turnFailed.auth ? ' (auth)' : ''}` : '';
-  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${restart}${retire}`;
+  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${mute}${restart}${retire}`;
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
   // A name more than one record has carries a mark, because a call by that name reaches one of them (issue #473).
@@ -382,6 +392,10 @@ async function sendToPeer(ctx: ToolContext, record: ParentRecord, addresses: rea
  * this daemon holds, never by the daemon's own environment.
  */
 export async function runBellwetherTool(ctx: ToolContext, name: string, args: Record<string, unknown>, caller: CallerIdentity = {}): Promise<string> {
+  // A name agent_patch took over reaches here only from an adapter of its
+  // release or later: the daemon translates an older adapter's call at its
+  // boundary (translateCall in src/core/agent-patch.ts).
+  if (isReplacedTool(name)) throw new Error(replacedRefusal(name));
   // Checked first, so a tool from a newer client gets a refusal the client can name, not a complaint about its arguments.
   if (!daemonCallNames().includes(name)) throw new UnknownTool(name);
   const record = readParent(ctx.parentId);
@@ -435,17 +449,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   if ((WATCH_TOOL_NAMES as readonly string[]).includes(name)) return runWatchTool(ctx, name, args, caller);
 
-  if (name === KNOWLEDGE_WRITE_TOOL) {
-    // Routed by the caller's identity and the records this daemon holds, as parent_report is.
-    const parts = knowledgeParts(args);
-    const target = optionalString(args['child']);
-    if (!target) return writeOwnKnowledge(caller, ctx.parentId, parts);
-    const holder = readParent(ctx.parentId);
-    if (!holder) throw new Error(`No Bellwether registry for ${ctx.parentId}, so this session holds no child to write for.`);
-    const child = resolve(holder, target);
-    if (!child) throw new Error(`No child of this session matches "${target}". Call agent_list to see them, or omit child to write your own entry.`);
-    return writeChildKnowledge(holder, child, parts);
-  }
+  // Routed by the caller's identity and the records this daemon holds, as parent_report is.
+  if (name === AGENT_PATCH_TOOL) return patchAgent(ctx, args, caller);
 
   if (name === 'parent_report') {
     const status = optionalString(args['status']) as ReportStatus | undefined;
@@ -460,6 +465,18 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // The source names the harness whose adapter sent it; pi's extension, the first, sends none.
     const source = harnessNamed(optionalString(args['source']))?.harness ?? 'pi';
     return notePromptForCaller(caller, { open: args['open'] === true, title: optionalString(args['title']), kind: optionalString(args['kind']), source });
+  }
+
+  if (name === ACTIVITY_NOTICE) {
+    // Sent by a child's own adapter for each event of its turn, never offered
+    // to a model (issue #693). The clock belongs to the child id and the pane
+    // the adapter's hello named, so this reads no registry.
+    const event = activityEventFrom(args, Date.now());
+    if (!event) throw new Error(`${ACTIVITY_NOTICE} needs an event: one of ${ACTIVITY_KINDS.join(', ')}.`);
+    if (!caller.childId || !caller.paneId) return 'Not recorded: the session names no child id and no pane.';
+    if (!ctx.activity) return 'Not recorded: this daemon keeps no turn clocks.';
+    ctx.activity.note(caller.childId, caller.paneId, [event]);
+    return 'Recorded.';
   }
 
   // A secret's six calls. The value itself is never among the arguments a
@@ -788,7 +805,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       const which = live ? `the live child, ${reaches.id} in pane ${reaches.paneId}` : `the newest, ${reaches.id} in pane ${reaches.paneId}`;
       return `${shareName}: ${records.length} records share this name${live ? '' : ', none of them live'}. A call by the name reaches ${which}. Name a pane or an id to reach another.`;
     });
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view, shared)), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which agent_watch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view, shared)), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === GIVE_TOOL || name === RETURN_TOOL) {
@@ -896,8 +913,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (freed) throw new Error(freedNotice(freed));
     throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
   }
-  if (name === WATCH_TOOL) return changeWatch(ctx.parentId, child, args);
-
   // Pane ids are scoped to one herdr server, so every call goes to the child's host.
   const herdr = await clientFor(ctx, hostOf(child));
 
@@ -913,11 +928,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const note = goneCwdLine(child, ctx.retireOps ?? realRetireOps()) ?? (child.retireOutcome ? retireLine(child) : undefined);
     if (note) return `${note}\n${await readLocalChild(ctx, child, herdr)}`;
     return readLocalChild(ctx, child, herdr);
-  }
-
-  if (name === GRANT_DEPTH_TOOL) {
-    const levels = typeof args['levels'] === 'number' ? (args['levels'] as number) : Number.NaN;
-    return grantDepth(ctx.parentId, caller, { child, levels, requestId: optionalString(args['request']), reason: optionalString(args['reason']) }, (target, text) => tellChild(ctx, target, text));
   }
 
   if (name === 'agent_send') {
@@ -1097,6 +1107,157 @@ function senderName(record: { harness: string; session: string; childId?: string
   return own ? `your parent, ${own}` : `your parent, ${record.harness} session ${record.session}`;
 }
 
+/** Whether a name, id or pane given as agent is this child record. */
+function namesChild(child: ChildRecord, given: string): boolean {
+  return child.id === given || child.name === given || child.paneId === given || child.agentName === given;
+}
+
+/** The knowledge entry a read shows, or why this machine holds none. A read never creates an entry. */
+function knowledgeLine(entry: KnowledgeEntry | undefined, missing?: string): string {
+  if (missing) return `knowledge: ${missing}`;
+  const description = entry?.description;
+  if (!description) return 'knowledge: none written';
+  return `knowledge: written by ${description.writtenBy === 'parent' ? 'its parent' : 'the agent itself'} at ${description.writtenAt}, four parts, ${description.text.length} characters`;
+}
+
+function depthLine(ceiling: number, depth: number, grants: ChildRecord['depthGrants']): string {
+  const last = grants?.[grants.length - 1];
+  return `depth: ceiling ${ceiling}, at depth ${depth}${last ? `, last raised by ${last.by} at ${last.at} (request ${last.requestId}): ${last.reason}` : ''}`;
+}
+
+function watchReadLine(child: ChildRecord): string {
+  return `watch: ${watchLine(child)}${watchedClosely(child) ? '' : ', both at the default'}`;
+}
+
+/** What agent_patch with no field answers: the target's metadata, read without a write. */
+function describeMetadata(target: { self: true; record: ParentRecord; own?: ChildRecord; caller: CallerIdentity } | { self: false; child: ChildRecord }): string {
+  if (!target.self) {
+    const { child } = target;
+    const far = hostOf(child) !== LOCAL_HOST;
+    const entry = !far && child.session?.value ? store().knowledge(knowledgeKey(child.kind, child.session.value)) : undefined;
+    return [
+      `${child.name} (child ${child.id}) has:`,
+      depthLine(ceilingOf(child), child.depth, child.depthGrants),
+      knowledgeLine(entry, far ? `kept on machine ${hostOf(child)}, whose daemon stores it` : child.session?.value ? undefined : 'none yet, because herdr has not reported its session'),
+      watchReadLine(child),
+    ].join('\n');
+  }
+  const { record, own, caller } = target;
+  const card = own?.session?.value && hostOf(own) === LOCAL_HOST ? { kind: own.kind, session: own.session.value } : cardOfSession(record);
+  return [
+    `This session${own ? `, ${own.name} (child ${own.id}),` : ` (${record.id})`} has:`,
+    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants),
+    knowledgeLine(store().knowledge(knowledgeKey(card.kind, card.session))),
+    own ? `${watchReadLine(own)}, as your parent set them` : 'watch: no parent watches this session',
+  ].join('\n');
+}
+
+/**
+ * agent_patch: find the target, then the actor, check every field, and only
+ * then apply them in the schema's order, depth, knowledge and watch. Each
+ * field calls the action its old tool called, with the same rule check, so a
+ * field writes only what that action already wrote.
+ */
+async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
+  const patch: Patch = readPatch(args);
+  const record = readParent(ctx.parentId);
+  if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}, so there is no session to patch.`);
+  // A target that gives the caller's own name, id or pane patches the caller itself.
+  const own = childOfCaller(caller);
+  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent));
+  let child: ChildRecord | undefined;
+  if (!self) {
+    child = resolve(record, patch.agent as string);
+    if (!child) {
+      const freed = freedEntry(record, patch.agent as string);
+      if (freed) throw new Error(freedNotice(freed));
+      throw new Error(`No child of this session matches "${patch.agent}". Call agent_list to see them.`);
+    }
+  }
+
+  // Every field is checked before any is written, and the refusals arrive together.
+  const refusals: string[] = [];
+  if (self) {
+    if (patch.depth) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.watch !== undefined) refusals.push(SELF_WATCH_REFUSAL);
+  } else if (child) {
+    if (patch.depth) {
+      const refused = depthRefusal(child, patch.depth.levels);
+      if (refused) refusals.push(refused);
+    }
+    if (patch.knowledge !== undefined && hostOf(child) !== LOCAL_HOST) refusals.push(farKnowledgeRefusal(child.name, hostOf(child)));
+    if (patch.watch !== undefined) {
+      try {
+        requireAuthority(child, 'watch');
+      } catch (error) {
+        refusals.push((error as Error).message);
+      }
+    }
+  }
+  if (patch.knowledge) {
+    const findings = checkKnowledgeShape(patch.knowledge);
+    if (findings.length) refusals.push(`Field knowledge: refused. ${new KnowledgeRefused(findings).message} Nothing changed.`);
+  }
+  if (patch.watch) {
+    try {
+      checkWatch(patch.watch as Record<string, unknown>);
+    } catch (error) {
+      refusals.push((error as Error).message);
+    }
+  }
+  if (refusals.length) throw new Error(refusals.join('\n'));
+
+  if (!patch.depth && patch.knowledge === undefined && patch.watch === undefined) {
+    return describeMetadata(self ? { self: true, record, ...(own ? { own: own.child } : {}), caller } : { self: false, child: child as ChildRecord });
+  }
+
+  const label = self ? (own ? own.child.name : 'This session') : (child as ChildRecord).name;
+  const outcomes: string[] = [];
+  const lines: string[] = [];
+  const step = async (field: string, act: () => Promise<{ outcome: string; text: string }>): Promise<void> => {
+    try {
+      const done = await act();
+      outcomes.push(done.outcome);
+      lines.push(done.text);
+    } catch (error) {
+      // A patch cannot write two fields in one transaction, so a later failure says what already took effect.
+      const took = outcomes.length ? ` ${outcomes.join(', ')} took effect before it.` : ' Nothing changed.';
+      throw new Error(`${label}: field ${field} failed: ${(error as Error).message}${took}`);
+    }
+  };
+  if (patch.depth && child) {
+    const depth = patch.depth;
+    const target = child;
+    await step('depth', async () => {
+      const before = ceilingOf(target);
+      const text = await grantDepth(ctx.parentId, caller, { child: target, levels: depth.levels, requestId: depth.request, reason: depth.reason }, depthIO(ctx));
+      const after = readParent(ctx.parentId)?.children.find((entry) => entry.id === target.id);
+      const ceiling = after ? ceilingOf(after) : before;
+      const waiting = after?.depthFarGrants?.[after.depthFarGrants.length - 1];
+      if (waiting && ceiling <= before) return { outcome: `depth ${waiting.ceiling} pending on machine ${waiting.host}`, text };
+      return { outcome: ceiling > before ? `depth ceiling raised to ${ceiling}` : `depth answered, ceiling still ${ceiling}`, text };
+    });
+  }
+  if (patch.knowledge !== undefined) {
+    const knowledge = patch.knowledge;
+    await step('knowledge', async () => ({
+      outcome: knowledge === null ? 'knowledge cleared' : 'knowledge written',
+      text: self ? writeOwnKnowledge(caller, ctx.parentId, knowledge) : writeChildKnowledge(record, child as ChildRecord, knowledge),
+    }));
+  }
+  if (patch.watch !== undefined && child) {
+    const watch = patch.watch === null ? { stuck_minutes: null, inactive_minutes: null } : patch.watch;
+    const id = child.id;
+    await step('watch', async () => {
+      // Read again, so a depth grant written a moment ago is not written back over.
+      const current = readParent(ctx.parentId)?.children.find((entry) => entry.id === id) ?? (child as ChildRecord);
+      const text = changeWatch(ctx.parentId, current, watch as Record<string, unknown>);
+      return { outcome: patch.watch === null ? 'watch restored to the defaults' : 'watch patched', text };
+    });
+  }
+  return [`${label}: ${outcomes.join(', ')}.`, ...lines].join('\n');
+}
+
 /**
  * Give a child the answer to its depth request the way agent_send gives a
  * message: into its session where it can, typed into its pane otherwise. The
@@ -1105,6 +1266,17 @@ function senderName(record: { harness: string; session: string; childId?: string
  * comes from the chain above it, which its own parent started. A child that
  * has gone keeps the answer on its record.
  */
+/** What a depth grant needs from this session's context: the way to tell a child, and the relay to a far child's machine (issue #610). */
+function depthIO(ctx: ToolContext): DepthIO {
+  const remote = ctx.remote;
+  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}) };
+}
+
+/** Send again each depth grant this session saved for a child on a machine whose relay link just came up (issue #610). */
+export function resendDepthGrants(ctx: ToolContext, isHost: (host: string) => boolean): Promise<void> {
+  return resendFarDepth(ctx.parentId, isHost, depthIO(ctx), ctx.log);
+}
+
 async function tellChild(ctx: ToolContext, child: ChildRecord, text: string): Promise<void> {
   if (child.exitedAt || !child.paneId) return;
   const parentId = localParentOf(child.id)?.parent.id ?? ctx.parentId;

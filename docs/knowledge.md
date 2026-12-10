@@ -38,9 +38,9 @@ An agent may leave the description empty. A search then finds it by the lineage,
 
 ## Writing the paragraph
 
-`knowledge_write` takes the four parts as `worked_on`, `can_answer`, `would_reread` and `do_not_resume`.
+`agent_patch` takes the four parts in its `knowledge` field, as `worked_on`, `can_answer`, `would_reread` and `do_not_resume`. Send all four, because Bellwether checks the paragraph they make as a whole. `knowledge: null` clears the paragraph and keeps the entry, so a search still finds the agent. [Patching an agent](tools.md#patching-an-agent) gives the rest of the call.
 
-The daemon finds the calling session by the child record it holds, or by the session's own registry when it is a top-level session. An environment variable plays no part in it. Writing a child's paragraph goes through the `child` argument, by the name, id or pane the parent gave it, and the entry marks it with `writtenBy: parent`, the parent's address in `writtenFor`, and a claim a reader weighs differently from an agent's own.
+The daemon finds the calling session by the child record it holds, or by the session's own registry when it is a top-level session. An environment variable plays no part in it. Writing a child's paragraph goes through the `agent` argument, by the name, id or pane the parent gave it, and the entry marks it with `writtenBy: parent`, the parent's address in `writtenFor`, and a claim a reader weighs differently from an agent's own.
 
 A session whose Bellwether adapter never loaded cannot call a tool, so its shell writes the entry instead:
 

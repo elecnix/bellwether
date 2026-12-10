@@ -12,6 +12,7 @@
 // rule it had: this machine's list, and a named entry with no check.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
@@ -21,6 +22,7 @@ import { remoteOps } from '../../src/core/remote.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { launchWords, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 
 const machines = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
@@ -63,7 +65,7 @@ function channelsFor(kind: string, entries: string[]): Record<string, unknown> {
 
 async function homes(t: test.TestContext, options: HomesOptions = {}): Promise<Homes> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-chan-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-chan-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -93,6 +95,10 @@ async function homes(t: test.TestContext, options: HomesOptions = {}): Promise<H
     if (saved.config === undefined) delete process.env['BELLWETHER_CONFIG'];
     else process.env['BELLWETHER_CONFIG'] = saved.config;
     process.env['BELLWETHER_CLAUDE_POLICY_DIR'] = saved.policy;
+    // relay-bridge starts the far machine's daemon, which waits out its idle
+    // time by design, so the case stops every daemon under its root before it
+    // removes the root (issue #583).
+    await stopDaemonsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

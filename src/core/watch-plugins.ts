@@ -49,6 +49,10 @@ export interface PluginManifest {
   doneOnExit: boolean;
   /** For a `lines` plugin: the kind each line's event takes. */
   linesKind: string;
+  /** The resident memory, in MiB, past which the supervisor ends the plugin's process group. None when absent. */
+  memoryMb?: number;
+  /** The keys the manifest sets that this release does not know, which it ignores and the supervisor warns of. */
+  unknownKeys: string[];
 }
 
 export interface FoundPlugin {
@@ -160,6 +164,9 @@ function loadPlugin(dir: string, source: PluginSource): FoundPlugin {
   return { manifest: checkManifest(raw, path.basename(dir), file), dir, source };
 }
 
+/** Every key a manifest may set in this release. A key outside it is ignored, and named in a warning. */
+const MANIFEST_KEYS = new Set(['name', 'description', 'command', 'protocol', 'alias', 'params', 'secrets', 'tools', 'requires', 'exclusive', 'heartbeatSeconds', 'feedback', 'env', 'doneOnExit', 'linesKind', 'memoryMb']);
+
 /** A manifest with every field checked and every default filled. */
 export function checkManifest(raw: unknown, dirName: string, file: string): PluginManifest {
   const fail = (why: string): never => {
@@ -205,6 +212,8 @@ export function checkManifest(raw: unknown, dirName: string, file: string): Plug
   if (typeof doneOnExit !== 'boolean') return fail('doneOnExit is true or false');
   const linesKind = raw['linesKind'] ?? 'line';
   if (typeof linesKind !== 'string' || !/^[a-z0-9_.-]{1,32}$/.test(linesKind)) return fail('linesKind is a short lower case name');
+  const memoryMb = raw['memoryMb'];
+  if (memoryMb !== undefined && (typeof memoryMb !== 'number' || !Number.isInteger(memoryMb) || memoryMb < 16 || memoryMb > 65_536)) return fail('memoryMb is a whole number of MiB from 16 to 65536');
   return {
     name,
     description: typeof raw['description'] === 'string' ? raw['description'] : '',
@@ -221,6 +230,8 @@ export function checkManifest(raw: unknown, dirName: string, file: string): Plug
     env: env as string[],
     doneOnExit,
     linesKind,
+    ...(memoryMb !== undefined ? { memoryMb: memoryMb as number } : {}),
+    unknownKeys: Object.keys(raw).filter((key) => !MANIFEST_KEYS.has(key)).sort(),
   };
 }
 

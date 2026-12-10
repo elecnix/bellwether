@@ -61,3 +61,15 @@ test('agent_not_found waits only for a run inside its start bound, and refuses a
   assert.equal(notListedYet(refused, {}, {}, now), undefined, 'agent_send and a tick to a settled run refuse at once');
   assert.equal(notListedYet(new HerdrApiError('timeout', 'slow'), {}, { detectWithinMs: 30_000 }, now), undefined, 'any other answer is not a wait');
 });
+
+// startingUntil lives on the registry record, so a daemon that restarts inside a start reads the same bound (issue #735).
+test('a daemon that restarts inside a start reads the bound from the record, and still waits', () => {
+  const now = Date.now();
+  const parentId = saveParent(emptyParent('pi', 'send-restart-in-start', '/work', {})).id;
+  const child = codexChild(parentId);
+  upsertChild(parentId, { ...child, startingUntil: new Date(now + 20_000).toISOString() });
+  // A new daemon holds nothing in memory: it reads the child from the registry file.
+  const reread = readParent(parentId)!.children.find((entry) => entry.id === child.id)!;
+  const left = notListedYet(new HerdrApiError('agent_not_found', `agent target ${child.paneId} not found`), reread, {}, now);
+  assert.ok(left !== undefined && left > 19_000 && left <= 20_000, `the record keeps the start's bound across the restart, ${left} ms left`);
+});

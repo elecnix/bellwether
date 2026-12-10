@@ -133,8 +133,10 @@ test("a child spawned on another machine starts behind the route that machine de
   assert.equal(ask[ask.indexOf('--machine') + 1], 'child-box');
   assert.ok(!ask.join(' ').includes('example-far-router') && !ask.join(' ').includes('example-parent-router'), `the parent sent a launcher definition: ${ask.join(' ')}`);
 
-  // 2. That machine's launcher ran, with its own tier arguments.
-  assert.match(typedLine(w.herdr), /^example-far-router --yes --tier example-fast pi /);
+  // 2. That machine's launcher ran, with its own tier arguments, on the one
+  //    line every routed start types: the tab's variables, then the launcher
+  //    through `env`, which no shell function of its name can take (issue #681).
+  assert.match(typedLine(w.herdr), new RegExp(`^BELLWETHER_PARENT=${holder.id} BELLWETHER_CHILD=${child.id} .* env (-u \\S+ )*example-far-router --yes --tier example-fast pi `));
   assert.ok(!typedLine(w.herdr).includes('example-parent-router'), 'the parent\'s launcher never ran');
   assert.deepEqual(child.route, { name: 'example-router', tier: 'example-fast' });
   assert.equal(child.host, 'child-box');
@@ -210,7 +212,8 @@ test('a key file named for a route resolves and is checked on the machine that r
   });
   assert.equal(child.route?.keyFile, key, 'the record keeps the path that machine resolved');
   assert.equal(child.route?.tier, 'example-deep', 'and the route\'s own default tier');
-  assert.ok(typedLine(w.herdr).startsWith(`EXAMPLE_TENANT_KEY="$(cat ${key})" example-far-router --yes --tier example-deep pi `), typedLine(w.herdr));
+  assert.ok(typedLine(w.herdr).includes(` EXAMPLE_TENANT_KEY="$(cat ${key})" env `), typedLine(w.herdr));
+  assert.match(typedLine(w.herdr), / env (-u \S+ )*example-far-router --yes --tier example-deep pi /);
   assert.ok(!typedLine(w.herdr).includes('example-key-value'));
 });
 

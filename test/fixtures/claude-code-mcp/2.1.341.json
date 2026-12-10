@@ -1,0 +1,109 @@
+{
+  "claudeCode": "2.1.341",
+  "recorded": "2026-12-10, from claude -p in a scratch CLAUDE_CONFIG_DIR with a --strict-mcp-config server that wrote down every frame; the API key was invalid, so the session made no model call",
+  "start": [
+    {
+      "jsonrpc": "2.0",
+      "id": "server-discover-probe-1",
+      "method": "server/discover",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "claude-code",
+            "title": "Claude Code",
+            "version": "2.1.341",
+            "description": "Anthropic's agentic coding tool",
+            "websiteUrl": "https://claude.com/claude-code"
+          },
+          "io.modelcontextprotocol/clientCapabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "elicitation": {
+              "form": {},
+              "url": {}
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {
+          "roots": {
+            "listChanged": true
+          },
+          "elicitation": {
+            "form": {},
+            "url": {}
+          }
+        },
+        "clientInfo": {
+          "name": "claude-code",
+          "title": "Claude Code",
+          "version": "2.1.341",
+          "description": "Anthropic's agentic coding tool",
+          "websiteUrl": "https://claude.com/claude-code"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "notifications/initialized"
+    },
+    {
+      "method": "tools/list",
+      "jsonrpc": "2.0",
+      "id": 1
+    }
+  ],
+  "sdkAnswers": [
+    {
+      "jsonrpc": "2.0",
+      "id": "server-discover-probe-1",
+      "error": {
+        "code": -32601,
+        "message": "Method not found"
+      }
+    },
+    {
+      "result": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {
+          "tools": {}
+        },
+        "serverInfo": {
+          "name": "bellwether-stand-down",
+          "version": "0.1.35"
+        },
+        "instructions": "This server stands in for a second Bellwether server, so this session has one set of Bellwether tools. It offers none itself."
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    },
+    {
+      "result": {
+        "tools": []
+      },
+      "jsonrpc": "2.0",
+      "id": 1
+    }
+  ],
+  "cancelled": {
+    "jsonrpc": "2.0",
+    "method": "notifications/cancelled",
+    "params": {
+      "requestId": 1,
+      "reason": "SdkError: Request timed out"
+    }
+  },
+  "stall": "tools/list went unanswered; Claude Code cancelled it after MCP_TIMEOUT=3000"
+}

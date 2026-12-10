@@ -4,6 +4,7 @@
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
 import { sessionIfWhole, sessionOf } from '../core/holder.ts';
+import { ActivityBook } from '../core/turn-clock.ts';
 import { tightenHome } from '../core/private-modes.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
@@ -248,6 +249,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
   const now = options.now ?? (() => Date.now());
   const factory = options.factory ?? defaultServiceFactory;
+  // The turn clocks of this daemon's children, which belong to it alone: a
+  // process can run several daemons, and child ids repeat across homes (issue #693).
+  const activity = new ActivityBook();
   const builtInTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
   // A session's tools are Bellwether's own and the plugin tools its visibility includes (docs/design/watch-plugins.md).
   let bus: PluginBus | undefined;
@@ -1368,6 +1372,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       links,
       log,
       inbox,
+      activity,
       notifySelf: (parentId: string, text: string): boolean => {
         const set = subscribers.get(parentId);
         if (!set || !set.size) return false;

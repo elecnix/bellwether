@@ -162,12 +162,14 @@ test('a hello replaces the relay record: the stop before it leaves the state, ev
   assert.equal(now?.lastStopReason, undefined);
   assert.equal(now?.lastError, undefined);
   assert.equal(now?.attempts, 0);
+  assert.equal(now?.lastAttemptAt, undefined, 'the stop\'s attempt time went with the stop, so a connected machine reads no attempt (issue #514)');
 
-  const kept = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastConnectedAt?: string; target?: string }>;
+  const kept = JSON.parse(fs.readFileSync(relayHostsPath(), 'utf8')) as Record<string, { lastError?: string; lastStoppedAt?: string; lastStopReason?: string; lastConnectedAt?: string; lastAttemptAt?: string; target?: string }>;
   assert.deepEqual(Object.keys(kept).sort(), ['another-box', HOST], 'one entry per machine: the spellings of this one went, and another machine kept its own');
   assert.equal(kept[HOST]?.lastStoppedAt, undefined, 'the stored record names no stop from before the hello');
   assert.equal(kept[HOST]?.lastStopReason, undefined);
   assert.equal(kept[HOST]?.lastError, undefined);
+  assert.equal(kept[HOST]?.lastAttemptAt, undefined);
   assert.equal(kept[HOST]?.lastConnectedAt, now?.lastConnectedAt, 'and it holds the hello that replaced it');
   assert.match(kept['another-box']?.lastError ?? '', /a machine of its own/);
 

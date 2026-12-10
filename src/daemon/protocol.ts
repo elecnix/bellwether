@@ -2,7 +2,7 @@
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
 import type { HerdrLocation } from '../core/herdr-bin.ts';
-import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, OutboxEntry, RelayHostState, ReportStatus, ReportVia } from '../core/types.ts';
+import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, OutboxEntry, RelayHostState, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
@@ -410,6 +410,14 @@ export interface RelaySubscribeRequest {
    * nothing it already handed over (issue #428).
    */
   drain?: boolean;
+  /**
+   * What this parent's daemon takes from the machine beyond reports, by
+   * feature name. `relay-report.verdict` says it takes the verdicts that
+   * machine reaches about its children (issue #693). A daemon from before
+   * the field leaves it out, and the machine sends it no verdict, so it goes
+   * on judging its children itself.
+   */
+  takes?: string[];
 }
 
 /**
@@ -640,6 +648,22 @@ export interface RelayPeerRequest {
   paneId: string;
   session: string;
   paneName?: string;
+}
+
+/**
+ * A parent's daemon changes the thresholds of a child it holds on this machine
+ * with the watch field of agent_patch (issue #693): the relay record keeps them, and the far
+ * judge reads them on its next pass. A threshold left out goes back to the
+ * default. Added without a protocol bump: a daemon that predates it answers
+ * unknown_type, and the parent keeps judging the child by its own record.
+ */
+export interface RelayThresholdsRequest {
+  type: 'relay-thresholds';
+  id: string;
+  parentId: string;
+  childId: string;
+  stuckMs?: number;
+  inactiveMs?: number;
 }
 
 /**
@@ -921,6 +945,9 @@ export interface RelayRegisterRequest {
   cwd?: string;
   brief?: string;
   registeredAt: string;
+  /** The thresholds the parent set for the child (issue #693). A verb from before the field leaves both out. */
+  stuckMs?: number;
+  inactiveMs?: number;
 }
 
 /**
@@ -1222,7 +1249,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1261,6 +1288,7 @@ export const REQUEST_TYPES = [
   'resume',
   'relay-free',
   'relay-peer',
+  'relay-thresholds',
   'relay-give',
   'relay-secret-open',
   'relay-secret',
@@ -1632,6 +1660,12 @@ export interface RelayReport {
    */
   secretEnded?: { earlier?: string; now: string };
   /**
+   * Set on an entry that carries no report but a verdict the child's own
+   * machine reached about it (issue #693). Its status and text read as a
+   * progress report, for a parent's daemon that predates the field.
+   */
+  verdict?: RelayVerdict;
+  /**
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
    * the message id. The parent's daemon checks the token against the record
@@ -1678,6 +1712,7 @@ function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
+    ...(isRecord(value['verdict']) ? { verdict: value['verdict'] as unknown as RelayReport['verdict'] } : {}),
     ...(depthRequestOf(value['depthRequest']) ? { depthRequest: depthRequestOf(value['depthRequest']) } : {}),
   };
 }
@@ -1689,6 +1724,11 @@ function depthRequestOf(value: unknown): FarDepthRequest | undefined {
   const { levels, ceiling } = value;
   if (!request || typeof levels !== 'number' || typeof ceiling !== 'number') return undefined;
   return { request, levels, ceiling, reason: text(value['reason']) };
+}
+
+/** A threshold in milliseconds: a whole number above zero, else nothing. */
+function positiveMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1896,7 +1936,8 @@ export function parseRequest(line: string): DaemonRequest {
       }
       const parentIds = Array.isArray(value['parentIds']) ? value['parentIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const children = relayChildren(value['children']);
-      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}) };
+      const takes = Array.isArray(value['takes']) ? value['takes'].filter((entry): entry is string => typeof entry === 'string') : undefined;
+      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}), ...(takes ? { takes } : {}) };
     }
     case 'relay-ack': {
       const receipt = text(value['receipt']);
@@ -1965,6 +2006,15 @@ export function parseRequest(line: string): DaemonRequest {
       const byAddresses = Array.isArray(value['byAddresses']) ? value['byAddresses'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const bySession = text(value['bySession']);
       return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}), ...(value['mirrors'] === true ? { mirrors: true as const } : {}) };
+    }
+    case 'relay-thresholds': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      if (!id || !parentId || !childId) throw new ProtocolError('invalid_relay_thresholds', 'a relay-thresholds request needs an id, a parent id and a child id');
+      const stuckMs = positiveMs(value['stuckMs']);
+      const inactiveMs = positiveMs(value['inactiveMs']);
+      return { type: 'relay-thresholds', id, parentId, childId, ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) };
     }
     case 'relay-peer': {
       const id = text(value['id']);
@@ -2231,7 +2281,9 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !childId || !name || !kind || !parentId || !registeredAt) throw new ProtocolError('invalid_relay_register', 'a relay-register request needs an id, a child id, a name, a kind, a parent id and a start time');
       const cwd = text(value['cwd']);
       const brief = text(value['brief']);
-      return { type: 'relay-register', id, childId, name, kind, parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt };
+      const stuckMs = positiveMs(value['stuckMs']);
+      const inactiveMs = positiveMs(value['inactiveMs']);
+      return { type: 'relay-register', id, childId, name, kind, parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt, ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) };
     }
     case 'relay-cleanup': {
       const id = text(value['id']);

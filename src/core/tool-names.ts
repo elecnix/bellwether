@@ -51,6 +51,14 @@ export const ACTIVITY_NOTICE = 'child_activity';
  */
 export const SESSION_NAME_CALL = 'session_name';
 
+/**
+ * The feature a daemon lists when it judges its children for a parent on
+ * another machine and sends each verdict through its relay outbox (issue
+ * #693). A parent's daemon that reads it from that machine offers no stuck,
+ * inactive or idle event of its own for a child there.
+ */
+export const RELAY_VERDICT = 'relay-report.verdict';
+
 /** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
 export const CRON_ADD_TOOL = 'cron_add';
 export const CRON_LIST_TOOL = 'cron_list';

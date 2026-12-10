@@ -23,6 +23,7 @@ const OWNER = path.join('src', 'core', 'incarnation.ts');
  */
 const NOT_A_CHILD: Record<string, string> = {
   'src/cli.ts process': 'the process exit code',
+  'src/daemon/server.ts farRecord': 'a relay record, which marks a far child\'s run its parent heard cannot report (issue #552)',
   'src/core/remote.ts this': 'a remote herdr client names its machine',
   'src/integrations/claude/transcript.ts this': 'a transcript reader keeps the session and directory it reads',
   'src/daemon/client.ts (this.parent as { session: string })': 'a daemon client keeps the session it says hello for',

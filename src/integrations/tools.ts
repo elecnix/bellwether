@@ -1319,10 +1319,28 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
       // Read again, so a depth grant written a moment ago is not written back over.
       const current = readParent(ctx.parentId)?.children.find((entry) => entry.id === id) ?? (child as ChildRecord);
       const text = changeWatch(ctx.parentId, current, watch as Record<string, unknown>);
-      return { outcome: patch.watch === null ? 'watch restored to the defaults' : 'watch patched', text };
+      return { outcome: patch.watch === null ? 'watch restored to the defaults' : 'watch patched', text: await handFarThresholds(ctx, current, text) };
     });
   }
   return [`${label}: ${outcomes.join(', ')}.`, ...lines].join('\n');
+}
+
+/**
+ * A child on another machine is judged there (issue #693), so the thresholds
+ * a patch changed go to the relay record on that machine too. The reply says
+ * whether that machine took them, and which thresholds it judges by if not.
+ */
+async function handFarThresholds(ctx: ToolContext, before: ChildRecord, said: string): Promise<string> {
+  const host = hostOf(before);
+  const now = readParent(ctx.parentId)?.children.find((entry) => entry.id === before.id);
+  if (host === LOCAL_HOST || !now || (now.stuckMs === before.stuckMs && now.inactiveMs === before.inactiveMs)) return said;
+  if (!ctx.remote?.thresholds) return `${said}\nThis session holds no connection to machine ${host}, so the daemon there judges ${before.name} by the thresholds it had until a restart or resume registers it again.`;
+  try {
+    await ctx.remote.thresholds(host, { parentId: ctx.parentId, childId: before.id, ...(now.stuckMs === undefined ? {} : { stuckMs: now.stuckMs }), ...(now.inactiveMs === undefined ? {} : { inactiveMs: now.inactiveMs }) });
+    return `${said}\nMachine ${host}, which judges ${before.name}, keeps them too.`;
+  } catch (error) {
+    return `${said}\nMachine ${host} did not take them: ${(error as Error).message}. Its daemon judges ${before.name} by the thresholds it had until a restart or resume registers it again.`;
+  }
 }
 
 /**

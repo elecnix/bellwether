@@ -1,12 +1,14 @@
-// Tier 1: one function decides where a holder's children live on a machine
-// (src/core/herdr-link.ts, issue #504), and this gate fails on any other
-// module that reads a hello's herdr socket or the machine file's session to
-// choose where a child goes or is looked for.
+// Tier 1: only src/core/herdr-link.ts reads a hello's herdr socket (issue
+// #504), and it answers two questions: where a holder's children go
+// (localChildrenHerdr, farChildrenSession) and which herdr a session's own
+// pane is in (ownPaneHerdr, issue #693). This gate fails on any other module
+// that reads a hello's socket or the machine file's session to choose where a
+// child goes or is looked for.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { farChildrenSession, localChildrenHerdr, splitNotice } from '../../src/core/herdr-link.ts';
+import { farChildrenSession, localChildrenHerdr, ownPaneHerdr, splitNotice } from '../../src/core/herdr-link.ts';
 import { emptyParent } from '../../src/core/registry.ts';
 import { childRecord } from '../fixtures/two-machines.ts';
 
@@ -28,7 +30,6 @@ const ALLOWED: Record<string, string> = {
   'daemon/server.ts': 'a hello writes the socket, follows the session\'s own pane, and serves a resume, a consult and an adoption on the caller\'s own herdr',
   'cli.ts': 'a command passes its own pane\'s socket on the wire',
   'core/adopt-shell.ts': 'a shell adopts a pane in its own herdr',
-  'core/pane-claims.ts': 'a hello records which pane a session ran in, to judge a claim on that pane',
   'core/machine-config.ts': 'doctor names each session\'s own herdr',
   'integrations/pi/extension.ts': 'the hello',
   'integrations/claude/channel.ts': 'the hello',
@@ -46,6 +47,13 @@ test('no module outside herdr-link.ts reads a hello\'s socket to place or find a
   assert.deepEqual(strays, [], 'route the choice through src/core/herdr-link.ts');
   // The quiet pass and the scheduled tick are the two that once read the hello's socket themselves.
   for (const file of ['core/quiet-parent.ts', 'daemon/schedule-act.ts']) assert.doesNotMatch(fs.readFileSync(path.join(SRC, file), 'utf8'), /\.herdrSocket\b|readMachineConfig/, file);
+});
+
+test("a session's own pane is in the herdr its hello named, and a hello that named none answers none", () => {
+  assert.equal(ownPaneHerdr({ herdrSocket: '/run/herdr/one.sock' }), '/run/herdr/one.sock');
+  assert.equal(ownPaneHerdr({}), undefined);
+  // The modules that follow a session's own pane take it from here, and read no hello's socket of their own.
+  for (const file of ['core/pane-claims.ts', 'core/relay-records.ts', 'daemon/relay-judge.ts']) assert.doesNotMatch(fs.readFileSync(path.join(SRC, file), 'utf8'), /\.herdrSocket\b|herdrSocket\??:/, file);
 });
 
 test('live children name the herdr; with none, the hello; with no hello here, the machine file', () => {

@@ -919,7 +919,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'adopt', text: '  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it' },
   { verb: 'knowledge', text: '  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
   { verb: 'claude-hook', text: '  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout' },
-  { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--brief-stdin yes]' },
+  { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--stuck-ms MS] [--inactive-ms MS] [--brief-stdin yes]' },
   { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
   { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
   { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
@@ -1525,8 +1525,16 @@ async function farEnd(command: string, run: () => number | Promise<number>): Pro
  * the harness entry gives the child's tab here, less any that belong to one
  * machine, which it names in `envDropped`. The record holds none of them.
  */
+/** A threshold in milliseconds from a relay-register flag: a whole number above zero, or absent. */
+function thresholdFlag(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const ms = Number(value);
+  if (!Number.isInteger(ms) || ms <= 0) throw new Error(`relay-register --${flag} takes a whole number of milliseconds above zero, not ${value}`);
+  return ms;
+}
+
 async function relayRegister(argv: string[]): Promise<number> {
-  const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'settings', 'channels', 'brief-stdin']);
+  const values = exactFlags(argv, ['child', 'name', 'kind', 'parent', 'cwd', 'reads', 'settings', 'channels', 'stuck-ms', 'inactive-ms', 'brief-stdin']);
   const childId = values['child'];
   const parentId = values['parent'];
   if (!childId || !parentId) throw new Error('relay-register needs --child and --parent');
@@ -1562,7 +1570,10 @@ async function relayRegister(argv: string[]): Promise<number> {
     brief = cwd ? writeBriefIn(cwd, childId, text) : writeBrief(childId, text);
   }
   // The record goes through this machine's daemon, its only writer, which keeps what it holds for an earlier run of the same child (issue #486).
-  await daemonRelayRegister({ childId, name: values['name'] ?? childId, kind: values['kind'] ?? 'other', parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt: new Date().toISOString() }, { log });
+  // The thresholds the parent set, which this machine's daemon judges the child by (issue #693).
+  const stuckMs = thresholdFlag(values['stuck-ms'], 'stuck-ms');
+  const inactiveMs = thresholdFlag(values['inactive-ms'], 'inactive-ms');
+  await daemonRelayRegister({ childId, name: values['name'] ?? childId, kind: values['kind'] ?? 'other', parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt: new Date().toISOString(), ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) }, { log });
   console.log(JSON.stringify({ record: relayChildPath(childId), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, ...(brief ? { brief } : {}), ...(tools?.mcpConfigFile ? { mcpConfig: tools.mcpConfigFile, ...(tools.claudeSettingsFile ? { claudeSettings: tools.claudeSettingsFile } : {}), toolSource: tools.toolSource } : {}), ...(tools.piExtension ? { piExtension: tools.piExtension } : {}), ...(channels ? { channels } : {}), env, ...(dropped.length ? { envDropped: dropped } : {}) }));
   return 0;
 }

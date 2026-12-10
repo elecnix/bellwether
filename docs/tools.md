@@ -7,6 +7,7 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. `owns_worktree` says the directory it starts in is the child's worktree, which retirement may remove. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it, in the workspace `workspace` names when the caller names one. A `resume` set to a knowledge entry key brings that session back as a consulting child, on the machine where the session ran, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. |
 | `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane a session that still runs watches, or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine . It takes `stuck_minutes` and `inactive_minutes`, which [`agent_watch`](#watching-a-child-closely) can change later |
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
+| `search_agent` | any session | finds a live agent by keywords on this machine and every saved herdr machine, and says whether it is a child or a peer this session can contact. [Finding an agent](#finding-an-agent) gives the fields it ranks and what each result says |
 | `agent_watch` | any session | changes how closely Bellwether watches a live child: its stuck and inactivity thresholds take effect at the next watcher pass, with no restart. [Watching a child closely](#watching-a-child-closely) gives what each threshold means |
 | `agent_read` | any session | returns a child's last assistant message, or its screen when you pass `lines` |
 | `agent_send` | any session | sends a child a message, or keys for a dialog. Bellwether sends keys only to a child that is not working, and only into the pane its record names, whose session herdr must still report there. A child mid-turn draws a refusal with the measurements, and a pane herdr reused for another session draws one naming that session. A peer this session holds, one of the two freed the other, takes `text` the same way, and the reply says it is a peer. [Messages to a child](#messages-to-a-child) gives the path a message takes |
@@ -52,6 +53,36 @@ With `via`, a spawn starts the child behind a route. A route is a launcher wrapp
 [routes.md](routes.md) describes the routes file, the launch and the refusals.
 
 A child record keeps the session file that herdr reports for a pi child, including after the child exits and the daemon retires it. `agent_read` reads the child's last message from that file. When pi gives the child a name of its own, the record keeps it as `agentName`, beside the parent's chosen name. `agent_list` shows both names. The other tools accept either one, unless two children answer to the same name.
+
+## Finding an agent
+
+Give `search_agent` keywords in `query`, and it returns the live agents that match, best first. It asks the herdr server on this machine and on every saved herdr machine for their agents, tabs and workspaces, so a caller never reads herdr's JSON. `machine` limits the search to one machine. `limit` sets how many results appear: 5 by default, at most 50.
+
+For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The caller's peer book records whether the caller has the agent's address.
+
+The ranking is BM25 over these fields, with a weight for each:
+
+| Field | Weight | What it holds |
+| -- | -- | -- |
+| tab | 3 | the herdr tab label |
+| name | 3 | the name that herdr reports for the agent, and each name a child record or the knowledge entry gives it |
+| id | 3 | each child id, the harness session, the pane, the tab and the knowledge entry key |
+| place | 1.5 | the folder, the repository, the branch and the workspace label |
+| knowledge | 1 | the paragraph from `knowledge_write` |
+| machine | 1 | `local`, or the saved machine's label |
+| kind | 0.5 | the harness, and the terminal title |
+
+A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id or a session id, only that agent matches, and its parts do not also match other agents that share them. Equal scores sort this machine first, then by machine and pane.
+
+Each result lists the agent's name, harness, status, machine, pane, tab label, score and the fields that matched. Each result then states how the caller can contact the agent:
+
+- `this is you`, for the calling session;
+- `your child`, with its child id, which `agent_send` and `agent_read` take;
+- `your peer`, with the address `peer_send` takes;
+- neither, naming the session whose registry holds it as a child, so the caller asks that session;
+- neither, with no session holding it, and the target `agent_adopt` takes.
+
+`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. Bellwether names a machine that does not answer within 8 s at the end of the reply, and it keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
 
 ## Adopted sessions
 

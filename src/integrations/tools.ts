@@ -13,7 +13,7 @@ import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
-import { childById, describeDecisions, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
+import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
 import { archivedByAgentName } from '../core/exited.ts';
@@ -65,6 +65,7 @@ import { KNOWLEDGE_WRITE_TOOL, knowledgeParts, writeChildKnowledge, writeOwnKnow
 import { knowledgeTarget, resumeKnowledgeHere, resumeKnowledgeThere, type KnowledgeResumeRequest } from '../core/knowledge-resume.ts';
 import { parentRelater } from '../core/knowledge-lineage.ts';
 import { knowledgeName } from '../core/knowledge.ts';
+import { SEARCH_AGENT_EMPTY, SEARCH_AGENT_TOOL, describeSearch, gatherAgents, rankAgents, type HerdrListing } from '../core/agent-search.ts';
 import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
 import { findKnowledge } from '../core/store/rules.ts';
@@ -149,6 +150,24 @@ function clientFor(ctx: ToolContext, host: string): Promise<HerdrClient> {
   return host === LOCAL_HOST ? Promise.resolve(ctx.client) : Promise.reject(new Error(`This session cannot reach herdr machine ${host}.`));
 }
 
+/** How many results search_agent shows by default, and at most. */
+const SEARCH_AGENT_LIMIT = 5;
+const SEARCH_AGENT_LIMIT_MAX = 50;
+/** How long one machine's herdr has to list its agents before the search names it as silent. */
+const SEARCH_HOST_MS = 8_000;
+
+/** One herdr server's agents, tabs and workspaces, for search_agent, under one deadline. */
+async function herdrListing(ctx: ToolContext, host: string): Promise<HerdrListing> {
+  const client = await clientFor(ctx, host);
+  const signal = AbortSignal.timeout(SEARCH_HOST_MS);
+  const [agents, tabs, workspaces] = await Promise.all([
+    client.agentList(signal),
+    client.request('tab.list', {}, { signal, timeoutMs: SEARCH_HOST_MS }).then((result) => (result && typeof result === 'object' && Array.isArray((result as Record<string, unknown>)['tabs']) ? ((result as Record<string, unknown>)['tabs'] as Record<string, unknown>[]) : [])),
+    client.workspaceList(signal),
+  ]);
+  return { agents, tabs, workspaces };
+}
+
 const MACHINE_DESCRIPTION = 'A saved herdr machine, by label or id as `herdr machine list` shows it. Omit it for this machine. A claude or pi child on another machine is registered there over SSH, and this machine\'s Bellwether daemon keeps an SSH connection open to it to collect its parent_report and read its transcript, so the machine needs Bellwether installed. That machine never connects back.';
 
 export interface ToolDefinition {
@@ -219,6 +238,19 @@ export const parentTools: ToolDefinition[] = [
     name: 'agent_list',
     description: 'List this session\'s children with status, age and unread events, then each child\'s depth requests, how its newest brief arrived, and its newest messages from you, with the path each took and whether its model has read it. The record keeps a brief\'s delivery on the brief, at children[].briefs[].delivery, because each resume that brings a prompt adds a brief of its own. It also lists the children whose watch thresholds differ from the defaults.',
     schema: { type: 'object', properties: {} },
+  },
+  {
+    name: SEARCH_AGENT_TOOL,
+    description: 'Find a live agent by keywords, on this machine and every saved herdr machine, without reading herdr yourself. Bellwether ranks each agent herdr lists now with BM25 over its tab label, its agent name, its child ids, its harness session, its pane, the paragraph its knowledge entry holds, its folder, repository and branch, its workspace label and its machine. A name or an id weighs more than a word in a paragraph, and a whole id such as a child id or a session id matches only the agent that carries it. Each result says how you reach the agent: it is you, your child (agent_send), your peer (peer_send at its address), or neither, with the session that holds it or the agent_adopt target. An agent that has exited is not searched: `bellwether knowledge search` finds its entry, and agent_spawn with resume brings it back. A machine that does not answer is named, and the others are still searched.',
+    schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'The keywords, separated by spaces, such as "relay drain", a tab label, a branch, a child id or a session id.' },
+        machine: { type: 'string', description: 'Search one machine only: `local`, or a saved herdr machine by label or id. Omit it to search every machine.' },
+        limit: { type: 'number', description: 'How many results to show: 5 by default, 50 at most.' },
+      },
+      required: ['query'],
+    },
   },
   {
     name: WATCH_TOOL,
@@ -1186,6 +1218,21 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.
     if (takenFrom) ctx.adopted?.(ctx.parentId, child.id);
     return [first, adoptedReach(reach, host, messages, child.kind, child), `herdr link: ${link}`].join('\n');
+  }
+
+  if (name === SEARCH_AGENT_TOOL) {
+    const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
+    if (!query) throw new Error(SEARCH_AGENT_EMPTY);
+    const given = args['limit'];
+    const limit = given === undefined ? SEARCH_AGENT_LIMIT : Math.min(Math.max(Math.floor(Number(given)), 1), SEARCH_AGENT_LIMIT_MAX);
+    if (!Number.isFinite(limit)) throw new Error(`search_agent takes limit as a whole number from 1 to ${SEARCH_AGENT_LIMIT_MAX}, and ${String(given)} is not one`);
+    const machine = optionalString(args['machine']);
+    // A machine list that fails leaves this machine to search, and the reply says so.
+    let hostsError: string | undefined;
+    const hosts = ctx.knownHosts ? await ctx.knownHosts().catch((error: unknown) => { hostsError = (error as Error).message; return [LOCAL_HOST]; }) : [LOCAL_HOST];
+    const gathered = await gatherAgents({ hosts, herdr: (host) => herdrListing(ctx, host), parents: listParents(), knowledge: store().knowledgeEntries(), caller: { ...(record ? { record } : {}), ...(ownBook ? { book: ownBook.book } : {}) } }, machine ? { machine } : {});
+    const text = describeSearch(query, rankAgents(gathered.agents, query), gathered, limit);
+    return hostsError ? `${text}\n\nOnly this machine was searched, because herdr could not list the saved machines: ${hostsError}` : text;
   }
 
   if (name === 'agent_list') {

@@ -259,6 +259,14 @@ export interface SpawnHooks {
   inbox?: Inbox;
   /** Who sends the brief, as the child reads it. */
   from?: string;
+  /**
+   * A check that runs right before the child record lands, with nothing
+   * awaited between the two, so a check of a count that record changes is
+   * atomic with its write. A workflow checks its budget and its owner's
+   * standing here (docs/design/workflows.md, "The budget"). A throw refuses
+   * the spawn, with no record and no tab.
+   */
+  beforeRecord?: (child: ChildRecord) => void;
 }
 
 /** The files a child starts with, wherever it runs. */
@@ -527,6 +535,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   // The child is asked for its knowledge entry in the brief itself, so most
   // entries exist without anyone remembering to write one (issue #501).
   const prompt = options.prompt === undefined ? undefined : spawnBrief(options.prompt);
+  hooks.beforeRecord?.(child);
   // 1. The record lands before herdr is asked for anything.
   upsertChild(parent.id, child);
 

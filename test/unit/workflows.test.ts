@@ -12,7 +12,7 @@ import { budgetRefusal, endWorkflow, markDispatch, recordRunnerCrash, recordSpaw
 const T0 = Date.parse('2026-12-10T00:00:00.000Z');
 
 function started(id: string, budget = { maxSteps: 3, maxConcurrent: 2 }) {
-  return startWorkflow(store(), { id, ownerId: 'claude-code-owner', scriptHash: 'example-hash', cwd: '/work', budget, host: 'example-host', ownerDepth: 0, now: T0 });
+  return startWorkflow(store(), { id, ownerId: 'claude-code-owner', script: 'return 1;', cwd: '/work', budget, host: 'example-host', ownerDepth: 0, now: T0 });
 }
 
 const place = (call: number, attempt = 1) => ({ call, hash: `h${call}`, attempt });

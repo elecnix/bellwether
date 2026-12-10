@@ -9,6 +9,7 @@ import module from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { HANDLES_MARKER, HANDLES_SIGNAL, RUN_FILE_VARIABLE } from '../../scripts/test-run.ts';
 
 /** A test file that a `node --test` run started with no limit on the files at once. */
 export class UnboundedTestRun extends Error {
@@ -146,6 +147,16 @@ net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
   if (target && isLive(target)) throw new LiveBellwetherError('listen on', target);
   return (listen as (...rest: unknown[]) => net.Server).apply(this, args);
 } as typeof listen;
+
+// The test runner (scripts/test-run.ts) asks a file that outlives its bound
+// for the handles that keep it open, and prints them with the file's name
+// (issue #583). Only the file's own process answers: a process that a test
+// starts with this preload runs another script.
+if (process.env[RUN_FILE_VARIABLE] && process.argv[1] && path.resolve(process.argv[1]) === process.env[RUN_FILE_VARIABLE]) {
+  process.on(HANDLES_SIGNAL, () => {
+    fs.writeSync(2, `\n${HANDLES_MARKER} ${JSON.stringify(process.getActiveResourcesInfo())}\n`);
+  });
+}
 
 /** The guard is in place: the isolation test reads this to prove the preload ran. */
 (globalThis as { __bellwetherIsolation?: string }).__bellwetherIsolation = ISOLATION_ROOT;

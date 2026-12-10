@@ -22,7 +22,11 @@ const root = path.resolve(import.meta.dirname, '../..');
 function labCommands(files: string[]): string[][] {
   const scripts = (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { scripts: Record<string, string> }).scripts;
   return (scripts['test:lab'] ?? '').split('&&').map((command) => {
-    const words = command.trim().split(/\s+/).map((word) => word.replace(/^"|"$/g, ''));
+    // npm runs the script through a shell, which expands ${NAME:-default}; this case runs it without one.
+    const words = command
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/^"|"$/g, '').replace(/\$\{(\w+):-([^}]*)\}/g, (_match, name: string, fallback: string) => process.env[name] || fallback));
     assert.equal(words[0], 'node', `each test:lab command starts with node: ${command}`);
     const args = words.slice(1);
     return args.some((word) => word.startsWith('test/lab/**')) ? [...args.filter((word) => !word.startsWith('test/lab/**')), ...files] : args;

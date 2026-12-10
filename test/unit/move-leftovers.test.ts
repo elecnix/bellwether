@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { backgroundJobs, elapsedSeconds, isShell, leftBehindLines, linkedWorktreeOf, sessionPaths, type ProcessEntry } from '../../src/core/move-leftovers.ts';
+import { backgroundJobs, elapsedSeconds, isShell, leftBehindLines, linkedWorktreeOf, sessionPaths, carriesChildOf, type ProcessEntry } from '../../src/core/move-leftovers.ts';
 
 const SHELL = 100;
 const HARNESS = 200;
@@ -109,4 +109,26 @@ test('the refusal names each job and worktree, and a source too old to check is 
   assert.match(lines[1] ?? '', /worktree \/w\/fix on branch fix on machine box, where the worktree has 1 uncommitted path/);
   assert.match(leftBehindLines('worker', 'machine box', undefined, '0.1.9')[0] ?? '', /Bellwether on machine box \(0\.1\.9\) predates the check .* pass accept_loss/);
   assert.deepEqual(leftBehindLines('worker', 'this machine', { jobs: [], worktrees: [] }), []);
+});
+
+test("a process counts as the child's only under this machine's Bellwether home, so another home's child of the same id stays out (issue #583)", () => {
+  const home = '/scratch/case-1/.bellwether';
+  assert.equal(carriesChildOf(['PATH=/usr/bin', 'BELLWETHER_CHILD=child-worker'], 'child-worker', home), true, 'a tab herdr starts names no home, and it counts');
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${home}`], 'child-worker', home), true);
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${home}/`], 'child-worker', home), true, 'the same directory, spelled with a trailing slash');
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', 'BELLWETHER_HOME=/scratch/case-2/.bellwether'], 'child-worker', home), false, "another file's fake harness, with the same fixed child id");
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-other', `BELLWETHER_HOME=${home}`], 'child-worker', home), false);
+});
+
+test('a home reached through a symbolic link is the same home, so its process still counts', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-home-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const real = path.join(dir, 'real', '.bellwether');
+  fs.mkdirSync(real, { recursive: true });
+  const link = path.join(dir, 'link');
+  fs.symlinkSync(path.join(dir, 'real'), link);
+  // On macOS every temporary directory is reached through /var or /tmp, links to /private: a process and its daemon can spell one home two ways.
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${path.join(link, '.bellwether')}`], 'child-worker', real), true);
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${real}`], 'child-worker', path.join(link, '.bellwether')), true);
+  assert.equal(carriesChildOf(['BELLWETHER_CHILD=child-worker', `BELLWETHER_HOME=${path.join(dir, 'gone', '.bellwether')}`], 'child-worker', real), false, 'a home that no longer exists is still another home');
 });

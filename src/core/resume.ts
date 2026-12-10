@@ -23,10 +23,10 @@ import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpen
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, staleEnvNames, startHarness, type RegisterRemote } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, tabStart, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
-import { routeLaunch, routeSettings, type FarRoute } from './routes.ts';
+import { routeLaunch, routedArgsRefusal, routeSettings, type FarRoute } from './routes.ts';
 import { watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { briefHoldMs, deliverBrief } from './brief-delivery.ts';
@@ -205,6 +205,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The route is decided before anything is written, so a refusal leaves the record as it was.
   // The route resolves on the machine the child resumes on, whose file describes the launcher that runs there.
   const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
+  const argsRefused = launch.route ? routedArgsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, launch.route.name, kind, options.args) : undefined;
+  if (argsRefused) throw new Error(argsRefused);
 
   // Refuse a second copy of a session that still runs, here or in any pane.
   const panes = await client.agentList(signal);
@@ -393,8 +395,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
 
     // 3. Start the harness on the session.
     const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}), ...(admitted ? { admitted } : {}) });
-    const place = keptPane ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
-    await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
+    const place = keptPane ? { inPlace: tabStart(child.cwd, env) } : {};
+    await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) }, signal);
   } catch (error) {
     startup?.close();
     await undo();

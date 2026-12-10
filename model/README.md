@@ -631,7 +631,7 @@ Two books, two links and the token each link would mint make up its state. Each 
 
 `PeerLink.cfg` runs all three together from a pair with no link. Each `PeerLink-<Invariant>.cfg`, `PeerLinkLinked-KeepsToken.cfg` and `PeerLinkLost-Heals.cfg` runs one from the start it names, and the calibrations are `PeerLinkNewestWins-Agree.cfg`, `PeerLinkNoProbe-KeepsToken.cfg` and `PeerLinkNoProbe-Heals.cfg`. The spec leaves out the notice and the messages, which change no book; `test/integration/peer-link.test.ts` and `test/integration/peer-link-remote.test.ts` cover them.
 
-### The schedule clock, at ea280ef
+### The schedule clock, at eb9924f
 
 `Schedule.tla` covers the clock over scheduled jobs that the daemon keeps (docs/design/scheduled-spawns.md, issues [#628](https://github.com/elecnix/bellwether/issues/628) and [#629](https://github.com/elecnix/bellwether/issues/629)). The due time, the lock, the pending mark, the spawn, the record, the id a tick message keeps, the hold that tells the owner and the pause a crash loop earns are a mutation, and two daemons meet during a hand-over and in the minute a restarted daemon catches up.
 
@@ -655,7 +655,7 @@ The state counts come from runs with two workers, and a calibration's count can 
 
 `Schedule.cfg` runs all nine invariants together. Each `Schedule-<Invariant>.cfg` runs one, and the calibrations are `ScheduleNoLock-OneTickPerDue.cfg`, `ScheduleIgnoreState-EndedNoSpawn.cfg`, `ScheduleIgnoreState-PausedNoSpawn.cfg`, `ScheduleSpawnOnDoubt-OneLiveAgent.cfg`, `ScheduleSpawnEarly-PendingBeforeSpawn.cfg`, `ScheduleNoAdopt-OneLiveAgent.cfg`, `ScheduleHoldMovesCurrent-HoldKeepsCurrent.cfg`, `ScheduleNoCoalesce-OneUnreadTick.cfg`, `ScheduleSendFirst-OneUnreadTick.cfg`, `ScheduleRefusalKeptUnread-OneUnreadTick.cfg`, `ScheduleNoReceipt-OneHoldNotice.cfg` and `ScheduleRefusalSkipsNotice-ToldAtThreshold.cfg`. The spec leaves out the words of a tick message and the end that stops an agent, which arrives with issue [#631](https://github.com/elecnix/bellwether/issues/631).
 
-The model's `Spawn` needs `current \notin live`, and `askHerdr` in `src/core/schedule-tick.ts` reads that proof from herdr. A session missing from every pane counts only beside the record's own pane: herdr has dropped the pane, or `pane.process_info` shows the shell in its foreground. An agent in that pane counts as live when herdr leaves its session out, and one under another session holds. So a harness that keeps its own store, or a child after `/clear`, never takes the `SpawnOnDoubt` path. The read leaves every step and variable of the spec as it was, and the table above still speaks for ea280ef.
+The model's `Spawn` needs `current \notin live`, and `askHerdr` in `src/core/schedule-tick.ts` reads that proof from herdr. A session missing from every pane counts only beside the record's own pane: herdr has dropped the pane, or `pane.process_info` shows the shell in its foreground. An agent in that pane counts as live when herdr leaves its session out, and one under another session holds. So a harness that keeps its own store, or a child after `/clear`, never takes the `SpawnOnDoubt` path. A pane where herdr detects no agent while a program holds it goes to delivery, and herdr's refusal there is `RefuseMessage`. The table above speaks for eb9924f.
 
 ### A child's event to its parent, before its release
 

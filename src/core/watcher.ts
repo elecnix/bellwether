@@ -455,6 +455,8 @@ export class Watcher {
     for (const [host, children] of far) {
       const state = this.relayState?.(host);
       if (!state) continue;
+      // A link that never answered is not an outage the watcher can place in time; the child's own start or inactivity notice covers it.
+      if (state.lastConnectedAt === undefined) continue;
       if (state.status !== 'connected') {
         const outage = this.outages.get(host) ?? { since: state.since, children: [], told: false };
         outage.children = children.map((child) => childLabel(child));

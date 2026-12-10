@@ -72,14 +72,16 @@ EXTENDS Naturals, FiniteSets
 \* StrictEpoch: the parent hears a far verdict only under the epoch it
 \*   holds, so a verdict that crosses ahead of its own announcement is lost
 \*   while the parent has already stopped telling that turn.
+\* Outage: adds the Hang and Resume actions, for the notice a halted far daemon
+\*   owes its holder. Every configuration from before this change sets it FALSE.
 \* SilentOutage: a far daemon that halts while the link stays open leaves the
 \*   holder with no notice, rather than one unobserved event per outage.
 CONSTANTS MaxCalls, MaxTurns, MaxRestarts, MaxDrops, MaxRefusals, MaxEnds, Ends,
           RecordBeforeEntry, FreshReceipts, ParentNoCheck, BothOffer, SeedAtFollow, StopAtJudging, SilentStop, StrictEpoch,
-          DropEarly, SilentEnd, ParentNoEndCheck, SilentOutage
+          DropEarly, SilentEnd, ParentNoEndCheck, SilentOutage, Outage
 
 ASSUME MaxCalls \in Nat /\ MaxTurns \in Nat /\ MaxRestarts \in Nat /\ MaxDrops \in Nat /\ MaxRefusals \in Nat
-ASSUME MaxEnds \in Nat /\ Ends \in BOOLEAN /\ DropEarly \in BOOLEAN /\ SilentEnd \in BOOLEAN /\ ParentNoEndCheck \in BOOLEAN /\ SilentOutage \in BOOLEAN
+ASSUME MaxEnds \in Nat /\ Ends \in BOOLEAN /\ DropEarly \in BOOLEAN /\ SilentEnd \in BOOLEAN /\ ParentNoEndCheck \in BOOLEAN /\ SilentOutage \in BOOLEAN /\ Outage \in BOOLEAN
 ASSUME RecordBeforeEntry \in BOOLEAN /\ FreshReceipts \in BOOLEAN /\ ParentNoCheck \in BOOLEAN /\ BothOffer \in BOOLEAN /\ SeedAtFollow \in BOOLEAN /\ StopAtJudging \in BOOLEAN /\ SilentStop \in BOOLEAN /\ StrictEpoch \in BOOLEAN
 
 Notices == {"stuck"} \X (1..MaxCalls) \cup {"idle"} \X (1..MaxTurns) \cup {"exit"} \X {1} \cup {"unreachable", "reachable"} \X (1..MaxRestarts)
@@ -314,7 +316,7 @@ JudgeEnd ==
 \* The far daemon halts without closing its socket or ssh: it stops answering,
 \* and the parent's connection still reads as open. It wakes again with Resume.
 Hang ==
-  /\ Ends /\ ~down /\ ~halted /\ link /\ hangs < MaxRestarts
+  /\ Outage /\ Ends /\ ~down /\ ~halted /\ link /\ hangs < MaxRestarts
   /\ halted' = TRUE /\ hangs' = hangs + 1 /\ outageTold' = FALSE /\ needsReach' = FALSE
   /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals, taken, offered, pFar, pReleased, pBase, pTold, pStuck, net>>
 Resume ==

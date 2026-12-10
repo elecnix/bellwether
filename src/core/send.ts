@@ -304,14 +304,14 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
   // herdr answers agent_not_found for a pane where it lists no agent. For a
   // run still starting that means "not yet", so the line goes once herdr
   // lists the harness, within the start's bound (issue #735).
-  const prompt = async (): Promise<void> => {
+  const prompted = async (prompt: () => Promise<void>): Promise<void> => {
     try {
-      await herdr.agentPrompt(child.paneId, text);
+      await prompt();
     } catch (error) {
       const wait = notListedYet(error, child, input);
       if (wait === undefined) throw error;
       if (!(await harnessListed(herdr, child, wait, input.signal))) throw new HarnessNeverListed(error as HerdrApiError, wait);
-      await herdr.agentPrompt(child.paneId, text);
+      await prompt();
     }
   };
   try {
@@ -320,12 +320,12 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
       // to reach it, and the session path was not available, so herdr types
       // the brief itself into the pane Bellwether just started. The person
       // watching the pane reads the task rather than a path to a file.
-      await prompt();
+      await prompted(() => herdr.agentPrompt(child.paneId, text));
     } else {
       // TODO(api): a harness inbound path retires this for the harnesses that
       // have none yet: a message request in Codex's and Cline's MCP clients, or
       // OpenCode's and Kilo's session message API reached from the daemon.
-      await prompt();
+      await prompted(() => herdr.agentPrompt(child.paneId, text));
     }
     const message = typed({ typed: true });
     return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${reason.replace(/\.$/, '')}.` };

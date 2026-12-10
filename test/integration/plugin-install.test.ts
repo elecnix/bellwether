@@ -27,15 +27,20 @@ const published = process.env['BELLWETHER_PLUGIN_TREE'];
 /** What a checkout builds or installs, and what Claude Code's copy never holds. */
 const NOT_INSTALLED = new Set(['.git', 'node_modules', 'dist', '_site']);
 
-/** Copy the tree the way a marketplace install does: everything tracked, and nothing a checkout made. */
-function copyInstall(from: string, to: string): void {
+/**
+ * Copy the tree the way a marketplace install does: everything tracked, and
+ * nothing a checkout made. A checkout's own plugin/dist, left by a local
+ * `npm run plugin:build`, stays behind unless `keepTree` says the copy is a
+ * published tree that carries it.
+ */
+function copyInstall(from: string, to: string, keepTree = false): void {
   fs.cpSync(from, to, {
     recursive: true,
     filter: (source) => {
       const relative = path.relative(from, source).split(path.sep);
       if (NOT_INSTALLED.has(relative[0] ?? '')) return false;
       // A tree a local `npm run plugin:build` left in the checkout is not what this test builds.
-      return !(relative[0] === 'plugin' && relative[1] === 'dist');
+      return keepTree || !(relative[0] === 'plugin' && relative[1] === 'dist');
     },
   });
 }
@@ -65,7 +70,7 @@ test('a plugin install with no node_modules starts its server and reaches its ow
   const install = path.join(root, 'cache', 'elecnix-plugins', 'bellwether', '0.1.27');
   fs.mkdirSync(install, { recursive: true });
   if (published) {
-    copyInstall(published, install);
+    copyInstall(published, install, true);
   } else {
     copyInstall(repository, install);
     await buildPluginTree(path.join(install, 'plugin'));

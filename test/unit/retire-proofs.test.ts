@@ -10,6 +10,10 @@ const TIP = 'abc123def4567890';
 interface Script {
   /** Whether the tip is an ancestor of the default branch. */
   ancestor?: boolean;
+  /** Whether the tip sits on the default branch's first-parent line, as a commit that branch made itself. */
+  onBaseLine?: boolean;
+  /** The branch's reflog, as `sha<TAB>subject` lines, newest first. */
+  reflog?: string[];
   /** How many of the branch's commits sit on no remote branch. */
   unpushed?: number;
   prs?: { number: number; state: string; headRefOid: string }[];
@@ -24,8 +28,15 @@ function scripted(script: Script): { run: Runner; calls: string[][] } {
     if (command === 'gh') return ok(JSON.stringify(script.prs ?? []));
     const verb = args.slice(1);
     if (verb[0] === 'rev-parse') return ok(`${TIP}\n`);
-    if (verb[0] === 'merge-base') return script.ancestor ? ok() : { code: 1, stdout: '', stderr: '' };
+    if (verb[0] === 'merge-base') {
+      // The tip against the default branch, or a reflog commit against the tip,
+      // which contains only itself here.
+      const inside = verb[3] === TIP ? verb[2] === TIP : script.ancestor;
+      return inside ? ok() : { code: 1, stdout: '', stderr: '' };
+    }
+    if (verb[0] === 'rev-list' && verb[1] === '--first-parent') return ok(script.onBaseLine ? `fff000\n${TIP}\n` : 'fff000\n');
     if (verb[0] === 'rev-list') return ok(`${script.unpushed ?? 0}\n`);
+    if (verb[0] === 'log' && verb[1] === '--walk-reflogs') return ok((script.reflog ?? []).join('\n'));
     return ok();
   };
   return { run, calls };
@@ -40,7 +51,26 @@ const ask = (script: Script) => {
 
 test('proof 1: a branch whose tip the default branch contains is merged', async () => {
   const { safety } = await ask({ ancestor: true, unpushed: 3 });
-  assert.deepEqual(safety, { safe: true, how: 'branch feat is merged into origin/main', sha: 'abc123def4567890' });
+  assert.deepEqual(safety, { safe: true, how: 'branch feat is merged into origin/main', sha: 'abc123def4567890' }, 'a tip off the first-parent line came in by a merge');
+
+  const fastForwarded = await ask({ ancestor: true, onBaseLine: true, reflog: [`${TIP}\tcommit: the work`, 'base01\tbranch: Created from origin/main'] });
+  assert.deepEqual(fastForwarded.safety, { safe: true, how: 'branch feat is merged into origin/main', sha: TIP }, 'a fast-forward merge of a commit made on the branch');
+});
+
+test('proof 1 refuses a branch with no commit of its own, which the default branch contains trivially (issue #599)', async () => {
+  const unmoved = `branch feat has no commit of its own: its tip ${TIP.slice(0, 12)} is a commit of origin/main, and no commit on its reflog was made on it, so being inside origin/main proves nothing about its work`;
+  const cut = await ask({ ancestor: true, onBaseLine: true, reflog: [`${TIP}\tbranch: Created from origin/main`] });
+  assert.deepEqual(cut.safety, { safe: false, how: unmoved, sha: TIP, noOwnCommit: true });
+  assert.ok(!cut.calls.some((call) => call.includes('--not') && call.includes('--remotes')), 'a remote holding the base proves nothing either');
+
+  const noReflog = await ask({ ancestor: true, onBaseLine: true, unpushed: 0 });
+  assert.deepEqual(noReflog.safety, { safe: false, how: unmoved, sha: TIP, noOwnCommit: true }, 'a bare repository may keep no reflog for the cut');
+
+  const followed = await ask({ ancestor: true, onBaseLine: true, reflog: [`${TIP}\tmerge origin/main: Fast-forward`, 'old999\tcommit: discarded', 'base01\tbranch: Created from origin/main'] });
+  assert.equal(followed.safety.noOwnCommit, true, 'a commit the tip does not contain is not merged work');
+
+  const viaPr = await ask({ ancestor: true, onBaseLine: true, prs: [{ number: 7, state: 'MERGED', headRefOid: TIP }] });
+  assert.deepEqual(viaPr.safety, { safe: true, how: 'branch feat is pushed and pull request #7 is merged', sha: TIP, pr: 7 }, 'a merged pull request that points at the tip still proves it');
 });
 
 test('proof 2: a branch whose every commit is on a remote branch is safe, and gh is not asked', async () => {

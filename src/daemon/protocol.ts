@@ -882,6 +882,38 @@ export interface RelayWatchRequest {
 }
 
 /**
+ * Record a child of a parent on another machine, from `bellwether
+ * relay-register`, which a parent's daemon runs here over SSH (issue #486).
+ * The daemon is the relay record's only writer, so the verb writes the files a
+ * harness opens and sends the record here. Needs no hello. Added without a
+ * protocol bump: a daemon that predates it answers unknown_type, and the verb
+ * names the release.
+ */
+export interface RelayRegisterRequest {
+  type: 'relay-register';
+  id: string;
+  childId: string;
+  name: string;
+  kind: string;
+  parentId: string;
+  cwd?: string;
+  brief?: string;
+  registeredAt: string;
+}
+
+/**
+ * Remove what `relay-register` wrote for a child that is gone, from `bellwether
+ * relay-cleanup` (issue #486). The answer is a result whose text is the JSON of
+ * `RelayCleanupAnswer`. Needs no hello, and was added without a protocol bump,
+ * as `relay-register` was.
+ */
+export interface RelayCleanupRequest {
+  type: 'relay-cleanup';
+  id: string;
+  childId: string;
+}
+
+/**
  * Remove a watch for a person, from `bellwether watch remove`. Needs no hello,
  * because the person is not a session. Added without a protocol bump: a daemon
  * that predates it answers unknown_type, and the command names the release.
@@ -1142,7 +1174,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1191,6 +1223,8 @@ export const REQUEST_TYPES = [
   'watch-ack',
   'relay-watch',
   'watch-remove',
+  'relay-register',
+  'relay-cleanup',
   'plugin-hello',
   'plugin-tools',
   'tool-result',
@@ -2113,6 +2147,24 @@ export function parseRequest(line: string): DaemonRequest {
       const name = text(value['name']);
       if (!id || !name) throw new ProtocolError('invalid_plugin_revoke', 'a plugin-revoke needs an id and a name');
       return { type: 'plugin-revoke', id, name };
+    }
+    case 'relay-register': {
+      const id = text(value['id']);
+      const childId = text(value['childId']);
+      const name = text(value['name']);
+      const kind = text(value['kind']);
+      const parentId = text(value['parentId']);
+      const registeredAt = text(value['registeredAt']);
+      if (!id || !childId || !name || !kind || !parentId || !registeredAt) throw new ProtocolError('invalid_relay_register', 'a relay-register request needs an id, a child id, a name, a kind, a parent id and a start time');
+      const cwd = text(value['cwd']);
+      const brief = text(value['brief']);
+      return { type: 'relay-register', id, childId, name, kind, parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt };
+    }
+    case 'relay-cleanup': {
+      const id = text(value['id']);
+      const childId = text(value['childId']);
+      if (!id || !childId) throw new ProtocolError('invalid_relay_cleanup', 'a relay-cleanup request needs an id and a child id');
+      return { type: 'relay-cleanup', id, childId };
     }
     case 'watch-remove': {
       const id = text(value['id']);

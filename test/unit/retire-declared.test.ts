@@ -116,3 +116,24 @@ test('a departure keeps whether the record said the place was the child\'s (issu
   recordDeparture(undeclared, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' });
   assert.equal(undeclared.departures?.[0]?.owned, undefined, 'a place no record declared is not');
 });
+
+test('a session outside any git worktree whose record claims none retires, and its directory stays (issue #639)', async (t) => {
+  const w = await world(t, { cwd: '/work', ownsWorktree: undefined });
+  w.git.dirs.add('/work');
+  const text = await requestRetirement(caller, w.git, 'done');
+  assert.match(text, /^Retirement requested for feat-x: Your working directory \/work is not a git worktree, so retirement leaves it in place\. Nothing has been removed\./);
+  assert.ok(w.child().retireRequestedAt, 'the request is on the record');
+  assert.deepEqual(w.child().retireIntent, { reason: 'done', kept: 'Its working directory /work is not a git worktree, so retirement leaves it in place.' });
+  assert.deepEqual(w.git.calls, [], 'nothing was removed');
+  // agent_stop says the same of the same directory.
+  assert.equal(await retireOnStop(w.parentId, { ...w.child(), retireRequestedAt: undefined, retireIntent: undefined }, w.git), 'Its working directory /work is not a git worktree, so retirement leaves it in place.');
+});
+
+test('a refusal names the check that failed: the session, the worktree or the branch (issue #639)', async (t) => {
+  const w = await world(t, { cwd: '/work', ownsWorktree: true });
+  w.git.dirs.add('/work');
+  await assert.rejects(requestRetirement({ childId: 'c-unknown', paneId: 'w9:p9' }, w.git), /^RetireRefused: The session check failed: /);
+  await assert.rejects(requestRetirement(caller, w.git), /^RetireRefused: The worktree check failed: \/work is not a git worktree Bellwether can retire/, 'a directory the spawn claimed as a worktree and is none');
+  w.git.add('/work/x/detached', { repo: REPO });
+  await assert.rejects(requestRetirement(caller, w.git, undefined, '/work/x/detached'), /^RetireRefused: The branch check failed: \/work\/x\/detached has no branch checked out/);
+});

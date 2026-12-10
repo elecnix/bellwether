@@ -65,11 +65,19 @@ export function inboxPluginEnabled(where: { cwd?: string; env: NodeJS.ProcessEnv
  * to one value: read as a list, the two-argument form swallowed the prompt
  * that followed it.
  */
-export function channelArgs(entries: readonly string[], policy: ChannelPolicy = readChannelPolicy()): string[] {
-  // An entry this machine's policy admits loads on --channels, without a
-  // dialog. Everything else loads as a development channel, behind the dialog
-  // Bellwether answers for the sessions it starts (issue #561).
-  return entries.map((entry) => (policyAllows(entry, policy) ? `--channels=${entry}` : `--dangerously-load-development-channels=${entry}`));
+export function channelArgs(entries: readonly string[], admitted?: readonly string[], policy?: ChannelPolicy): string[] {
+  // An entry the policy of the machine that runs the session admits loads on
+  // --channels, without a dialog. Everything else loads as a development
+  // channel, behind the dialog Bellwether answers for the sessions it starts
+  // (issue #561). A far child's machine names what it admits, and this
+  // machine's policy never stands in for it (issue #714).
+  const admits = admitted ? (entry: string) => admitted.includes(entry) : admittedHere(policy);
+  return entries.map((entry) => (admits(entry) ? `--channels=${entry}` : `--dangerously-load-development-channels=${entry}`));
+}
+
+/** Whether this machine's Claude Code loads an entry on --channels, read from its managed settings once. */
+function admittedHere(policy: ChannelPolicy = readChannelPolicy()): (entry: string) => boolean {
+  return (entry) => policyAllows(entry, policy);
 }
 
 /**
@@ -120,7 +128,8 @@ const claudeChannels: ChannelForm = {
     if (reach.plugins.has(`${plugin[1]}@${plugin[2]}`)) return undefined;
     return `${value} names a plugin machine ${where.machine} has not installed: ${claudePluginsFile(where.env)} holds no ${plugin[1]}@${plugin[2]}. Run \`/plugin install ${plugin[1]}@${plugin[2]}\` there, or drop the entry from add_channels.`;
   },
-  args: channelArgs,
+  args: (entries, admitted) => channelArgs(entries, admitted),
+  admits: (entry) => policyAllows(entry, readChannelPolicy()),
 };
 
 /**
@@ -195,7 +204,7 @@ export const claude: HarnessEntry = {
   // of its own; the plugin is what gives it its tools.
   parentChannels: [CLAUDE_PLUGIN_CHANNEL],
   resumesOwnSession: true,
-  launchArgs({ model, extra = [], resume = [], files, channels }) {
+  launchArgs({ model, extra = [], resume = [], files, channels, admitted }) {
     // A child loads its own server, which the spawn wrote. A session the
     // caller names channels for loads those instead, and a session with no
     // Bellwether server of its own loads none.
@@ -208,7 +217,7 @@ export const claude: HarnessEntry = {
       // gains its Notification hook, loses a duplicate Bellwether plugin, and
       // keeps the rest of the operator's own settings.
       ...(files.claudeSettingsFile ? [`--settings=${files.claudeSettingsFile}`] : []),
-      ...channelArgs(loading),
+      ...channelArgs(loading, admitted),
       ...resume,
       ...extra,
     ];

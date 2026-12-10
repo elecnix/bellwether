@@ -92,6 +92,7 @@ import { pluginToolName } from '../core/plugin-tools.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from './resume-service.ts';
 import { readPresets } from '../core/watch-plugins.ts';
 import { visibleTo } from '../core/plugins.ts';
+import { cleanupRelayChild, registerRelayChild } from '../core/relay-register.ts';
 
 /**
  * The roster for entries about to reach a parent, when one is due. Only an
@@ -2047,6 +2048,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A query over the registry this daemon writes, the sessions connected now and the parents it watches.
         const connected = [...attached.values()].map((entry) => ({ parentId: entry.parentId, connectedAt: entry.connectedAt, ...(entry.parent.childId ? { childId: entry.parent.childId } : {}) }));
         reply({ type: 'ancestry', id: request.id, answer: ancestry(request.agent, listParents(), { connected, watched: [...services.keys()] }) });
+        return;
+      }
+      if (request.type === 'relay-register') {
+        // `bellwether relay-register`, run here by a parent's daemon over SSH: the record, written by its one writer (issue #486).
+        const { type: _type, id, ...run } = request;
+        const record = registerRelayChild(run);
+        log(`relay: registered child ${record.childId} of parent ${record.parentId}${record.unforwarded ? `, with ${record.unforwarded} report(s) of an earlier run still waiting` : ''}`);
+        reply({ type: 'result', id, text: JSON.stringify(record) });
+        return;
+      }
+      if (request.type === 'relay-cleanup') {
+        // `bellwether relay-cleanup`: the count of waiting entries and the record's write in one step, so no acknowledgement lands between them (issue #486).
+        const answer = cleanupRelayChild(request.childId);
+        log(`relay: cleaned up child ${request.childId}${answer.waiting ? `, whose record stays retired while ${answer.waiting} entr${answer.waiting === 1 ? 'y waits' : 'ies wait'}` : ''}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
       if (request.type === 'watch-remove') {

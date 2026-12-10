@@ -178,9 +178,10 @@ test('a command with no herdr variable reads the session from the machine file, 
 
 test('the session a running daemon watches is read from its environment', async (t) => {
   const space = scratch(t);
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { env: { ...process.env, HERDR_SESSION: 'hosttest' }, stdio: 'ignore' });
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("up\\n"); setTimeout(() => {}, 30000)'], { env: { ...process.env, HERDR_SESSION: 'hosttest' }, stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => child.kill());
-  await new Promise((resolve) => child.once('spawn', resolve));
+  // 'spawn' can fire before the exec, while /proc still shows this process's environment, so wait for the child's own line.
+  await new Promise((resolve) => child.stdout.once('data', resolve));
   assert.equal(socketOfRunningDaemon(child.pid as number), space.socket('hosttest'));
 });
 

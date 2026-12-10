@@ -114,9 +114,15 @@ const ESTABLISH_ATTEMPTS = 4;
  */
 export const SESSION_IDENTITY = ['BELLWETHER_PARENT', 'BELLWETHER_CHILD', 'BELLWETHER_CHILD_NAME', 'BELLWETHER_DEPTH', 'BELLWETHER_HARNESS', 'BELLWETHER_ROUTE', 'BELLWETHER_ROUTE_TIER', 'BELLWETHER_ROUTE_KEY_FILE', 'HERDR_PANE_ID', 'CLAUDE_CODE_SESSION_ID'] as const;
 
-/** The environment a daemon starts with: the caller's, less any session identity. */
-export function daemonEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
-  const next: NodeJS.ProcessEnv = { ...env, BELLWETHER_HOME: home };
+/**
+ * The environment a daemon starts with: the caller's, less any session
+ * identity, with the home and the socket the client connects through. Both
+ * come from the client's one pair, never one from the client and the other
+ * from whatever the environment names when the client starts the daemon, so a
+ * process the daemon starts reads one Bellwether (issue #583).
+ */
+export function daemonEnv(env: NodeJS.ProcessEnv, home: string, socketPath: string): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...env, BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: socketPath };
   for (const key of SESSION_IDENTITY) delete next[key];
   return next;
 }
@@ -1163,7 +1169,7 @@ function spawnDaemon(home: string, socketPath: string, entry?: string, starter?:
       stdio: ['ignore', log, log],
       // Never the caller's directory, which for a child is its worktree.
       cwd: home,
-      env: { ...daemonEnv(process.env, home), ...(starter ? { [STARTER_VARIABLE]: JSON.stringify(starter) } : {}) },
+      env: { ...daemonEnv(process.env, home, socketPath), ...(starter ? { [STARTER_VARIABLE]: JSON.stringify(starter) } : {}) },
     });
   } finally {
     // The child holds its own copy of the handle.

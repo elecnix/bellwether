@@ -73,6 +73,7 @@ Bellwether replies that the answer is unknown, marks the message `relayInDoubt` 
 
 That daemon answers who watches the pane, because its registry lists the children of the parents on that machine, and its relay records list the adoptions of parents on other machines. Once a parent frees a child, its record serves the pair's messages alone, so the pane is free to adopt (issue [#564](https://github.com/elecnix/bellwether/issues/564)). Bellwether refuses an adoption in four cases, and each refusal says why:
 
+- this machine's `machine.json` doesn't record a herdr, so it has no saved machines, and the error gives the `bellwether machine herdr` command that sets one;
 - herdr has no saved machine by that name, and the error lists the saved ones;
 - herdr recognizes no agent in that pane;
 - a parent already watches that pane, on that machine, through an earlier adoption from a third machine, or through a child that a parent on a third machine started there, and the error gives that parent and the child's name;

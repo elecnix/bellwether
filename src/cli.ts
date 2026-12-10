@@ -73,7 +73,7 @@ import { describeIntegrations, integrationOf, listIntegrations } from './core/he
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
 import { dropStagedCross, movedSessionLines } from './core/parent-crossing.ts';
 import { runRemoteBellwether } from './core/ssh.ts';
-import { resolveMachine } from './core/machine.ts';
+import { NoMachineHerdr, resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
@@ -666,7 +666,9 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
   try {
     hosts = await within(knownHosts(lister), signal, budgetMs);
   } catch (error) {
-    console.log(`  info  move: the saved herdr machines could not be listed (${(error as Error).message}), so only this machine is checked`);
+    // A machine file that names no herdr is a finding about this machine, not a failed listing (issue #775).
+    if (error instanceof NoMachineHerdr) console.log(`  info  move: ${error.message} Until then only this machine is checked.`);
+    else console.log(`  info  move: the saved herdr machines could not be listed (${(error as Error).message}), so only this machine is checked`);
     hosts = [LOCAL_HOST];
   }
   const children = listParents().flatMap((parent) => parent.children).filter((child): child is ChildRecord & { harness: MovableHarness } => !child.exitedAt && harnessNamed(child.harness)?.movable === true);

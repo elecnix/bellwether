@@ -986,6 +986,8 @@ export class RelayLinks {
     if (link.closing || this.stopped) return;
     const was = link.state.status;
     link.state.attempts += 1;
+    // The attempt's own time has a field of its own, in this link's memory only, and `lastConnectedAt` keeps the last hello (issue #514).
+    link.state.lastAttemptAt = this.iso();
     // The two endings get a field each, so a stop is never read as a fault and a fault never hides behind a stop.
     if (ended.kind === 'error') link.state.lastError = ended.reason;
     else {
@@ -1260,6 +1262,7 @@ export class RelayLinks {
   }
 
   private remember(link: Link): void {
+    // The attempt time stays out: it is what this daemon is doing now, and a later daemon has not tried until it does (issue #514).
     const { lastDrainAt, lastConnectedAt, lastError, lastStoppedAt, lastStopReason, target } = link.state;
     this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastError ? { lastError } : {}), ...(lastStoppedAt ? { lastStoppedAt } : {}), ...(lastStopReason ? { lastStopReason } : {}) };
     // One machine keeps one entry, under the name a person reads now (issue #445). An entry under a spelling
@@ -1310,6 +1313,7 @@ export interface RelayMemory {
   /** The SSH target the host resolved to, which a hand-over reads ssh's configuration for (issue #245). */
   target?: string;
   lastDrainAt?: string;
+  /** When a far daemon last answered the relay. A failed attempt never writes it, and it outlives the daemon (issue #514). */
   lastConnectedAt?: string;
   /** Why the newest connection failed, when it failed rather than stopped. */
   lastError?: string;

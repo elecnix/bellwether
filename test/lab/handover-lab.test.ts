@@ -6,6 +6,7 @@
 // sockets and herdr server all sit under the test's own root.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,7 +35,7 @@ async function until<T>(probe: () => Promise<T | undefined> | T | undefined, wha
 
 test('an older session keeps hearing from its child in a real pane across a hand-over', { skip, timeout: 120_000 }, async (t) => {
   const lab = await startLab();
-  const root = fs.mkdtempSync('/tmp/bw-hol-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-hol-'));
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   const previous = process.env['BELLWETHER_HOME'];

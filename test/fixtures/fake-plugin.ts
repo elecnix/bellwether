@@ -34,6 +34,7 @@ export const FAKE_PARAMS = {
     ignoreStop: { type: 'boolean' },
     filterCursor: { type: 'integer' },
     raw: { type: 'array', items: { type: 'string' } },
+    allocateMb: { type: 'integer', minimum: 0 },
   },
 };
 
@@ -52,6 +53,7 @@ export interface PluginOverrides {
   env?: string[];
   doneOnExit?: boolean;
   linesKind?: string;
+  memoryMb?: number;
   /** Run this file as the plugin. */
   runnable?: boolean;
 }
@@ -106,6 +108,8 @@ interface Script {
   ignoreStop?: boolean;
   filterCursor?: number;
   raw?: string[];
+  /** Allocate and touch this many MiB after init, and keep them. */
+  allocateMb?: number;
 }
 
 async function runPlugin(): Promise<void> {
@@ -170,6 +174,9 @@ async function runPlugin(): Promise<void> {
   });
 
   await initDone;
+  const kept: Buffer[] = [];
+  for (let n = 0; n < (script.allocateMb ?? 0); n += 1) kept.push(Buffer.alloc(1024 * 1024, 1));
+  if (kept.length) note(`allocated ${kept.length} MiB`);
   const run = (script as Script & { run?: number }).run ?? 1;
   if (script.hang) {
     setInterval(() => {}, 60_000);

@@ -22,6 +22,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { runsAsScript } from './entry.ts';
 
@@ -33,6 +34,8 @@ export const RUN_FILE_VARIABLE = 'BELLWETHER_TEST_RUN_FILE';
 export const HANDLES_MARKER = '[test-run] open handles:';
 /** The signal that asks a file for its open handles. */
 export const HANDLES_SIGNAL = 'SIGUSR2';
+/** The file a file's preload writes its temporary root's path to, so the runner can check the root once the file ends (issue #605). */
+export const ROOT_RECORD_VARIABLE = 'BELLWETHER_TEST_ROOT_RECORD';
 
 export interface RunOptions {
   files: string[];
@@ -54,6 +57,15 @@ export interface FileResult {
   bounded: boolean;
   /** What each process the file left behind ran, which the runner then killed. */
   leftover: string[];
+  /** The temporary root the file left behind, with what it held, which the runner then removed. */
+  rootLeft?: { root: string; entries: string[] };
+  /** Whether a write the file made ran out of quota. */
+  quota: boolean;
+}
+
+/** Whether a file's run failed: a test failed, the file met its bound, or it left its temporary root. */
+export function failedRun(result: FileResult): boolean {
+  return result.code !== 0 || result.bounded || result.rootLeft !== undefined;
 }
 
 interface Parsed {
@@ -189,11 +201,12 @@ export async function reap(group: number, token: string, graceMs = 2_000): Promi
 export function runFile(file: string, options: Pick<RunOptions, 'fileTimeoutMs' | 'nodeFlags' | 'cwd'>, onStart?: (child: ChildProcess, token: string) => void): Promise<FileResult & { output: string }> {
   const token = randomUUID();
   const started = Date.now();
+  const record = path.join(os.tmpdir(), `bw-test-root-${token}`);
   const child = spawn(process.execPath, [...options.nodeFlags, file], {
     cwd: options.cwd,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, [RUN_TOKEN_VARIABLE]: token, [RUN_FILE_VARIABLE]: path.resolve(options.cwd, file) },
+    env: { ...process.env, [RUN_TOKEN_VARIABLE]: token, [RUN_FILE_VARIABLE]: path.resolve(options.cwd, file), [ROOT_RECORD_VARIABLE]: record },
   });
   onStart?.(child, token);
   let output = '';
@@ -217,10 +230,37 @@ export function runFile(file: string, options: Pick<RunOptions, 'fileTimeoutMs' 
         const ms = Date.now() - started;
         if (bounded) output += `\n✖ ${file} did not exit within its bound of ${seconds(options.fileTimeoutMs)}, so the runner ended it. A test that settles cannot end the file while a handle stays open.\n`;
         if (leftover.length) output += `\n⚠ ${file} left ${leftover.length} process${leftover.length === 1 ? '' : 'es'} running, which the runner ended:\n${leftover.map((command) => `  ${command}`).join('\n')}\n`;
-        resolve({ file, code, signal, ms, bounded, leftover, output });
+        // Every process the file started has ended, so its temporary root is
+        // gone unless something wrote there after the preload removed it.
+        const rootLeft = leftRoot(record);
+        if (rootLeft && code === 0 && !bounded) output += `\n✖ ${file} left its temporary root ${rootLeft.root} behind, holding ${rootLeft.entries.join(', ') || 'nothing'}, which the runner removed. A process that writes there after the file's preload removed the root is still running when the file ends, or it was started by an exit handler.\n`;
+        const quota = code !== 0 && /\bEDQUOT\b/.test(output);
+        if (quota) output += `\n✖ ${file} failed on a full disk: a write returned EDQUOT, so the quota on ${os.tmpdir()} ran out. The failure says nothing about the code. Free space there, or point TMPDIR at a file system with room, and run the file again.\n`;
+        resolve({ file, code, signal, ms, bounded, leftover, ...(rootLeft && code === 0 && !bounded ? { rootLeft } : {}), quota, output });
       });
     });
   });
+}
+
+/** The temporary root a file's preload recorded, when it still exists, with what it holds. The runner removes both. */
+function leftRoot(record: string): { root: string; entries: string[] } | undefined {
+  let root: string;
+  try {
+    root = fs.readFileSync(record, 'utf8').trim();
+  } catch {
+    return undefined;
+  } finally {
+    fs.rmSync(record, { force: true });
+  }
+  if (!root || !fs.existsSync(root)) return undefined;
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(root).sort();
+  } catch {
+    // A root that is not a directory any more still counts.
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+  return { root, entries };
 }
 
 function seconds(ms: number): string {
@@ -242,16 +282,16 @@ export async function runAll(options: RunOptions): Promise<FileResult[]> {
         RUNNING.set(child, token);
       });
       if (running) RUNNING.delete(running);
-      const ok = result.code === 0 && !result.bounded;
+      const ok = !failedRun(result);
       options.write(`${ok ? '✔' : '✖'} ${file} (${seconds(result.ms)})\n${result.output.replace(/\n*$/, '\n')}\n`);
       results.push(result);
     }
   };
   await Promise.all(Array.from({ length: Math.min(options.concurrency, options.files.length) }, worker));
-  const failed = results.filter((result) => result.code !== 0 || result.bounded);
+  const failed = results.filter(failedRun);
   const leaking = results.filter((result) => result.leftover.length);
   options.write(`test-run: ${results.length} file${results.length === 1 ? '' : 's'}, ${results.length - failed.length} passed, ${failed.length} failed.\n`);
-  for (const result of failed) options.write(`  ✖ ${result.file}${result.bounded ? `: ended at its bound of ${seconds(options.fileTimeoutMs)}` : result.signal ? `: ended by ${result.signal}` : ''}\n`);
+  for (const result of failed) options.write(`  ✖ ${result.file}${result.bounded ? `: ended at its bound of ${seconds(options.fileTimeoutMs)}` : result.signal ? `: ended by ${result.signal}` : result.rootLeft ? `: left its temporary root ${result.rootLeft.root}` : result.quota ? ': a write ran out of quota' : ''}\n`);
   for (const result of leaking) options.write(`  ⚠ ${result.file}: left ${result.leftover.length} process${result.leftover.length === 1 ? '' : 'es'}, ended by the runner\n`);
   return results;
 }
@@ -283,5 +323,5 @@ if (runsAsScript(import.meta.url)) {
     });
   }
   const results = await runAll({ files, concurrency: parsed.concurrency, fileTimeoutMs: parsed.fileTimeoutMs, nodeFlags: parsed.nodeFlags, cwd: process.cwd(), write: (text) => process.stdout.write(text) });
-  process.exitCode = results.some((result) => result.code !== 0 || result.bounded) ? 1 : 0;
+  process.exitCode = results.some(failedRun) ? 1 : 0;
 }

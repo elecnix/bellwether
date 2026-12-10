@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -33,7 +34,7 @@ interface Space {
 
 /** A scratch machine under /tmp with its own home, socket and no herdr behind the tools. */
 function space(t: { after: (fn: () => Promise<void>) => void }): Space {
-  const root = fs.mkdtempSync('/tmp/bw-log-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-log-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   const home = path.join(root, '.bellwether');

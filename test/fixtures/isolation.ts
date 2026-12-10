@@ -9,7 +9,7 @@ import module from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { HANDLES_MARKER, HANDLES_SIGNAL, RUN_FILE_VARIABLE } from '../../scripts/test-run.ts';
+import { HANDLES_MARKER, HANDLES_SIGNAL, ROOT_RECORD_VARIABLE, RUN_FILE_VARIABLE } from '../../scripts/test-run.ts';
 
 /** A test file that a `node --test` run started with no limit on the files at once. */
 export class UnboundedTestRun extends Error {
@@ -76,8 +76,77 @@ export class LiveBellwetherError extends Error {
   }
 }
 
-/** The root this process's default home and socket live under. */
-export const ISOLATION_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-test-'));
+/** The checkout these tests run from. */
+const CHECKOUT = path.resolve(import.meta.dirname, '../..');
+
+/** A path with its links resolved, or as given once it does not exist. */
+function real(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+/** A TMPDIR inside the checkout, where the fake programs a test writes load as ES modules (issue #579). */
+export class TmpdirInsideCheckout extends Error {
+  constructor(tmpdir: string) {
+    super(`TMPDIR is ${tmpdir}, inside the checkout ${CHECKOUT}, where a test's scripts load as ES modules under its package.json. Point TMPDIR outside the checkout, or unset it to use the system default.`);
+    this.name = 'TmpdirInsideCheckout';
+  }
+}
+
+/** A temporary directory that has run out of quota, named as such so no case reads as a defect in the code (issue #579). */
+export class TemporaryQuotaExceeded extends Error {
+  constructor(base: string, cause: Error) {
+    super(`the temporary directory ${base} is out of quota (${cause.message}), so no test file can make its root there. The failure says nothing about the code. Free space there, or point TMPDIR at a file system with room.`);
+    this.name = 'TemporaryQuotaExceeded';
+  }
+}
+
+/**
+ * The longest path a case makes under its root that must fit in a Unix socket
+ * address, such as `bw-observer-XXXXXX/here/.bellwether/daemon.sock`, with room
+ * to spare. macOS caps a socket path at 104 bytes and Linux at 108.
+ */
+const SOCKET_ROOM = 64;
+const SOCKET_CAP = process.platform === 'darwin' ? 104 : 108;
+
+/**
+ * Where this process makes its root: the temporary directory it was given,
+ * unless that sits inside the checkout, which the preload refuses. On macOS a
+ * base too long for the sockets the cases open, as /var/folders is, gives way
+ * to /tmp.
+ */
+export function scratchBase(base = os.tmpdir()): string {
+  const resolved = real(base);
+  const checkout = real(CHECKOUT);
+  if (resolved === checkout || resolved.startsWith(`${checkout}${path.sep}`)) throw new TmpdirInsideCheckout(base);
+  // Only macOS: its default sits under /var/folders, and its /tmp has no quota.
+  // On Linux /tmp is often a tmpfs with a per-user quota, the one this guard
+  // keeps the suite out of, so a long base stays as it is there.
+  if (process.platform === 'darwin' && resolved.length + 'bwt-XXXXXX/'.length + SOCKET_ROOM > SOCKET_CAP) return '/tmp';
+  return base;
+}
+
+function makeRoot(): string {
+  const base = scratchBase();
+  try {
+    return fs.mkdtempSync(path.join(base, 'bwt-'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EDQUOT' || (error as NodeJS.ErrnoException).code === 'ENOSPC') throw new TemporaryQuotaExceeded(base, error as Error);
+    throw error;
+  }
+}
+
+/**
+ * The root this process's default home and socket live under. The preload
+ * owns it: every root a case makes under os.tmpdir() lands inside it, because
+ * TMPDIR names it from here on, and the preload removes it when the process
+ * exits, after a failure too (issue #605).
+ */
+export const ISOLATION_ROOT = makeRoot();
+process.env['TMPDIR'] = ISOLATION_ROOT;
 
 process.env['BELLWETHER_HOME'] = path.join(ISOLATION_ROOT, 'home');
 process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(ISOLATION_ROOT, 'home', 'daemon.sock');
@@ -153,6 +222,9 @@ net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
 // (issue #583). Only the file's own process answers: a process that a test
 // starts with this preload runs another script.
 if (process.env[RUN_FILE_VARIABLE] && process.argv[1] && path.resolve(process.argv[1]) === process.env[RUN_FILE_VARIABLE]) {
+  // The runner checks this root once the file and everything it started have ended (issue #605).
+  const record = process.env[ROOT_RECORD_VARIABLE];
+  if (record) fs.writeFileSync(record, ISOLATION_ROOT);
   process.on(HANDLES_SIGNAL, () => {
     fs.writeSync(2, `\n${HANDLES_MARKER} ${JSON.stringify(process.getActiveResourcesInfo())}\n`);
   });

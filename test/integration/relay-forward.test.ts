@@ -10,6 +10,7 @@
 // from the bridge the link runs there, as it would in use.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -50,7 +51,7 @@ function inHome<T>(home: string, fn: () => T): T {
 
 function world(t: test.TestContext): World {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-forward-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-forward-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));

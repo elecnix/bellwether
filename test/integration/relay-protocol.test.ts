@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -148,7 +149,7 @@ function useHome(t: test.TestContext, dir: string): void {
 
 /** A daemon of this code on a home of its own, claiming `protocol` when one is given (a mixed-fleet drill). */
 async function daemonAt(t: test.TestContext, protocol?: number): Promise<Space> {
-  const root = fs.mkdtempSync('/tmp/bw-relay-proto-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-relay-proto-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const dir = path.join(root, 'box', '.bellwether');
   fs.mkdirSync(dir, { recursive: true });
@@ -310,7 +311,7 @@ async function unfixedDaemon(socketPath: string): Promise<FakeOlderDaemon> {
 }
 
 test('a relay that meets a daemon from before this fix steps its offer down, and keeps the connection (issue #414)', async (t) => {
-  const root = fs.mkdtempSync('/tmp/bw-relay-unfixed-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-relay-unfixed-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
@@ -352,7 +353,7 @@ test('a relay that meets a daemon from before this fix steps its offer down, and
 });
 
 test('a daemon a protocol behind exchanges a report and a request with one a protocol ahead over the relay (issue #414)', async (t) => {
-  const root = fs.mkdtempSync('/tmp/bw-relay-pair-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-relay-pair-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');

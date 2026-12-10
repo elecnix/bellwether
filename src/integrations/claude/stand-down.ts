@@ -8,20 +8,18 @@
 // child id.
 //
 // stdout carries the MCP protocol, so nothing is logged to it.
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { BELLWETHER_VERSION } from '../../core/version.ts';
+import { McpServer } from './mcp-server.ts';
 
-const mcp = new Server(
+const mcp = new McpServer(
   { name: 'bellwether-stand-down', version: BELLWETHER_VERSION },
   { capabilities: { tools: {} }, instructions: 'This server stands in for a second Bellwether server, so this session has one set of Bellwether tools. It offers none itself.' },
 );
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+mcp.setRequestHandler('tools/list', () => ({ tools: [] }));
 
 const quit = (): never => process.exit(0);
 process.stdin.on('end', quit);
 process.stdin.on('close', quit);
 process.on('SIGTERM', quit);
 mcp.onclose = quit;
-await mcp.connect(new StdioServerTransport());
+mcp.connect();

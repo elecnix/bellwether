@@ -14,7 +14,7 @@
 //
 // When none holds herdr, the result is an error that names each place it
 // looked, and `bellwether doctor` prints it for the daemon (`daemonHerdrLine`).
-import { execFile } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,15 +38,73 @@ function isExecutableFile(file: string): boolean {
   }
 }
 
-/** The PATH the login shell sets up, or why there is none. A profile may print text, so the PATH is read from a marked line. */
+/**
+ * The PATH the login shell sets up, or why there is none. A profile may print
+ * text, so the PATH is read from a marked line. The shell reads an empty input,
+ * because a profile that reads its input would otherwise wait for the whole
+ * timeout. It runs in a process group of its own, and a timeout ends the group
+ * with SIGKILL and no grace, since the probe writes nothing, so a process the
+ * profile started does not outlive a shell that ran out its time.
+ */
 function loginShellPath(shell: string, env: NodeJS.ProcessEnv): Promise<{ path: string } | { error: string }> {
   return new Promise((resolve) => {
-    execFile(shell, ['-l', '-c', `printf '\\n${MARKER}%s\\n' "$PATH"`], { env, timeout: LOGIN_SHELL_MS, encoding: 'utf8' }, (error, stdout) => {
-      const line = String(stdout).split('\n').find((entry) => entry.startsWith(MARKER));
+    let child: ChildProcess;
+    try {
+      child = spawn(shell, ['-l', '-c', `printf '\\n${MARKER}%s\\n' "$PATH"`], { env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (error) {
+      resolve({ error: (error as Error).message });
+      return;
+    }
+    let stdout = '';
+    let timedOut = false;
+    let settled = false;
+    // A process the profile started on purpose, such as ssh-agent, may keep its
+    // copy of the output open after the shell exits, so the lookup ends on the
+    // marked line or on the shell's exit and never waits for the pipe to close.
+    const settle = (error: string | undefined): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(drain);
+      child.stdout?.destroy();
+      const line = stdout.split('\n').find((entry) => entry.startsWith(MARKER));
       if (line !== undefined) return resolve({ path: line.slice(MARKER.length) });
-      resolve({ error: error ? error.message : 'it printed no PATH' });
+      resolve({ error: timedOut ? `it did not finish within ${LOGIN_SHELL_MS} ms` : (error ?? 'it printed no PATH') });
+    };
+    let drain: NodeJS.Timeout | undefined;
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+      if (new RegExp(`(^|\\n)${MARKER}[^\\n]*\\n`).test(stdout)) settle(undefined);
     });
+    // Only a shell that runs out its time has its group ended: what a profile
+    // starts beside a shell that finished is the person's.
+    const timer = setTimeout(() => {
+      timedOut = true;
+      endGroup(child.pid);
+      settle(undefined);
+    }, LOGIN_SHELL_MS);
+    child.once('error', (error) => settle(error.message));
+    // The shell's last output may still be in the pipe when it exits.
+    child.once('exit', (code, signal) => {
+      drain = setTimeout(() => settle(code === 0 ? undefined : `it exited with ${signal ?? `status ${code}`}`), 100);
+    });
+    child.once('close', (code, signal) => settle(code === 0 ? undefined : `it exited with ${signal ?? `status ${code}`}`));
   });
+}
+
+/** End a process group, and the group's leader alone when the group cannot be signalled. */
+function endGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It has already gone.
+    }
+  }
 }
 
 const found = new Map<string, HerdrLocation & { path: string }>();

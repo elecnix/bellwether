@@ -1798,7 +1798,8 @@ export async function postAdopt(adopt: AdoptRequest['adopt'], options: ConnectOp
 export async function observeDaemon(options: ConnectOptions & Omit<ObserveRequest, 'type'> & { onEvent: (events: TopologyEvent[]) => void; onSnapshot?: (snapshot: Topology) => void }): Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }> {
   const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
-  if (options.spawn !== false) await ensureDaemon(home, socketPath, options.entry, options.log);
+  // An observer is a view, and starting a daemon is an act, so it connects to
+  // the daemon that runs or to none (issue #728).
   const observer: ObserveRequest = { type: 'observe', observer: options.observer, token: options.token, ...(options.machines?.length ? { machines: options.machines } : {}) };
   let settled = false;
   const stream = await new Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }>((resolve, reject) => {
@@ -1862,13 +1863,23 @@ export async function observeDaemon(options: ConnectOptions & Omit<ObserveReques
         }
       }
     });
-    socket.on('error', (error) => fail(new Error(`the daemon on ${socketPath} did not answer: ${error.message}`)));
+    socket.on('error', (error: NodeJS.ErrnoException) => fail(error.code === 'ENOENT' || error.code === 'ECONNREFUSED' ? new NoDaemonToObserve(socketPath) : new Error(`the daemon on ${socketPath} did not answer: ${error.message}`)));
     socket.on('close', () => {
       if (!settled) fail(new Error(`the daemon on ${socketPath} closed the connection before it answered`));
       finish();
     });
   });
   return stream;
+}
+
+/** No daemon listens on the socket an observer names, which it never starts one on (issue #728). */
+export class NoDaemonToObserve extends Error {
+  readonly socketPath: string;
+  constructor(socketPath: string) {
+    super(`no daemon answers on ${socketPath}, so this observer waits for one, and attaches when one starts`);
+    this.name = 'NoDaemonToObserve';
+    this.socketPath = socketPath;
+  }
 }
 
 /** The state of every connection the daemon on a socket holds to a remote host. */

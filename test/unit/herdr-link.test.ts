@@ -28,6 +28,8 @@ const ALLOWED: Record<string, string> = {
   'cli.ts': 'a command passes its own pane\'s socket on the wire',
   'core/adopt-shell.ts': 'a shell adopts a pane in its own herdr',
   'core/pane-claims.ts': 'a hello records which pane a session ran in, to judge a claim on that pane',
+  'core/relay-records.ts': 'the relay record keeps the herdr a child\'s own hello named, so a daemon that starts again follows that child\'s pane (issue #693)',
+  'daemon/relay-judge.ts': 'the far judge follows a child\'s own pane, on the herdr the child\'s own hello named (issue #693)',
   'core/machine-config.ts': 'doctor names each session\'s own herdr',
   'integrations/pi/extension.ts': 'the hello',
   'integrations/claude/channel.ts': 'the hello',

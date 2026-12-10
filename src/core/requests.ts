@@ -72,6 +72,12 @@
 //   retireRequest,        requested     relayRequestSaved                  relayRequestAnswered
 //   teleportRequest
 //   (relay record)
+//   depthFarGrants        in doubt      farDepthSaved                      farDepthAnswered
+//
+// A depth grant to a child on another machine goes on the child's record
+// before it is sent (issue #610), and leaves it only after the answer was
+// recorded as a grant, so a crash at any step leaves it saved, and the relay
+// link sends it again when it comes up. model/DepthRelay.tla checks the order.
 //
 // A parent that asks for a teleport on a working child gets a request of its
 // own, with `by: 'parent'` (issue #398). The parent's service waits on it and
@@ -79,7 +85,7 @@
 // one waiter. Only such a request can be cancelled: the child asked for its
 // own, and its parent ends that by asking the child.
 import type { RelayRecord } from './relay-records.ts';
-import type { ChildRecord, Crossing, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
+import type { ChildRecord, Crossing, FarDepthGrant, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
 
 /** How long a self-restart or a self-teleport waits for its session's turn to end (issue #188). */
 export const RESTART_DEFER_MS = 5 * 60_000;
@@ -97,7 +103,7 @@ const CROSSING_WINDOW_MS = 15 * 60_000;
 export const IN_DOUBT_BOUND_MS = 60 * 60_000;
 
 export type RequestPhase = 'requested' | 'waiting' | 'acted' | 'answered' | 'stalled' | 'failed' | 'in-doubt';
-export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire';
+export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire' | 'depth';
 
 /** What can happen to a request. Only a teleport a parent asked for can be cancelled (issue #398). */
 export type RequestEvent = 'request' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel';
@@ -539,6 +545,36 @@ export function relayRequestAnswered(record: RelayRecord, kind: RelayRequestKind
   else delete entry[kind];
 }
 
+// Depth grants to a child on another machine (issue #610).
+
+/** Save a grant before it is sent. The same request id saved twice stays one entry. */
+export function farDepthSaved(child: Pick<ChildRecord, 'depthFarGrants'>, grant: FarDepthGrant): void {
+  const kept = child.depthFarGrants ?? [];
+  if (kept.some((entry) => entry.requestId === grant.requestId)) return;
+  writable(child).depthFarGrants = [...kept, grant];
+}
+
+/** That machine answered, and the record already holds the outcome: the grant stops waiting. */
+export function farDepthAnswered(child: Pick<ChildRecord, 'depthFarGrants'>, requestId: string): void {
+  const kept = (child.depthFarGrants ?? []).filter((entry) => entry.requestId !== requestId);
+  const entry = writable(child);
+  if (kept.length) entry.depthFarGrants = kept;
+  else delete entry.depthFarGrants;
+}
+
+/** A saved grant whose machine has not answered: in doubt until the relay link comes up again. */
+export function depthInFlight(child: Pick<ChildRecord, 'depthFarGrants'>, who: string): InFlight[] {
+  return (child.depthFarGrants ?? []).map((grant) => ({
+    kind: 'depth',
+    who,
+    phase: 'in-doubt',
+    since: grant.savedAt,
+    until: new Date(Date.parse(grant.savedAt) + IN_DOUBT_BOUND_MS).toISOString(),
+    owner: `the relay link to machine ${grant.host}, which sends grant ${grant.requestId} again each time it comes up`,
+    sessionOwned: false,
+  }));
+}
+
 // What doctor prints.
 
 /** One request in flight, or one that ended without running, as doctor reads it. */
@@ -689,7 +725,7 @@ export function requestsInFlight(parents: readonly ParentRecord[], extra: (child
     if (own) found.push(own);
     for (const child of parent.children) {
       const who = `${child.name} (child ${child.id} of ${parent.id})`;
-      for (const item of [restartInFlight(child, who, `session ${parent.id}`), teleportInFlight(child, who), crossingInFlight(child, who), extra(child, who)]) {
+      for (const item of [restartInFlight(child, who, `session ${parent.id}`), teleportInFlight(child, who), crossingInFlight(child, who), ...depthInFlight(child, who), extra(child, who)]) {
         const liveItem = mark(item);
         if (liveItem) found.push(liveItem);
       }
@@ -715,4 +751,4 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
 }
 
 /** The fields this module owns, which the ownership gate reads: on a child record, a parent record and a relay record. */
-export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest'] as const;
+export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'depthFarGrants'] as const;

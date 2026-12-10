@@ -615,6 +615,17 @@ const BASE: readonly Feature[] = [
   ...brought('tool', 6, '0.1.36', {
     agent_patch: "One call patches an agent's metadata: a parent grants its child depth or sets how closely Bellwether watches it, and a session or its parent writes the knowledge paragraph. An omitted field keeps its value, and null clears one.",
   }, [749]),
+  // A depth grant crosses machines (issue #610). The parent's daemon saves the
+  // grant on the child's record before it sends relay-depth, and a far daemon
+  // that predates the request answers unknown_type, so the grant is refused by
+  // name and nothing waits. A far child's request crosses back in its
+  // machine's relay outbox, as a secret request does.
+  ...brought('request', 6, '0.1.36', {
+    'relay-depth': "The daemon on a child's machine writes a depth grant from the parent on another machine, once by its request id, and never lowers the ceiling its spawns check.",
+  }),
+  ...brought('argument', 6, '0.1.36', {
+    'relay-report.depthRequest': "A depth request from a child on another machine waits in that machine's relay outbox for the daemon that keeps its record, which puts it in the parent's spool.",
+  }),
 ];
 
 /**

@@ -607,6 +607,13 @@ export interface ChildRecord {
   /** Every raise of the ceiling: who granted it, when, how far and why. */
   depthGrants?: DepthGrant[];
   /**
+   * Each grant to a child on another machine that its machine has not
+   * confirmed yet (issue #610). The grant goes here before it is sent, the
+   * relay link sends it again each time it comes up, and the answer moves it
+   * to `depthGrants`. `src/core/requests.ts` writes it.
+   */
+  readonly depthFarGrants?: readonly FarDepthGrant[];
+  /**
    * Each brief the child was started on, oldest first: the spawn's prompt,
    * then each resume's. Every one has its own file on this machine, so no
    * resume writes over a brief the child may not have read. A record written
@@ -1000,6 +1007,33 @@ export interface DepthRequest {
   decidedBy?: string;
   /** For a refusal, what the child was told. */
   refusal?: string;
+}
+
+/**
+ * A depth grant to a child on another machine, saved on the child's record
+ * before it is sent there (issue #610). It stays until that machine answers,
+ * and the request id makes the write there happen once however often it goes.
+ */
+export interface FarDepthGrant {
+  requestId: string;
+  /** The machine the child runs on, as its record names it. */
+  host: string;
+  /** The ceiling granted: the child's depth plus the levels. */
+  ceiling: number;
+  levels: number;
+  by: string;
+  reason?: string;
+  savedAt: string;
+}
+
+/** A depth request a child on another machine made there, on its way to the daemon that holds its record (issue #610). */
+export interface FarDepthRequest {
+  /** The id the child heard, which its record here keeps. */
+  request: string;
+  levels: number;
+  /** The ceiling asked for: the child's depth plus levels. */
+  ceiling: number;
+  reason: string;
 }
 
 /**

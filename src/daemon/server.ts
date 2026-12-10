@@ -75,6 +75,7 @@ import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
+import { REQUEST_DEPTH_TOOL, acceptDepthRequestFromAfar, acceptFarDepth, farDepthAsked, farDepthRequest } from '../core/depth.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
@@ -1590,6 +1591,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * request waits in the relay outbox for the daemon that holds the record, as
    * a retirement does, and only names, purposes and public keys cross.
    */
+  /**
+   * agent_request_depth from a child whose record belongs to another machine
+   * (issue #610): the request waits in the outbox for that machine's daemon,
+   * which writes it on the child's record and puts it in the parent's spool.
+   */
+  const relayDepthRequest = (args: Record<string, unknown>, caller: CallerIdentity): string | undefined => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.adopted || record.retiredAt) return undefined;
+    const session = listParents().find((entry) => entry.childId === childId);
+    const levels = typeof args['levels'] === 'number' ? args['levels'] : Number.NaN;
+    const asked = farDepthRequest(session, levels, typeof args['reason'] === 'string' ? args['reason'] : '');
+    if ('answer' in asked) return asked.answer;
+    return farDepthAsked(asked.ask, session?.maxDepth ?? asked.ask.ceiling - asked.ask.levels, outbox.depthRequest(record, asked.ask));
+  };
+
   const relaySecretRequest = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
@@ -1805,6 +1823,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (outcome.refused) return { refused: outcome.refused };
       log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return { answer: outcome.answer };
+    }
+    if (report.depthRequest) {
+      // Not a report: a child on that machine asks for more depth, and this daemon holds its record (issue #610).
+      acceptDepthRequestFromAfar(route.parent.id, route.child.id, report.depthRequest);
+      log(`depth request ${report.depthRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
+      return {};
     }
     if (report.secretDropped) {
       // Not a report: whether the child's adapter deleted a revoked value (issue #321).
@@ -2447,6 +2471,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'relay-depth') {
+        // A parent's daemon on another machine grants depth to a child here (issue #610): the ceiling this machine's spawns check.
+        const answer = acceptFarDepth({ parentId: request.parentId, childId: request.childId, requestId: request.requestId, ceiling: request.ceiling, by: request.by, ...(request.reason ? { reason: request.reason } : {}) });
+        log(`relay-depth ${request.requestId} from ${request.parentId} for child ${request.childId}: ${'refused' in answer ? `refused: ${answer.refused}` : `ceiling ${answer.ceiling}`}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
       if (request.type === 'relay-peer') {
         // A session on another machine links with a session this machine runs, as peers (issue #686): the target's side of the pair goes here.
         try {
@@ -2740,7 +2771,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

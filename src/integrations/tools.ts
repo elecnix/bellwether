@@ -8,7 +8,7 @@ import { HerdrApiError, type HerdrClient, type HerdrPane } from '../core/herdr-c
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { agentKinds, harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, sessionCeiling } from '../core/depth.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
 import { AGENT_PATCH_TOOL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
@@ -1721,9 +1721,11 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
     const target = child;
     await step('depth', async () => {
       const before = ceilingOf(target);
-      const text = await grantDepth(ctx.parentId, caller, { child: target, levels: depth.levels, requestId: depth.request, reason: depth.reason }, (told, message) => tellChild(ctx, told, message));
+      const text = await grantDepth(ctx.parentId, caller, { child: target, levels: depth.levels, requestId: depth.request, reason: depth.reason }, depthIO(ctx));
       const after = readParent(ctx.parentId)?.children.find((entry) => entry.id === target.id);
       const ceiling = after ? ceilingOf(after) : before;
+      const waiting = after?.depthFarGrants?.[after.depthFarGrants.length - 1];
+      if (waiting && ceiling <= before) return { outcome: `depth ${waiting.ceiling} pending on machine ${waiting.host}`, text };
       return { outcome: ceiling > before ? `depth ceiling raised to ${ceiling}` : `depth answered, ceiling still ${ceiling}`, text };
     });
   }
@@ -1755,6 +1757,17 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
  * comes from the chain above it, which its own parent started. A child that
  * has gone keeps the answer on its record.
  */
+/** What a depth grant needs from this session's context: the way to tell a child, and the relay to a far child's machine (issue #610). */
+function depthIO(ctx: ToolContext): DepthIO {
+  const remote = ctx.remote;
+  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}) };
+}
+
+/** Send again each depth grant this session saved for a child on a machine whose relay link just came up (issue #610). */
+export function resendDepthGrants(ctx: ToolContext, isHost: (host: string) => boolean): Promise<void> {
+  return resendFarDepth(ctx.parentId, isHost, depthIO(ctx), ctx.log);
+}
+
 async function tellChild(ctx: ToolContext, child: ChildRecord, text: string): Promise<void> {
   if (child.exitedAt || !child.paneId) return;
   const parentId = localParentOf(child.id)?.parent.id ?? ctx.parentId;

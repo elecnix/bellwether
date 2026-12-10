@@ -109,6 +109,7 @@ export const LIFETIMES = {
   maxDepth: 'child',
   depthRequests: 'child',
   depthGrants: 'child',
+  depthFarGrants: 'child',
   briefs: 'child',
   messages: 'child',
   secrets: 'child',

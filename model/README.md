@@ -43,6 +43,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
 | `StuckCall.tla` | The stuck notice for one tool call (issue #693): a call the harness's record shows open, its age from its own start, the one notice past the stuck threshold, the call id the record keeps, and a daemon that crashes between the record and the offer |
 | `QuietCall.tla` | A quiet stretch with a call open, or two calls in sequence, where the call's stuck notice and the inactivity steps meet (issue #693): the step the stuck event stands for, the record's two writes before the offer, and a restart between any two of them |
+| `FarJudge.tla` | A child judged on its own machine for a parent on another one (issue #693): the hand-over by a `judging` entry with a base turn, the far daemon's entry before its record under a receipt made from what it tells, the parent's turn and call checks, a dropped link and a far restart |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, the wrong order that loses the child, and the child on another machine that exited before this machine could free it |
 | `MissedClose.tla` | A pane herdr closed with no event reaching the watcher: the stuck and inactivity backstops, the check of the pane before an alert, and the record that ends when herdr no longer lists it |
 | `CardGate.tla` | The cards a retirement leaves in the person's inbox: the open card, the answer nobody read, the refusal that names them, and the caller's word to orphan them |
@@ -651,6 +652,20 @@ The bounds are one child, one threshold for both rules, two inactivity steps and
 | Two calls | `EachCallTold`, under weak fairness of the passes, the writes and the restart | Fails in 389 states with `ToldByChild` on: the first call is told, `NextCall` opens the second, and its stuck event never comes | **Holds**, 455 states | **The first call's mark does not hold back the second call's stuck event**, because the mark is the call's id and not one per child. |
 
 `QuietCall.cfg` runs both invariants for one call, and `QuietCall-OneNoticePerStep.cfg` runs one. The two-call configurations are `QuietCallTwoCalls-<Invariant>.cfg`, and the calibrations are `QuietCallStuckNoMark-OneNoticePerStep.cfg`, `QuietCallTwoCallsStuckNoMark-OneNoticePerStep.cfg` and `QuietCallTwoCallsToldByChild-EachCallTold.cfg`.
+
+### A child judged on its own machine, at FARJUDGE_COMMIT
+
+`FarJudge.tla` covers the daemon on a child's machine that judges the child for a parent on another machine. The far daemon appends each entry, then writes what it told on the relay record, and reads that record back after a restart. An entry's receipt comes from what it tells, so an entry appended again after a restart is the same entry. Entries cross in any order, and the parent takes a receipt once. The parent judges the child until it takes the `judging` entry, keeps telling turns up to the base turn that entry names, keeps the highest base it took, and offers a far `idle` only for a turn newer than the one it told and a far `stuck` only for a call other than the one it told.
+
+The bounds are two calls, two turns, one far restart and one dropped link.
+
+| Property | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneStuckPerCall` | Breaks in 214,787 states with `FreshReceipts`, where entries arriving out of order defeat the parent's one-call check, and in 24,498 states with `FreshReceipts` and `ParentNoCheck` | **Holds**, 524,634 states; also holds with `ParentNoCheck` alone | **A far restart never tells a call twice**: the receipt made from what it tells is enough, and the parent's check adds a second guard. |
+| `OneIdlePerTurn` | Breaks in 2,548 states, on `Follow, EndTurn, FirstWrite, SecondWrite, JudgeIdle, FirstWrite, ParentIdle, Far`, with `BothOffer` on | **Holds**, 524,634 states | **One turn end yields one idle at the parent, from one source**, across the hand-over. |
+| `EachTurnTold`, under weak fairness of every step but the child's and the faults | Fails with `RecordBeforeEntry` (a restart between the writes loses the turn), with `SeedAtFollow` (a restart counts from herdr's turn then) and with `StopAtJudging` (the parent stops at the hand-over) | **Holds**, 524,634 states | **No turn goes untold**: the hand-over and a far restart leave none to neither side. |
+
+Each `FarJudge-<Property>.cfg` runs one property, and the calibrations are `FarJudge<Calibration>-<Property>.cfg`.
 
 ### A peer link, at PEERLINK_COMMIT
 

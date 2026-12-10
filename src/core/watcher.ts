@@ -1833,10 +1833,13 @@ export class Watcher {
    * moves its clock, and its screen does not stand in.
    */
   private async turnRecord(child: ChildRecord, state: ClassifierState): Promise<{ movedAt?: number; call?: ActivityCall } | undefined> {
-    // TODO(api): a child on another machine keeps the screen diff in
-    // childIsBusy until its own machine judges it and relays the verdict
-    // (issue #693, the far half): its transcript and its adapter's events are
-    // on that machine, and no clock crosses.
+    // TODO(api): a child on another machine is judged there once that
+    // machine's daemon says so (judgedFar, issue #693), and this watcher then
+    // offers none of its stuck, inactive or idle events. Until then, and for
+    // good on a machine whose Bellwether predates the far judge or for a
+    // harness that keeps no record that machine can read, the screen diff in
+    // childIsBusy stands in: its transcript and its adapter's events are on
+    // that machine, and no clock crosses.
     if (hostOf(child) !== LOCAL_HOST) return undefined;
     const source = harnessFor(child.kind)?.classify.activity;
     if (source !== 'events' && source !== 'transcript') return undefined;

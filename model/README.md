@@ -41,6 +41,8 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
 | `PeerLink.tla` | Two links of one pair of running sessions (issue #686): the probe of the target's book, the token each link chooses, the far write, the caller's own write last, and two links that start at the pair's two ends at once |
 | `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
+| `StuckCall.tla` | The stuck notice for one tool call (issue #693): a call the harness's record shows open, its age from its own start, the one notice past the stuck threshold, the call id the record keeps, and a daemon that crashes between the record and the offer |
+| `QuietCall.tla` | A quiet stretch with a call open, or two calls in sequence, where the call's stuck notice and the inactivity steps meet (issue #693): the step the stuck event stands for, the record's two writes before the offer, and a restart between any two of them |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, the wrong order that loses the child, and the child on another machine that exited before this machine could free it |
 | `MissedClose.tla` | A pane herdr closed with no event reaching the watcher: the stuck and inactivity backstops, the check of the pane before an alert, and the record that ends when herdr no longer lists it |
 | `CardGate.tla` | The cards a retirement leaves in the person's inbox: the open card, the answer nobody read, the refusal that names them, and the caller's word to orphan them |
@@ -621,6 +623,34 @@ Two children are needed, because a held notice rides only beside another child's
 Each of `Inactivity-<Invariant>.cfg` runs one invariant against the change, and each `Inactivity<Assumption>-<Invariant>.cfg` turns one guard off. `Inactivity.cfg` runs all three together.
 
 The spec does not model the drop of an unread notice when the child moves. That rule lives in the outbox (`isSuperseded`), and `test/unit/inactivity.test.ts` covers it.
+
+### The stuck notice for one call, at 331d6dd
+
+`StuckCall.tla` came with the change that reads a turn's activity from the harness's own record (issue [#693](https://github.com/elecnix/bellwether/issues/693)). A call that record shows open past the stuck threshold raises one `stuck` event, whatever herdr reports. Two hazards live in it. A call told before its id reaches the record is told again by the daemon that starts after a crash, and an age that keeps the quiet from before the call reports a call that started a moment ago.
+
+The steps are time passing, a call that starts and one that returns, the stuck notice, the record catching up, the crash and the restart that reads the record back. A redraw of the screen is not a step, because it changes nothing the classifier reads. The spec sits beside `Inactivity.tla` and shares no variable with it: the two together passed the checker's 4 GB ceiling.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneStuckPerCall` | Breaks in 397 states, on `StartCall, Tick, Tick, Stuck, Crash, Restart, Stuck`, with `StuckWriteAfterPublish` on | **Holds**, 2,108 distinct states | **One call is told once, across a restart.** The call's id goes on the record before the event is offered, so the daemon that starts again reads it back. |
+| `StuckPastThreshold` | Breaks in 45 states, on `Tick, Tick, StartCall, Stuck`, with `IdleGapCounts` on | **Holds**, 2,108 states | **A stuck event speaks only for a call older than the threshold.** The age counts from the call's own start, so the quiet before a turn is never charged to its first call. |
+
+`StuckCall.cfg` runs both invariants together. Each `StuckCall-<Invariant>.cfg` runs one, and the calibrations are `StuckCallStuckWriteAfterPublish-OneStuckPerCall.cfg` and `StuckCallIdleGapCounts-StuckPastThreshold.cfg`.
+
+### The call's notice beside the inactivity steps, at 283ef80
+
+`QuietCall.tla` composes the two specs above at small bounds, because the classifier's stuck branch also writes the inactivity fields when a step is due in the same pass, and a split spec cannot show that interleaving. When the stuck event for a call comes due together with an inactivity step, the classifier counts that step as spoken, so the stuck event stands for it. The watcher then writes the call's id and the spell's count on the record, each before the offer.
+
+The bounds are one child, one threshold for both rules, two inactivity steps and one restart, with one call open for the whole stretch or two calls in sequence. A call returns only when the next one follows. Its result and the next call's start are activity, so the spell and its step counter start again, and the record keeps the id of the last call a stuck event named.
+
+| Configuration | Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- | --- |
+| One call | `OneNoticePerStep` | Breaks in 63 states, on `Tick, Tick, StuckPass, WriteTold, WriteNotices, Offer, InactivePass, WriteNotices, Offer`, with `StuckNoMark` on | **Holds**, 82 distinct states | **Each step of a quiet stretch gets one notice: a stuck event for the call or an inactive event, never both.** A stuck branch that left the step unmarked would let the next pass repeat the same step as an inactive event. |
+| Two calls | `OneNoticePerStep` | Breaks in 121 states, on the same trace, with `StuckNoMark` on | **Holds**, 455 states | **The second call's spell counts its own steps.** The first spell's count does not hold back the second spell's notices, and neither spell tells a step twice. |
+| Two calls | `OneStuckPerCall` | | **Holds**, 455 states | **Each call's stuck event goes out once**, across a restart between the record's writes. |
+| Two calls | `EachCallTold`, under weak fairness of the passes, the writes and the restart | Fails in 389 states with `ToldByChild` on: the first call is told, `NextCall` opens the second, and its stuck event never comes | **Holds**, 455 states | **The first call's mark does not hold back the second call's stuck event**, because the mark is the call's id and not one per child. |
+
+`QuietCall.cfg` runs both invariants for one call, and `QuietCall-OneNoticePerStep.cfg` runs one. The two-call configurations are `QuietCallTwoCalls-<Invariant>.cfg`, and the calibrations are `QuietCallStuckNoMark-OneNoticePerStep.cfg`, `QuietCallTwoCallsStuckNoMark-OneNoticePerStep.cfg` and `QuietCallTwoCallsToldByChild-EachCallTold.cfg`.
 
 ### A peer link, at PEERLINK_COMMIT
 

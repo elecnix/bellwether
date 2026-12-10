@@ -3,6 +3,8 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { ActivityBook } from '../core/turn-clock.ts';
+import { MemoryWatch } from './process-keeper.ts';
 import { tightenHome } from '../core/private-modes.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
@@ -238,6 +240,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
   const now = options.now ?? (() => Date.now());
   const factory = options.factory ?? defaultServiceFactory;
+  // The turn clocks of this daemon's children, which belong to it alone: a
+  // process can run several daemons, and child ids repeat across homes (issue #693).
+  const activity = new ActivityBook();
+  /** The one memory watch over the process groups this daemon supervises, stopped at its close. */
+  const memoryWatch = new MemoryWatch();
   const builtInTools = options.tools ?? ((parent: ParentHello): ServedTool[] => servedTools(scopeOf(parent)));
   // A session's tools are Bellwether's own and the plugin tools its visibility includes (docs/design/watch-plugins.md).
   let bus: PluginBus | undefined;
@@ -359,7 +366,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const answer = (result: ResumeAnswer): void => reply({ type: 'resume-result', key: request.key, ...result });
     void (resumeService as ResumeService).request(request, requester, answer).then(answer);
   };
-  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
+  const supervisor = options.watchSupervisor ? options.watchSupervisor(onWatchEvent) : new WatchSupervisor({ log, memoryWatch, onEvent: onWatchEvent, onResume: onSupervisedResume, machinesFor: (record) => (record.ownerId === DAEMON_OWNER ? machinesWithChildren(listParents()) : undefined) });
   /** The clock over the scheduled jobs, which keeps the daemon up while a job ticks (docs/design/scheduled-spawns.md). */
   const scheduleClock =
     options.scheduleClock ??
@@ -1347,6 +1354,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       links,
       log,
       inbox,
+      activity,
       notifySelf: (parentId: string, text: string): boolean => {
         const set = subscribers.get(parentId);
         if (!set || !set.size) return false;
@@ -1398,6 +1406,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never
     // beside a plugin this one still runs.
     await supervisor.stopAll().catch((error: Error) => log(`could not stop every watch plugin: ${error.message}`));
+    memoryWatch.stop();
     await scheduleClock.stop().catch((error: Error) => log(`could not stop the schedule clock: ${error.message}`));
     const serverClosed = new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
     for (const stops of paneWatches.values()) for (const stop of stops) stop();

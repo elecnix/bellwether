@@ -12,6 +12,7 @@ import { GRANT_DEPTH_TOOL, REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, describe
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
+import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
@@ -83,7 +84,7 @@ import { UnknownTool, toolNames } from './tool-definitions.ts';
 
 /** Every call the daemon runs: the tools, and the notices an adapter sends that no model sees. */
 export function daemonCallNames(): string[] {
-  return [...toolNames(), PROMPT_NOTICE, SESSION_NAME_CALL, ...SECRET_CALL_NAMES];
+  return [...toolNames(), PROMPT_NOTICE, ACTIVITY_NOTICE, SESSION_NAME_CALL, ...SECRET_CALL_NAMES];
 }
 
 export interface ToolContext {
@@ -93,6 +94,11 @@ export interface ToolContext {
   clientFor?: ClientFor;
   parentId: string;
   watcher: Watcher;
+  /**
+   * The daemon's turn clocks, which a child's adapter fills with the events of
+   * its turn and the watcher reads (issue #693). Each daemon has its own.
+   */
+  activity?: ActivityBook;
   /**
    * Drop a freed child from the watcher of the parent whose registry changed,
    * whoever asked: a child that frees itself runs the call from its own
@@ -462,6 +468,18 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // The source names the harness whose adapter sent it; pi's extension, the first, sends none.
     const source = harnessNamed(optionalString(args['source']))?.harness ?? 'pi';
     return notePromptForCaller(caller, { open: args['open'] === true, title: optionalString(args['title']), kind: optionalString(args['kind']), source });
+  }
+
+  if (name === ACTIVITY_NOTICE) {
+    // Sent by a child's own adapter for each event of its turn, never offered
+    // to a model (issue #693). The clock belongs to the child id and the pane
+    // the adapter's hello named, so this reads no registry.
+    const event = activityEventFrom(args, Date.now());
+    if (!event) throw new Error(`${ACTIVITY_NOTICE} needs an event: one of ${ACTIVITY_KINDS.join(', ')}.`);
+    if (!caller.childId || !caller.paneId) return 'Not recorded: the session names no child id and no pane.';
+    if (!ctx.activity) return 'Not recorded: this daemon keeps no turn clocks.';
+    ctx.activity.note(caller.childId, caller.paneId, [event]);
+    return 'Recorded.';
   }
 
   // A secret's six calls. The value itself is never among the arguments a

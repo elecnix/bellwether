@@ -8,7 +8,7 @@ import path from 'node:path';
 import { argValue } from '../args.ts';
 import { LOCAL_HOST } from '../machine.ts';
 import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, piSettingsLoad, piSourceIsBellwether, resolvePiExtension } from '../pi-extension.ts';
-import { lastTranscriptModel, lastTurnError, locatePiTranscript, openCallIn, piSessionModel } from '../transcript.ts';
+import { lastTranscriptModel, lastTurnError, locatePiTranscript, piSessionModel } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
 import type { ChannelForm, HarnessEntry } from './types.ts';
@@ -137,10 +137,10 @@ export const pi: HarnessEntry = {
   },
   // A turn pi could not take ends its assistant message on `stopReason: error`
   // with an `errorMessage`, which is where a missing key shows up (#401).
-  conversation: { locate: (session) => locatePiTranscript(session), modelOf: piSessionModel, turnError: lastTurnError, lastModel: lastTranscriptModel, openCall: openCallIn },
+  conversation: { locate: (session) => locatePiTranscript(session), modelOf: piSessionModel, turnError: lastTurnError, lastModel: lastTranscriptModel },
   resume: { args: (session) => ['--session', session.value], fromTranscript: (file) => ({ value: file, kind: 'path' }) },
   resumesOwnSession: true,
-  classify: { status: 'herdr', dialogs: { from: 'extension' }, activity: 'transcript' },
+  classify: { status: 'herdr', dialogs: { from: 'extension' }, activity: 'events' },
   // pi 1.6 prints `Error: No API key found for <provider>.` for a provider it
   // has no key for, then waits at its prompt without taking the brief.
   startupFatal: /^\s*Error: \S/,

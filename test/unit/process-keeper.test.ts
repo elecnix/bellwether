@@ -41,6 +41,18 @@ test('one timer watches every kept group, and none runs while nothing is kept', 
   assert.equal(timers.live(), 0, 'the timer stops with the last group');
 });
 
+test('a stop drops every kept group and its timer, so a daemon that closes leaves nothing behind', () => {
+  const timers = fakeTimers();
+  const over: number[] = [];
+  const watch = new MemoryWatch({ sample: () => new Map([[101, 900 * 1024]]), setTimer: timers.set, clearTimer: timers.clear });
+  watch.keep(101, 64, (mb) => over.push(mb));
+  watch.keep(202, 64, () => {});
+  watch.stop();
+  assert.equal(timers.live(), 0, 'no timer after the stop');
+  watch.check();
+  assert.deepEqual(over, [], 'a group kept before the stop is not reported after it');
+});
+
 test('a group past its ceiling is reported once with its size, and the others are left alone', () => {
   const timers = fakeTimers();
   let sizes = new Map([

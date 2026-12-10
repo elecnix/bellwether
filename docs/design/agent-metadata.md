@@ -13,7 +13,7 @@ The work behind each field does not move. A patch calls the action that the exis
 - **Actor.** The party that patches, which is either the target session or the target's parent. Bellwether finds the actor from the caller's identity and the records it reads, never from an environment variable.
 - **Omitted.** The field is absent from the call, so the record has what it had before.
 - **Cleared.** The field is present as JSON `null`, so the record loses its value.
-- **Alias.** One of the three tool names that this release keeps, each of which routes to the action that `agent_patch` calls.
+- **Replaced name.** One of the three tool names that `agent_patch` took over: `agent_grant_depth`, `agent_watch` and `knowledge_write`. None is in the tool list from 0.1.36, and the daemon translates a call to one from an older adapter.
 
 ## The verb
 
@@ -203,45 +203,46 @@ knowledge: written by its parent at 2026-12-01T22:14:07.512Z, four parts, 412 ch
 watch: stuck after 10 min, inactive after 5 min, both at the default, and the record gives no actor for them
 ```
 
-That read is what makes `agent_watch child=NAME` a mechanical alias: the old call already reports the thresholds and leaves them alone.
+An old `agent_watch child=NAME` call with no threshold gets the watch line of this read, because that call reported the thresholds and left them alone.
 
 ## Migration
 
-`agent_patch` arrives in 0.1.27, and the three names stay as aliases in the same release.
+`agent_patch` arrives in 0.1.36. In the same release `agent_grant_depth`, `agent_watch` and `knowledge_write` leave the tool list, so a session that starts on 0.1.36 sees `agent_patch` and none of the three.
 
-**Aliases.** Each of the three routes to the patch, with its arguments mapped onto fields. `agent_watch child=kid stuck_minutes=2` becomes `agent=kid watch={stuck_minutes: 2}`, and `knowledge_write worked_on=… child=kid` becomes `agent=kid knowledge={…}`.
+**Older adapters.** The daemon already serves adapters older than itself, and an adapter older than 0.1.36 still calls the three names. The daemon translates such a call at its boundary, before `runBellwetherTool` runs it: `translateCall` in `src/core/agent-patch.ts` reads the adapter's version from its hello and maps the old arguments onto a field. `agent_watch child=kid stuck_minutes=2` becomes `agent=kid watch={stuck_minutes: 2}`, and `knowledge_write worked_on=… child=kid` becomes `agent=kid knowledge={…}`. The call keeps its old meaning, so an `agent_watch` threshold sent as `null` keeps its value there, as it did before. The rule has no date on it: it holds for as long as the daemon serves that adapter at all.
 
-An alias is a mapping and a call, so a fix to a field serves both names and the two cannot drift apart. Each alias keeps its description, which gains a first sentence about `agent_patch`.
+An adapter from 0.1.36 on that sends one of the three names gets a refusal that names `agent_patch` and the field to use, and nothing changes.
 
-**A `FEATURES` entry.** `src/daemon/features.ts` gains `agent_patch`, kind `tool`, protocol 6, version 0.1.27, with this pull request. `servedTools` builds a session's tool list from that table, so a session on a new daemon gains the tool in its hello with no adapter change, and that entry is what makes the daemon serve the tool at all. `fallbackTools` in `src/integrations/tools.ts` reads the same table, so without the entry an adapter from this install that talks to an older daemon would offer a tool that the daemon refuses as unknown.
+**A `FEATURES` entry.** `src/daemon/features.ts` gains `agent_patch`, kind `tool`, protocol 6, version 0.1.36. `servedTools` builds a session's tool list from that table, so a session on a new daemon gains the tool in its hello with no adapter change, and that entry is what makes the daemon serve the tool at all. `fallbackTools` in `src/integrations/tools.ts` reads the same table, so without the entry an adapter from this install that talks to an older daemon would offer a tool that the daemon refuses as unknown. The entries of the three old names stay, because each still records the release that brought it, and an older daemon still serves them.
 
 **No protocol bump.** A tool call is a `tool` request that the daemon already parses, and its arguments are a JSON object inside that frame. A daemon without the tool replies `unknown_tool`, so the client gives that refusal a name from the table.
 
 A new name is additive, so `PROTOCOL_HISTORY` in `src/daemon/protocol.ts` gets nothing, `DAEMON_PROTOCOL` stays at 6, and no machine hands its daemon over for this.
 
-**The window.** The daemon sends the tool list, so the answer depends on the daemon and not on the adapter's version. A session on an older daemon never sees `agent_patch`, because that daemon's hello has no such feature and `fallbackTools` drops it. A session on a newer daemon sees `agent_patch` and the three aliases, even when its adapter process started under an older install, because the daemon sends the list in its hello.
+**The window.** The daemon sends the tool list, so the answer depends on the daemon and not on the adapter's version. A session on an older daemon never sees `agent_patch`, because that daemon's hello has no such feature and `fallbackTools` drops it, and it keeps the three names that daemon serves. A session on a newer daemon sees `agent_patch` and none of the three, even when its adapter process started under an older install, because the daemon sends the list in its hello.
 
-**Removal.** One release after 0.1.27, a small change deletes the three alias routes, their `FEATURES` entries and their rows in `docs/tools.md`, and adds a release note of its own. Waiting one release makes the window honest:
-
-- pi cannot unregister a tool. `register` in `src/integrations/pi/extension.ts` skips a name that it already registered, so a pi session that started before the removal keeps `agent_watch` in its list until that session restarts. A call then fails with `Bellwether has no tool named agent_watch`. A restarted session, and each new one, hears the newer list.
+- pi cannot unregister a tool. `register` in `src/integrations/pi/extension.ts` skips a name that it already registered, so a pi session that started before the hand-over keeps `agent_watch` in its list until that session restarts. Its adapter is older than 0.1.36, so the daemon translates the call.
 - Claude Code replaces its list. The server declares `listChanged` and answers `tools/list` from the daemon, so a removed name leaves the list at the next connection.
 
-**The brief line.** `KNOWLEDGE_BRIEF_LINE` in `src/core/knowledge.ts` is one line of every spawn brief, and it tells an agent which tool to call before it reports done. From 0.1.27 it gives `agent_patch` with the `knowledge` field, because the daemon that composes a brief is the daemon that serves the tool: `spawn.ts` runs inside it, so the line and the tool list come from one install.
+**The brief line.** `KNOWLEDGE_BRIEF_LINE` in `src/core/knowledge.ts` is one line of every spawn brief, and it tells an agent which tool to call before it reports done. From 0.1.36 it gives `agent_patch` with the `knowledge` field, because the daemon that composes a brief is the daemon that serves the tool: `spawn.ts` runs inside it, so the line and the tool list come from one install.
 
-**One behaviour change for the release note.** A JSON `null` on `agent_watch` used to mean "keep that threshold", because `minutesArg` read `null` as absent. From 0.1.27 it means "restore the default". The schema has always declared a number, so no caller could have relied on the old reading, and no call could reset a threshold before this release.
+**One behaviour change for the release note.** A JSON `null` on `agent_watch` meant "keep that threshold", because `minutesArg` read `null` as absent. On `agent_patch` it means "restore the default". The translated `agent_watch` call of an older adapter keeps the old reading.
 
 ## What this changes
 
 This is one bounded change, and it reuses the actions behind the three tools:
 
-- `src/integrations/tools.ts`: one tool definition and one `patchAgent` function. The same file defines the alias routes for the old names, each mapping its arguments onto a field.
+- `src/core/agent-patch.ts` reads a call's fields and translates an older adapter's call. It also holds the refusal sentences.
+- `src/integrations/tools.ts`: one tool definition and one `patchAgent` function, in place of the three definitions and their routes.
+- `src/daemon/server.ts`: one line at the call boundary, which translates an older adapter's call to one of the three names.
 - `src/core/depth.ts`: `depthRefusal`, a pure function that `grantDepth` also calls.
-- `src/core/watch.ts`: `changeWatch` gains a clear, in about six lines, because the record already drops a threshold when the value is undefined.
+- `src/core/watch.ts`: `changeWatch` gains a clear, because the record already drops a threshold when the value is undefined.
+- `src/core/knowledge-write.ts`: a `null` paragraph clears the description and keeps the entry.
 - `src/daemon/features.ts`: one entry.
-- `release-notes/0.1.27/agent-metadata.md`: one note, which gives the `null` change.
-- `docs/tools.md` for the tool table and the two sections, and `docs/knowledge.md` for the paragraph. Each one gives `agent_patch`, and the three old names appear there as aliases.
+- `release-notes/0.1.36/agent-patch.md`: one note, which gives the `null` change and the three names that left.
+- `docs/tools.md` for the tool table and the sections, and `docs/knowledge.md` for the paragraph.
 - `src/core/knowledge.ts`: the brief line.
-- Tests. The tool-name list in `test/integration/claude-channel.test.ts` changes. The feature list in `test/unit/features.test.ts` and the handover strings in `test/unit/handover.test.ts` change with it. One new integration file covers the table of actors against fields plus the clear rules and the aliases.
+- Tests. The tool-name list in `test/integration/claude-channel.test.ts` changes. The feature list in `test/unit/features.test.ts` and the handover strings in `test/unit/handover.test.ts` change with it. `test/integration/agent-patch.test.ts` covers the table of actors against fields, the clear rules, the refusal of an old name and its translation for an older adapter. `test/integration/knowledge-write.test.ts` sends an old `knowledge_write` through a real daemon from an adapter that reports 0.1.24.
 
 The patch writes only fields that the record already has, and it sends only the request type that already exists. Each of the three fields keeps the writer it has. A clear writes a field that the record already treats as absent, which `KnowledgeEntry.description` shows, and which the two watch thresholds show as well. So `model/` gets nothing: the patch interleaves no transition that the three actions do not already interleave, and each write is the call that the existing tool makes.
 
@@ -249,10 +250,7 @@ The wire stays as it is. The frame and the request types are the ones that exist
 
 ## Scope
 
-The change in this repository is this page and one line in the site's withheld list, because a design merges before the build it describes.
-
-- The operator staffs the build, so this pull request adds the page and no code. The diff leaves every model file and every script as it is, and the pull request takes `release-note: none`.
-- The removal of the three names is a separate pull request after 0.1.27, so the subject of this page merges in two releases and the second one is small.
+The design merged before the build, as this page and one line in the site's withheld list. The build is one pull request, which adds the tool and takes the three names out of the list in the same release.
 
 ## Alternatives rejected
 
@@ -263,5 +261,5 @@ The change in this repository is this page and one line in the site's withheld l
 - **One `metadata` object argument.** `agent_patch metadata={"depth": …}` moves the schema into a string, where a provider's tool schema cannot describe it, and a model then writes JSON inside JSON.
 - **Free prose for `knowledge`.** A paragraph from outside the rule set does not answer the 600-character cap or the status-report refusal or the credential refusal, and `bellwether knowledge check` would then check a copy of a rule that the write path skipped.
 - **A `field` argument.** `agent_patch field=depth levels=2` keeps one verb and gives up the schema, because each argument belongs to each field and the description has to explain which ones apply.
-- **Removing the three names at once.** A pi session cannot unregister a tool, so the old names would remain visible in each pi session that started earlier, and a call would fail with a message that keeping the name one release longer avoids.
+- **Keeping the three names as aliases for a release.** A session that starts on 0.1.36 would still choose among four verbs for one record. The daemon's own rule, that it serves adapters older than itself, already covers each session that still has the old names, so the aliases would cover no caller that the translation misses.
 - **A protocol bump.** A new tool name is additive, and no older peer reads it wrongly. The bump would cost a daemon hand-over on every machine for a change that running sessions never see.

@@ -1180,7 +1180,7 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     }
     const described = entries.filter((entry) => entry.description).length;
     if (!findings) console.log(`ok    ${described} of ${entries.length} entries carry a description, and each passes every rule; nothing rewrites a paragraph on its own`);
-    else console.log(`find  ${findings} finding${findings === 1 ? '' : 's'} in this machine's ${entries.length} entries. Write the paragraph again with knowledge_write or \`bellwether knowledge write\`, and nothing rewrites it for you.`);
+    else console.log(`find  ${findings} finding${findings === 1 ? '' : 's'} in this machine's ${entries.length} entries. Write the paragraph again with agent_patch and its knowledge field, or with \`bellwether knowledge write\`, and nothing rewrites it for you.`);
     return findings ? 1 : 0;
   }
   if (verb === 'search') {

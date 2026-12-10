@@ -1,6 +1,6 @@
 // The watch thresholds: how closely the watcher follows one child. A parent
 // sets them at a spawn or an adoption, and changes them on a live child with
-// agent_watch. The child record keeps them, the classifier reads them on its
+// the watch field of agent_patch. The child record keeps them, the classifier reads them on its
 // next pass, and nothing restarts.
 //
 // A turn end is not one of these. The idle event already fires on herdr's own
@@ -13,8 +13,8 @@ import { MAX_INACTIVE_MS, MIN_INACTIVE_MS, inactiveMsOf, resolveInactiveMs } fro
 import { updateChild } from './registry.ts';
 import type { ChildRecord } from './types.ts';
 
-/** The tool a parent calls to change a live child's thresholds. */
-export const WATCH_TOOL = 'agent_watch';
+/** The tool, and its field, a parent calls to change a live child's thresholds. */
+export const WATCH_FIELD = 'agent_patch watch';
 
 /** How long a working child may be quiet before it counts as stuck, when nothing set a threshold. */
 export const DEFAULT_STUCK_MS = 10 * 60_000;
@@ -63,21 +63,32 @@ export function describeWatch(children: readonly ChildRecord[]): string[] {
   return children.filter(watchedClosely).map((child) => `${child.name}: ${watchLine(child)}${child.exitedAt ? ', kept for when it runs again' : ''}.`);
 }
 
-/** A number of minutes from a call, or undefined when the call left it out. Anything else is refused. */
-function minutesArg(args: Record<string, unknown>, name: string): number | undefined {
+/**
+ * A number of minutes from a call: undefined when the call left it out, which
+ * keeps the threshold, and null when the call cleared it, which restores the
+ * default. Anything else is refused.
+ */
+function minutesArg(args: Record<string, unknown>, name: string): number | null | undefined {
   const value = args[name];
-  if (value === undefined || value === null) return undefined;
+  if (value === undefined || value === null) return value;
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error(`${WATCH_TOOL} takes ${name} as a finite number of minutes, and got ${JSON.stringify(value)}. Nothing changed.`);
+    throw new Error(`${WATCH_FIELD} takes ${name} as a finite number of minutes, or null for the default, and got ${JSON.stringify(value)}. Nothing changed.`);
   }
   return value;
+}
+
+/** Refuse a threshold that is not a number of minutes, before anything is written. */
+export function checkWatch(args: Record<string, unknown>): void {
+  minutesArg(args, 'stuck_minutes');
+  minutesArg(args, 'inactive_minutes');
 }
 
 /**
  * Change one child's thresholds, and say what they are now. A value the
  * record cannot hold is clamped to its bound, and the reply states the bound
  * that held, so a parent that asked for nothing hears that it still gets told.
- * A call with no threshold changes nothing and reports the current ones.
+ * A call with no threshold changes nothing and reports the current ones, and
+ * a threshold sent as null goes back to its default.
  */
 export function changeWatch(parentId: string, child: ChildRecord, args: Record<string, unknown>): string {
   const stuckAsked = minutesArg(args, 'stuck_minutes');
@@ -86,12 +97,14 @@ export function changeWatch(parentId: string, child: ChildRecord, args: Record<s
   const was = watchLine(child);
   let stuckMs = child.stuckMs;
   let inactiveMs = child.inactiveMs;
-  if (stuckAsked !== undefined) {
+  if (stuckAsked === null) stuckMs = undefined;
+  else if (stuckAsked !== undefined) {
     const wanted = Math.round(stuckAsked * 60_000);
     stuckMs = resolveStuckMs(stuckAsked);
     if (wanted < MIN_STUCK_MS) notes.push(`stuck_minutes has a floor of ${formatThreshold(MIN_STUCK_MS)}, so a child that goes quiet is reported once it has been quiet that long. It cannot be turned off.`);
   }
-  if (inactiveAsked !== undefined) {
+  if (inactiveAsked === null) inactiveMs = undefined;
+  else if (inactiveAsked !== undefined) {
     const wanted = Math.round(inactiveAsked * 60_000);
     inactiveMs = resolveInactiveMs(inactiveAsked);
     if (wanted < MIN_INACTIVE_MS) notes.push(`inactive_minutes has a floor of ${formatThreshold(MIN_INACTIVE_MS)}, so you are told at that point however low the value, and nothing turns the notice off.`);
@@ -109,7 +122,7 @@ export function changeWatch(parentId: string, child: ChildRecord, args: Record<s
   const now = watchLine({ stuckMs, inactiveMs });
   const head = changed
     ? `${child.name} is now watched with ${now}. It was ${was}. The thresholds are on the child's record, so the next watcher pass reads them and a daemon that starts again keeps them; nothing restarts.`
-    : `${child.name} is watched with ${now}. Nothing changed: pass stuck_minutes or inactive_minutes to change them.`;
+    : `${child.name} is watched with ${now}. Nothing changed: pass stuck_minutes or inactive_minutes in the watch field to change them, or null to restore a default.`;
   const stopped = child.exitedAt ? ` ${child.name} exited, so the thresholds apply when it runs again.` : '';
   return [head + stopped, ...notes].join('\n');
 }

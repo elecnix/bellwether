@@ -26,8 +26,8 @@ import { localMachineId } from './machine-identity.ts';
 import os from 'node:os';
 import type { CallerIdentity, ChildRecord, ParentRecord } from './types.ts';
 
-/** The tool a session calls to write its own entry, or its child's. */
-export const KNOWLEDGE_WRITE_TOOL = 'knowledge_write';
+/** The tool, and its field, a session calls to write its own entry, or its child's. */
+export const KNOWLEDGE_WRITE_FIELD = 'agent_patch with the knowledge field';
 
 /** The four parts, read from a tool call or a command line, in the names a caller uses. */
 export function knowledgeParts(input: { worked_on?: unknown; can_answer?: unknown; would_reread?: unknown; do_not_resume?: unknown }): KnowledgeParts {
@@ -40,21 +40,24 @@ export function knowledgePartsOfFlags(flags: { worked_on?: string; can_answer?: 
   return { workedOn: flags.worked_on ?? '', canAnswer: flags.can_answer ?? '', wouldReread: flags.would_reread ?? '', doNotResume: flags.do_not_resume ?? '' };
 }
 
-/** Write the entry of the session that called, from its own record or its child record. */
-export function writeOwnKnowledge(caller: CallerIdentity, parentId: string, parts: KnowledgeParts, at = new Date().toISOString()): string {
+/**
+ * Write the entry of the session that called, from its own record or its
+ * child record. Parts of null clear the paragraph and keep the entry.
+ */
+export function writeOwnKnowledge(caller: CallerIdentity, parentId: string, parts: KnowledgeParts | null, at = new Date().toISOString()): string {
   const parent = readParent(parentId);
   if (!parent) throw new Error(`No Bellwether registry for ${parentId}, so there is no session whose knowledge this call could write.`);
   const found = childOfCaller(caller);
   if (found && hostOf(found.child) !== 'local') {
-    throw new Error(`${found.child.name} runs on machine ${hostOf(found.child)}, whose own Bellwether daemon keeps its entry. Call ${KNOWLEDGE_WRITE_TOOL} from that session, or run bellwether knowledge write there, and nothing is written here.`);
+    throw new Error(`${found.child.name} runs on machine ${hostOf(found.child)}, whose own Bellwether daemon keeps its entry. Call ${KNOWLEDGE_WRITE_FIELD} from that session, or run bellwether knowledge write there, and nothing is written here.`);
   }
   const learned = found ? learnChild(found.parent, found.child) : undefined;
   const entry = learned ?? learnOwn(parent, undefined, at);
   return describe(entry, parts, parent, undefined);
 }
 
-/** Write a child's entry, as its parent, which the entry marks as the parent's words. */
-export function writeChildKnowledge(parent: ParentRecord, child: ChildRecord, parts: KnowledgeParts): string {
+/** Write a child's entry, as its parent, which the entry marks as the parent's words. Parts of null clear it. */
+export function writeChildKnowledge(parent: ParentRecord, child: ChildRecord, parts: KnowledgeParts | null): string {
   if (hostOf(child) !== 'local') {
     throw new Error(`${child.name} runs on machine ${hostOf(child)}, whose own Bellwether daemon keeps its entry. That machine's session writes its own paragraph, and this session cannot write it from here.`);
   }
@@ -77,11 +80,11 @@ export function writeKnowledgeByChildId(childId: string, parts: KnowledgeParts):
   const relay = readRelayRecord(childId);
   if (relay && !relay.retiredAt) {
     const session = relay.session;
-    if (!session) throw new Error(`Child ${childId} is a child of a parent on another machine, and this machine never saw its harness session, so there is no entry to write here. Its own session writes the paragraph with ${KNOWLEDGE_WRITE_TOOL}.`);
+    if (!session) throw new Error(`Child ${childId} is a child of a parent on another machine, and this machine never saw its harness session, so there is no entry to write here. Its own session writes the paragraph with ${KNOWLEDGE_WRITE_FIELD}.`);
     const entry = ensureEntry({ kind: relay.kind, session, host: os.hostname(), machineId: localMachineId(), cwd: relay.cwd ?? '' });
     return describe(entry, parts, undefined, undefined);
   }
-  throw new Error(`No Bellwether record on this machine holds child ${childId}, so there is no session an entry could outlive. A live session writes its own with ${KNOWLEDGE_WRITE_TOOL}, or an adopted session with bellwether knowledge write --child <id>.`);
+  throw new Error(`No Bellwether record on this machine holds child ${childId}, so there is no session an entry could outlive. A live session writes its own with ${KNOWLEDGE_WRITE_FIELD}, or an adopted session with bellwether knowledge write --child <id>.`);
 }
 
 /** The findings a paragraph would draw, for a caller that asks before it writes. */
@@ -89,8 +92,18 @@ export function knowledgeFindingsOf(parts: KnowledgeParts) {
   return checkKnowledgeShape(parts);
 }
 
-/** Write one description onto an entry that exists, and word the answer. */
-function describe(entry: KnowledgeEntry, parts: KnowledgeParts, parent: ParentRecord | undefined, writtenFor: string | undefined): string {
+/** Write one description onto an entry that exists, or clear it, and word the answer. */
+function describe(entry: KnowledgeEntry, parts: KnowledgeParts | null, parent: ParentRecord | undefined, writtenFor: string | undefined): string {
+  if (parts === null) {
+    const had = entry.description !== undefined;
+    const cleared = store().updateKnowledge(entry.key, (kept) => {
+      delete kept.description;
+    });
+    if (!cleared) throw new Error(`The entry ${entry.key} went while its description was being cleared, so nothing was recorded.`);
+    return had
+      ? `Cleared the paragraph of the knowledge entry ${entry.key}, and its author with it. The entry keeps the rest, so a search still finds the agent and sorts it below each agent that wrote a paragraph.`
+      : `The knowledge entry ${entry.key} holds no paragraph, so there was nothing to clear.`;
+  }
   const writtenBy: KnowledgeDescription['writtenBy'] = writtenFor ? 'parent' : 'agent';
   const description = shapeKnowledge(parts, writtenBy);
   const written = store().updateKnowledge(entry.key, (kept) => {

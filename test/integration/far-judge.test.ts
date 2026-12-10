@@ -529,3 +529,24 @@ test("#693: the parent takes a hand-back, ignores the far machine's verdicts fro
   assert.doesNotMatch(idles[0] ?? '', /a judge that handed back/);
   assert.equal(child()?.judgedFar, undefined, 'an announcement from the epoch handed back does not take judging again');
 });
+
+test('#693: a far judge whose herdr goes away hands judging back, and nothing it awaited is left to end the daemon', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-gone'), kind: 'pi' } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-gone'], at: new Date().toISOString(), verdicts: true });
+  const { herdr } = await farHerdr(t);
+  const escaped: unknown[] = [];
+  const onRejection = (reason: unknown): void => void escaped.push(reason);
+  process.on('unhandledRejection', onRejection);
+  t.after(() => void process.off('unhandledRejection', onRejection));
+  const sent: RelayVerdict[] = [];
+  const judge = judgeHere(w, new ActivityBook(), sent, () => Date.now());
+  judge.follow({}, 'c-gone', 'w1:p5', { session: 'session-c-gone', herdrSocket: herdr.socketPath });
+  await herdr.waitFor('agent.list');
+  await passUntil(judge, () => sent.some((verdict) => verdict.event === 'judging'));
+  await herdr.stop();
+  await until(() => sent.some((verdict) => verdict.event === 'released'), 'the hand-back', 5_000, () => sent);
+  await delay(100);
+  assert.deepEqual(escaped, [], 'a subscription herdr ended is handled, not left unhandled');
+  assert.equal(readRelayRecord('c-gone')?.judging, undefined);
+});

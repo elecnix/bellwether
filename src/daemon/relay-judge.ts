@@ -183,7 +183,8 @@ export class RelayJudge {
         { type: 'pane.closed', pane_id: judged.paneId },
       ], (event) => this.onEvent(judged, event), judged.abort.signal);
       judged.subscription = subscription;
-      void subscription.closed.then(() => this.closed(judged));
+      // herdr ending the subscription rejects `closed`: either way the judge opens it again or hands the child back, and never lets the rejection end the daemon.
+      void subscription.closed.then(() => this.closed(judged), () => this.closed(judged));
       const pane = (await judged.client.agentList(judged.abort.signal)).find((entry) => entry.paneId === judged.paneId);
       if (!pane) return this.drop(judged.childId);
       this.saw(judged, pane.agentStatus, pane.completionSeq);

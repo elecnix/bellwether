@@ -69,11 +69,6 @@ export const SELF_DEPTH_REFUSAL = `Field depth, from this session about itself: 
 /** (D): the thresholds are on the parent's record, so only the parent writes them. */
 export const SELF_WATCH_REFUSAL = `Field watch, from this session about itself: refused. The watcher reads the thresholds from your parent's record of you, so only that parent writes them, and a value written here would change what it reads. ${NOTHING}`;
 
-/** (B): a depth grant to a child on another machine. */
-export function farDepthRefusal(name: string, host: string): string {
-  return `Field depth, about ${name} on machine ${host}: refused, because a depth grant does not cross machines. Its parent there grants it, or this tree stops where it is. ${NOTHING}`;
-}
-
 /** (C): a child's paragraph on another machine is that machine's to store. */
 export function farKnowledgeRefusal(name: string, host: string): string {
   return `Field knowledge, about ${name} on machine ${host}: refused. That machine's daemon stores the entry, because only it knows the session id there, so its own session writes the paragraph with ${AGENT_PATCH_TOOL}. ${NOTHING}`;

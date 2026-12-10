@@ -574,8 +574,8 @@ const BASE: readonly Feature[] = [
   // saved machine, and learns how it reaches it (issue #687). A daemon that
   // predates it does not list the tool, and the adapter refuses it by name.
   ...brought('tool', 6, '0.1.36', {
-    search_agent: 'An agent finds a live agent by keywords, ranked with BM25 over its tab label, name, ids, session, knowledge paragraph, folder, branch and machine, and each result says whether it reaches the agent as its child, as its peer, or neither.',
-  }),
+    search_agent: 'An agent finds a live agent by keywords, ranked with BM25 over its tab label, name, ids, session, knowledge paragraph, folder, branch and machine. Each result says whether the agent is a child or a peer the caller can contact.',
+   }, [688]),
 ];
 
 /**

@@ -1042,16 +1042,13 @@ export class Watcher {
         if (status !== 'unknown') harnessSeen(entry, new Date().toISOString());
         if (entry.prompt?.source === 'screen' && (entry.lastStatus !== status || (stateSeq !== undefined && stateSeq !== entry.stateChangeSeq))) delete entry.prompt;
         if (hookDialogClosed(entry.prompt, entry.lastStatus, status)) delete entry.prompt;
-        if (entry.lastStatus !== status) {
-          statusChanged(entry, new Date().toISOString());
-          // herdr 0.9.5 sends no state_change_seq on this event, so a seq
-          // read before the change no longer describes the status.
-          stateSeqSeen(entry, stateSeq);
-        } else if (stateSeq !== undefined) stateSeqSeen(entry, stateSeq);
-        statusSeen(entry, status);
+        // herdr 0.9.5 sends no state_change_seq on this event, so a seq
+        // read before the change no longer describes the status.
+        if (entry.lastStatus !== status || stateSeq !== undefined) stateSeqSeen(entry, stateSeq);
       });
+      const observed = this.observeStatus(child, status, new Date().toISOString()) ?? turned;
       // A finished turn is the end of the agent's work, which a search sorts by (issue #501).
-      if (ended && turned) learnWorkedTurn(turned, ended);
+      if (ended && observed) learnWorkedTurn(observed, ended);
       // A pi child can reach herdr's detection after the spawn looked, and
       // after the agent_detected event, so a status change of a child with no
       // session is when to ask herdr for it.
@@ -1176,19 +1173,19 @@ export class Watcher {
           // A dialog read off the screen holds only until herdr says something new.
           if (entry.prompt?.source === 'screen' && (status !== entry.lastStatus || (seq !== undefined && seq !== entry.completionSeq) || (stateSeq !== undefined && stateSeq !== entry.stateChangeSeq))) delete entry.prompt;
           if (hookDialogClosed(entry.prompt, entry.lastStatus, status)) delete entry.prompt;
-          if (entry.lastStatus !== status) statusChanged(entry, at);
           // A new turn is activity even when the status did not change. The
           // record keeps it, so a restarted parent does not lose the period.
           if (seq !== undefined && seq !== entry.completionSeq) busyAt(entry, at);
-          statusSeen(entry, status);
           if (seq !== undefined) turnNumbered(entry, seq);
           if (stateSeq !== undefined) stateSeqSeen(entry, stateSeq);
           if (session) sessionSeen(entry, session);
           agentNamed(entry, agentName);
         });
-        if (changed) this.learnKnowledge(changed);
+        const observed = this.observeStatus(child, status, at);
+        if (observed) this.learnKnowledge(observed);
+        else if (changed) this.learnKnowledge(changed);
         // A finished turn is the end of the agent's work, which a search sorts by (issue #501).
-        if (worked && changed) learnWorkedTurn(changed, at);
+        if (worked && (observed ?? changed)) learnWorkedTurn((observed ?? changed)!, at);
         // A new session is a new file to read, and for pi the session is the file.
         if (session && sessionChanged && hostOf(child) === LOCAL_HOST) this.recordTranscript(child, session.value, true);
       }
@@ -1205,6 +1202,41 @@ export class Watcher {
    * A caller that arrives during a pass gets the next one, which reads the
    * registry after the running pass has stored what it found.
    */
+  /**
+   * A child's classifier state for the pane its record names: the one the
+   * watcher holds, or one seeded from the record and kept. A state built for
+   * another pane counts that pane's turns: a restart, resume, move or teleport
+   * gave the child a new one (issue #271).
+   */
+  private stateFor(child: ChildRecord, now: number): ClassifierState {
+    const held = this.states.get(child.id);
+    if (held && held.paneId === child.paneId) return held;
+    const seeded = seedFor(child, now, { crossed: held !== undefined });
+    this.states.set(child.id, seeded);
+    return seeded;
+  }
+
+  /**
+   * The one way a status herdr reports reaches a child's record (issue #481).
+   * The status event handler and the snapshot reconcile both call it, and
+   * neither writes lastStatus itself. It seeds the child's classifier state
+   * from the record as it stood before the status arrived, when the watcher
+   * holds none, and only then writes the status. The next classifier pass,
+   * which both callers run, advances that state and offers what the
+   * transition yields. A watcher that starts, or subscribes again, can learn a
+   * finished turn before it has a state for the child. Seeded after the write,
+   * that state would start at idle, and a pane herdr does not number would
+   * never tell its parent the turn ended. test/unit/status-owner.test.ts holds
+   * the rule.
+   */
+  private observeStatus(child: ChildRecord, status: AgentStatus, at: string): ChildRecord | undefined {
+    if (!child.exitedAt) this.stateFor(child, this.now());
+    return updateChild(this.parentId, child.id, (entry) => {
+      if (entry.lastStatus !== status) statusChanged(entry, at);
+      statusSeen(entry, status);
+    });
+  }
+
   private evaluate(): Promise<void> {
     if (!this.evaluating) {
       this.evaluating = this.evaluateOnce().finally(() => {
@@ -1270,8 +1302,7 @@ export class Watcher {
       if (child.lastStatus !== 'blocked') this.gaveUp.delete(child.id);
       // A state built for another pane counts that pane's turns: a restart,
       // resume, move or teleport gave the child a new one (issue #271).
-      const held = this.states.get(child.id);
-      const state = held && held.paneId === child.paneId ? held : seedFor(child, now, { crossed: held !== undefined });
+      const state = this.stateFor(child, now);
       const busy = away ? false : await this.childIsBusy(child, now);
       // A spawn can set its own stuck and inactivity thresholds. The stuck one
       // is what the lab uses to reach that event in seconds rather than minutes.

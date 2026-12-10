@@ -6,6 +6,7 @@
 // says (`resumeLanding` in src/core/authority.ts, issue #596), rebuilds a
 // removed worktree at its recorded head, keeps one live copy, keeps at most
 // RESUME_CAP running at once, and answers each key once.
+import { requireSession, sessionOf as holderSessionOf } from '../core/holder.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import { emptyParent, listParents, parentId, readParent, saveParent } from '../core/registry.ts';
@@ -261,7 +262,8 @@ export class ResumeService {
    */
   private async runsNow(resolved: Resolved): Promise<string | 'live' | undefined> {
     const held = resolved.held?.child;
-    const session = held ? sessionOf(held) : resolved.record ? { value: resolved.record.session, kind: 'id' as const } : resolved.facts?.session ? { value: resolved.facts.session, kind: 'id' as const } : undefined;
+    const recordSession = resolved.record ? holderSessionOf(resolved.record)?.session : undefined;
+    const session = held ? sessionOf(held) : recordSession ? { value: recordSession, kind: 'id' as const } : resolved.facts?.session ? { value: resolved.facts.session, kind: 'id' as const } : undefined;
     if (!session) return undefined;
     let shown = false;
     try {
@@ -300,7 +302,7 @@ export class ResumeService {
 
   private async resumeSessionHere(record: ParentRecord): Promise<{ paneId?: string; session?: string; text: string }> {
     const text = await resumeSession(await this.options.clientFor(LOCAL_HOST), record.id);
-    return { session: record.session, text: text.split('\n')[0] ?? 'resumed' };
+    return { session: requireSession(record, 'Resuming a session').session, text: text.split('\n')[0] ?? 'resumed' };
   }
 
   /** The answer, as the resumed session's first message, fenced as plugin data, through the inbox a message uses. */

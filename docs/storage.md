@@ -26,6 +26,7 @@ The table lists each call the daemon makes, with what it does. The backend serve
 | Reports | `appendReport(report)`, `reportsSince(parentId, id)`, `markReportsRead(parentId, id)` | a child's report kept once, in arrival order, and read forward from a cursor |
 | Relay | `relayRecord(childId)`, `saveRelayRecord`, `removeRelayRecord`, `relayParentList`, `saveRelayParentList`, `forwards()`, `saveForward`, `removeForward` | this machine's records for children of parents elsewhere, and the reports waiting for those parents |
 | Schedules | `job(id)`, `jobs()`, `putJob(record)`, `updateJob(id, change)`, `removeJob(id)` | one scheduled job's record, kept in `schedules/<job id>.json` with mode 0600 in a directory mode 0700 ([docs/design/scheduled-spawns.md](design/scheduled-spawns.md)) |
+| Workflows | `workflow(id)`, `workflows()`, `putWorkflow(record)`, `updateWorkflow(id, change)`, `appendJournal(id, entry)`, `journal(id)`, `removeWorkflow(id)` | one workflow's record and its journal, which only grows, kept in `workflows/<workflow id>/` with mode 0600 in a directory mode 0700 ([docs/design/workflows.md](design/workflows.md)) |
 | Topology | `changesSince(seq)`, `snapshot()` | what changed since a sequence number, and the whole fleet as one read |
 | Metadata | `meta(kind, key)`, `putMeta(kind, key, value)`, `listMeta(kind)`, `removeMeta(kind, key)` | a small named record, such as a peer book, an observer, the machine id or the last prune |
 | Lifecycle | `open(home, selection)`, `close()`, `check()` | open the chosen backend, close it, and run its own integrity check |
@@ -73,6 +74,7 @@ Every process on a machine shares the home. Ownership splits along process lines
 | Relay outbox, one file per report | `relay/outbox/<receipt>.json` | the daemon | the parent's daemon, once per collection | temp file, then rename | none |
 | Each parent's child list on the far machine | `relay/parents/<parent id>.json` | the daemon, on each subscription | the daemon that serves the parent's record | temp file, then rename | none |
 | What each remote host last did | `relay/hosts.json` | the daemon, on each link event | `doctor`, the next daemon | the daemon writes a temp file, then renames it over the whole file (`writeMemory`, `src/daemon/relay-links.ts:1178`) | none |
+| Workflow record and journal | `workflows/<workflow id>/workflow.json` and `journal.jsonl` | the daemon, at each step a workflow marks, spawns or settles | the daemon, when it replays or resumes a workflow | temp file, then rename, mode 0600, for the record; one appended line for the journal, and a line a crash left half written reads as nothing | none |
 | Peer books, one per address | `peers/<address>.json` | the daemon, on a freeing or an `agent_peer` link | `peer_send`, the daemon that serves the address | temp file, then rename, mode 0600 | none |
 | Observer records | `observers/<name>.json` | a person's `observer add`; the daemon reads each push | the daemon | temp file, then rename, mode 0600 | the CLI, while a daemon runs |
 | Locks | `locks/<key>.lock` | any process, for the length of one act | resume, restart, move, retire | `open` with `O_EXCL`, mode 0600 (`src/core/child-lock.ts:65`) | any process |
@@ -87,6 +89,10 @@ Every process on a machine shares the home. Ownership splits along process lines
 ### Promises backend 1 already keeps
 
 For every call that changes one file, the temp-file-and-rename write keeps the atomicity and visibility promises. Most calls do. One outbox is a file rewritten whole, which keeps the same two promises at a cost the next section measures. A report goes to the spool as one appended line, which gives ordering. When an append stops partway, it can leave a line without its newline. The next append starts with a newline when the file lacks a final one, so that half line stays on a line of its own and never joins the next report ([#485](https://github.com/elecnix/bellwether/issues/485)). A peer book, an observer record and the machine id are single files with a rename each. Each keeps the same promises.
+
+A workflow's journal is one appended line per entry, and a line a crash left half written reads as nothing, so the next entry starts a line of its own.
+
+No call of backend 1 asks the disk to sync, so a machine that loses power in the middle of a write can lose that write in any family of records. Backend 2 changes that, because SQLite with `synchronous = FULL` keeps every acknowledged commit through a power loss ([#448](https://github.com/elecnix/bellwether/issues/448)).
 
 The archive writes its entry and then its index. A crash between the two leaves the index short of an entry, and the next read repairs it. So the call promises repairability rather than atomicity, and the recovery read in `exitedIndex` already performs it. A resume writes the record and then drops the archive entry, which leaves a child in both places after a crash, where every reader prefers the record.
 

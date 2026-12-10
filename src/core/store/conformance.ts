@@ -11,11 +11,13 @@
 // stops the call at each step it can, not how the backend writes.
 import assert from 'node:assert/strict';
 import type { ArchivedChild } from '../archived-types.ts';
+import { emptyParent } from '../registry.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { Store, SpoolCursor } from './interface.ts';
 import { newKnowledgeEntry, type KnowledgeDraft, type KnowledgeEntry } from '../knowledge.ts';
 import { findKnowledge, searchKnowledge } from './rules.ts';
 import type { JobRecord } from '../schedule-types.ts';
+import type { JournalEntry, WorkflowRecord } from '../workflow-types.ts';
 import type { AttachedPlugin, WatchRecord } from '../watch-types.ts';
 import type { WatchEventDraft } from './interface.ts';
 
@@ -55,18 +57,7 @@ export interface StoreCase {
 
 /** A parent record with no children, as a session's first hello writes it. */
 export function parentRecord(id: string, extra: Partial<ParentRecord> = {}): ParentRecord {
-  return {
-    schema: 2,
-    id,
-    harness: 'pi',
-    session: `session-${id}`,
-    host: 'local',
-    cwd: '/tmp/work',
-    depth: 0,
-    children: [],
-    updatedAt: new Date(0).toISOString(),
-    ...extra,
-  };
+  return emptyParent('pi', `session-${id}`, '/tmp/work', { schema: 2, id, host: 'local', depth: 0, updatedAt: new Date(0).toISOString(), ...extra });
 }
 
 /**
@@ -122,6 +113,17 @@ export function jobRecord(id: string, extra: Partial<JobRecord> = {}): JobRecord
     history: [],
     ...extra,
   };
+}
+
+/** A workflow record as a start writes it, with a synthetic owner and script hash. */
+export function workflowRecord(id: string, extra: Partial<WorkflowRecord> = {}): WorkflowRecord {
+  const at = new Date(0).toISOString();
+  return { id, ownerId: 'pi-session-owner', holderId: `workflow-${id}`, scriptHash: 'example-hash', cwd: '/tmp/work', budget: { maxSteps: 4, maxConcurrent: 2 }, createdAt: at, workflowState: 'running', workflowStateAt: at, runnerCrashes: [], ...extra };
+}
+
+/** A journal entry that marks a place, with a synthetic hash. */
+function dispatchEntry(call: number): JournalEntry {
+  return { type: 'dispatch', at: new Date(0).toISOString(), place: { call, hash: `example-${call}`, attempt: 1 }, kind: 'agent' };
 }
 
 /** A watch record as watch_add writes it, with synthetic names. */
@@ -650,6 +652,43 @@ export const CONFORMANCE: StoreCase[] = [
       assert.equal(store.removeJob('j1'), false, 'a second removal finds nothing');
       assert.equal(harness.reopen().job('j1'), undefined);
       assert.deepEqual(store.jobs().map((job) => job.id), ['j2']);
+    },
+  },
+  {
+    name: 'a workflow and its journal round-trip, change against the record as it stands, and go together',
+    promise: 'ordering',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWorkflow(workflowRecord('w1'));
+      store.putWorkflow(workflowRecord('w2', { createdAt: '2026-01-02T00:00:00.000Z' }));
+      assert.deepEqual(store.workflow('w1'), workflowRecord('w1'));
+      assert.deepEqual(store.workflows().map((record) => record.id), ['w1', 'w2'], 'every workflow on the machine, oldest first');
+      harness.second().updateWorkflow('w1', (workflow) => ({ ...workflow, runnerCrashes: [{ at: workflow.createdAt, cause: 'memory' }] }));
+      const changed = store.updateWorkflow('w1', (workflow) => ({ ...workflow, workflowState: 'stopping' }));
+      assert.equal(changed?.runnerCrashes.length, 1, 'the change ran against the record a second writer left');
+      store.appendJournal('w1', dispatchEntry(0));
+      store.appendJournal('w1', dispatchEntry(1));
+      assert.deepEqual(harness.reopen().journal('w1'), [dispatchEntry(0), dispatchEntry(1)], 'the journal reads back in order');
+      assert.throws(() => store.appendJournal('missing', dispatchEntry(0)), /no workflow missing/, 'a journal needs its workflow');
+      assert.equal(store.updateWorkflow('missing', (record) => record), undefined);
+      assert.equal(store.removeWorkflow('w1'), true);
+      assert.equal(store.removeWorkflow('w1'), false, 'a second removal finds nothing');
+      assert.deepEqual(harness.reopen().journal('w1'), [], 'the journal went with the record');
+      assert.deepEqual(store.workflows().map((record) => record.id), ['w2']);
+    },
+  },
+  {
+    name: 'a journal entry written after a call that stopped inside an append is readable',
+    promise: 'crash',
+    run(harness) {
+      const store = harness.fresh();
+      store.putWorkflow(workflowRecord('w1'));
+      store.appendJournal('w1', dispatchEntry(0));
+      const crashing = harness.crashing(0, { tear: true });
+      assert.throws(() => crashing.appendJournal('w1', dispatchEntry(1)));
+      const next = harness.reopen();
+      next.appendJournal('w1', dispatchEntry(2));
+      assert.deepEqual(next.journal('w1').map((entry) => entry.place.call), [0, 2], 'the half entry reads as nothing, and the next one stays whole');
     },
   },
   {

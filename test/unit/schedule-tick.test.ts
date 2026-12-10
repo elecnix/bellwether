@@ -355,6 +355,37 @@ test('liveness row, unwatched: herdr lists the pane with no agent and does not s
     assert.equal(run.spawns.length, 0);
   });
 
+test('liveness row, unwatched: a record with no pane and no session holds, since herdr has nothing to be asked about', async () => {
+  const run = space({ panes: [] });
+  const job = addJob(run.store, draft(run.owner.id), AT);
+  upsertChild(run.owner.id, child('c-1', { paneId: '', session: undefined }));
+  run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
+  const after = await tick(run, job);
+  assert.equal(after.history.at(-1)?.action, 'held', 'no pane and no session holds');
+  assert.match(after.history.at(-1)?.evidence ?? '', /names no pane and no harness session/);
+  assert.equal(run.spawns.length, 0);
+});
+test('liveness row, unwatched: a record with no pane, whose session herdr shows in no pane, holds', async () => {
+  const run = space({ panes: [] });
+  const job = addJob(run.store, draft(run.owner.id), AT);
+  upsertChild(run.owner.id, child('c-1', { paneId: '' }));
+  run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
+  const after = await tick(run, job);
+  assert.equal(after.history.at(-1)?.action, 'held', 'a session in no pane, with no pane to look at, holds');
+  assert.match(after.history.at(-1)?.evidence ?? '', /the record names no pane to look at/);
+  assert.equal(run.spawns.length, 0);
+});
+test('liveness row, unwatched: a Codex child whose pane now runs Claude Code, with no session reported, holds', async () => {
+  const run = space({ panes: [{ paneId: 'w1:c-1', workspaceId: 'w1', agent: 'claude', agentStatus: 'idle' } as HerdrPane] });
+  const job = addJob(run.store, draft(run.owner.id), AT);
+  upsertChild(run.owner.id, child('c-1', { kind: 'codex', harness: 'codex', session: { kind: 'id', value: 'codex-thread-1' } }));
+  run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
+  const after = await tick(run, job);
+  assert.equal(after.history.at(-1)?.action, 'held', 'another kind of agent in the pane holds');
+  assert.match(after.history.at(-1)?.evidence ?? '', /pane w1:c-1 runs claude, where the record names a codex child/);
+  assert.equal(run.sends.length, 0, 'and the tick message never reaches that agent');
+  assert.equal(run.spawns.length, 0);
+});
 test('a job with no agent yet starts one, and keeps the id before the message it sends', async () => {
   const run = space();
   const job = addJob(run.store, draft(run.owner.id), AT);

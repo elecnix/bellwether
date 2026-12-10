@@ -80,6 +80,9 @@ export interface JobHold {
 /** Where a job stands. An ended job stays readable for seven days. */
 export type JobState = 'active' | 'paused' | 'ended';
 
+/** What ended a job: `cron_remove` or `bellwether cron remove`, its `until`, or its owner's retirement. */
+export type JobEndedBy = 'remove' | 'until' | 'retire';
+
 /**
  * One scheduled spawn. The daemon writes every field below through
  * src/core/schedules.ts, so each is readonly here.
@@ -110,6 +113,10 @@ export interface JobRecord {
   /** Spawns in a row whose child ended without a report, which pauses the job at three. */
   readonly spawnsWithoutReport: number;
   readonly state: JobState;
+  /** When the job ended, absent while it has not. */
+  readonly endedAt?: string;
+  /** What ended it. */
+  readonly endedBy?: JobEndedBy;
   /** The last fifty ticks, oldest first. */
   readonly history: readonly JobHistoryEntry[];
 }

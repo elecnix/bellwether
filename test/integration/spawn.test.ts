@@ -131,6 +131,35 @@ test('a spawn herdr refuses leaves no record, no tab and no brief behind', async
   }
 });
 
+test('a hook that refuses just before the record leaves no record and no tab, and one that allows sees the record it guards', async () => {
+  const space = await room();
+  try {
+    await assert.rejects(
+      spawnChild(space.client, space.parent, { kind: 'claude', name: 'over-budget', prompt: brief }, undefined, {
+        beforeRecord: () => {
+          throw new Error('the workflow has started 2 steps, its budget of 2');
+        },
+      }),
+      /its budget of 2/,
+    );
+    assert.deepEqual(readParent(space.parent.id)?.children, [], 'no record');
+    assert.equal(space.herdr.requests.some((request) => request.method === 'tab.create'), false, 'no tab');
+    const prompts = path.join(space.home, 'prompts');
+    assert.deepEqual(fs.existsSync(prompts) ? fs.readdirSync(prompts) : [], [], 'no brief');
+    let seen: string | undefined;
+    const allowed = spawnChild(space.client, space.parent, { kind: FAKE_KIND, name: 'within-budget', prompt: brief }, undefined, {
+      beforeRecord: (child) => {
+        seen = child.name;
+        assert.deepEqual(readParent(space.parent.id)?.children, [], 'the hook runs before the record lands');
+      },
+    });
+    await allowed.catch(() => undefined);
+    assert.equal(seen, 'within-budget');
+  } finally {
+    await space.close();
+  }
+});
+
 /** The tab environment herdr was asked for, which is what the child's shell inherits. */
 function tabEnv(herdr: FakeHerdr): Record<string, string> {
   const create = herdr.requests.find((request) => request.method === 'tab.create');

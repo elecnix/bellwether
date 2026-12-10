@@ -10,6 +10,7 @@ import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '
 import {
   AGENT_PATCH_TOOL, FREE_TOOL, GIVE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
   SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL,
+  CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL, CRON_SPAWN_ARGS,
 } from '../core/tool-names.ts';
 
 const MACHINE_DESCRIPTION = 'A saved herdr machine, by label or id as `herdr machine list` shows it. Omit it for this machine. A claude or pi child on another machine is registered there over SSH, and this machine\'s Bellwether daemon keeps an SSH connection open to it to collect its parent_report and read its transcript, so the machine needs Bellwether installed. That machine never connects back.';
@@ -452,6 +453,54 @@ export const secretChildTools: ToolDefinition[] = [
   },
 ];
 
+/** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
+/** agent_spawn's own schema for each spawn argument a job takes, so the two never drift apart. */
+function spawnProperties(): Record<string, unknown> {
+  const spawn = parentTools.find((tool) => tool.name === 'agent_spawn');
+  const properties = ((spawn?.schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+  return Object.fromEntries(CRON_SPAWN_ARGS.map(({ arg }) => [arg, properties[arg]]));
+}
+
+export const cronTools: ToolDefinition[] = [
+  {
+    name: CRON_ADD_TOOL,
+    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until at most 30 days ahead, and fires at most every five minutes. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The job name, 1 to 32 lowercase letters, digits and dashes, unique among this session\'s jobs. Each tick\'s agent is named <name>-<tick>.' },
+        cron: { type: 'string', description: 'A five-field cron expression, such as "0 7 * * 1-5". Give cron or every.' },
+        zone: { type: 'string', description: 'The time zone cron reads, such as America/Toronto. UTC when absent.' },
+        every: { type: 'string', description: 'An interval, such as "15m", "2h" or "1d", at least five minutes. Give cron or every.' },
+        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, at most 30 days ahead.' },
+        brief: { type: 'string', description: 'The task each new agent starts with, as agent_spawn\'s prompt.' },
+        tick_text: { type: 'string', description: 'What each tick message asks of a running agent, such as "Triage what arrived since the last tick."' },
+        retire_when: { type: 'string', description: 'The condition under which the agent retires itself, which its brief and each tick message give it.' },
+        ...spawnProperties(),
+        replace: { type: 'boolean', description: 'Replace this session\'s job of the same name: the same id, its agent kept, the new schedule, until, brief, tick text and retire condition, and a paused job resumed.' },
+      },
+      required: ['name', 'until', 'brief', 'tick_text', 'retire_when', 'kind', 'cwd'],
+    },
+  },
+  {
+    name: CRON_LIST_TOOL,
+    description: "This session's scheduled jobs: each one's schedule, next due time, until and state, its current agent with what the registry says about it, the last tick's action and evidence, the ticks it coalesced and its spawns in a row without a report. A paused job says why, with its last three agents, and how to resume it.",
+    schema: { type: 'object', properties: {} },
+  },
+  {
+    name: CRON_REMOVE_TOOL,
+    description: "End one of this session's scheduled jobs at once: no tick fires for it again, and its current agent, while it runs, gets one last message saying so. With stop_agent: true the agent is also stopped and retired, as agent_stop without force does. The ended job stays readable in cron_list.",
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The job to end, by name or id.' },
+        stop_agent: { type: 'boolean', description: 'Also stop the job\'s current agent, as agent_stop without force does: an agent in a turn or on a dialog keeps running.' },
+      },
+      required: ['name'],
+    },
+  },
+];
+
 /** The tool a child Bellwether spawned gets, when its environment carries BELLWETHER_CHILD. */
 export const retireTools: ToolDefinition[] = [
   {
@@ -475,7 +524,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -523,9 +572,9 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }

@@ -10,6 +10,8 @@
 //   2. With none, on this machine, the herdr of H's last hello: a child's tab
 //      belongs beside its parent.
 //   3. With no hello here either, M's machine file: H has no pane on M.
+// A workflow's record is a holder too (workflow-host.ts): its steps are its
+// children, and its hello is the herdr its owner's children took when it began.
 // A far machine's file decides the session there in step 3 (machine.ts,
 // FarSession), and a far child's record keeps it as its link.
 //

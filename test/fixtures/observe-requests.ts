@@ -52,6 +52,7 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'watch-ack': { type: 'watch-ack', watchId: 'w_1', eventId: 'e1', outcome: 'read' },
   'relay-watch': { type: 'relay-watch', id: 'w1', parentId: 'p1', childId: 'c1', args: { plugin: 'example-plugin' } },
   'watch-remove': { type: 'watch-remove', id: 'w1', watch: 'w_1' },
+  cron: { type: 'cron', id: 'cr1', op: 'list', by: 'bellwether cron list' },
   'relay-register': { type: 'relay-register', id: 'rg1', childId: 'c1', name: 'child', kind: 'claude', parentId: 'p1', registeredAt: AT },
   'relay-cleanup': { type: 'relay-cleanup', id: 'rc1', childId: 'c1' },
   'plugin-hello': { type: 'plugin-hello', name: 'example-inbox', token: 'bwp_example', protocol: 'plugin/1' },

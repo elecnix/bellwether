@@ -54,3 +54,26 @@ export const SESSION_NAME_CALL = 'session_name';
  * inactive or idle event of its own for a child there.
  */
 export const RELAY_VERDICT = 'relay-report.verdict';
+
+/** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
+export const CRON_ADD_TOOL = 'cron_add';
+export const CRON_LIST_TOOL = 'cron_list';
+export const CRON_REMOVE_TOOL = 'cron_remove';
+export const CRON_TOOL_NAMES = [CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL] as const;
+
+/**
+ * The agent_spawn arguments a scheduled job takes, each with the field of the
+ * job's spawn that keeps it. cron_add's schema is agent_spawn's for these
+ * names, and src/core/cron-preflight.ts reads a call by the same table.
+ */
+export const CRON_SPAWN_ARGS = [
+  { arg: 'kind', field: 'kind' },
+  { arg: 'machine', field: 'machine' },
+  { arg: 'via', field: 'via' },
+  { arg: 'model', field: 'model' },
+  { arg: 'provider', field: 'provider' },
+  { arg: 'key_file', field: 'keyFile' },
+  { arg: 'cwd', field: 'cwd' },
+  { arg: 'workspace', field: 'workspace' },
+  { arg: 'workspace_label', field: 'workspaceLabel' },
+] as const;

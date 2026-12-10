@@ -4,7 +4,7 @@
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
 import { splitNotice, ownPaneHerdr } from '../core/herdr-link.ts';
-import { sessionOf } from '../core/holder.ts';
+import { sessionIfWhole, sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
 import { MemoryWatch } from './process-keeper.ts';
@@ -34,7 +34,9 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
-import { acquire, isAlive, readLock, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
+import { acquire, isAlive, readLock, recordLockBinaries, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
+import { forgetMachineBinaries, machineToolPath, resolveMachineBinaries } from '../core/machine-binaries.ts';
+import { useMachineTools } from '../core/tool-path.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayJudge } from './relay-judge.ts';
 import { RELAY_VERDICT } from '../core/tool-names.ts';
@@ -77,6 +79,7 @@ import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
+import { cronForOperator } from '../integrations/cron-tools.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
@@ -94,6 +97,9 @@ import type { WatchEvent } from '../core/watch-types.ts';
 import { store as homeStore } from '../core/store/index.ts';
 import { ScheduleClock } from './schedule-clock.ts';
 import { scheduleDeps } from './schedule-act.ts';
+import { WorkflowSupervisor } from './workflow-supervisor.ts';
+import { WorkflowEngine } from './workflow-engine.ts';
+import { workflowHost } from './workflow-host.ts';
 import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
 import { archivedRecord } from '../core/exited.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
@@ -193,6 +199,12 @@ export interface DaemonOptions {
    * with it (docs/design/scheduled-spawns.md).
    */
   scheduleClock?: ScheduleClock;
+  /** The command that starts a workflow's runner, which a test replaces with its stand-in. */
+  workflowRunner?: () => string[];
+  /** How long a runner may stay silent before the daemon ends it, shortened by a test. */
+  workflowStallMs?: number;
+  /** The wait before a crashed runner starts again, shortened by a test. */
+  workflowRestartDelay?: (crashes: number) => number;
 }
 
 export interface Daemon {
@@ -313,6 +325,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     machineResolver = machineHerdrResolver(machine);
     useMachineHerdr(machineResolver);
     recordLockHerdr(home, machine.socket ?? '', pid);
+    // gh, git and ssh as a unit-started daemon must find them, off a PATH that may lack them (issue #551).
+    // A detached daemon's PATH is the client session's that started it, so only a foreground one, a unit's, reads its own.
+    const binaries = await resolveMachineBinaries(process.env, { servicePath: options.foreground === true });
+    recordLockBinaries(home, binaries, pid);
+    useMachineTools((name) => machineToolPath(name));
+    for (const [name, found] of Object.entries(binaries)) log('path' in found ? `${name}: ${found.path} (${found.via})` : `${name}: ${found.error}`);
   }
 
   // A home a release before issue #487 wrote keeps 0644 records and 0755
@@ -1415,6 +1433,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const id = parentIdOf(parent);
     const existing = services.get(id);
     if (existing) return { parentId: id, service: existing };
+    const service = serviceAt(parent, id);
+    service.onEvents((entries) => {
+      push(id, entries, service);
+      // A child that started or exited changes which hosts need a connection.
+      links.sync();
+    });
+    return { parentId: id, service };
+  };
+
+  /** The service for one parent record: a session's, or a workflow's, which no adapter connects for. */
+  const serviceAt = (parent: ParentHello, id: string): ParentService => {
     const service = factory(parent, id, {
       links,
       log,
@@ -1437,6 +1466,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       holderCheck,
       secretTransport,
       watches: watchService,
+      // The cron tools read and write jobs the clock ticks, and wake it for a new due time (issue #630).
+      schedules: { deps: () => scheduleTickDeps(), wake: () => scheduleClock.wake() },
       // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
       ownRecords: (child) => ownRecordIds(child.id),
       // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
@@ -1453,19 +1484,58 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
     });
     services.set(id, service);
-    service.onEvents((entries) => {
-      push(id, entries, service);
-      // A child that started or exited changes which hosts need a connection.
-      links.sync();
-    });
-    return { parentId: id, service };
+    return service;
   };
+
+  /**
+   * The workflows on this machine (docs/design/workflows.md). Each runs its
+   * script in a runner the supervisor keeps, and its steps are children of
+   * its own parent record, whose service the engine reads in place of an
+   * adapter.
+   */
+  const workflowSupervisor = new WorkflowSupervisor({
+    memoryWatch,
+    handlers: { onCall: (...args) => workflowEngine.handlers.onCall(...args), onPhase: (...args) => workflowEngine.handlers.onPhase?.(...args), onLog: (...args) => workflowEngine.handlers.onLog?.(...args), onReturn: (...args) => workflowEngine.handlers.onReturn(...args), onCrash: (...args) => workflowEngine.handlers.onCrash(...args) },
+    log,
+    ...(options.workflowRunner ? { command: options.workflowRunner } : {}),
+    ...(options.workflowStallMs === undefined ? {} : { stallMs: options.workflowStallMs }),
+  });
+  const holderService = (holder: ParentRecord): ParentService => {
+    const existing = services.get(holder.id);
+    if (existing) return existing;
+    const ownerId = homeStore().workflow(holder.workflowId ?? '')?.ownerId;
+    const owner = ownerId ? readParent(ownerId) : undefined;
+    // A workflow's record already exists, so the service never reads the harness or session a hello would give.
+    const hello: ParentHello = { harness: (owner && sessionIfWhole(owner)?.harness) ?? 'claude-code', session: holder.id, cwd: holder.cwd, host: holder.host ?? LOCAL_HOST, depth: holder.depth ?? 1, herdrSocket: holder.herdrSocket ?? owner?.herdrSocket ?? '' };
+    return serviceAt(hello, holder.id);
+  };
+  const workflowEngine: WorkflowEngine = new WorkflowEngine({
+    ...workflowHost({
+      store: homeStore(),
+      log,
+      now,
+      herdrAt: (socketPath) => (options.herdr ? options.herdr() : new HerdrClient({ socketPath })),
+      inbox,
+      holderService,
+      closeHolderService: (holderId) => {
+        services.get(holderId)?.stop();
+        services.delete(holderId);
+      },
+      adopted: (holderId, childId) => services.get(holderId)?.adopted?.(childId),
+    }),
+    runner: workflowSupervisor,
+    ...(options.workflowRestartDelay ? { restartDelay: options.workflowRestartDelay } : {}),
+  });
 
   const close = async (): Promise<void> => {
     if (closing) return closing;
     closed = true;
     // A process that runs a daemon again, as a test does, must not read this one's machine file through a hook it left.
-    if (machineResolver) useMachineHerdr(undefined);
+    if (machineResolver) {
+      useMachineHerdr(undefined);
+      forgetMachineBinaries();
+      useMachineTools(undefined);
+    }
     if (drainTimer) clearInterval(drainTimer);
     judge.stop();
     for (const timer of muteTimers.values()) clearTimeout(timer);
@@ -1476,6 +1546,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     await supervisor.stopAll().catch((error: Error) => log(`could not stop every watch plugin: ${error.message}`));
     memoryWatch.stop();
     await scheduleClock.stop().catch((error: Error) => log(`could not stop the schedule clock: ${error.message}`));
+    // A workflow stays running when its runner stops here: the next daemon replays its script from the journal.
+    await workflowEngine.drain().catch((error: Error) => log(`could not stop every workflow runner: ${error.message}`));
+    await workflowSupervisor.stopAll().catch((error: Error) => log(`could not stop every workflow runner: ${error.message}`));
     const serverClosed = new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
     for (const stops of paneWatches.values()) for (const stop of stops) stop();
     paneWatches.clear();
@@ -1563,7 +1636,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // A report for a parent on another machine waits on disk, and that parent's daemon starts this one to collect it.
     // A daemon that runs a watch stays up, as one with a relay bridge connected does: nothing else would run its plugins.
     // A job that still ticks keeps the daemon up, as an armed watch does: nothing else runs its clock.
-    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches() && !scheduleClock.holdsActiveJobs()) {
+    if (sockets.size === 0 && now() - lastActivity >= idleMs && !supervisor.holdsWatches() && !scheduleClock.holdsActiveJobs() && !workflowEngine.active()) {
       log('idle: closing the daemon');
       void close();
     }
@@ -2293,6 +2366,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         try {
           reply({ type: 'result', id: request.id, text: await (watchService as WatchService).removeRecord(record, 'bellwether watch remove') });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'cron') {
+        // `bellwether cron`: a person lists, ends or resumes a job, whoever owns it (issue #630).
+        try {
+          const text = await cronForOperator({
+            deps: scheduleTickDeps(),
+            wake: () => scheduleClock.wake(),
+            stop: async (owner, childId) => {
+              const service = services.get(owner);
+              if (!service) return `The agent ${childId} keeps running: its owner's session has not connected to this daemon since it started, so stop it with agent_stop from that session.`;
+              return service.tool('agent_stop', { child: childId }, {});
+            },
+          }, request);
+          reply({ type: 'result', id: request.id, text });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         }
@@ -3063,6 +3154,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   supervisor.armAll();
   // The clock reads every job at its first pass, which is the catch-up tick for each job that came due while no daemon ran (docs/design/scheduled-spawns.md).
   void scheduleClock.start().catch((error: Error) => log(`the schedule clock stopped: ${error.message}`));
+  // Each workflow a daemon left running replays in a new runner, and an end whose notice never went out sends it now.
+  workflowEngine.resumeAll();
   // A watch the daemon owns hears of each machine that gains or loses child records.
   const stopMachines = onStoreChanged(() => supervisor.tellMachines());
 

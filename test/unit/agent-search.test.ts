@@ -139,3 +139,47 @@ test('a machine argument narrows the search to that machine', async () => {
   assert.deepEqual(agents.map((agent) => `${agent.host}/${agent.paneId}`), ['vandenberg/w1:p1']);
   assert.deepEqual(silent, []);
 });
+
+// Issue #687 review: a peer is matched by what its peer entry names, not only by a child id a
+// knowledge entry happens to list. None of these rows has a knowledge entry.
+test('a peer with no knowledge entry still shows as a peer: a former parent here, a freed child, and a former parent on another machine', async () => {
+  const formerParent = parent('claude-code-boss-session', { session: 'boss-session', agentName: 'first-mate' } as Partial<ParentRecord>);
+  const loose = { id: 'c-loose', name: 'loose', kind: 'claude', harness: 'claude-code', host: 'local', startedAt: '2026-12-01T00:00:00.000Z', session: { kind: 'claude', value: 'loose-session' }, paneId: 'w1:p7', freedAt: '2026-12-02T00:00:00.000Z', freedBy: 'caller' };
+  const caller = parent('caller', { session: 'caller-session', paneId: 'w1:p1', freed: [loose] } as Partial<ParentRecord>);
+  const book: PeerBook = {
+    schema: 1,
+    address: 'caller',
+    name: 'caller',
+    peers: [
+      { address: 'claude-code-boss-session', name: 'first-mate', token: 't1', since: '2026-12-01T00:00:00.000Z', relation: 'former-parent', registryId: 'claude-code-boss-session', host: 'local' },
+      { address: 'c-loose', name: 'loose', token: 't2', since: '2026-12-02T00:00:00.000Z', relation: 'freed-child', host: 'local' },
+      // A freed child's book leaves host out for a former parent on another machine.
+      { address: 'claude-code-far-boss', name: 'far-boss', token: 't3', since: '2026-12-03T00:00:00.000Z', relation: 'former-parent', registryId: 'claude-code-far-boss' },
+    ],
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  };
+  const { agents } = await gatherAgents({
+    hosts: ['local', 'vandenberg'],
+    herdr: async (host) => (host === 'vandenberg'
+      ? { agents: [pane({ paneId: 'w1:p2', name: 'far-boss', agent: 'claude', agentSessionId: 'far-boss' })], tabs: [], workspaces: [] }
+      : { agents: [pane({ paneId: 'w1:p6', name: 'first-mate', agent: 'claude', agentSessionId: 'boss-session' }), pane({ paneId: 'w1:p7', name: 'loose', agent: 'claude', agentSessionId: 'loose-session' })], tabs: [], workspaces: [] }),
+    parents: [caller, formerParent],
+    knowledge: [],
+    caller: { record: caller, book },
+  });
+  const reach = Object.fromEntries(agents.map((agent) => [`${agent.host}/${agent.paneId}`, agent.reach]));
+  assert.deepEqual(reach['local/w1:p6'], { via: 'peer', address: 'claude-code-boss-session', name: 'first-mate' });
+  assert.deepEqual(reach['local/w1:p7'], { via: 'peer', address: 'c-loose', name: 'loose' });
+  assert.deepEqual(reach['vandenberg/w1:p2'], { via: 'peer', address: 'claude-code-far-boss', name: 'far-boss' });
+  // The freed child's id is searchable, and a freed record is not a holder that sends the caller elsewhere.
+  assert.deepEqual(agents.find((agent) => agent.paneId === 'w1:p7')?.childIds, ['c-loose']);
+});
+
+test('a peer entry whose host names another machine does not match a pane here', async () => {
+  const caller = parent('caller', { session: 'caller-session', paneId: 'w1:p1' });
+  const book: PeerBook = { schema: 1, address: 'caller', name: 'caller', peers: [{ address: 'c-elsewhere', name: 'elsewhere', token: 't', since: '2026-12-01T00:00:00.000Z', relation: 'freed-child', host: 'vandenberg' }], updatedAt: '2026-12-01T00:00:00.000Z' };
+  const freed = [{ id: 'c-elsewhere', name: 'elsewhere', kind: 'claude', harness: 'claude-code', host: 'vandenberg', startedAt: '2026-12-01T00:00:00.000Z', paneId: 'w1:p3', freedAt: '2026-12-02T00:00:00.000Z', freedBy: 'caller' }];
+  const withFreed = { ...caller, freed } as unknown as ParentRecord;
+  const { agents } = await gatherAgents({ hosts: ['local'], herdr: async () => ({ agents: [pane({ paneId: 'w1:p3', name: 'stranger', agent: 'claude' })], tabs: [], workspaces: [] }), parents: [withFreed], knowledge: [], caller: { record: withFreed, book } });
+  assert.deepEqual(agents[0]?.reach, { via: 'none' });
+});

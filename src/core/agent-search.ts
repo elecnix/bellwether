@@ -12,8 +12,10 @@ import type { HerdrPane } from './herdr-client.ts';
 import type { KnowledgeEntry } from './knowledge.ts';
 import { LOCAL_HOST, hostOf, machineNames } from './machine.ts';
 import { sameSession } from './pane-fate.ts';
-import type { PeerBook } from './peers.ts';
-import type { ChildRecord, ParentRecord } from './types.ts';
+import type { PeerBook, PeerEntry } from './peers.ts';
+import { slug } from './paths.ts';
+import { sessionIdentity } from './session-identity.ts';
+import type { ChildRecord, ChildSession, FreedChild, ParentRecord } from './types.ts';
 
 export const SEARCH_AGENT_TOOL = 'search_agent';
 
@@ -223,8 +225,8 @@ function labels(list: readonly Record<string, unknown>[], idKey: string): Map<st
   return found;
 }
 
-/** Whether a child record names this live pane: by session when both carry one, since herdr reuses pane ids, else by pane. */
-function holds(child: ChildRecord, host: string, pane: HerdrPane): boolean {
+/** Whether a child record, or a freed child's entry, names this live pane: by session when both carry one, since herdr reuses pane ids, else by pane. */
+function holds(child: { exitedAt?: string; host?: string; session?: ChildSession; paneId: string }, host: string, pane: HerdrPane): boolean {
   if (child.exitedAt || !machineNames.same(hostOf(child), host)) return false;
   if (child.session?.value && pane.agentSessionId) return sameSession(pane.agentSessionId, child.session.value);
   return child.paneId === pane.paneId;
@@ -242,6 +244,8 @@ function describeParent(parent: ParentRecord): string {
 function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Map<string, string>, workspaces: Map<string, string>): AgentFacts {
   const session = pane.agentSessionId;
   const holders = sources.parents.flatMap((parent) => parent.children.filter((child) => holds(child, host, pane)).map((child) => ({ parent, child })));
+  // A freed child left `children` for `freed`, and its id stays its peer address (issue #262).
+  const freed: FreedChild[] = sources.parents.flatMap((parent) => (parent.freed ?? []).filter((child) => holds(child, host, pane)));
   const entry = session ? sources.knowledge.find((candidate) => sameSession(session, candidate.card.session)) : undefined;
   const childIds: string[] = [];
   const names: string[] = [];
@@ -249,6 +253,10 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
     pushOnce(childIds, child.id);
     pushOnce(names, child.name);
     pushOnce(names, (child as ChildRecord & { agentName?: string }).agentName);
+  }
+  for (const child of freed) {
+    pushOnce(childIds, child.id);
+    pushOnce(names, child.name);
   }
   for (const id of entry?.childIds ?? []) pushOnce(childIds, id);
   for (const name of entry?.names ?? []) pushOnce(names, name);
@@ -275,12 +283,32 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
   };
 }
 
+/**
+ * Whether a peer entry names this live pane. A freed child's address is its
+ * child id. A former parent's address is a registry id, which no child id
+ * matches, so its session decides: through its record when this machine
+ * serves it, and otherwise through the session its registry id was made
+ * from. A freed child's book leaves out `host` for a former parent on another
+ * machine, so a missing host there leaves the machine unchecked.
+ */
+function peerIsPane(entry: PeerEntry, parents: readonly ParentRecord[], host: string, pane: HerdrPane, childIds: readonly string[]): boolean {
+  if (entry.relation !== 'former-parent') return machineNames.same(entry.host ?? LOCAL_HOST, host) && childIds.includes(entry.address);
+  const session = pane.agentSessionId;
+  if (!session) return false;
+  const registryId = entry.registryId ?? entry.address;
+  const record = parents.find((parent) => parent.id === registryId);
+  if (record) return host === LOCAL_HOST && sameSession(session, record.session);
+  if (entry.host && !machineNames.same(entry.host, host)) return false;
+  // `parentId` in paths.ts makes a registry id as the harness, a dash and the session's slug.
+  return [session, sessionIdentity(session)].some((spelling) => registryId.endsWith(`-${slug(spelling)}`));
+}
+
 function reachOf(sources: SearchSources, host: string, pane: HerdrPane, holders: { parent: ParentRecord; child: ChildRecord }[], childIds: readonly string[]): AgentReach {
   const own = sources.caller.record;
   if (own && host === LOCAL_HOST && (pane.agentSessionId ? sameSession(pane.agentSessionId, own.session) : own.paneId === pane.paneId)) return { via: 'self' };
   const mine = own ? holders.find(({ parent }) => parent.id === own.id) : undefined;
   if (mine) return { via: 'child', childId: mine.child.id, name: mine.child.name };
-  const peer = sources.caller.book?.peers.find((entry) => childIds.includes(entry.address) && machineNames.same(entry.host ?? LOCAL_HOST, host));
+  const peer = sources.caller.book?.peers.find((entry) => peerIsPane(entry, sources.parents, host, pane, childIds));
   if (peer) return { via: 'peer', address: peer.address, name: peer.name };
   const other = holders.find(({ parent }) => parent.id !== own?.id);
   return other ? { via: 'none', heldBy: describeParent(other.parent) } : { via: 'none' };

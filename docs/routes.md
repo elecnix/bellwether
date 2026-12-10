@@ -49,12 +49,20 @@ Bellwether reserves `via none` for a bare start, so no route can take that name.
 A child on a route runs the launcher, then the tier, then the harness name and the harness's own arguments, which the launcher hands on unchanged:
 
 ```text
-example-router --yes --model example-fast claude --mcp-config=… --dangerously-load-development-channels=server:bellwether
+cd /work/repo && BELLWETHER_PARENT=… BELLWETHER_CHILD=… env -u … example-router --yes --model example-fast claude --mcp-config=… --dangerously-load-development-channels=server:bellwether
 ```
 
-On a route, `model` names a tier and goes to the launcher, so Bellwether passes no `--model` to the harness. A pi child starts the same way. The launcher and the tier come first, then `pi -e <extension>`. The brief arrives as a message once the harness runs. The route's tier picks the model, so a pi child doesn't inherit a provider and model pair from its parent, and the spawn refuses `provider` on a route.
+Every routed start types this one line. A spawn, a resume and a restart all use it, in a new tab or in a kept pane, on this machine or another. It sets the child's directory and the variables of its tab, then runs the launcher through `env`.
+
+`env` takes the launcher from the path. So a shell function or alias of the launcher's name can't take the start, and the harness starts with every variable the launcher exports ([issue #681](https://github.com/elecnix/bellwether/issues/681)).
+
+On a route, `model` names a tier and goes to the launcher, so Bellwether passes no `--model` to the harness. The launcher also supplies the provider and its address.
+
+So a spawn or a resume on a route refuses `--model`, `-m`, `--provider` or `--base-url` in `args`, before it writes a record. Such a flag would go to the harness behind the launcher, and the harness would send the tier as a model name. Bellwether never refuses an argument after `--`, which stays positional. A pi child starts the same way. The launcher and the tier come first, then `pi -e <extension>`. The brief arrives as a message once the harness runs. The route's tier picks the model, so a pi child doesn't inherit a provider and model pair from its parent, and the spawn refuses `provider` on a route.
 
 Bellwether types the launch line at the shell prompt of the tab it has just created, then waits for herdr to detect the harness in that pane and gives the agent its name.
+
+When the first turn of a routed child fails on its provider, the `idle` event names the route and says that `agent_restart` on the same route starts the child again on the same session. That restart has fixed such a child before. `bellwether doctor` prints a `warn` line for each such child until a turn finishes.
 
 ## A bare pi child inherits its parent's route
 

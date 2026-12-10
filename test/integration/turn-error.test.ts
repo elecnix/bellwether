@@ -13,6 +13,8 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { saveParent, emptyParent } from '../../src/core/registry.ts';
 import { Watcher } from '../../src/core/watcher.ts';
+import { routedFirstTurnLines } from '../../src/core/routes.ts';
+import { readParent } from '../../src/core/registry.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
@@ -71,7 +73,7 @@ interface Rig {
   stop(): Promise<void>;
 }
 
-async function rig(pane: Pane, transcript: string, kind: 'pi' | 'claude' = 'pi'): Promise<Rig> {
+async function rig(pane: Pane, transcript: string, kind: 'pi' | 'claude' = 'pi', extra: Partial<ChildRecord> = {}): Promise<Rig> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-turn-'));
   const previous = process.env['BELLWETHER_HOME'];
   const previousRoutes = process.env['BELLWETHER_ROUTES'];
@@ -85,7 +87,7 @@ async function rig(pane: Pane, transcript: string, kind: 'pi' | 'claude' = 'pi')
   pane.fake = fake;
   const client = new HerdrClient({ socketPath: fake.socketPath });
   const at = new Date(Date.now() - 60_000).toISOString();
-  const child: ChildRecord = { id: 'c0ffee03', name: 'kid', kind, harness: kind === 'claude' ? 'claude-code' : 'pi', paneId: PANE, tabId: 'w1:t1', host: 'local', startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: pane.seq, transcript };
+  const child: ChildRecord = { id: 'c0ffee03', name: 'kid', kind, harness: kind === 'claude' ? 'claude-code' : 'pi', paneId: PANE, tabId: 'w1:t1', host: 'local', startedAt: at, lastStatus: 'working', statusChangedAt: at, lastBusyAt: at, depth: 1, completionSeq: pane.seq, transcript, ...extra };
   const record = emptyParent('claude-code', 'turn-error', home, { workspaceId: 'w1' });
   record.children.push(child);
   const parent = saveParent(record);
@@ -211,6 +213,69 @@ test('a turn that finished clears a failure the record already held (#401)', asy
     assert.doesNotMatch(r.published.at(-1)?.text ?? '', /turn failed/);
     assert.match(r.published.at(-1)?.text ?? '', /the work is done/);
     assert.equal(r.record()?.turnFailed, undefined);
+  } finally {
+    await r.stop();
+  }
+});
+
+/** A Claude Code transcript whose only turn the provider refused as a request it could not serve. */
+function claudeRejectedTurn(file: string): void {
+  const entry = {
+    type: 'assistant',
+    isSidechain: false,
+    timestamp: new Date().toISOString(),
+    isApiErrorMessage: true,
+    error: 'invalid_request',
+    apiErrorStatus: 400,
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'API Error: 400 invalid_request_error: example-deep is not a model this endpoint serves' }] },
+  };
+  fs.writeFileSync(file, `${JSON.stringify(entry)}\n`);
+}
+
+test("a routed child's first turn that failed on its provider names the route and the restart that has fixed one, in the event and in doctor (issue #681)", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-transcript-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'session.jsonl');
+  claudeRejectedTurn(file);
+  const pane = new Pane();
+  pane.agent = 'claude';
+  const r = await rig(pane, file, 'claude', { route: { name: 'example-router', tier: 'example-deep' } });
+  try {
+    await sleep(200);
+    pane.set('idle', true);
+    await until('the idle event', () => r.published.length >= 1);
+    const idle = r.published.at(-1);
+    assert.equal(idle?.event, 'idle');
+    assert.match(idle?.text ?? '', /It runs on route example-router:example-deep, and this was its first turn\. .*agent_restart on route example-router starts it again on the same session behind that launcher/);
+    assert.equal(r.record()?.turnFailed?.firstTurn, true, 'the record says the failure was the first turn');
+    const parent = readParent(r.parentId);
+    assert.ok(parent);
+    const lines = routedFirstTurnLines([parent]);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0] ?? '', /^warn {2}routed first turn: kid \(child c0ffee03 of .*\) failed on its provider: API Error: 400 .*agent_restart on route example-router/);
+  } finally {
+    await r.stop();
+  }
+});
+
+test("a routed child's later failed turn carries no route sentence (issue #681)", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-transcript-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'session.jsonl');
+  claudeRejectedTurn(file);
+  const pane = new Pane();
+  pane.agent = 'claude';
+  // The parent already heard of a turn in this pane, so the failure is a later one.
+  const r = await rig(pane, file, 'claude', { route: { name: 'example-router', tier: 'example-deep' }, turnNotified: { paneId: PANE, seq: pane.seq } });
+  try {
+    await sleep(200);
+    pane.set('idle', true);
+    await until('the idle event', () => r.published.length >= 1);
+    assert.doesNotMatch(r.published.at(-1)?.text ?? '', /first turn/);
+    assert.equal(r.record()?.turnFailed?.firstTurn, undefined);
+    const parent = readParent(r.parentId);
+    assert.ok(parent);
+    assert.deepEqual(routedFirstTurnLines([parent]), []);
   } finally {
     await r.stop();
   }

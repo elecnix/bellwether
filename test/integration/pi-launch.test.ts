@@ -166,10 +166,10 @@ test('a Claude child starts with no pi extension and no brief on its launch line
 test('a pi child records the session path herdr reports after the spawn, and keeps it after exit', async (t) => {
   const space = await room(t);
   const file = piSession(space.cwd);
-  // herdr has not detected pi when the spawn looks, as with a pi that loads many extensions.
+  // herdr has detected pi but not its session file when the spawn looks, as with a pi that loads many extensions.
+  // A pane where herdr detects no agent at all refuses the typed brief with agent_not_found, as herdr 0.9.5 does (issue #735).
   space.world.onStart = (pane) => {
     delete pane.agent_session;
-    pane.agent = undefined;
   };
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-drill', prompt: 'report back', cwd: space.cwd });
   assert.equal(record(space.parentId, child.id)?.session, undefined);

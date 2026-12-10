@@ -5,7 +5,7 @@
 // scratch home for the registry.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { HerdrClient } from '../../src/core/herdr-client.ts';
+import { HerdrApiError, type HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { messageChild } from '../../src/core/send.ts';
@@ -38,4 +38,15 @@ test('a message whose herdr request times out is recorded as possibly typed (iss
   const [message] = readParent(parentId)?.children[0]?.messages ?? [];
   assert.equal(message?.typedInDoubt, 'herdr agent.prompt timed out after 12000ms');
   assert.equal(message?.undelivered, undefined);
+});
+
+test('a message herdr refuses because it sees no agent in the pane is a refusal, never a message in doubt (herdr 0.9.5 answers agent_not_found)', async () => {
+  const parentId = saveParent(emptyParent('pi', 'send-no-agent', '/work', {})).id;
+  const child = codexChild(parentId);
+  const herdr = { agentPrompt: async (target: string) => Promise.reject(new HerdrApiError('agent_not_found', `agent target ${target} not found`)) } as unknown as HerdrClient;
+  await assert.rejects(messageChild({ herdr, parentId, from: 'your parent', child, text: 'Run the tests again.' }), /^AgentNotInPane: herdr sees no agent in coder's pane w7R:p2, so nothing was typed: herdr agent target w7R:p2 not found\. Message m-[0-9a-f]{8} is on the record as undelivered\.$/);
+  const [message] = readParent(parentId)?.children[0]?.messages ?? [];
+  assert.equal(message?.path, 'keystrokes');
+  assert.equal(message?.undelivered, 'herdr sees no agent in the pane, so nothing was typed: herdr agent target w7R:p2 not found');
+  assert.equal(message?.typedInDoubt, undefined, 'herdr refused by name, so nothing is in doubt');
 });

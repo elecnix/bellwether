@@ -319,6 +319,18 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
   }
 }
 
+/**
+ * herdr refused to type into a pane because it detects no agent there. Nothing
+ * was typed, so the message is undelivered rather than in doubt, and a caller
+ * that holds, such as a scheduled tick, can name the cause (issue #735).
+ */
+export class AgentNotInPane extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgentNotInPane';
+  }
+}
+
 /** Socket errors raised before a connection opens, so herdr never received the request. */
 const NOT_REACHED = new Set(['ENOENT', 'ECONNREFUSED', 'EACCES']);
 
@@ -332,6 +344,11 @@ const NOT_REACHED = new Set(['ENOENT', 'ECONNREFUSED', 'EACCES']);
  */
 function promptFailed(child: ChildRecord, id: string, error: Error, typed: (how: Typing) => ChildMessage): Error {
   const why = error.message.replace(/[.\s]+$/, '');
+  // herdr names the refusal when it detects no agent in the pane, whatever holds its foreground, and types nothing (herdr 0.9.5, issue #735).
+  if (error instanceof HerdrApiError && error.code === 'agent_not_found') {
+    typed({ refused: `herdr sees no agent in the pane, so nothing was typed: ${why}` });
+    return new AgentNotInPane(`herdr sees no agent in ${child.name}'s pane ${child.paneId}, so nothing was typed: ${why}. Message ${id} is on the record as undelivered.`);
+  }
   if (NOT_REACHED.has(String((error as NodeJS.ErrnoException).code))) {
     typed({ refused: `herdr was not reachable, so nothing was typed: ${why}` });
     return new Error(`herdr was not reachable, so nothing was typed into ${child.name}'s pane: ${why}. Message ${id} is on the record as undelivered, and sending it again enters it once.`);

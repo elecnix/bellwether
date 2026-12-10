@@ -45,7 +45,7 @@ import { quietParentNote } from './core/quiet-parent.ts';
 import { daemonEntry, drainPath } from './core/daemon-record.ts';
 import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
-import { machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
+import { attemptClause, machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
 import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
@@ -642,7 +642,7 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
           console.log(`  info  move ${machineLabel(host)}: not checked, because it is unreachable, and the relay line above says when it was last seen and the last error`);
         } else {
           warned.add(host);
-          const detail = `unreachable, ${machineReachDetail(record?.lastConnectedAt, failure.message, 'error', record?.lastAttemptAt)}`;
+          const detail = `unreachable, ${machineReachDetail(record?.lastConnectedAt, failure.message, 'error')}`;
           if (unreachable === 'fail') {
             bad(`move ${machineLabel(host)}`, detail);
             failures += 1;
@@ -1638,7 +1638,8 @@ export function describeRelayHost(state: RelayHostState): { ok: boolean; label: 
   const children = `${state.children.length} child(ren) there`;
   if (state.status === 'connected') return { ok: true, stopped: false, label, detail: `connected since ${state.since}${as}, running ${runsOn({ version: state.farVersion, build: state.farBuild }).replace(/^bellwether /, '')}${drain}, ${children}${farPairing(state)}` };
   const next = state.nextAttemptAt ? `, next attempt ${state.nextAttemptAt}` : '';
-  const heard = state.lastConnectedAt ? `last connected ${state.lastConnectedAt}` : 'never connected';
+  // When the relay last tried comes from this daemon's link, and never from a record an earlier daemon wrote (issue #514).
+  const heard = `${state.lastConnectedAt ? `last connected ${state.lastConnectedAt}` : 'never connected'}, ${attemptClause(state.lastAttemptAt)}`;
   // A close that was meant reads as a stop with its time, and `last error` stays for the field that means error (issue #432).
   const ending = endingOf(state);
   const why = ending ? (ending.stopped ? ending.text : `not hearing from them: ${ending.text}`) : 'not hearing from them: no attempt has finished yet';
@@ -1680,8 +1681,7 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
           const why = endingOf(state)?.text;
           const record = known[state.host] ?? known[state.target ?? ''];
           const seen = state.lastConnectedAt ?? record?.lastConnectedAt;
-          const tried = state.lastAttemptAt ?? record?.lastAttemptAt;
-          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error', tried)}${relayProgress(state)}`;
+          const detail = `unreachable, ${machineReachDetail(seen, why, 'last error', { at: state.lastAttemptAt })}${relayProgress(state)}`;
           if (unreachable === 'fail') {
             bad(line.label, detail);
             failures += 1;

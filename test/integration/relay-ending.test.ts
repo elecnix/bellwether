@@ -18,6 +18,7 @@ import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { relayHostsPath } from '../../src/core/paths.ts';
 import { emptyParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import type { ChildRecord, RelayHostState } from '../../src/core/types.ts';
+import { attemptClause } from '../../src/core/machine-reach.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { installFakeSsh, type FakeSsh, type SshStep } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -257,5 +258,38 @@ test('failed reconnects under an earlier clock keep the last connection time, an
   assert.equal(live?.lastAttemptAt, newestFailure, 'the attempt field holds the newest failure');
   const kept = stored(w);
   assert.equal(kept.lastConnectedAt, new Date(connectedAt).toISOString(), 'hosts.json keeps the time the machine was last up');
-  assert.equal(kept.lastAttemptAt, newestFailure, 'and the time the fleet last tried');
+  // An attempt is what this daemon is doing now, so it lives in the link and reaches doctor through relay-status: a stored one would only go stale.
+  assert.equal(kept.lastAttemptAt, undefined, 'hosts.json keeps no attempt time');
+  assert.equal(attemptClause(live?.lastAttemptAt), `last tried ${newestFailure}`, 'doctor reads the attempt from the live link');
+});
+
+test('a daemon that restarts reads the last connection from hosts.json, and has not tried the machine until its first attempt ends (issue #514)', async (t) => {
+  const root = fs.mkdtempSync('/tmp/bw-restart-');
+  assert.ok(!root.startsWith(LIVE_HOME));
+  const home = path.join(root, '.bellwether');
+  fs.mkdirSync(home, { recursive: true });
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
+  process.env['BELLWETHER_HOME'] = home;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(home, 'daemon.sock');
+  saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
+  upsertChild(PARENT_ID, childRecord());
+  // What an earlier daemon left, an attempt time included, as a build of this branch before review wrote it.
+  fs.mkdirSync(path.dirname(relayHostsPath()), { recursive: true });
+  fs.writeFileSync(relayHostsPath(), JSON.stringify({ [HOST]: { lastConnectedAt: '2026-11-30T21:26:29.526Z', lastAttemptAt: '2026-12-01T00:11:02.000Z', lastError: 'ssh child-box bellwether relay-bridge exited with 255: ssh: connect to host child-box port 22: No route to host' } }));
+  // herdr names the machine, and the attempt that follows never ends, so the case reads the state before any attempt has.
+  let calls = 0;
+  const links = new RelayLinks({ resolve: (label) => (++calls === 1 ? resolve(label) : new Promise<MachineProfile>(() => {})), initialDelayMs: 60_000, maxDelayMs: 60_000 });
+  t.after(() => {
+    links.stop();
+    process.env['BELLWETHER_HOME'] = saved.home;
+    process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  links.start(() => ({ refused: 'this case takes no reports' }));
+  await until(() => state(links) !== undefined && calls >= 2, 'the link to open and start its first attempt', () => state(links));
+
+  const now = state(links);
+  assert.equal(now?.lastConnectedAt, '2026-11-30T21:26:29.526Z', 'the last connection outlives the daemon');
+  assert.equal(now?.lastAttemptAt, undefined, 'an attempt an earlier daemon made is not one this daemon made');
+  assert.equal(attemptClause(now?.lastAttemptAt), 'not tried since this daemon started');
 });

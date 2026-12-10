@@ -1574,8 +1574,10 @@ export interface RelayHostState {
   lastConnectedAt?: string;
   /**
    * When the newest attempt ended, failed or stopped, by this daemon's clock.
-   * It answers when the fleet last tried the machine, which `lastConnectedAt`
-   * must not, and a hello clears it with the ending it belongs to (issue #514).
+   * It answers when the relay last tried the machine, which `lastConnectedAt`
+   * must not, and a hello clears it with the ending it belongs to. It lives in
+   * the link's memory and never in `relay/hosts.json`, so a daemon that
+   * restarted has none until its first attempt ends (issue #514).
    */
   lastAttemptAt?: string;
   /** When the parent last held every report that waited on that machine. */

@@ -856,7 +856,7 @@ export class RelayLinks {
     const link: Link = {
       key,
       host: shown,
-      state: { host: shown, status: 'connecting', since: this.iso(), attempts: 0, children: [], ...(remembered.lastDrainAt ? { lastDrainAt: remembered.lastDrainAt } : {}), ...(remembered.lastConnectedAt ? { lastConnectedAt: remembered.lastConnectedAt } : {}), ...(remembered.lastAttemptAt ? { lastAttemptAt: remembered.lastAttemptAt } : {}) },
+      state: { host: shown, status: 'connecting', since: this.iso(), attempts: 0, children: [], ...(remembered.lastDrainAt ? { lastDrainAt: remembered.lastDrainAt } : {}), ...(remembered.lastConnectedAt ? { lastConnectedAt: remembered.lastConnectedAt } : {}) },
       buffer: '',
       stderr: '',
       parentIds,
@@ -966,7 +966,7 @@ export class RelayLinks {
     if (link.closing || this.stopped) return;
     const was = link.state.status;
     link.state.attempts += 1;
-    // The attempt's own time has a field of its own, and `lastConnectedAt` keeps the last hello (issue #514).
+    // The attempt's own time has a field of its own, in this link's memory only, and `lastConnectedAt` keeps the last hello (issue #514).
     link.state.lastAttemptAt = this.iso();
     // The two endings get a field each, so a stop is never read as a fault and a fault never hides behind a stop.
     if (ended.kind === 'error') link.state.lastError = ended.reason;
@@ -1242,8 +1242,9 @@ export class RelayLinks {
   }
 
   private remember(link: Link): void {
-    const { lastDrainAt, lastConnectedAt, lastAttemptAt, lastError, lastStoppedAt, lastStopReason, target } = link.state;
-    this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastAttemptAt ? { lastAttemptAt } : {}), ...(lastError ? { lastError } : {}), ...(lastStoppedAt ? { lastStoppedAt } : {}), ...(lastStopReason ? { lastStopReason } : {}) };
+    // The attempt time stays out: it is what this daemon is doing now, and a later daemon has not tried until it does (issue #514).
+    const { lastDrainAt, lastConnectedAt, lastError, lastStoppedAt, lastStopReason, target } = link.state;
+    this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastError ? { lastError } : {}), ...(lastStoppedAt ? { lastStoppedAt } : {}), ...(lastStopReason ? { lastStopReason } : {}) };
     // One machine keeps one entry, under the name a person reads now (issue #445). An entry under a spelling
     // this process has since learnt, its herdr id or a name it no longer answers to, would go on holding the
     // older ending beside the new one, and a reader that joins records on the other spelling would take it.
@@ -1292,10 +1293,8 @@ export interface RelayMemory {
   /** The SSH target the host resolved to, which a hand-over reads ssh's configuration for (issue #245). */
   target?: string;
   lastDrainAt?: string;
-  /** When a far daemon last answered the relay. A failed attempt never writes it (issue #514). */
+  /** When a far daemon last answered the relay. A failed attempt never writes it, and it outlives the daemon (issue #514). */
   lastConnectedAt?: string;
-  /** When the newest attempt ended without a connection that holds. A file an older daemon wrote has none. */
-  lastAttemptAt?: string;
   /** Why the newest connection failed, when it failed rather than stopped. */
   lastError?: string;
   /** When the newest connection stopped, rather than failed, and why. */

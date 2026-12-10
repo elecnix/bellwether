@@ -3,7 +3,7 @@
 // a machine that answers with a wrong answer stays a failure.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { machineReachDetail, sshNeverConnected } from '../../src/core/machine-reach.ts';
+import { attemptClause, machineReachDetail, sshNeverConnected } from '../../src/core/machine-reach.ts';
 
 test('a connect failure is ssh never reaching the machine, whatever the far end would have said', () => {
   for (const text of [
@@ -64,11 +64,20 @@ test('a time with no error still gives the time, and says no error was recorded'
 
 test('the detail names when the relay last tried the machine apart from when it last saw it (issue #514)', () => {
   assert.equal(
-    machineReachDetail('2026-11-30T21:26:29.526Z', 'ssh: connect to host vandenberg port 22: No route to host', 'last error', '2026-12-01T00:11:02.000Z'),
+    machineReachDetail('2026-11-30T21:26:29.526Z', 'ssh: connect to host vandenberg port 22: No route to host', 'last error', { at: '2026-12-01T00:11:02.000Z' }),
     'last seen 2026-11-30T21:26:29.526Z, last tried 2026-12-01T00:11:02.000Z, last error ssh: connect to host vandenberg port 22: No route to host',
   );
 });
 
-test('a record an older daemon wrote, with no attempt time, reads as it did (issue #514)', () => {
-  assert.equal(machineReachDetail('2026-11-30T21:11:51.000Z', undefined, 'last error', undefined), 'last seen 2026-11-30T21:11:51.000Z, and no error recorded');
+test('a daemon that has made no attempt since it started says so, rather than quote an earlier daemon (issue #514)', () => {
+  assert.equal(machineReachDetail('2026-11-30T21:11:51.000Z', undefined, 'last error', {}), 'last seen 2026-11-30T21:11:51.000Z, not tried since this daemon started, and no error recorded');
+});
+
+test('a move line, which judges its own probe, names no relay attempt (issue #514)', () => {
+  assert.equal(machineReachDetail(undefined, 'ssh far bellwether help exited with 255: ssh: connect to host far port 22: No route to host', 'error'), 'never seen by the relay, error ssh far bellwether help exited with 255: ssh: connect to host far port 22: No route to host');
+});
+
+test('the attempt clause quotes the live link, or says this daemon has not tried (issue #514)', () => {
+  assert.equal(attemptClause('2026-12-01T00:11:02.000Z'), 'last tried 2026-12-01T00:11:02.000Z');
+  assert.equal(attemptClause(undefined), 'not tried since this daemon started');
 });

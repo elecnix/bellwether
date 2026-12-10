@@ -14,8 +14,7 @@
 // release note is a file of its own under release-notes/<version>/, which no
 // daemon reads (scripts/release-notes.ts, issue #182).
 
-import { harnesses } from '../core/harnesses/index.ts';
-import type { HarnessEntry } from '../core/harnesses/types.ts';
+import { descriptors, type HarnessDescriptor } from '../core/harnesses/kinds.ts';
 
 export interface Feature {
   name: string;
@@ -622,7 +621,7 @@ const BASE: readonly Feature[] = [
  * daemon would start such a child the old way or not at all, so the client
  * refuses the kind by name instead.
  */
-export function kindFeatures(entries: readonly HarnessEntry[] = harnesses()): Feature[] {
+export function kindFeatures(entries: readonly HarnessDescriptor[] = descriptors()): Feature[] {
   return entries.flatMap((entry) => (entry.since ? [{ name: `agent_spawn.kind=${entry.kind}`, kind: 'argument' as const, protocol: entry.since.protocol, version: entry.since.version, summary: `A spawn starts a child that runs ${entry.label}.`, ...(entry.since.prs ? { prs: entry.since.prs } : {}) }] : []));
 }
 

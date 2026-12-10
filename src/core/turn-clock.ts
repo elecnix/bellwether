@@ -22,6 +22,7 @@
 // notice. After a restart the clock is rebuilt from the harness's record at
 // the next look, and until then it is unknown and raises nothing.
 
+import { ACTIVITY_NOTICE } from './tool-names.ts';
 /** One tool call the turn has open: its id, its tool, what it names, and when it began. */
 export interface ClockCall {
   readonly id: string;
@@ -122,13 +123,8 @@ export function activityEventFrom(args: Record<string, unknown>, now: number): A
   return undefined;
 }
 
-/**
- * The call a child's adapter makes for each event of its turn. No model sees
- * it. The daemon folds the event into the clock of the caller's child id and
- * pane, as its hello named them, with no registry read, because it comes once
- * per tool call.
- */
-export const ACTIVITY_NOTICE = 'child_activity';
+/** The call a child's adapter makes for each event of its turn, declared with the other call names. */
+export { ACTIVITY_NOTICE };
 
 /** The most clocks the book keeps. A daemon watches far fewer children, so the cap only bounds a caller that names ids no registry holds. */
 export const BOOK_LIMIT = 4096;

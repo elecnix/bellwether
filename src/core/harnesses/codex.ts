@@ -13,6 +13,7 @@ import { mcpConfig, MCP_SERVER_NAME } from '../mcp-config.ts';
 import { codexActivity, codexHome, codexLastMessage, dirForms, findCodexSession, findRollout } from './codex-store.ts';
 import { briefSentence, modelFlag } from './shared.ts';
 import type { HarnessEntry } from './types.ts';
+import { CODEX } from './kinds.ts';
 
 /**
  * The only Bellwether tools a Codex child runs without a person's approval:
@@ -68,11 +69,7 @@ function hasFlag(extra: string[], short: string, long: string): boolean {
 }
 
 export const codex: HarnessEntry = {
-  kind: 'codex',
-  harness: 'codex',
-  label: 'Codex',
-  // An older daemon refuses codex, or starts a child without its server.
-  since: { protocol: 4, version: '0.1.5' },
+  ...CODEX,
   // Codex has no file attachment, so the prompt is a sentence that names the
   // brief. Under -a never it reads the file without asking.
   brief: { where: 'prompts', launch: briefSentence },

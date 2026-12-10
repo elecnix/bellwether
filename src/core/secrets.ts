@@ -20,22 +20,8 @@ import { readParent, updateChild } from './registry.ts';
 import type { SealedValue } from './sealed.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 
-/** The shape of the name a grant sets: a shell variable the child's command can read. */
-export const SECRET_NAME_RULE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** The longest purpose a request may give, in characters. */
-export const MAX_PURPOSE_CHARS = 500;
-
-/** A request's life when the child names no ttl. */
-export const SECRET_TTL_DEFAULT_MIN = 10;
-/** The shortest and longest life a request may ask for, in minutes. */
-export const SECRET_TTL_MIN = 1;
-export const SECRET_TTL_MAX = 60;
-
-/** A grant's life when the parent names no ceiling. */
-export const SECRET_GRANT_DEFAULT_MIN = 15;
-/** The longest a grant may live, in minutes. */
-export const SECRET_GRANT_MAX_MIN = 24 * 60;
+export { SECRET_NAME_RULE, MAX_PURPOSE_CHARS, SECRET_TTL_DEFAULT_MIN, SECRET_TTL_MIN, SECRET_TTL_MAX, SECRET_GRANT_DEFAULT_MIN, SECRET_GRANT_MAX_MIN } from './secret-limits.ts';
+import { SECRET_NAME_RULE, MAX_PURPOSE_CHARS, SECRET_TTL_DEFAULT_MIN, SECRET_TTL_MIN, SECRET_TTL_MAX, SECRET_GRANT_DEFAULT_MIN, SECRET_GRANT_MAX_MIN } from './secret-limits.ts';
 
 /** A request of the child's, or one the parent opened to seal a value to. */
 export interface SecretRequest {

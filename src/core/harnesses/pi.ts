@@ -12,6 +12,7 @@ import { lastTranscriptModel, lastTurnError, locatePiTranscript, piSessionModel 
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
 import type { ChannelForm, HarnessEntry } from './types.ts';
+import { PI } from './kinds.ts';
 
 /** How a pi extension entry reads in the user's list and on a record. */
 const PI_CHANNEL_PREFIX = 'extension:';
@@ -80,9 +81,7 @@ const piChannels: ChannelForm = {
 };
 
 export const pi: HarnessEntry = {
-  kind: 'pi',
-  harness: 'pi',
-  label: 'pi',
+  ...PI,
   // The brief arrives through the child's Bellwether extension as a message.
   brief: { where: 'prompts' },
   chosenBy: 'pair',

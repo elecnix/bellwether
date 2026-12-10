@@ -8,7 +8,7 @@ import test from 'node:test';
 import { HerdrApiError, type HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import { messageChild } from '../../src/core/send.ts';
+import { messageChild, notListedYet } from '../../src/core/send.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 
 function codexChild(parentId: string): ChildRecord {
@@ -49,4 +49,15 @@ test('a message herdr refuses because it sees no agent in the pane is a refusal,
   assert.equal(message?.path, 'keystrokes');
   assert.equal(message?.undelivered, 'herdr sees no agent in the pane, so nothing was typed: herdr agent target w7R:p2 not found');
   assert.equal(message?.typedInDoubt, undefined, 'herdr refused by name, so nothing is in doubt');
+});
+
+// herdr's agent_not_found means "not yet" only inside a start's bound, and the refusal everywhere else (issue #735).
+test('agent_not_found waits only for a run inside its start bound, and refuses a run herdr listed before', () => {
+  const now = Date.parse('2026-12-10T05:00:00Z');
+  const refused = new HerdrApiError('agent_not_found', 'agent target w7R:p2 not found');
+  assert.equal(notListedYet(refused, {}, { detectWithinMs: 30_000 }, now), 30_000, 'a start passes its own bound');
+  assert.equal(notListedYet(refused, { startingUntil: new Date(now + 10_000).toISOString() }, {}, now), 10_000, 'a send while the record holds its start waits for the rest of it');
+  assert.equal(notListedYet(refused, { startingUntil: new Date(now - 1).toISOString() }, {}, now), undefined, 'a start that ended is a run herdr listed, so the refusal is immediate');
+  assert.equal(notListedYet(refused, {}, {}, now), undefined, 'agent_send and a tick to a settled run refuse at once');
+  assert.equal(notListedYet(new HerdrApiError('timeout', 'slow'), {}, { detectWithinMs: 30_000 }, now), undefined, 'any other answer is not a wait');
 });

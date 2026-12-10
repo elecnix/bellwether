@@ -371,3 +371,39 @@ test('a Claude child gets no provider and model from a pi parent', async (t) => 
   await runBellwetherTool(context(space), 'agent_spawn', { kind: 'claude', name: 'claude-kid', prompt: 'go' }, { model: PARENT_MODEL });
   assert.deepEqual(modelFlags(startArgs(space.fake)), []);
 });
+
+// herdr can report a pane's agent detected before it lists the agent there, as
+// when its detection event names none. agent.prompt then answers
+// agent_not_found, and for a run still starting that means "not yet" (issue #735).
+test('a typed brief to a pi child herdr lists late waits for herdr to list it, and goes once', async (t) => {
+  const space = await room(t);
+  space.world.onStart = (pane) => {
+    pane.agent = undefined;
+    // herdr lists pi only after it refused the first prompt, so the brief meets the window.
+    const later = setInterval(() => {
+      if (!space.fake.requests.some((request) => request.method === 'agent.prompt' && request.params['target'] === pane.pane_id)) return;
+      clearInterval(later);
+      pane.agent = 'pi';
+      space.fake.send({ event: 'pane_agent_detected', data: { pane_id: pane.pane_id, agent: 'pi', workspace_id: pane.workspace_id } });
+    }, 50);
+    later.unref?.();
+  };
+  const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-late', prompt: 'report back', cwd: space.cwd, startupTimeoutMs: 5_000 });
+  const prompts = space.fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === child.paneId);
+  assert.equal(prompts.length, 2, 'one prompt herdr refused while it had not listed pi, and one after it did');
+  const brief = record(space.parentId, child.id)?.messages?.find((message) => message.brief === 1);
+  assert.equal(brief?.path, 'keystrokes');
+  assert.equal(brief?.undelivered, undefined, 'the brief is not lost');
+  assert.equal(brief?.typedInDoubt, undefined);
+});
+
+test('a typed brief to a pi child herdr never lists fails the start once the start bound passes', async (t) => {
+  const space = await room(t);
+  space.world.onStart = (pane) => {
+    pane.agent = undefined;
+  };
+  await assert.rejects(
+    spawnChild(space.client, readParent(space.parentId)!, { kind: 'pi', name: 'pi-never', prompt: 'report back', cwd: space.cwd, startupTimeoutMs: 1_000 }),
+    (error: Error) => /herdr never listed pi in pi-never's pane \S+ within 1 s of its start, so nothing was typed: herdr agent target \S+ not found/.test(error.message),
+  );
+});

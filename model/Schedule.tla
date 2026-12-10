@@ -18,10 +18,12 @@
 \* two leaves an id naming no message, which the next tick sends again, and
 \* never a message no id names, which the next tick would send beside.
 \*
-\* herdr can refuse a tick message, as it does for a pane where it detects no
+\* herdr can refuse a tick message, as it does for a pane where it lists no
 \* agent (issue #735). Nothing reaches the child, so the job stops naming the
 \* message as unread, and the refusal holds like any other hold, so its streak
-\* reaches the owner's notice.
+\* reaches the owner's notice. A run herdr has not listed yet is still
+\* starting, and a send to it waits for the listing rather than refusing, so
+\* only a run herdr listed can take the refusal.
 \*
 \* A hold that reaches its threshold writes one notice to the owner's spool,
 \* keyed by the streak, before the tick records that it told the owner. A
@@ -49,8 +51,11 @@ EXTENDS Naturals, FiniteSets
 \* message as the job's unread tick, which main did by calling it in doubt.
 \* RefusalSkipsNotice records a refused delivery as a hold without the notice
 \* step, which main did by returning before the streak's notice.
+\* RefuseBeforeListed refuses a run herdr has not listed yet, which loses a
+\* message sent while the run starts.
 CONSTANTS D, NoLock, IgnoreState, SpawnOnDoubt, SpawnEarly, HoldMovesCurrent, NoAdopt,
-          SendFirst, NoCoalesce, NoReceipt, HoldNotice, RefusalKeptUnread, RefusalSkipsNotice
+          SendFirst, NoCoalesce, NoReceipt, HoldNotice, RefusalKeptUnread, RefusalSkipsNotice,
+          RefuseBeforeListed
 
 Daemons == {"a", "b"}
 Children == {"c1", "c2"}
@@ -80,6 +85,8 @@ Due == 0..(D - 1)
 \* markUnread: the message msgMark names is unread on its child.
 \* unread: how many tick messages each child holds unread.
 \* refusedUnread: the job names a message herdr refused as its unread tick.
+\* listed: the children herdr lists in their panes; a new run starts unlisted.
+\* lostWhileStarting: herdr refused a message to a run it had not listed yet.
 \* holds: how many ticks in a row recorded a hold.
 \* told: the hold streak's record says the owner was told.
 \* noticeKept: the owner's spool holds the notice for this streak.
@@ -87,15 +94,15 @@ Due == 0..(D - 1)
 VARIABLES now, next, jobState, lock, alive, stage, readDue, foundMark, pending, current,
           live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
           coveredBy, holding, heldCurrent, spawns, msgMark, markUnread, unread, holds,
-          told, noticeKept, notices, refusedUnread
+          told, noticeKept, notices, refusedUnread, listed, lostWhileStarting
 
 vars == <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending, current,
           live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
           coveredBy, holding, heldCurrent, spawns, msgMark, markUnread, unread, holds,
-          told, noticeKept, notices, refusedUnread>>
+          told, noticeKept, notices, refusedUnread, listed, lostWhileStarting>>
 
 \* The variables a tick's message and hold steps leave alone.
-msgVars == <<msgMark, markUnread, unread, refusedUnread>>
+msgVars == <<msgMark, markUnread, unread, refusedUnread, listed, lostWhileStarting>>
 holdVars == <<holds, told, noticeKept, notices>>
 
 Init ==
@@ -122,6 +129,8 @@ Init ==
   /\ markUnread = FALSE
   /\ unread = [c \in Children |-> 0]
   /\ refusedUnread = FALSE
+  /\ listed = {}
+  /\ lostWhileStarting = FALSE
   /\ holds = 0
   /\ told = FALSE
   /\ noticeKept = FALSE
@@ -152,6 +161,16 @@ AgentEnds(id) ==
                  current, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
                  coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
+\* herdr lists a run it detected; until then the run is still starting.
+HerdrLists(id) ==
+  /\ id \in live
+  /\ id \notin listed
+  /\ listed' = listed \cup {id}
+  /\ UNCHANGED <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending,
+                 current, live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgMark, markUnread, unread, refusedUnread,
+                 lostWhileStarting, holdVars>>
+
 \* The agent's model reads the tick messages it holds, which the adapter's
 \* receipt writes on its record.
 AgentReads(id) ==
@@ -161,7 +180,7 @@ AgentReads(id) ==
   /\ markUnread' = IF msgMark = id THEN FALSE ELSE markUnread
   /\ UNCHANGED <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending,
                  current, live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded,
-                 spawnedWhilePaused, coveredBy, holding, heldCurrent, spawns, msgMark, refusedUnread, holdVars>>
+                 spawnedWhilePaused, coveredBy, holding, heldCurrent, spawns, msgMark, refusedUnread, listed, lostWhileStarting, holdVars>>
 
 \* Step 1: a daemon whose due time has come takes the lock and reads the record,
 \* which tells it whether a mark from an earlier tick stands. The hold a crashed
@@ -232,7 +251,7 @@ MarkMessage(d) ==
         /\ stage' = [stage EXCEPT ![d] = "record"]
   /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
                  live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
-                 coveredBy, holding, heldCurrent, spawns, unread, refusedUnread, holdVars>>
+                 coveredBy, holding, heldCurrent, spawns, unread, refusedUnread, listed, lostWhileStarting, holdVars>>
 
 \* The message reaches the child's record unread, under the id the job keeps.
 SendMessage(d) ==
@@ -253,7 +272,7 @@ SendMessage(d) ==
         /\ UNCHANGED <<msgMark, markUnread>>
   /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
                  live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
-                 coveredBy, holding, heldCurrent, spawns, refusedUnread, holdVars>>
+                 coveredBy, holding, heldCurrent, spawns, refusedUnread, listed, lostWhileStarting, holdVars>>
 
 \* herdr refuses the message the job keeps an id for, so nothing reaches the
 \* child. The job stops naming it, unless RefusalKeptUnread keeps it as unread,
@@ -265,7 +284,9 @@ RefuseMessage(d) ==
   /\ ~foundMark[d]
   /\ ~SendFirst
   /\ current \in live
+  /\ (current \in listed \/ RefuseBeforeListed)
   /\ msgMark = "written"
+  /\ lostWhileStarting' = (lostWhileStarting \/ current \notin listed)
   /\ msgMark' = IF RefusalKeptUnread THEN current ELSE "none"
   /\ markUnread' = RefusalKeptUnread
   /\ refusedUnread' = RefusalKeptUnread
@@ -274,7 +295,7 @@ RefuseMessage(d) ==
   /\ stage' = [stage EXCEPT ![d] = IF RefusalSkipsNotice THEN "refused" ELSE "held"]
   /\ UNCHANGED <<now, next, jobState, lock, alive, readDue, foundMark, pending, current,
                  live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
-                 coveredBy, spawns, unread, holdVars>>
+                 coveredBy, spawns, unread, listed, holdVars>>
 
 \* Step 2: the tick began with a mark standing and finds a child it did not
 \* record, so it adopts that child instead of starting a second one, naming it
@@ -452,7 +473,7 @@ Next ==
                         \/ ClearMark(d) \/ WriteMark(d) \/ Spawn(d)
                         \/ WriteCurrent(d) \/ ActHold(d) \/ Notify(d) \/ Record(d) \/ Pause(d)
                         \/ Crash(d) \/ DaemonStart(d)
-  \/ \E id \in Children : AgentEnds(id) \/ AgentReads(id)
+  \/ \E id \in Children : AgentEnds(id) \/ AgentReads(id) \/ HerdrLists(id)
   \/ AdvanceClock
   \/ End
 
@@ -489,5 +510,9 @@ OneHoldNotice == notices <= 1
 \* A streak of holds, refused deliveries among them, that reached the threshold
 \* told the owner.
 ToldAtThreshold == holds >= HoldNotice => told
+
+\* herdr's refusal never reaches a run still starting, so a message sent while
+\* herdr has not listed the run waits rather than being lost.
+NoLossWhileStarting == ~lostWhileStarting
 
 ====

@@ -145,6 +145,15 @@ export interface MessageInput {
    * record for its session's next hello, and the outcome says why.
    */
   typing?: boolean;
+  /**
+   * For a start: how long herdr may take to list the harness it detected, so
+   * an agent_not_found inside it means "not yet" (issue #735). Without it, the
+   * record's `startingUntil` gives the bound, and a run past it gets the
+   * immediate refusal.
+   */
+  detectWithinMs?: number;
+  /** Ends a wait for herdr to list the harness. */
+  signal?: AbortSignal;
 }
 
 /** The message as the record holds it now, or as it was written when the record has lost it. */
@@ -292,18 +301,31 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
     });
     return kept ?? { id, at, path: 'keystrokes', reason, preview: preview(text) };
   };
+  // herdr answers agent_not_found for a pane where it lists no agent. For a
+  // run still starting that means "not yet", so the line goes once herdr
+  // lists the harness, within the start's bound (issue #735).
+  const prompt = async (): Promise<void> => {
+    try {
+      await herdr.agentPrompt(child.paneId, text);
+    } catch (error) {
+      const wait = notListedYet(error, child, input);
+      if (wait === undefined) throw error;
+      if (!(await harnessListed(herdr, child, wait, input.signal))) throw new HarnessNeverListed(error as HerdrApiError, wait);
+      await herdr.agentPrompt(child.paneId, text);
+    }
+  };
   try {
     if (input.brief) {
       // Pane feature: the parent that spawned this child asked for the brief
       // to reach it, and the session path was not available, so herdr types
       // the brief itself into the pane Bellwether just started. The person
       // watching the pane reads the task rather than a path to a file.
-      await herdr.agentPrompt(child.paneId, text);
+      await prompt();
     } else {
       // TODO(api): a harness inbound path retires this for the harnesses that
       // have none yet: a message request in Codex's and Cline's MCP clients, or
       // OpenCode's and Kilo's session message API reached from the daemon.
-      await herdr.agentPrompt(child.paneId, text);
+      await prompt();
     }
     const message = typed({ typed: true });
     return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${reason.replace(/\.$/, '')}.` };
@@ -331,6 +353,71 @@ export class AgentNotInPane extends Error {
   }
 }
 
+/** A start's agent_not_found that outlasted the start's bound: herdr never listed the harness it detected. */
+class HarnessNeverListed extends Error {
+  readonly waitedMs: number;
+  constructor(refusal: HerdrApiError, waitedMs: number) {
+    super(refusal.message);
+    this.name = 'HarnessNeverListed';
+    this.waitedMs = waitedMs;
+  }
+}
+
+/**
+ * What herdr's agent_not_found means for this run, beside the send that got
+ * it: the time left to wait for herdr to list a run still starting, or
+ * undefined for any other error and for a run herdr already listed, which
+ * takes the immediate refusal. A start passes its bound; otherwise the
+ * record's `startingUntil`, which a spawn, a resume and a restart hold over
+ * their start, gives it (issue #735).
+ */
+export function notListedYet(error: unknown, child: Pick<ChildRecord, 'startingUntil'>, input: Pick<MessageInput, 'detectWithinMs'>, now = Date.now()): number | undefined {
+  if (!(error instanceof HerdrApiError) || error.code !== 'agent_not_found') return undefined;
+  const left = input.detectWithinMs ?? (child.startingUntil ? Date.parse(child.startingUntil) - now : 0);
+  return left > 0 ? left : undefined;
+}
+
+/**
+ * Whether herdr lists an agent in the child's pane within `ms`. The
+ * subscription opens before the one look at agent.get, so a detection in
+ * between is not missed.
+ */
+async function harnessListed(herdr: HerdrClient, child: Pick<ChildRecord, 'paneId'>, ms: number, signal?: AbortSignal): Promise<boolean> {
+  const controller = new AbortController();
+  signal?.addEventListener('abort', () => controller.abort(), { once: true });
+  let settle: (listed: boolean) => void = () => {};
+  const listed = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  const timer = setTimeout(() => settle(false), ms);
+  controller.signal.addEventListener('abort', () => settle(false), { once: true });
+  try {
+    const subscription = await herdr.subscribe(
+      [{ type: 'pane.agent_detected', pane_id: child.paneId }],
+      (event) => {
+        const agent = event.data['agent'];
+        if (event.data['pane_id'] === child.paneId && typeof agent === 'string' && agent) settle(true);
+      },
+      controller.signal,
+    ).catch(() => undefined);
+    const known = await herdr.request('agent.get', { target: child.paneId }, { signal: controller.signal }).then(
+      (result) => {
+        const agent = typeof result === 'object' && result !== null ? (result as Record<string, unknown>)['agent'] : undefined;
+        const kind = typeof agent === 'object' && agent !== null ? (agent as Record<string, unknown>)['agent'] : undefined;
+        return typeof kind === 'string' && kind !== '';
+      },
+      () => false,
+    );
+    if (known) settle(true);
+    const answer = await listed;
+    subscription?.close();
+    return answer;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
 /** Socket errors raised before a connection opens, so herdr never received the request. */
 const NOT_REACHED = new Set(['ENOENT', 'ECONNREFUSED', 'EACCES']);
 
@@ -344,6 +431,11 @@ const NOT_REACHED = new Set(['ENOENT', 'ECONNREFUSED', 'EACCES']);
  */
 function promptFailed(child: ChildRecord, id: string, error: Error, typed: (how: Typing) => ChildMessage): Error {
   const why = error.message.replace(/[.\s]+$/, '');
+  if (error instanceof HarnessNeverListed) {
+    const within = `${Math.max(1, Math.round(error.waitedMs / 1000))} s`;
+    typed({ refused: `herdr never listed the harness in the pane within ${within} of its start, so nothing was typed: ${why}` });
+    return new AgentNotInPane(`herdr never listed ${child.kind} in ${child.name}'s pane ${child.paneId} within ${within} of its start, so nothing was typed: ${why}. The harness never appeared there. Message ${id} is on the record as undelivered.`);
+  }
   // herdr names the refusal when it detects no agent in the pane, whatever holds its foreground, and types nothing (herdr 0.9.5, issue #735).
   if (error instanceof HerdrApiError && error.code === 'agent_not_found') {
     typed({ refused: `herdr sees no agent in the pane, so nothing was typed: ${why}` });

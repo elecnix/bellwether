@@ -14,7 +14,7 @@
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
 import { store } from './store/index.ts';
-import { namedWorkflows, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowStopper } from './workflow-departure.ts';
+import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowDepart, type WorkflowStopper } from './workflow-departure.ts';
 import { toolPath } from './tool-path.ts';
 import { machineConfigPath } from './machine-file.ts';
 import { holderOf } from './holder.ts';
@@ -277,6 +277,8 @@ export interface RetireRequestOptions {
   workflows?: string;
   /** The daemon's engine, which stops a departing owner's workflows once every check passed. */
   stopWorkflows?: WorkflowStopper;
+  /** The daemon's hold on the owner, so no workflow starts for it between this check and the retirement's write. */
+  departWorkflows?: WorkflowDepart;
 }
 
 export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
@@ -307,7 +309,13 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
   // passed, and a refusal leaves them running.
   const stopping = workflowsStopping(child, reason, options);
   const before = disposal || stopping ? async () => [stopping ? await stopping() : '', disposal ? await disposal() : ''].filter(Boolean).join('\n') : undefined;
-  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(before ? { before } : {}) });
+  // No workflow starts for this owner from the check above until the intent is written or the request is refused.
+  const release = options.departWorkflows?.(ownerIdsOfSession(child.session?.value, [child.id], options.ownRecords?.(child) ?? []));
+  try {
+    return await recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(before ? { before } : {}) });
+  } finally {
+    release?.();
+  }
 }
 
 /**

@@ -912,6 +912,29 @@ export interface RelayDepthRequest {
 }
 
 /**
+ * From a parent's daemon on another machine, before its agent_stop closes a
+ * child that runs here (issue #717): the departure check. The daemon here runs
+ * the checks a local agent_stop runs on the workflows the child owns, which
+ * live in this machine's store. The answer is a result whose text is the JSON
+ * of `DepartureAnswer` in `src/core/workflow-departure.ts`. Added without a
+ * protocol bump: a daemon that predates it answers unknown_type, and the
+ * parent's own FEATURES check skips it, because such a daemon has no workflows.
+ */
+export interface RelayDepartureRequest {
+  type: 'relay-departure';
+  id: string;
+  /** The parent's registry id, which the child's relay record names. */
+  parentId: string;
+  childId: string;
+  /** The caller's `workflows` argument to agent_stop. */
+  workflows?: string;
+  /** check runs the refusal and marks the owner; stop stops what it lists again; release clears the mark. */
+  phase: 'check' | 'stop' | 'release';
+  /** On check, how long the mark stands. */
+  holdMs?: number;
+}
+
+/**
  * From a parent's daemon on another machine: register a watch for a child it
  * started there, which this machine's daemon runs and delivers to the child's
  * session here. The answer is a result whose text is the `watch_add` reply.
@@ -1249,7 +1272,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1299,6 +1322,7 @@ export const REQUEST_TYPES = [
   'watch-ack',
   'relay-watch',
   'relay-depth',
+  'relay-departure',
   'watch-remove',
   'cron',
   'relay-register',
@@ -2316,6 +2340,17 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId || !childId || !requestId || !by || typeof ceiling !== 'number' || !Number.isInteger(ceiling) || ceiling < 1) throw new ProtocolError('invalid_relay_depth', 'a relay-depth request needs an id, a parentId, a childId, the grant\'s request id, who granted it and a whole ceiling of 1 or more');
       const reason = text(value['reason']);
       return { type: 'relay-depth', id, parentId, childId, requestId, ceiling, by, ...(reason ? { reason } : {}) };
+    }
+    case 'relay-departure': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const phase = text(value['phase']);
+      const holdMs = value['holdMs'];
+      if (!id || !parentId || !childId || (phase !== 'check' && phase !== 'stop' && phase !== 'release')) throw new ProtocolError('invalid_relay_departure', 'a relay-departure request needs an id, a parentId, a childId and a phase of check, stop or release');
+      if (phase === 'check' && (typeof holdMs !== 'number' || !Number.isInteger(holdMs) || holdMs < 1)) throw new ProtocolError('invalid_relay_departure', 'a relay-departure check needs holdMs, the whole number of milliseconds its mark stands');
+      const workflows = text(value['workflows']);
+      return { type: 'relay-departure', id, parentId, childId, phase, ...(phase === 'check' ? { holdMs: holdMs as number } : {}), ...(workflows ? { workflows } : {}) };
     }
     case 'relay-watch': {
       const id = text(value['id']);

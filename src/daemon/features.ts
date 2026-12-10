@@ -653,6 +653,12 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     'relay-depth': "The daemon on a child's machine writes a depth grant from the parent on another machine, once by its request id, and never lowers the ceiling its spawns check.",
   }, [770]),
+  // A parent's agent_stop of a child on another machine asks that machine's
+  // daemon for the departure check before it closes anything (issue #717). A
+  // far daemon that predates it has no workflows to stop, so the parent skips it.
+  ...brought('request', 6, '0.1.36', {
+    'relay-departure': "A parent's agent_stop of a child on this machine asks first whether the child owns running workflows here. The check refuses with each one named or marks the owner. A later stop lists them again and stops them, and a release clears the mark when the stop fails.",
+  }, [784]),
   ...brought('argument', 6, '0.1.36', {
     'relay-report.depthRequest': "A depth request from a child on another machine waits in that machine's relay outbox for the daemon that keeps its record, which puts it in the parent's spool.",
   }, [770]),

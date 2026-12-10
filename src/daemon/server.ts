@@ -103,7 +103,8 @@ import { WorkflowSupervisor } from './workflow-supervisor.ts';
 import { WorkflowEngine } from './workflow-engine.ts';
 import { workflowHost } from './workflow-host.ts';
 import { WorkflowTools } from './workflow-tools.ts';
-import { runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
+import { answerDeparture } from './relay-departure.ts';
+import { ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
 import { archivedRecord } from '../core/exited.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
@@ -1518,7 +1519,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       secretTransport,
       watches: watchService,
       // Built after the services, so read at the call: workflow_start, workflow_list and workflow_stop.
-      workflows: { start: (...args) => workflowTools.start(...args), list: (...args) => workflowTools.list(...args), stop: (...args) => workflowTools.stop(...args), stopOwned: (...args) => workflowTools.stopOwned(...args) },
+      workflows: { start: (...args) => workflowTools.start(...args), list: (...args) => workflowTools.list(...args), stop: (...args) => workflowTools.stop(...args), stopOwned: (...args) => workflowTools.stopOwned(...args), depart: (...args) => workflowTools.depart(...args) },
       // The cron tools read and write jobs the clock ticks, and wake it for a new due time (issue #630).
       schedules: { deps: () => scheduleTickDeps(), wake: () => scheduleClock.wake() },
       // A retiring session's jobs end with it, under whichever registry record its session keeps (issue #631).
@@ -1793,37 +1794,43 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.adopted || record.retiredAt) return undefined;
-    const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
-    const worktree = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
-    // The child's own children live on this machine, in its own registry: a
-    // retirement names what becomes of them here, before the request crosses
-    // to the daemon that holds the child's record (the orphan rule). That
-    // daemon keeps the record, so this machine reports the outcome with the
-    // request and leaves the field for it to write.
-    // The workflows it owns run here too, and stop only once every gate passed.
-    const running = runningWorkflowsOfSession(homeStore(), record.session, [childId]);
-    const workflowRefusal = workflowDepartureRefusal(record.name, running, typeof args['workflows'] === 'string' ? (args['workflows'] as string) : undefined, 'request_retirement');
-    if (workflowRefusal) throw new Error(workflowRefusal);
-    const own = ownRecordsOf(record.session, [childId]).filter((each) => each.children.length > 0);
-    let disposed: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } | undefined;
-    if (own.length) {
-      const requested = typeof args['children'] === 'string' ? (args['children'] as string) : undefined;
-      const ask: DispositionAsk = { retiring: { id: record.childId, name: record.name, ...(record.session ? { session: { kind: 'id' as const, value: record.session } } : {}) }, ...(requested === undefined ? {} : { requested }), own, asker: 'child' };
-      const applied = await disposeNow(ask, { log }, log);
-      if (applied) {
-        const { disposition } = applied;
-        disposed = { kind: disposition.kind, ...(disposition.kind === 'adopted' ? { to: disposition.to, toName: disposition.toName } : {}), ids: disposition.childIds };
+    // No workflow starts for this session from here until its retirement request is written, or one started in between would outlive it.
+    const release = workflowTools.depart(ownerIdsOfSession(record.session, [childId]));
+    try {
+      const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
+      const worktree = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
+      // The child's own children live on this machine, in its own registry: a
+      // retirement names what becomes of them here, before the request crosses
+      // to the daemon that holds the child's record (the orphan rule). That
+      // daemon keeps the record, so this machine reports the outcome with the
+      // request and leaves the field for it to write.
+      // The workflows it owns run here too, and stop only once every gate passed.
+      const running = runningWorkflowsOfSession(homeStore(), record.session, [childId]);
+      const workflowRefusal = workflowDepartureRefusal(record.name, running, typeof args['workflows'] === 'string' ? (args['workflows'] as string) : undefined, 'request_retirement');
+      if (workflowRefusal) throw new Error(workflowRefusal);
+      const own = ownRecordsOf(record.session, [childId]).filter((each) => each.children.length > 0);
+      let disposed: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } | undefined;
+      if (own.length) {
+        const requested = typeof args['children'] === 'string' ? (args['children'] as string) : undefined;
+        const ask: DispositionAsk = { retiring: { id: record.childId, name: record.name, ...(record.session ? { session: { kind: 'id' as const, value: record.session } } : {}) }, ...(requested === undefined ? {} : { requested }), own, asker: 'child' };
+        const applied = await disposeNow(ask, { log }, log);
+        if (applied) {
+          const { disposition } = applied;
+          disposed = { kind: disposition.kind, ...(disposition.kind === 'adopted' ? { to: disposition.to, toName: disposition.toName } : {}), ids: disposition.childIds };
+        }
       }
+      // A retirement ends the session that posted the cards, so the person's
+      // answer would reach nobody: the gate names each card it still waits on,
+      // and `orphan_cards` is the caller's word to leave them.
+      const agent = cardAgent(record.kind, record.session);
+      const cards = agent ? cardGate(record.name, agent, await openCardsOf(agent), orphanCards(args)) : {};
+      if (cards.refusal) throw new Error(cards.refusal);
+      await workflowTools.stopOwned(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
+      const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running)].filter(Boolean).join('\n');
+      return cards.note ? `${answer}\n${cards.note}` : answer;
+    } finally {
+      release();
     }
-    // A retirement ends the session that posted the cards, so the person's
-    // answer would reach nobody: the gate names each card it still waits on,
-    // and `orphan_cards` is the caller's word to leave them.
-    const agent = cardAgent(record.kind, record.session);
-    const cards = agent ? cardGate(record.name, agent, await openCardsOf(agent), orphanCards(args)) : {};
-    if (cards.refusal) throw new Error(cards.refusal);
-    for (const workflow of running) await workflowEngine.stop(workflow.id, 'owner-retired', reason ? `its owner retired: ${reason}` : 'its owner retired');
-    const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running)].filter(Boolean).join('\n');
-    return cards.note ? `${answer}\n${cards.note}` : answer;
   };
 
   /**
@@ -2839,6 +2846,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A parent's daemon on another machine grants depth to a child here (issue #610): the ceiling this machine's spawns check.
         const answer = acceptFarDepth({ parentId: request.parentId, childId: request.childId, requestId: request.requestId, ceiling: request.ceiling, by: request.by, ...(request.reason ? { reason: request.reason } : {}) });
         log(`relay-depth ${request.requestId} from ${request.parentId} for child ${request.childId}: ${'refused' in answer ? `refused: ${answer.refused}` : `ceiling ${answer.ceiling}`}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-departure') {
+        // A parent's agent_stop of a child here asks first whether the workflows it owns allow the stop (issue #717).
+        const answer = await answerDeparture({ store: homeStore(), relayRecord: readRelayRecord, stopOwned: (ids, why) => workflowTools.stopOwned(ids, why), hold: (owners, ms) => workflowTools.hold(owners, ms), held: (owner) => workflowTools.held(owner), release: (owners) => workflowTools.release(owners) }, { parentId: request.parentId, childId: request.childId, phase: request.phase, ...(request.holdMs === undefined ? {} : { holdMs: request.holdMs }), ...(request.workflows ? { workflows: request.workflows } : {}) });
+        log(`relay-departure ${request.phase} for child ${request.childId} of ${request.parentId}: ${'refused' in answer ? 'refused' : 'clear'}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }

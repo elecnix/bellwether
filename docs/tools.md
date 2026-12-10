@@ -76,6 +76,12 @@ The owner hears of the end once, as a `workflow` event with the script's return 
 
 When the owner leaves, its running workflows need a decision. `agent_stop` and `request_retirement` take `workflows: "stop"`, and the daemon then stops each one with its steps before it writes the retirement. Without that argument, the daemon refuses the call and lists each workflow, and it doesn't write anything. `agent_move` and `agent_teleport` refuse to carry a child while one of its workflows runs, because a workflow stays on its owner's machine.
 
+A workflow runs on the machine of the session that started it, so a child on another machine has its workflows in that machine's daemon. `agent_stop` asks that daemon first. Unless you pass `workflows: "stop"`, the daemon refuses and names each workflow. With it, the daemon marks the owner and stops nothing yet. It gives that mark a bound: one relay read, plus the stop's own window after the answer.
+
+After every local check passes, the far daemon lists its workflows again and stops them. The mark ends with the retirement's write, or with a stop that fails. Only then does the tab close, and a machine that doesn't answer stops nothing. A machine older than the release that brought this check has no workflows, so the stop goes on.
+
+A session that retires or stops can't start a workflow meanwhile. Its daemon holds it from the check that lists its workflows until it records the retirement or refuses it. On a far machine, the hold ends at the bound its parent sends.
+
 `workflow_start` refuses `name`, `schema`, `machine` and `isolation`. A saved script and a result's schema come with [#718](https://github.com/elecnix/bellwether/issues/718), and steps on another machine with [#717](https://github.com/elecnix/bellwether/issues/717). [design/workflows.md](design/workflows.md) gives the design.
 
 ## Finding an agent

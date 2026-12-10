@@ -24,6 +24,11 @@ export function runningWorkflowsOf(store: Store, ownerIds: readonly string[]): W
   return store.workflows().filter((record) => owners.has(record.ownerId) && record.workflowState !== 'ended');
 }
 
+/** The registry ids of a session's own records on this machine, which are the owners its workflows name. */
+export function ownerIdsOfSession(session: string | undefined, addresses: readonly string[], connected: readonly string[] = []): string[] {
+  return ownRecordsOf(session, addresses, connected).map((record) => record.id);
+}
+
 /** The running workflows of a session's own registries on this machine, found as the children gate finds them. */
 export function runningWorkflowsOfSession(store: Store, session: string | undefined, addresses: readonly string[], connected: readonly string[] = []): OwnedWorkflow[] {
   const ids = ownRecordsOf(session, addresses, connected).map((record) => record.id);
@@ -59,5 +64,37 @@ export function stoppedLine(stopped: readonly OwnedWorkflow[]): string {
   return `${stopped.length === 1 ? 'Its workflow' : `Its ${stopped.length} workflows`} stopped, with every step ${stopped.length === 1 ? 'it' : 'they'} started: ${namedWorkflows(stopped)}. The end of each arrives as one event.`;
 }
 
+/**
+ * What a parent's daemon asks the machine a far child runs on (issue #717),
+ * in three phases. `check` runs the refusal and marks the owner for the bound
+ * the parent sends, and stops nothing. `stop` runs once every local check that
+ * can refuse the parent's stop has passed, and it stops the workflows it lists
+ * again. `release` clears the mark when the stop did not reach its write.
+ */
+export interface DepartureAsk {
+  parentId: string;
+  childId: string;
+  phase: 'check' | 'stop' | 'release';
+  /** The caller's `workflows` argument to agent_stop. */
+  workflows?: string;
+  /** On `check`, how long the mark stands: the parent's own stop wait plus one relay read. */
+  holdMs?: number;
+}
+
+/** What that machine answers: a refusal in a local stop's words, or what the phase gives. */
+export type DepartureAnswer =
+  | { refused: string }
+  | { clear: true; phase: 'check'; wouldStop: OwnedWorkflow[] }
+  | { clear: true; phase: 'stop'; stopped: OwnedWorkflow[] }
+  | { clear: true; phase: 'release' };
+
+/** The bound a parent gives a far mark: one relay read, which bounds the check's own answer, and the stop's window after it. */
+export function farHoldMs(relayReadMs: number, stopWindowMs = 60_000): number {
+  return relayReadMs + stopWindowMs;
+}
+
 /** How a departure stops workflows: the daemon's engine, by id. */
 export type WorkflowStopper = (ids: readonly string[], reason: string) => Promise<void>;
+
+/** How a departure holds its owners' marks, so no workflow starts for them until the departure is recorded or refused. The release ends the hold. */
+export type WorkflowDepart = (ownerIds: readonly string[]) => () => void;

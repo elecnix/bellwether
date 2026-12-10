@@ -4,7 +4,7 @@ A session writes a script, and Bellwether carries it out. Steps start on any mac
 
 The operator accepted [issue #406](https://github.com/elecnix/bellwether/issues/406) in full on 2026-12-09. That design ran the script on a worker thread inside the daemon. Its own list of unknowns asked whether a worker contains a script that exhausts its memory. The daemon serves every session on its machine, so the script moves out of it, into a process of its own. Everything else in #406 stands unless a section below changes it.
 
-Running workflows becomes Bellwether's fourth job and its ninth concept. The [architecture](architecture.md) page gains both in a pull request of its own, together with the one worktree Bellwether builds, for a step with `isolation: 'worktree'`.
+Running workflows is Bellwether's fourth job, and a workflow is its ninth concept. [The architecture](architecture.md) states both, together with the one worktree Bellwether builds, for a step with `isolation: 'worktree'`. Pull request [#723](https://github.com/elecnix/bellwether/pull/723) added them.
 
 `workflow_start`, `workflow_list` and `workflow_stop`, described under [The tools](#the-tools), pass the fifth test of [what comes in](architecture.md#what-comes-in) because they serve a new job the operator accepted.
 
@@ -37,9 +37,16 @@ The architecture calls its third concept a run: one stay of a session in one pan
 
 ## The runner
 
-Each running workflow gets one runner, started by the daemon. Inside that runner, the script loads into a `vm` realm with a clock, randomness, a module loader, a filesystem and a network all absent, as the reference extension does. Between the script and the daemon stands the runner. Only the process is a security boundary, not the realm.
+Each running workflow gets one runner, started by the daemon. Inside that runner, the script loads into a `vm` realm with a clock, randomness, a module loader, a filesystem and a network all absent, as the reference extension does.
 
-The daemon supervises the runner with the code that supervises a watch plugin today, in `src/daemon/watch-supervisor.ts`, not a second copy:
+Its protection covers these, and no more:
+
+- **The daemon's availability.** Whatever the script does, the daemon goes on answering every other session.
+- **The environment's secrets.** The script can't read a provider key or reach the SSH agent.
+
+Sandboxing the machine is no part of its job. Its script runs with the user's rights, the same rights as the session that wrote it, and that session already has a shell.
+
+Supervision reuses the code that supervises a watch plugin today, in `src/daemon/watch-supervisor.ts`, not a second copy:
 
 - **A process group of its own,** so stopping the runner stops anything it started.
 - **A scrubbed environment,** with provider keys, tokens and `SSH_AUTH_SOCK` removed.
@@ -47,7 +54,7 @@ The daemon supervises the runner with the code that supervises a watch plugin to
 - **A restart after a wait that doubles,** and a pause after repeated crashes, as for a plugin.
 - **A pid file,** so that a daemon starting after a crash ends the runner an earlier daemon left running.
 
-A token, given at start, lets the runner connect to the daemon's socket. The hello includes the workflow's id. That connection is its only channel: it sends `call` with a place and receives `result`, and it also sends `log`, `phase` and `return`. It never reads or writes a file under the home, and it exits when the connection closes.
+With a token given at start, the runner connects to the daemon's socket. The hello includes the workflow's id. That connection is its only channel: it sends `call` with a place and receives `result`, and it also sends `log`, `phase` and `return`. It never reads or writes a file under the home, and it exits when the connection closes.
 
 A script that loops forever or exceeds its ceiling ends its runner and nothing else, and so does a script that throws. The daemon records the cause and waits. It then starts a new runner, which replays the script from its first call. A script that fails the same way three times in a row ends the workflow with that cause.
 
@@ -55,9 +62,12 @@ A script that loops forever or exceeds its ceiling ends its runner and nothing e
 
 Each workflow has a record of its own under the home, behind the store interface, as a parent record has. The record keeps the owner's registry id and machine, the script's hash, the arguments, the budget, the state and the steps.
 
-A step is an ordinary child of the workflow, started through `spawn.ts` on the step's machine. Its brief goes through a file, and its record exists before its tab. A step on another machine reaches the workflow through the relay. A step's `parent_report` goes to the workflow, because the workflow's record lists the step as its child.
+A step is an ordinary child of the workflow, started through `spawn.ts` on the step's machine. Its outcome comes back by one of two paths:
 
-When a step ends a turn without a report, the daemon takes the last message of that turn from its `idle` event, as #406 has it. The owner sees one line per workflow in `agent_list`, not the steps as children, and one event when the workflow ends. `agent_read` reaches a step, and `bellwether doctor` prints one line per running workflow.
+- **A report.** The step's `parent_report` goes to the workflow, because the workflow's record lists the step as its child. From another machine, it crosses the relay.
+- **A turn that ended without one.** The daemon on the step's machine reads the last message of that turn from its own transcript, and that message crosses as a report does, since the child's machine judges its child.
+
+For listing, `workflow_list` is the one place that lists workflows and their steps, with each step's id for `agent_read`. `agent_list` stays a list of a session's children, so a workflow shows up there neither as a child nor as a line. The owner gets one event when the workflow ends, and `bellwether doctor` prints one line per running workflow.
 
 Should a runner stop, every step keeps the workflow's record as its holder, and the next runner finds them there. A runner is never a holder.
 
@@ -163,9 +173,7 @@ A workflow ends when its script returns. It also ends when it hits its budget li
 
 ## The model and its verdicts
 
-The model covers one workflow. It has three calls, one of them an inbox read. Each call has two attempts, and the model has three step ids. A budget of two steps, two at once and one tick of wall time bounds the workflow.
-
-Up to two stops of a runner or the daemon can happen. The daemon can serve requests through two handlers at once.
+`model/Workflow.tla` checks one workflow with three calls, one of them an inbox read. Each call takes up to two attempts, over three step ids. Its budget allows two steps, two at once and one tick of wall time. Up to two stops of a runner or the daemon can happen, and two daemon handlers can serve requests at once.
 
 | Invariant | What it says | The calibration that breaks it |
 | --- | --- | --- |
@@ -179,6 +187,8 @@ Up to two stops of a runner or the daemon can happen. The daemon can serve reque
 | `EndEventOnce` | The owner hears of the end once | `SendBeforeRecord`, which pushes the event before it writes the end |
 
 [model/README.md](../../model/README.md#a-workflow-before-its-code) gives the state counts and the traces.
+
+Each later pull request grows the spec with its code. [#716](https://github.com/elecnix/bellwether/issues/716) adds the owner's retirement, which stops the workflow or refuses, because #716 is where a workflow first meets a retiring owner. Steps on another machine and a relay link that goes down come with [#717](https://github.com/elecnix/bellwether/issues/717), and the hash of an edited script and a result's schema with [#718](https://github.com/elecnix/bellwether/issues/718).
 
 ## Out of scope
 

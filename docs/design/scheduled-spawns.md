@@ -143,13 +143,13 @@ The `bellwether agent ancestry` command already reports this. `ancestry()` in `s
 
 A child record alone doesn't prove the agent runs. Issue [#552](https://github.com/elecnix/bellwether/issues/552) shows a child whose `parent_report` vanished after a daemon upgrade while its session still ran, and a record with no exit is what such a child looks like. A pane alone doesn't prove it either: panes vanish with a herdr restart, and a pane can keep a shell running after its harness exits. Each one needs the other before the tick can decide.
 
-For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`. The pane the record names comes first. herdr reports no session for a harness that keeps its own store, such as Codex, OpenCode, Kilo or Cline, and a Claude Code or pi child takes a new session after `/clear` or `/new`. A session found in no pane therefore never proves on its own that the child ended. The tick decides as follows:
+For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`, and it looks at the record's own pane before it relies on a session. herdr leaves the session out for a harness that keeps its own store, such as Codex, OpenCode, Kilo or Cline. A Claude Code or pi child also takes a new session after `/clear` or `/new`. So a session found in no pane never proves on its own that the child ended. The tick decides as follows:
 
 - herdr answers and a pane holds the child's session: alive. Deliver.
-- herdr answers, and the child's pane holds an agent with no session reported: alive. Deliver.
-- herdr answers, and the child's pane holds an agent under another session: hold. It may be the same child after `/clear`, or another agent in a pane id herdr reused, and the session alone can't tell them apart. The hold notice tells the owner. A later change will let the record's session follow a `/clear`, through the adapter's hello, and lift this hold.
+- herdr answers, and an agent runs in the child's pane without a reported session: alive. Deliver.
+- herdr answers, and an agent runs in the child's pane under another session: hold. A `/clear` in place and another agent in a reused pane id give herdr the same answer. The hold notice tells the owner, and a later change that carries the new session to the record through the adapter's hello lifts this hold.
 - herdr answers, no pane holds the session, and herdr no longer lists the child's pane or `pane.process_info` shows its shell in the foreground there: ended. Spawn.
-- herdr does not answer, the machine is not reachable, or the pane holds no agent while some other program holds its foreground: hold.
+- herdr does not answer, the machine is not reachable, or `pane.process_info` puts a program other than the shell in front of a pane without an agent: hold.
 
 A held tick waits. The daemon records it with its evidence, and the next tick asks again.
 

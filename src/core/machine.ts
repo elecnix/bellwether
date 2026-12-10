@@ -2,6 +2,7 @@
 // runs `herdr --session <s> remote-api-bridge` over SSH on the saved profile's
 // target, and speaks the socket protocol over that process's stdio. Bellwether
 // does the same, so a subscription to a remote pane works like a local one.
+import { toolPath } from './machine-binaries.ts';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { herdrBinary } from './herdr-bin.ts';
@@ -44,7 +45,7 @@ export function bridgeCommand(session: string): string {
 }
 
 /** Dial a machine's herdr through an SSH process whose stdio is the connection. */
-export function bridgeDialer(profile: Pick<MachineProfile, 'target' | 'session' | 'label'>, ssh = 'ssh'): HerdrDialer {
+export function bridgeDialer(profile: Pick<MachineProfile, 'target' | 'session' | 'label'>, ssh = toolPath('ssh')): HerdrDialer {
   return (onReady) => {
     const child = spawn(ssh, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-T', profile.target, bridgeCommand(profile.session)], { stdio: ['pipe', 'pipe', 'pipe'] });
     const events = new EventEmitter();

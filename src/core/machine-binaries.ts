@@ -127,3 +127,26 @@ export function toolPath(name: MachineTool, env: NodeJS.ProcessEnv = process.env
   const kept = pinned.get(name);
   return kept && isExecutableFile(kept) ? kept : name;
 }
+
+/** What each program does for the daemon, for a warning that says what a missing one costs. */
+const PURPOSE: Record<MachineTool, string> = {
+  gh: 'retirement cannot find a merged pull request, so it keeps each squash-merged worktree',
+  git: 'retirement cannot prove any worktree safe, so it removes none',
+  ssh: 'the daemon cannot reach another machine',
+};
+
+/**
+ * Doctor's lines for the programs the running daemon found at its start, from
+ * its lock: one ok line per program, and a warning with the cost and the fix
+ * for each it found nowhere. A daemon from before 0.1.36 records none.
+ */
+export function binariesLines(found: Record<string, { path: string; via: string } | { error: string }> | undefined, daemonLive: boolean): string[] {
+  if (!daemonLive) return [];
+  if (!found) return ['info  binaries: the running daemon predates 0.1.36 and recorded no gh, git or ssh it found; the next daemon records them'];
+  return MACHINE_TOOLS.map((name) => {
+    const entry = found[name];
+    if (!entry) return `info  binaries: the daemon recorded nothing for ${name}`;
+    if ('path' in entry) return `ok    binaries: the daemon runs ${name} from ${entry.path}, found through its ${entry.via}`;
+    return `warn  binaries: the daemon cannot run ${name}, so ${PURPOSE[name]}. ${entry.error}`;
+  });
+}

@@ -313,3 +313,11 @@ test('a parent that says hello again from another herdr session keeps its live c
   assert.ok(!fakeC.requests.some((request) => request.method === 'tab.create'), 'a child opened in the session of the new hello');
   assert.match(reply, /herdr session .*a\.sock.* where this session's other children here live/, reply);
 });
+
+test('a daemon records in its lock where it found gh, git and ssh, so doctor reports what the daemon sees (issue #551)', async (t) => {
+  const space = await machine(t);
+  await startDaemon(space, { HERDR_SOCKET_PATH: space.herdr.hosttest.socketPath });
+  const binaries = readLock(space.home)?.binaries;
+  assert.ok(binaries, 'the lock records no binaries');
+  for (const name of ['gh', 'git', 'ssh']) assert.ok(binaries[name], `nothing recorded for ${name}`);
+});

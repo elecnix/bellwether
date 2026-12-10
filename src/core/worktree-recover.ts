@@ -5,6 +5,7 @@
 // usually has none. The resume recreates it at the head SHA retirement
 // recorded: from the branch when the remote still has it, and otherwise from
 // `refs/pull/<n>/head`, on a fresh local branch named after the old one.
+import { toolPath } from './machine-binaries.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
@@ -24,7 +25,7 @@ export interface RecordedHead {
 /** Runs git in a repository and answers its standard output, or throws. A test passes its own. */
 export type Git = (repo: string, args: string[]) => Promise<string>;
 
-export const systemGit: Git = async (repo, args) => (await run('git', ['-C', repo, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
+export const systemGit: Git = async (repo, args) => (await run(toolPath('git'), ['-C', repo, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
 
 /** A refusal that names the SHA nothing could bring back. */
 export class WorktreeUnrecoverable extends Error {

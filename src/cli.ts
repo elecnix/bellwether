@@ -4,6 +4,7 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
+import { binariesLines } from './core/machine-binaries.ts';
 import { placementLines } from './core/herdr-link.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
@@ -360,6 +361,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
   const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
   for (const line of machine.lines) console.log(`  ${line}`);
+  // gh, git and ssh as the daemon found them, which a service unit's PATH may lack (issue #551).
+  for (const line of binariesLines(daemonLive ? readLock(bellwetherHome())?.binaries : undefined, daemonLive)) console.log(`  ${line}`);
   // The saved herdr machines, listed once for the move check and the placement lines below.
   let listing: Promise<MachineProfile[]> | undefined;
   const savedMachines: MachineLister = () => (listing ??= listMachines());

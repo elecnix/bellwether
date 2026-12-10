@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { forgetMachineBinaries, locateTool, resolveMachineBinaries, toolPath } from '../../src/core/machine-binaries.ts';
+import { binariesLines, forgetMachineBinaries, locateTool, resolveMachineBinaries, toolPath } from '../../src/core/machine-binaries.ts';
 import { machineConfigPath } from '../../src/core/machine-file.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -74,4 +74,13 @@ test('a program found nowhere names each place the lookup tried', async (t) => {
   assert.ok('error' in found);
   assert.match(found.error, /no gh found: .*machine file .* names none; the PATH this process inherited .* has none; the login shell .* has none on its PATH/);
   assert.match(found.error, /"binaries": \{"gh": "\/path\/to\/gh"\}/);
+});
+
+test('doctor gives one line per program the daemon recorded, a warning that names the cost for one it found nowhere, and nothing without a daemon', () => {
+  const lines = binariesLines({ gh: { error: 'no gh found: the PATH this process inherited (/usr/bin) has none' }, git: { path: '/usr/bin/git', via: 'PATH' }, ssh: { path: '/usr/bin/ssh', via: 'PATH' } }, true);
+  assert.equal(lines.length, 3);
+  assert.match(lines[0] ?? '', /^warn  binaries: the daemon cannot run gh, so retirement cannot find a merged pull request.*no gh found/);
+  assert.match(lines[1] ?? '', /^ok    binaries: the daemon runs git from \/usr\/bin\/git, found through its PATH/);
+  assert.match(binariesLines(undefined, true)[0] ?? '', /predates 0\.1\.36/);
+  assert.deepEqual(binariesLines(undefined, false), []);
 });

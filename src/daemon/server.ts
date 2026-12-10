@@ -29,7 +29,8 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
-import { acquire, isAlive, readLock, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
+import { acquire, isAlive, readLock, recordLockBinaries, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
+import { forgetMachineBinaries, resolveMachineBinaries } from '../core/machine-binaries.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -292,6 +293,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     machineResolver = machineHerdrResolver(machine);
     useMachineHerdr(machineResolver);
     recordLockHerdr(home, machine.socket ?? '', pid);
+    // gh, git and ssh as a unit-started daemon must find them, off a PATH that may lack them (issue #551).
+    const binaries = await resolveMachineBinaries();
+    recordLockBinaries(home, binaries, pid);
+    for (const [name, found] of Object.entries(binaries)) log('path' in found ? `${name}: ${found.path} (${found.via})` : `${name}: ${found.error}`);
   }
 
   // The machine's channel list moved from a text file to the JSON config with
@@ -1306,7 +1311,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (closing) return closing;
     closed = true;
     // A process that runs a daemon again, as a test does, must not read this one's machine file through a hook it left.
-    if (machineResolver) useMachineHerdr(undefined);
+    if (machineResolver) {
+      useMachineHerdr(undefined);
+      forgetMachineBinaries();
+    }
     if (drainTimer) clearInterval(drainTimer);
     // Each plugin gets stop and finishes its frame in flight, and what it commits meanwhile is on disk
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never

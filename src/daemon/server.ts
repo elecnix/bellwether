@@ -2209,7 +2209,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             stop: async (owner, childId) => {
               const service = services.get(owner);
               if (!service) return `The agent ${childId} keeps running: its owner's session has not connected to this daemon since it started, so stop it with agent_stop from that session.`;
-              return service.tool('agent_stop', { child: childId, force: true }, {});
+              return service.tool('agent_stop', { child: childId }, {});
             },
           }, request);
           reply({ type: 'result', id: request.id, text });

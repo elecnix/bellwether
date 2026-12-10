@@ -486,12 +486,12 @@ export const cronTools: ToolDefinition[] = [
   },
   {
     name: CRON_REMOVE_TOOL,
-    description: "End one of this session's scheduled jobs at once: no tick fires for it again, and its current agent, while it runs, gets one last message saying so. With stop_agent: true the agent is also stopped and retired, as agent_stop does. The ended job stays readable in cron_list.",
+    description: "End one of this session's scheduled jobs at once: no tick fires for it again, and its current agent, while it runs, gets one last message saying so. With stop_agent: true the agent is also stopped and retired, as agent_stop without force does. The ended job stays readable in cron_list.",
     schema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'The job to end, by name or id.' },
-        stop_agent: { type: 'boolean', description: 'Also stop the job\'s current agent, as agent_stop does.' },
+        stop_agent: { type: 'boolean', description: 'Also stop the job\'s current agent, as agent_stop without force does: an agent in a turn or on a dialog keeps running.' },
       },
       required: ['name'],
     },

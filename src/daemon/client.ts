@@ -11,18 +11,17 @@ import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from 
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type AdoptRequest, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
-import { fallbackTools } from '../integrations/tools.ts';
+import { fallbackTools } from '../integrations/tool-definitions.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
 import { clearDrain, daemonEntry, missingDrainEntry, openDaemonLog, recordDrain, startEntry, writeDaemonLog } from '../core/daemon-record.ts';
 import { STARTER_VARIABLE, describeSelf, type StarterDescription } from './starter.ts';
 import { HANDOVER_TIMEOUT_MS, decideHandOver, type DaemonIdentity } from './handover.ts';
-import { canConnect } from './server.ts';
+import { canConnect } from './connect.ts';
 import type { ModelPair, OutboxEntry } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { Topology, TopologyEvent } from '../core/topology.ts';
 import { rosterFrom, type RosterChild } from '../core/roster.ts';
-import { reportedRoute } from '../core/routes.ts';
-import { handOverAgentNotice } from '../core/ssh-agent.ts';
+import { reportedRoute } from '../core/route-env.ts';
 import type { RelayRecord } from '../core/relay-records.ts';
 import type { RelayCleanupAnswer } from '../core/relay-register.ts';
 
@@ -1294,6 +1293,8 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
     };
     note(`the old daemon${old ? ` (pid ${old.pid})` : ''} has let go of ${socketPath}; starting this install's daemon`);
     // The new daemon inherits this process's environment: say now what that costs the relays, not a retry later.
+    // The notice reads the registry for the machines a relay reaches. Only a hand-over needs it, so an adapter loads it then (issue #712).
+    const { handOverAgentNotice } = await import('../core/ssh-agent.ts');
     const notice = await handOverAgentNotice(old?.sshAgent);
     if (notice) note(notice);
     spawnDaemon(home, socketPath, options.entry, options.starter ?? describeSelf());

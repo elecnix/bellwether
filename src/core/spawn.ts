@@ -1,12 +1,13 @@
 // Starting a child. The order follows the design: write the registry record
 // first, then create the tab with the Bellwether environment, then ask herdr
 // to start the harness in the tab's root pane, then watch the new pane.
+import { socketOfClient } from './herdr-link.ts';
 import { briefDelivered, briefOnLaunch, firstBriefs } from './delivery.ts';
 import { launchEnvRefusalIn, refuseLaunchEnv } from './channel-env.ts';
 import { acquired } from './authority.ts';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
 import { BLANK_SCREEN } from './screen.ts';
-import { LOCAL_HOST } from './machine.ts';
+import { LOCAL_HOST, farSessionOf } from './machine.ts';
 import { missingIntegration, noSessionWarning } from './herdr-integration.ts';
 import { newChildId } from './outbox.ts';
 import { PI_EXTENSION_ENV } from './pi-extension.ts';
@@ -507,7 +508,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
     name: options.name,
     kind: options.kind,
     harness: entry.harness,
-    ...firstRun({ paneId: '', host, cwd: options.cwd, ...(store?.mint ? { session: { kind: 'id' as const, value: store.mint() } } : {}) }),
+    ...firstRun({ paneId: '', host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: options.cwd, ...(store?.mint ? { session: { kind: 'id' as const, value: store.mint() } } : {}) }),
     ...acquired('spawn'),
     ...declaredWorktree(options.ownsWorktree === true),
     ...firstPlacement({ at: now }),

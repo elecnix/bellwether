@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { splitNotice } from '../core/herdr-link.ts';
 import { sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
@@ -2846,6 +2847,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
         // A session restarted on another route or model reads what changed once, in its session.
         if (!hello.childId && request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
+        // A hello from another herdr session while this session's children live elsewhere here: said once, at this hello (issue #504).
+        const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, hello.herdrSocket) : undefined;
+        if (split && socket.writable) {
+          socket.write(formatReply({ type: 'message', message: { id: `hs_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text: split, at: new Date().toISOString() } }));
+          log(`told session ${session.parentId} that its children here stay in another herdr session`);
+        }
         // A child's session that reconnects, after a hand-over or a restart of its server, takes again what it has not read.
         // An adopted session's adapter, which says hello without a child id, takes them by the adoption of its pane.
         const replayTo = childIdOf(attached.get(socket) as Attached);

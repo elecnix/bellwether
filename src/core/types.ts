@@ -551,6 +551,13 @@ export interface ChildRecord {
    */
   readonly host: string;
   /**
+   * The herdr the child's pane lives in, recorded at its start and never
+   * resolved again (issue #504): the socket on this machine, the session name
+   * on a far one. A holder's live children on one machine all name the same
+   * one (src/core/herdr-link.ts). A record from before 0.1.36 has none.
+   */
+  readonly paneHerdr?: string;
+  /**
    * How the child first came under this parent. An older record means spawn.
    * It stays as provenance: how the parent holds the child now is
    * `heldByAdoption` in src/core/authority.ts, which also reads `launchedAt`.

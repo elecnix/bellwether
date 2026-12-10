@@ -37,6 +37,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Observer.tla` | A person's observer connection to the daemon (issue #332): the credential's generation, the snapshot, the scheduled read of each change, the removal that ends a stream, and the request that acts |
 | `ChannelConfig.tla` | The machine's channel list moving from a text file to the JSON config (issue #572): the daemon's migration and `channels add` as two writers of one document, the lock and the rename they share, the read-back before the text file goes, a crash between the two writes, and the 0.1.25 daemon that still reads the old file |
 | `MachineConfig.tla` | The herdr session a machine's daemon watches, in `machine.json` (issue #504): `bellwether machine herdr` and a seeding process as two writers of one file, the lock and the rename they share, starters whose environments name different sessions, a person who removes the file, and the daemon that reads it at each call |
+| `HerdrLink.tla` | Where one session's children live on one machine (issue #504): spawns, exits, and a default herdr session that moves under them, as a hello from another pane here or a person's command on a far machine does |
 | `Retention.tla` | Where an exited child waits (issue #447): the exit, the grace, the far machine's drain, the prune's archive, a resume that reads either the record or the archive, and the lock the two share |
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
@@ -592,6 +593,18 @@ A person sets it with `bellwether machine herdr`. A starting daemon, or a client
 Each `MachineConfig-<Invariant>.cfg` runs one invariant against the change. Each `MachineConfig<Assumption>-<Invariant>.cfg` turns one guard off. `MachineConfig.cfg` runs both together.
 
 The spec leaves out a line the reader cannot parse. Both writers treat that line as a `herdr` key: the seed leaves it in place, and the command refuses until a person fixes the file.
+
+### One herdr session for one session's children on a machine, at the change for issue #504
+
+herdr numbers panes within each session, so a pane id means one pane only while every live child of one session on one machine runs in the same herdr session. The session a new spawn would take with no live child there can change on its own: a hello from a pane in another session here, or `bellwether machine herdr` on a far machine. `HerdrLink.tla` models that move beside spawns and exits.
+
+`SpawnReadsDefault` is a spawn that takes the default even while a child lives in another session, as a spawn that read the hello's socket or the far file again would.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneSession` | Breaks `Spawn, Move, Spawn` with `SpawnReadsDefault` on | **Holds**, 30 distinct states, at the commit that adds the spec | **A spawn joins the live children's session.** The function in `src/core/herdr-link.ts` takes the default only when no child of that session lives on the machine, so a moved default reaches the next spawn only after the last child there has ended. |
+
+`HerdrLink-OneSession.cfg` runs the invariant against the change, and `HerdrLinkSpawnReadsDefault-OneSession.cfg` turns the guard off. `HerdrLink.cfg` runs it with `TypeOK`.
 
 ### A consultation's marker, before its release
 

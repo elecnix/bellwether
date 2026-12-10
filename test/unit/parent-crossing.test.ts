@@ -19,6 +19,7 @@ import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import type { ChildRecord, CrossFile, CrossList, ParentRecord } from '../../src/core/types.ts';
 import { archiveChild } from '../../src/core/exited.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 
 process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-');
 const home = process.env['BELLWETHER_HOME'] as string;
@@ -263,9 +264,21 @@ test('a crossing interrupted after the take is finished by telling each machine,
   assert.ok(after.parentCrossingFailed?.error.includes('box'), 'and doctor names it');
 });
 
-test('the machine side answers whether it still serves a tree, and drops a staged list on request', async () => {
+test('the machine side answers whether it still serves a tree, and drops a staged list on request', async (t) => {
   const { serveCrossingVerb } = await import('../../src/cli.ts');
-  process.env['BELLWETHER_HOME'] = fs.mkdtempSync('/tmp/bw-cross-verbs-');
+  // The verbs start this machine's daemon, as a far machine's do. Its home and
+  // its socket come from one directory, and the case stops the daemon it
+  // started, so nothing it started keeps running after it (issue #583).
+  const verbsHome = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-verbs-'));
+  const savedSocket = process.env['BELLWETHER_DAEMON_SOCKET'];
+  process.env['BELLWETHER_HOME'] = verbsHome;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(verbsHome, 'daemon.sock');
+  t.after(async () => {
+    await stopDaemonsUnder(verbsHome, verbsHome);
+    if (savedSocket === undefined) delete process.env['BELLWETHER_DAEMON_SOCKET'];
+    else process.env['BELLWETHER_DAEMON_SOCKET'] = savedSocket;
+    fs.rmSync(verbsHome, { recursive: true, force: true });
+  });
   writeSession();
   const record = parentRecord();
   const list = readCrossList(readParent(record.id) as ParentRecord, os.hostname());

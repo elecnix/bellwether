@@ -16,6 +16,7 @@ import type { ChildRecord, FreedChild, ParentRecord } from '../../src/core/types
 import { DAEMON_PROTOCOL, formatRequest, parseRequest, type DaemonReply } from '../../src/daemon/protocol.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type Daemon, type ParentService } from '../../src/daemon/server.ts';
+import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { actingCall, actingTools, requestSamples } from '../fixtures/observe-requests.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -159,6 +160,10 @@ async function world(t: test.TestContext, options: { far?: boolean } = {}): Prom
   t.after(async () => {
     await daemon.close();
     if (ssh) await ssh.drop();
+    // relay-bridge starts the far machine's daemon, which waits out its idle
+    // time by design, so the world stops every daemon under its root before
+    // it removes the root (issue #583).
+    await stopDaemonsUnder(root, home);
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     fs.rmSync(root, { recursive: true, force: true });
@@ -448,4 +453,14 @@ test('the CLI makes a credential, lists it, watches with it, and removes it', as
   const removed = await cli(w, ['observer', 'remove', 'dash']);
   assert.equal(removed.code, 0, removed.stderr);
   assert.match(removed.stdout, /stream ends/);
+  // The watcher ends before the world's daemon closes. A watcher still running
+  // then would start a daemon of its own, as `bellwether observe` does after a
+  // daemon stops, and that one would outlast the case (issue #583).
+  await new Promise<void>((resolve) => {
+    if (watcher.exitCode !== null || watcher.signalCode !== null) resolve();
+    else {
+      watcher.once('exit', () => resolve());
+      watcher.kill('SIGINT');
+    }
+  });
 });

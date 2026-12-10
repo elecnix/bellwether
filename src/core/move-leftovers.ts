@@ -244,7 +244,7 @@ export async function worktreesAtRisk(dirs: string[], others: string[], ops: Pic
       found.push({ worktree: facts.worktree, risks });
       continue;
     }
-    const { failing } = await workChecks(ops, { ...facts, branch: facts.branch });
+    const { failing } = await workChecks(ops, { ...facts, branch: facts.branch }, 'move');
     if (failing.length) found.push({ worktree: facts.worktree, branch: facts.branch, risks: failing });
   }
   return found;

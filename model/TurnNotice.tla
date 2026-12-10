@@ -13,8 +13,8 @@
 \* turn end the record learns reaches the parent once, numbered or not.
 \*
 \* A daemon that stops between writing a status and the pass that tells it is
-\* not here: Drop waits for that pass. Telling such a turn after a crash would
-\* need a mark on the record, which neither version keeps.
+\* not here yet: Drop waits for that pass. Issue #772 adds that crash, where
+\* the watcher offers the idle event before it writes the status.
 EXTENDS Naturals, Sequences
 
 \* Numbered: herdr numbers each turn the pane ends. WriteFirst: a writer puts

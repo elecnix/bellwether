@@ -120,8 +120,8 @@ function childRecord(): ChildRecord {
 }
 
 async function room(t: test.TestContext): Promise<Room> {
-  // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-depth-');
+  // The preload points os.tmpdir() inside its own short root, which also keeps a socket path under macOS's 104 bytes.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-depth-'));
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');

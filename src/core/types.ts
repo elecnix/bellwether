@@ -516,6 +516,12 @@ export interface ChildRecord {
    * record as it is: this says what went wrong last, not what runs now.
    */
   readonly turnFailed?: TurnError;
+  /**
+   * The id of the tool call the last stuck event named, so one call that stays
+   * open is told once, across a daemon that starts again (issue #693). A call
+   * id names one call of one run, so a later run's calls never match it.
+   */
+  readonly stuckCall?: string;
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */
@@ -1609,7 +1615,16 @@ export interface RelayHostState {
   /** When the newest connection stopped, rather than failed, and why it stopped. */
   lastStoppedAt?: string;
   lastStopReason?: string;
+  /** When a far daemon last answered the relay. Only a hello writes it, so a failed attempt never moves it (issue #514). */
   lastConnectedAt?: string;
+  /**
+   * When the newest attempt ended, failed or stopped, by this daemon's clock.
+   * It answers when the relay last tried the machine, which `lastConnectedAt`
+   * must not, and a hello clears it with the ending it belongs to. It lives in
+   * the link's memory and never in `relay/hosts.json`, so a daemon that
+   * restarted has none until its first attempt ends (issue #514).
+   */
+  lastAttemptAt?: string;
   /** When the parent last held every report that waited on that machine. */
   lastDrainAt?: string;
   /** Attempts that ended without a connection since the last one held, whether they failed or stopped. */

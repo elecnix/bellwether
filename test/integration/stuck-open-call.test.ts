@@ -1,11 +1,10 @@
-// Tier 2: a child inside a long quiet command is not stuck (#592). The
-// classifier reads only screen changes, so a full test tier or a build, which
-// writes nothing for minutes while the pane shows the command and its elapsed
-// time, used to read as a frozen turn. The watcher now reads the harness
-// record for an open tool call before it calls a quiet child stuck, and the
-// inactivity notice, which still reaches the parent, names that command. A
-// harness that keeps no record the watcher can read, and a child with no
-// transcript path, keep the screen-only rule they had.
+// Tier 2: a child inside a long quiet command (#592). The classifier read only
+// screen changes, so a full test tier or a build, which writes nothing for
+// minutes while the pane shows the command and its elapsed time, read as a
+// frozen turn. The watcher reads the harness's record for the open tool call,
+// and the inactivity notice names that command. One call open past the stuck
+// threshold draws one stuck event that names it (#693). A harness that keeps
+// no record the watcher can read keeps the screen-only rule it had.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -138,31 +137,35 @@ function transcript(t: test.TestContext, lines: string[]): string {
   return file;
 }
 
-test('a child whose transcript shows a call with no result inside the window draws no stuck event', async (t) => {
+test('a child whose transcript shows one call open past the threshold draws one stuck event naming it, and the notice after it names the command', async (t) => {
+  // Issue #693 settled what #592 left open: the harness's record shows the call
+  // has not returned, so it is stuck once, by its id, and never again.
   const file = transcript(t, [call('toolu_1', COMMAND)]);
   const r = await rig(t, { kind: 'claude', harness: 'claude-code', transcript: file });
-  // Past the two-minute stuck threshold, with the pane unchanged.
   r.advance(2 * MINUTE + 10_000);
-  await sleep(150);
-  assert.ok(!r.published.some((entry) => entry.event === 'stuck'), `no stuck event: ${JSON.stringify(r.published)}`);
-  // The inactivity notice still reaches the parent, and names the command rather than the screen.
+  await until('the stuck event', () => r.published.some((entry) => entry.event === 'stuck'));
+  const stuck = r.published.find((entry) => entry.event === 'stuck')!.text;
+  assert.match(stuck, /has been inside one Bash call for 2 min/u, stuck);
+  assert.ok(stuck.includes(COMMAND), stuck);
+  // The inactivity notice still reaches the parent later, and names the command rather than the screen.
   r.advance(2 * MINUTE);
   await until('the inactivity notice', () => r.published.some((entry) => entry.event === 'inactive'));
   const notice = r.published.find((entry) => entry.event === 'inactive')!.text;
   assert.match(notice, /inside a Bash call that started \d+ min ago/u, notice);
   assert.ok(notice.includes(COMMAND), notice);
+  assert.equal(r.published.filter((entry) => entry.event === 'stuck').length, 1);
 });
 
 test('the same child once the result lands draws a stuck event when it then goes quiet', async (t) => {
   const file = transcript(t, [call('toolu_1', COMMAND)]);
   const r = await rig(t, { kind: 'claude', harness: 'claude-code', transcript: file });
-  r.advance(2 * MINUTE + 10_000);
+  r.advance(MINUTE + 50_000);
   await sleep(150);
-  assert.ok(!r.published.some((entry) => entry.event === 'stuck'), 'inside the call, nothing fires');
-  // The command returns, and its result is the movement that restarts the clock.
+  assert.ok(!r.published.some((entry) => entry.event === 'stuck'), 'inside the call and inside the threshold, nothing fires');
+  // The command returns at one minute, and its result is the movement that restarts the clock.
   fs.appendFileSync(file, result('toolu_1') + '\n');
   await sleep(150);
-  r.advance(MINUTE + 50_000);
+  r.advance(MINUTE);
   await sleep(150);
   assert.ok(!r.published.some((entry) => entry.event === 'stuck'), `still inside the threshold after the result: ${JSON.stringify(r.published)}`);
   r.advance(20_000);

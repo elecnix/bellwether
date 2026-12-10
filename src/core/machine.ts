@@ -247,10 +247,14 @@ export interface FarSession {
 /** Ask a far machine which herdr session its machine file records. */
 export type FarSessionProbe = (profile: Pick<MachineProfile, 'target' | 'session' | 'sessionNamed' | 'label'>) => Promise<FarSession>;
 
-/** The probe over SSH, through the far machine's own `bellwether machine herdr --print`. */
-export function sshFarSessionProbe(ssh?: string): FarSessionProbe {
+/**
+ * The probe over SSH, through the far machine's own `bellwether machine herdr
+ * --print`. A caller with a bound of its own, such as doctor, passes it, and a
+ * probe that runs out falls back to the profile as one that failed does.
+ */
+export function sshFarSessionProbe(ssh?: string, bound: { timeoutMs?: number; signal?: AbortSignal } = {}): FarSessionProbe {
   return async (profile) => {
-    const answer = await runRemoteBellwether(profile.target, ['machine', 'herdr', '--print'], { ...(ssh ? { ssh } : {}), timeoutMs: 15_000 });
+    const answer = await runRemoteBellwether(profile.target, ['machine', 'herdr', '--print'], { ...(ssh ? { ssh } : {}), timeoutMs: bound.timeoutMs ?? 15_000, ...(bound.signal ? { signal: bound.signal } : {}) });
     let recorded: string | undefined;
     if (answer.code === 0) {
       try {

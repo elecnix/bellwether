@@ -4,6 +4,7 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
+import { placementLines } from './core/herdr-link.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
@@ -64,7 +65,7 @@ import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, claudeConfig
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
 import { DaemonRunning, reportAlreadyRunning } from './daemon/already-running.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
-import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from './core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, listMachines, machineClients, machineNames } from './core/machine.ts';
 import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
@@ -359,6 +360,14 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
   const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
   for (const line of machine.lines) console.log(`  ${line}`);
+  // Where each session's children live, when that is not where a reader would look first (issue #504).
+  const holders = listParents();
+  const farLive = holders.some((holder) => holder.children.some((child) => !child.exitedAt && hostOf(child) !== LOCAL_HOST));
+  const savedProfiles = farLive ? await listMachines().catch(() => []) : [];
+  for (const line of placementLines(holders, (host) => {
+    const profile = savedProfiles.find((entry) => entry.label === host || entry.id === host);
+    return profile ? { session: profile.session, named: profile.sessionNamed === true } : undefined;
+  })) console.log(`  ${line}`);
   failures += machine.failures;
   const socket = machine.socket;
   if (!fs.existsSync(socket)) {

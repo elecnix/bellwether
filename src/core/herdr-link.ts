@@ -80,3 +80,34 @@ export function socketOfClient(client: HerdrClient): string {
   const current = sockets.get(client);
   return current ? current() : client.socketPath;
 }
+
+/** The one line a hello gets when its session's live children here sit in another herdr session than its pane. */
+export function splitNotice(holder: Pick<ParentRecord, 'children' | 'herdrSocket'>, hello: string | undefined): string | undefined {
+  const held = localChildrenHerdr(holder);
+  if (!hello || 'none' in held || held.from !== 'children' || held.socket === hello) return undefined;
+  return `This session's pane now runs in herdr ${hello}, and its live children here stay in ${held.socket}, where they started. A new spawn here joins them until they have all ended, because one session's children on one machine share one herdr session.`;
+}
+
+/**
+ * Doctor's information lines: each session whose children here live in
+ * another herdr than its pane, and each far machine where a session's live
+ * children hold a session other than the one its saved profile names.
+ */
+export function placementLines(holders: readonly ParentRecord[], profileSession: (host: string) => { session: string; named: boolean } | undefined = () => undefined): string[] {
+  const lines: string[] = [];
+  for (const holder of holders) {
+    if (holder.releasedAt) continue;
+    const held = localChildrenHerdr(holder);
+    if ('socket' in held && held.from === 'children' && holder.herdrSocket && held.socket !== holder.herdrSocket) {
+      lines.push(`info  herdr placement: session ${holder.id} runs in ${holder.herdrSocket}, and its live children here stay in ${held.socket}, where they started; new spawns here join them until they end`);
+    }
+    const hosts = new Set(holder.children.filter((child) => !child.exitedAt && hostOf(child) !== LOCAL_HOST).map(hostOf));
+    for (const host of hosts) {
+      const session = farChildrenSession(holder, host);
+      const profile = profileSession(host);
+      if (!session || !profile?.named || profile.session === session) continue;
+      lines.push(`info  herdr placement: session ${holder.id}'s children on machine ${host} live in herdr session ${session}, while the saved profile names ${profile.session}; that machine's file decided, and new spawns there join them until they end. To use ${profile.session}, run \`bellwether machine herdr --session ${profile.session}\` on ${host}`);
+    }
+  }
+  return lines;
+}

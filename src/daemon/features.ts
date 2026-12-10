@@ -606,6 +606,13 @@ const BASE: readonly Feature[] = [
     'relay-register': "`bellwether relay-register` hands a far child's relay record to its machine's daemon, which keeps what it held for an earlier run of the same child.",
     'relay-cleanup': "`bellwether relay-cleanup` asks its machine's daemon to remove a gone child's files and settle its relay record, so the daemon keeps an acknowledgement that arrives meanwhile.",
   }, [PR_RELAY_RECORD_WRITER]),
+  // A link that no live work needs closes, and the daemon remembers why until a
+  // spawn opens it again or the daemon stops (issue #699). It lists that close
+  // only to a reader that asks, so an older doctor reads the open links it
+  // always did, and a daemon that predates the field ignores it.
+  ...brought('argument', 6, '0.1.36', {
+    'relay-status.closed': '`bellwether doctor` says why the daemon closed the connection to a machine: no child runs there and nothing waits, and it gives when the link closed.',
+  }, [755]),
 ];
 
 /**

@@ -1016,6 +1016,12 @@ export interface PluginRevokeRequest {
 export interface RelayStatusRequest {
   type: 'relay-status';
   id: string;
+  /**
+   * Whether to list the links this daemon closed for no live work, as `closed`
+   * entries. A doctor from before the feature never asks, so it reads the
+   * open links it always did (issue #699).
+   */
+  closed?: true;
 }
 
 /** Who is connected and on which code, for `bellwether doctor`. Added without a protocol bump. */
@@ -2044,7 +2050,7 @@ export function parseRequest(line: string): DaemonRequest {
     case 'relay-status': {
       const id = text(value['id']);
       if (!id) throw new ProtocolError('invalid_status', 'a relay status request needs an id');
-      return { type: 'relay-status', id };
+      return { type: 'relay-status', id, ...(value['closed'] === true ? { closed: true as const } : {}) };
     }
     case 'observe': {
       const observer = text(value['observer']);

@@ -2594,7 +2594,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-status') {
-        reply({ type: 'relay-status', id: request.id, hosts: links.states() });
+        reply({ type: 'relay-status', id: request.id, hosts: links.states({ closed: request.closed === true }) });
         return;
       }
       if (request.type === 'hello') {

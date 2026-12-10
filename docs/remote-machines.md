@@ -218,7 +218,14 @@ A hello replaces that state rather than adding to it ([#445](https://github.com/
 - `agent_list` marks a child as not heard from while its machine is unreachable.
 - For such a child, the inactivity notice adds that the parent isn't hearing from that machine, and that a report may wait there.
 
-After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. Across a daemon restart, the last drain of each machine, and the ending of its newest attempt, stay in `~/.bellwether/relay/hosts.json`. That file keeps one entry per machine, under the name a person reads. When a machine answers to a name this process has since learnt, the newer entry replaces the older one, so a reader that joins records on either spelling finds the same state ([#445](https://github.com/elecnix/bellwether/issues/445)).
+After a child there exits, the daemon keeps a connection open to that machine until it has drained the machine once. The daemon keeps the connection for live work. Live work is any of four things:
+
+- a child of a parent here that runs there
+- a report there that the parent hasn't drained since the last exit
+- a freed or linked peer on that machine
+- a read in progress
+
+When the last of these ends, the daemon closes the connection in the same pass, and the ssh process and the bridge on that machine end. `bellwether doctor` then prints an `info` line that gives when the link closed and why, in the daemon's words, with the last connection and drain. A spawn there opens the link again. The daemon keeps that reason in memory only, so after a restart doctor prints the machine's last connection and nothing about the close ([#699](https://github.com/elecnix/bellwether/issues/699)). Across a daemon restart, the last drain of each machine, and the ending of its newest attempt, stay in `~/.bellwether/relay/hosts.json`. That file keeps one entry per machine, under the name a person reads. When a machine answers to a name this process has since learnt, the newer entry replaces the older one, so a reader that joins records on either spelling finds the same state ([#445](https://github.com/elecnix/bellwether/issues/445)).
 
 A machine a build ahead still talks to the other one, because the relay speaks the lower of the two daemon protocols. Each subscribe states the protocol of the daemon that dials, and each reply states the serving daemon's own, so the pair keeps the lower. A serving daemon that hears a newer protocol serves it at its own and records the choice in its log. When this machine sends a request the daemon on the other one does not serve, that daemon replies `unknown_type` with the type it could not read and, from 0.1.16, the request's own id, so this daemon gives that one request its refusal. A parent whose list of what that machine serves lacks the request refuses it before it leaves this machine, and quotes the build on the other one. Either way the refusal gives the release that brings the request, and the connection stays up, so one missing feature leaves the rest of the relay working.
 

@@ -82,6 +82,8 @@ import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 import { namedWorkflows, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL, WORKFLOW_TOOL_NAMES } from '../core/tool-names.ts';
+import { CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_TOOL_NAMES } from '../core/tool-names.ts';
+import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
 
 export {
   childTools, fallbackTools, parentTools, patchTools, retireTools, secretChildTools, secretParentTools, servedTools, toolNames, toolSchema, toolsFor, UnknownTool, watchTools,
@@ -156,6 +158,8 @@ export interface ToolContext {
   watches?: WatchService;
   /** The daemon's workflows (docs/design/workflows.md). Without it, every workflow tool refuses. */
   workflows?: WorkflowToolsPort;
+  /** The job store and the clock, which the cron tools need (issue #630). */
+  schedules?: ScheduleHooks;
   /** Register a watch for a child on another machine, over the relay link to that machine. */
   relayWatch?: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => Promise<string>;
   /** Move a child's relay record on its own machine to another parent, over the link this daemon holds there. */
@@ -393,6 +397,24 @@ async function sendToPeer(ctx: ToolContext, record: ParentRecord, addresses: rea
   }
 }
 
+/** The scheduled-job tools, on the daemon's store and clock, with agent_spawn's machine and route lookups. */
+async function runCronTool(ctx: ToolContext, name: string, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
+  if (!ctx.schedules) throw new Error(`${name} runs in the Bellwether daemon, which holds the job store, and this call did not reach one.`);
+  const call = {
+    parentId: ctx.parentId,
+    caller,
+    schedules: ctx.schedules,
+    clientFor: (host: string) => clientFor(ctx, host),
+    ...(ctx.endpointFor ? { endpointFor: ctx.endpointFor } : {}),
+    spawnHooks: { resolveRemoteRoute: routeThere(ctx), localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()) },
+    // The same act as the owner's own agent_stop without force: a busy agent keeps running, and the owner forces the stop itself when it means to.
+    stop: (childId: string) => runBellwetherTool(ctx, 'agent_stop', { child: childId }, caller),
+  };
+  if (name === CRON_ADD_TOOL) return cronAdd(call, args);
+  if (name === CRON_LIST_TOOL) return cronList(call);
+  return cronRemove(call, args);
+}
+
 /**
  * Run one tool for a session. `caller` is the identity the session's adapter
  * sent with the call; parent_report routes by it and by the child records
@@ -456,6 +478,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   if ((WATCH_TOOL_NAMES as readonly string[]).includes(name)) return runWatchTool(ctx, name, args, caller);
   if ((WORKFLOW_TOOL_NAMES as readonly string[]).includes(name)) return runWorkflowTool(ctx, name, args, caller);
+  if ((CRON_TOOL_NAMES as readonly string[]).includes(name)) return runCronTool(ctx, name, args, caller);
 
   // Routed by the caller's identity and the records this daemon holds, as parent_report is.
   if (name === AGENT_PATCH_TOOL) return patchAgent(ctx, args, caller);

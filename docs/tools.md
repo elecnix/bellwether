@@ -30,6 +30,9 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `workflow_start` | any session apart from a workflow's step | starts a script that the daemon runs, which starts each step as an ordinary child, and returns the workflow's id. [Workflows](#workflows) gives the script and the caps |
 | `workflow_list` | any session | lists this session's workflows with each one's state, phase, steps started against the budget and running steps, or one workflow's journal |
 | `workflow_stop` | any session | stops one of this session's workflows and each step it started, and the end arrives as one event |
+| `cron_add` | any session | schedules a job whose agents are this session's children. At each due time the job's running agent gets a message, or a new agent starts in place of one that ended. It takes `agent_spawn`'s arguments and refusals, and `replace` replaces a job of the same name. [scheduled-spawns.md](scheduled-spawns.md) gives the refusals and each tick |
+| `cron_list` | any session | lists this session's jobs with their schedule, state, current agent and last tick, and why a paused job paused |
+| `cron_remove` | any session | ends one of this session's jobs at once. Its running agent gets one last message, and `stop_agent` stops it as well |
 
 A parent sends input only to the panes it started, resumed or adopted.
 

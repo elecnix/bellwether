@@ -209,6 +209,8 @@ test('a parent grants depth to a child on another machine, and that machine enfo
   await space.far.client.close();
   space.far = await space.connectFar();
   assert.equal(inHome(space.childHome, () => readParent(FAR_ID)?.maxDepth), 3, 'a hello keeps the larger of its environment and the record');
+  // The room's cleanup closes the session it opened; this one is the case's own.
+  await space.far.client.close();
 });
 
 test("a far child's depth request reaches its parent as a report, and the grant settles it there", async (t) => {

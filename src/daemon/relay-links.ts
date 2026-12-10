@@ -12,7 +12,7 @@
 // parent last held every report that waited there. `bellwether doctor` and
 // the daemon log both show it, and a parent's reads of a remote child's
 // transcript go over the same connection.
-import { RELAY_VERDICT } from '../core/tool-names.ts';
+import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -25,7 +25,7 @@ import { adoptionClaim } from '../core/adopt.ts';
 import { EXIT_255_NOTE, ONLY_A_WARNING, farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import { endingOf } from '../core/link-ending.ts';
-import type { ChildRecord } from '../core/types.ts';
+import type { ChildRecord, DialogDecision } from '../core/types.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_RELAY_PROTOCOL, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer, nextStartOf } from './protocol.ts';
 import { featureNamed } from './features.ts';
 import { BRIEF_SESSION_WAIT_MS, type InboxAnswer, type InboxOptions } from '../core/send.ts';
@@ -88,7 +88,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-answer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -655,6 +655,20 @@ export class RelayLinks {
   }
 
   /**
+   * Ask the daemon on a far child's machine to answer the startup question the
+   * child is on, in the pane it judges the child in (issue #762). The reply
+   * carries the decisions it made, which the parent records. A daemon there
+   * that predates the request is refused by name, and the dialog reaches the
+   * parent as a blocked event.
+   */
+  async answer(host: string, ask: { parentId: string; childId: string }): Promise<DialogDecision[]> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine is answered from here');
+    const text = await this.ask(host, 'relay-answer', (id) => ({ type: 'relay-answer', id, ...ask }));
+    const parsed: unknown = text ? JSON.parse(text) : [];
+    return Array.isArray(parsed) ? (parsed as DialogDecision[]) : [];
+  }
+
+  /**
    * Ask the daemon on a running session's machine to write that session's side
    * of a peer link (issue #686). A daemon there that predates the request is
    * refused by name, with the release that brings it, and nothing changes.
@@ -736,7 +750,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-answer' ? 'an answer to a dialog' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -1043,7 +1057,7 @@ export class RelayLinks {
     if (drain) link.drainAskedAt = this.now();
     // A subscribe that an older daemon refuses is sent again at the lower protocol on the same connection (issue #414), so the next one repeats what this one asked for.
     link.drain = drain;
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT] }));
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];

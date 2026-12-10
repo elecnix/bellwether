@@ -39,7 +39,8 @@ import { forgetMachineBinaries, machineToolPath, resolveMachineBinaries } from '
 import { useMachineTools } from '../core/tool-path.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayJudge } from './relay-judge.ts';
-import { RELAY_VERDICT } from '../core/tool-names.ts';
+import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
@@ -57,7 +58,7 @@ import { nextStart } from '../core/next-start.ts';
 import { clearDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
-import type { CallerIdentity, OutboxEntry, ParentRecord } from '../core/types.ts';
+import type { CallerIdentity, DialogDecision, OutboxEntry, ParentRecord } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
@@ -2542,7 +2543,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // from a daemon before the field and says nothing (issue #439).
         // Whether that parent's daemon takes the verdicts this machine reaches about its children (issue #693).
         const verdicts = request.takes?.includes(RELAY_VERDICT) === true;
-        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}) });
+        // And whether it also takes the dialog and the end of a pane as verdicts, so it watches no herdr here (issue #762).
+        const ends = verdicts && request.takes?.includes(RELAY_VERDICT_ENDS) === true;
+        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}), ...(ends ? { ends } : {}) });
         if (request.children) {
           const listed = new Set(request.children.map((list) => list.parentId));
           for (const parentId of parentIds) if (!listed.has(parentId)) removeRelayParentList(parentId);
@@ -2772,6 +2775,29 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           else farRecord.inactiveMs = request.inactiveMs;
         });
         reply({ type: 'result', id: request.id, text: 'thresholds kept' });
+        return;
+      }
+      if (request.type === 'relay-answer') {
+        // A parent's daemon on another machine answers the startup question a child here is on (issue #762). Only this machine's own herdr is typed into, and only for a pane its far judge announced for that parent.
+        try {
+          const relay = readRelayRecord(request.childId);
+          if (!relay || relay.parentId !== request.parentId || relay.retiredAt || relay.freed) throw new Error(`this machine holds no running child ${request.childId} for parent ${request.parentId}`);
+          const dialogs = harnessFor(relay.kind)?.startup;
+          if (!relay.judging || !relay.judgedIn) throw new Error(`this machine does not judge child ${request.childId} in a pane, so it types into none`);
+          if (!dialogs) throw new Error(`the harness of child ${request.childId} shows no startup question this machine answers`);
+          const decisions: DialogDecision[] = [];
+          const watch = await watchStartup(new HerdrClient({ socketPath: relay.judgedIn.herdr }), relay.judging, undefined, { dialogs, by: 'watcher', onDecision: (decision) => void decisions.push(decision) });
+          try {
+            await watch.answer();
+          } finally {
+            watch.close();
+          }
+          log(`relay-answer for child ${request.childId} of ${request.parentId}: answered in pane ${relay.judging}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(decisions) });
+        } catch (error) {
+          log(`relay-answer for child ${request.childId} of ${request.parentId}: refused: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
         return;
       }
       if (request.type === 'relay-depth') {

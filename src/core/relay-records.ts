@@ -141,6 +141,18 @@ export interface RelayRecord {
   /** The epoch this machine judges in, which each hand-back raises; 1 when absent. */
   judgeEpoch?: number;
   /**
+   * The pane whose end this machine told the parent, written after the
+   * `exited` entry went in the outbox, so a daemon here that starts again
+   * follows no pane that ended (issue #762).
+   */
+  endTold?: string;
+  /**
+   * The pane whose dialog this machine told the parent, written after the
+   * `blocked` entry, so a daemon here that starts again while the status
+   * still reads blocked tells it no second time (issue #762).
+   */
+  blockedTold?: string;
+  /**
    * The newest turn this machine sent an idle verdict for, with the pane that
    * ran it, written before the verdict goes in the outbox (issue #693).
    */
@@ -277,6 +289,8 @@ export interface RelayParentList {
   at: string;
   /** Whether the parent's daemon said, at its last subscribe, that it takes verdicts (issue #693). */
   verdicts?: boolean;
+  /** Whether it also takes the `blocked` and `exited` verdicts (issue #762). */
+  ends?: boolean;
 }
 
 export function readRelayParentList(parentId: string): RelayParentList | undefined {

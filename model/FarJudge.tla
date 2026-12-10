@@ -35,6 +35,15 @@
 \* The `judging` announcement goes on the record before the outbox, so a
 \* restart between the two announces it again; every other entry goes on the
 \* outbox first.
+\*
+\* The end of the pane (issue #762). When the parent takes ends, the far
+\* daemon tells the pane's end as an `exit` entry, and its `judging` entry
+\* says it covers the end. A parent that holds a far epoch with that
+\* coverage, and has told every turn up to the far daemon's base, holds no
+\* subscription on the far herdr, so the far daemon's entry is the only
+\* evidence of the end it will ever have. The entry goes on the outbox
+\* before the record notes the end, a daemon that starts again follows no
+\* pane whose end its record notes, and the parent records the end once.
 EXTENDS Naturals, FiniteSets
 
 \* Calibrations, each FALSE in the code:
@@ -53,22 +62,33 @@ EXTENDS Naturals, FiniteSets
 \* SilentStop: the far judge stops following when the adapter's last
 \*   connection closes or herdr refuses it, sends nothing, and a daemon there
 \*   that starts again waits for a hello. This is the gap as first built.
+\* DropEarly: the parent drops its subscription as soon as it takes a
+\*   `judging` entry that covers the end, before it has told every turn up to
+\*   the base the far daemon counts after.
+\* SilentEnd: the far judge drops a pane that ended and tells nothing, as it
+\*   did before the end was a verdict.
+\* ParentNoEndCheck: the parent offers the end each time it hears of it, and
+\*   does not read its record first.
 \* StrictEpoch: the parent hears a far verdict only under the epoch it
 \*   holds, so a verdict that crosses ahead of its own announcement is lost
 \*   while the parent has already stopped telling that turn.
-CONSTANTS MaxCalls, MaxTurns, MaxRestarts, MaxDrops, MaxRefusals,
-          RecordBeforeEntry, FreshReceipts, ParentNoCheck, BothOffer, SeedAtFollow, StopAtJudging, SilentStop, StrictEpoch
+CONSTANTS MaxCalls, MaxTurns, MaxRestarts, MaxDrops, MaxRefusals, MaxEnds, Ends,
+          RecordBeforeEntry, FreshReceipts, ParentNoCheck, BothOffer, SeedAtFollow, StopAtJudging, SilentStop, StrictEpoch,
+          DropEarly, SilentEnd, ParentNoEndCheck
 
 ASSUME MaxCalls \in Nat /\ MaxTurns \in Nat /\ MaxRestarts \in Nat /\ MaxDrops \in Nat /\ MaxRefusals \in Nat
+ASSUME MaxEnds \in Nat /\ Ends \in BOOLEAN /\ DropEarly \in BOOLEAN /\ SilentEnd \in BOOLEAN /\ ParentNoEndCheck \in BOOLEAN
 ASSUME RecordBeforeEntry \in BOOLEAN /\ FreshReceipts \in BOOLEAN /\ ParentNoCheck \in BOOLEAN /\ BothOffer \in BOOLEAN /\ SeedAtFollow \in BOOLEAN /\ StopAtJudging \in BOOLEAN /\ SilentStop \in BOOLEAN /\ StrictEpoch \in BOOLEAN
 
-Notices == {"stuck"} \X (1..MaxCalls) \cup {"idle"} \X (1..MaxTurns)
+Notices == {"stuck"} \X (1..MaxCalls) \cup {"idle"} \X (1..MaxTurns) \cup {"exit"} \X {1}
 Max(a, b) == IF a > b THEN a ELSE b
 
 \* The child: open is its open call (0 for none), calls the calls it made,
 \* turns the turns it ended, stuckDue whether the open call is past the
 \* threshold.
-\* The far daemon: rTold, rTurn and rJudging are the relay record's told call,
+\* paneUp says whether the child's pane still exists.
+\* The far daemon: rEnd is whether its relay record notes the pane's end;
+\* rTold, rTurn and rJudging are the relay record's told call,
 \* told turn and announced pane; mTold, mTurn and following its memory;
 \* pending the entry it is writing, at step; outbox the entries on its disk,
 \* each <<kind, number, receipt>>, where the receipt is 0 unless
@@ -84,31 +104,31 @@ Max(a, b) == IF a > b THEN a ELSE b
 \* reached the parent,
 \* pBase the turn the far daemon counts after, pTold and pStuck the turn and
 \* call its record says it told.
-VARIABLES open, calls, turns, stuckDue, conn,
-          rTold, rTurn, rJudging, rEpoch, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals,
+VARIABLES open, calls, turns, stuckDue, conn, paneUp,
+          rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals,
           taken, offered, pFar, pReleased, pBase, pTold, pStuck,
           link, drops
 
 child == <<open, calls, turns, stuckDue, conn>>
-far == <<rTold, rTurn, rJudging, rEpoch, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals>>
+far == <<rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals>>
 parent == <<taken, offered, pFar, pReleased, pBase, pTold, pStuck>>
-net == <<link, drops>>
+net == <<link, drops, paneUp>>
 vars == <<child, far, parent, net>>
 
 NoPending == <<"none", 0>>
 
 Init ==
   /\ open = 0 /\ calls = 0 /\ turns = 0 /\ stuckDue = FALSE /\ conn = TRUE
-  /\ rTold = 0 /\ rTurn = 0 /\ rJudging = FALSE /\ rEpoch = 1
+  /\ rTold = 0 /\ rTurn = 0 /\ rJudging = FALSE /\ rEpoch = 1 /\ rEnd = FALSE
   /\ mTold = 0 /\ mTurn = 0 /\ following = FALSE
   /\ pending = NoPending /\ step = 0 /\ outbox = {} /\ nextR = 1
   /\ down = FALSE /\ restarts = 0 /\ refusals = 0
   /\ taken = {} /\ offered = [n \in Notices |-> 0] /\ pFar = 0 /\ pReleased = 0 /\ pBase = 0 /\ pTold = 0 /\ pStuck = 0
-  /\ link = TRUE /\ drops = 0
+  /\ link = TRUE /\ drops = 0 /\ paneUp = TRUE
 
 \* The child's turn: a call starts, outlives the threshold, returns; a turn ends.
 StartCall ==
-  /\ open = 0 /\ calls < MaxCalls
+  /\ paneUp /\ open = 0 /\ calls < MaxCalls
   /\ calls' = calls + 1 /\ open' = calls + 1 /\ stuckDue' = FALSE
   /\ UNCHANGED <<turns, conn, far, parent, net>>
 CallAges ==
@@ -120,7 +140,7 @@ EndCall ==
   /\ open' = 0 /\ stuckDue' = FALSE
   /\ UNCHANGED <<calls, turns, conn, far, parent, net>>
 EndTurn ==
-  /\ open = 0 /\ turns < MaxTurns
+  /\ paneUp /\ open = 0 /\ turns < MaxTurns
   /\ turns' = turns + 1
   /\ UNCHANGED <<open, calls, stuckDue, conn, far, parent, net>>
 
@@ -140,7 +160,7 @@ StartFollowing ==
 Follow ==
   /\ ~down /\ conn /\ ~following /\ pending = NoPending
   /\ StartFollowing
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, outbox, nextR, down, restarts, refusals, parent, net>>
 
 \* The adapter's connection opens or closes. Closing leaves the following as
 \* it was, unless SilentStop.
@@ -150,7 +170,7 @@ AdapterUp ==
 AdapterDown ==
   /\ conn /\ conn' = FALSE
   /\ IF SilentStop /\ pending = NoPending THEN following' = FALSE ELSE UNCHANGED following
-  /\ UNCHANGED <<open, calls, turns, stuckDue, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, pending, step, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<open, calls, turns, stuckDue, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, pending, step, outbox, nextR, down, restarts, refusals, parent, net>>
 
 \* herdr refuses the far judge for the pane. It hands judging back, or with
 \* SilentStop it stops and sends nothing.
@@ -158,7 +178,7 @@ Refuse ==
   /\ ~down /\ following /\ pending = NoPending /\ refusals < MaxRefusals
   /\ refusals' = refusals + 1 /\ following' = FALSE
   /\ pending' = (IF SilentStop THEN NoPending ELSE <<"released", 0>>) /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, outbox, nextR, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, down, restarts, parent, net>>
 
 \* The far judge decides a notice, then writes the record and appends the
 \* entry, in the order the code uses unless RecordBeforeEntry.
@@ -166,18 +186,19 @@ JudgeStuck ==
   /\ ~down /\ following /\ pending = NoPending
   /\ open # 0 /\ stuckDue /\ mTold # open
   /\ mTold' = open /\ pending' = <<"stuck", open>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTurn, following, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTurn, following, outbox, nextR, down, restarts, refusals, parent, net>>
 JudgeIdle ==
   /\ ~down /\ following /\ pending = NoPending
   /\ turns > mTurn
   /\ mTurn' = mTurn + 1 /\ pending' = <<"idle", mTurn + 1>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, following, outbox, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, following, outbox, nextR, down, restarts, refusals, parent, net>>
 
 WriteRecord ==
   /\ rTold' = IF pending[1] = "stuck" THEN pending[2] ELSE rTold
   /\ rTurn' = IF pending[1] \in {"idle", "judging"} THEN pending[2] ELSE rTurn
   /\ rJudging' = IF pending[1] = "released" THEN FALSE ELSE (rJudging \/ pending[1] = "judging")
   /\ rEpoch' = IF pending[1] = "released" THEN rEpoch + 1 ELSE rEpoch
+  /\ rEnd' = (rEnd \/ pending[1] = "exit")
 Append ==
   /\ outbox' = outbox \cup {<<pending[1], pending[2], rEpoch, IF FreshReceipts THEN nextR ELSE 0>>}
   /\ nextR' = IF FreshReceipts THEN nextR + 1 ELSE nextR
@@ -190,13 +211,13 @@ FirstWrite ==
   /\ ~down /\ pending # NoPending /\ step = 0
   /\ IF RecordFirst
        THEN WriteRecord /\ UNCHANGED <<outbox, nextR>>
-       ELSE Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch>>
+       ELSE Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch, rEnd>>
   /\ step' = 1
   /\ UNCHANGED <<child, mTold, mTurn, following, pending, down, restarts, refusals, parent, net>>
 SecondWrite ==
   /\ ~down /\ pending # NoPending /\ step = 1
   /\ IF RecordFirst
-       THEN Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch>>
+       THEN Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch, rEnd>>
        ELSE WriteRecord /\ UNCHANGED <<outbox, nextR>>
   /\ pending' = NoPending /\ step' = 0
   /\ UNCHANGED <<child, mTold, mTurn, following, down, restarts, refusals, parent, net>>
@@ -234,6 +255,11 @@ Take(e) ==
                  THEN UNCHANGED <<offered, pStuck>>
                  ELSE Offer(<<"stuck", e[2]>>) /\ pStuck' = e[2]
             /\ UNCHANGED <<pFar, pReleased, pBase, pTold>>
+       [] e[1] = "exit" ->
+            /\ IF ~Heard(e) \/ (~ParentNoEndCheck /\ offered[<<"exit", 1>>] > 0)
+                 THEN UNCHANGED offered
+                 ELSE Offer(<<"exit", 1>>)
+            /\ UNCHANGED <<pFar, pReleased, pBase, pTold, pStuck>>
        [] e[1] = "idle" ->
             /\ IF ~Heard(e) \/ (~BothOffer /\ e[2] <= pTold)
                  THEN UNCHANGED <<offered, pTold>>
@@ -243,56 +269,84 @@ Take(e) ==
 Ack(e) ==
   /\ link /\ ~down /\ e \in outbox /\ e \in taken
   /\ outbox' = outbox \ {e}
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, following, pending, step, nextR, down, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, following, pending, step, nextR, down, restarts, refusals, parent, net>>
 
 \* The parent's own watcher, while it judges the child, and after that for a
 \* turn up to the one the far daemon counts after: it writes the turn it
 \* tells on the record before it offers the idle event.
 ParentIdle ==
-  /\ pTold < turns
+  /\ pTold < turns /\ ParentSubscribed
   /\ ParentJudges \/ (~StopAtJudging /\ pTold < pBase)
   /\ pTold' = pTold + 1 /\ Offer(<<"idle", pTold + 1>>)
   /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pStuck, net>>
 
+\* The child's pane ends, once, in a configuration that allows it. The
+\* configurations before the end was a verdict set MaxEnds to 0 and Ends to
+\* FALSE, which leaves the pane up and the parent's subscription as it was.
+PaneEnds ==
+  /\ MaxEnds > 0 /\ paneUp /\ paneUp' = FALSE
+  /\ UNCHANGED <<child, far, parent, link, drops>>
+
+\* Whether the parent holds a subscription on the far herdr. It drops it once
+\* it holds a far epoch whose `judging` entry covers the end, and has told
+\* every turn up to the base the far daemon counts after.
+ParentSubscribed == ~(Ends /\ pFar # 0 /\ (DropEarly \/ pTold >= pBase))
+
+\* The parent's own subscription tells it the pane ended, and it records the
+\* end once.
+ParentSeesEnd ==
+  /\ ~paneUp /\ ParentSubscribed
+  /\ (ParentNoEndCheck \/ offered[<<"exit", 1>>] = 0)
+  /\ Offer(<<"exit", 1>>)
+  /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pTold, pStuck, net>>
+
+\* The far judge tells the end of a pane it announced, to a parent that takes
+\* ends, then follows no more.
+JudgeEnd ==
+  /\ ~down /\ following /\ pending = NoPending /\ ~paneUp /\ rJudging /\ ~rEnd /\ Ends
+  /\ following' = FALSE
+  /\ pending' = (IF SilentEnd THEN NoPending ELSE <<"exit", 1>>) /\ step' = 0
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, down, restarts, refusals, parent, net>>
+
 LinkDrops ==
   /\ link /\ drops < MaxDrops
   /\ link' = FALSE /\ drops' = drops + 1
-  /\ UNCHANGED <<child, far, parent>>
+  /\ UNCHANGED <<child, far, parent, paneUp>>
 LinkComes ==
   /\ ~link /\ link' = TRUE
-  /\ UNCHANGED <<child, far, parent, drops>>
+  /\ UNCHANGED <<child, far, parent, drops, paneUp>>
 
 \* The far daemon stops: what it held in memory goes; its disk stays.
 Crash ==
   /\ ~down /\ restarts < MaxRestarts
   /\ down' = TRUE /\ following' = FALSE /\ pending' = NoPending /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, outbox, nextR, restarts, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, restarts, refusals, parent, net>>
 \* A daemon that starts again follows the pane its record says it judges,
 \* with no hello, unless SilentStop.
 Restart ==
   /\ down /\ down' = FALSE /\ restarts' = restarts + 1
-  /\ IF rJudging /\ ~SilentStop
+  /\ IF rJudging /\ ~rEnd /\ ~SilentStop
        THEN StartFollowing
        ELSE UNCHANGED <<mTold, mTurn, following, pending, step>>
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, outbox, nextR, refusals, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, outbox, nextR, refusals, parent, net>>
 
 Far ==
   \/ Follow \/ JudgeStuck \/ JudgeIdle \/ FirstWrite \/ SecondWrite
   \/ Restart \/ LinkComes
   \/ \E e \in outbox : Take(e) \/ Ack(e)
-  \/ ParentIdle
+  \/ ParentIdle \/ JudgeEnd \/ ParentSeesEnd
 
 Next ==
   \/ StartCall \/ CallAges \/ EndCall \/ EndTurn \/ AdapterUp \/ AdapterDown
   \/ Far
-  \/ LinkDrops \/ Crash \/ Refuse
+  \/ LinkDrops \/ Crash \/ Refuse \/ PaneEnds
 
 \* Every step but the child's own and the faults is taken when enabled.
 Fair ==
   /\ WF_vars(Follow) /\ WF_vars(JudgeStuck) /\ WF_vars(JudgeIdle)
   /\ WF_vars(FirstWrite) /\ WF_vars(SecondWrite) /\ WF_vars(Restart) /\ WF_vars(LinkComes)
   /\ WF_vars(\E e \in outbox : Take(e)) /\ WF_vars(\E e \in outbox : Ack(e))
-  /\ WF_vars(ParentIdle)
+  /\ WF_vars(ParentIdle) /\ WF_vars(JudgeEnd) /\ WF_vars(ParentSeesEnd)
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ Fair
@@ -307,7 +361,10 @@ OneIdlePerTurn == \A t \in 1..MaxTurns : offered[<<"idle", t>>] <= 1
 \* leave no turn that neither side tells. As on one machine, an idle event
 \* speaks for the turns that ended before it, so the parent's record reaching
 \* the turn, or a later one, is the turn told.
-EachTurnTold == \A t \in 1..MaxTurns : (turns >= t) ~> (pTold >= t)
+\* A pane that ends before the settle time of its last turn passes owes that
+\* turn no idle, as on one machine: the end is what the parent hears, and it
+\* speaks for the turns before it.
+EachTurnTold == \A t \in 1..MaxTurns : (turns >= t) ~> (pTold >= t \/ offered[<<"exit", 1>>] >= 1)
 
 \* A live far child has a judge, or a hand-back in flight: the parent judges
 \* it itself, or the far daemon judges it under the epoch the parent holds,
@@ -318,6 +375,14 @@ HandBackInFlight ==
   \/ pending[1] = "released"
   \/ \E e \in outbox : e[1] = "released" /\ e[3] = pFar
 FarJudges == pFar # 0 /\ rEpoch = pFar /\ rJudging /\ (following \/ down)
-OneJudge == ParentJudges \/ FarJudges \/ HandBackInFlight
+OneJudge == ParentJudges \/ FarJudges \/ HandBackInFlight \/ ~paneUp
+
+\* The pane's end reaches the parent once, whichever side tells it, across a
+\* far restart and a dropped link.
+OneEndPerPane == offered[<<"exit", 1>>] <= 1
+
+\* A pane that ends is recorded at the parent: its own subscription, or the
+\* far daemon's entry, which a restart there and a lost link do not lose.
+EndTold == ~paneUp ~> offered[<<"exit", 1>>] >= 1
 
 ====

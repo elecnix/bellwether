@@ -55,6 +55,14 @@ export const SESSION_NAME_CALL = 'session_name';
  */
 export const RELAY_VERDICT = 'relay-report.verdict';
 
+/**
+ * What a parent's daemon lists in its subscribe when it also takes the
+ * `blocked` and `exited` verdicts (issue #762). A daemon that reads it from
+ * the parent tells those two as well, and says in its `judging` entry that it
+ * covers them, so the parent holds no subscription on its herdr.
+ */
+export const RELAY_VERDICT_ENDS = 'relay-report.ends';
+
 /** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
 export const CRON_ADD_TOOL = 'cron_add';
 export const CRON_LIST_TOOL = 'cron_list';

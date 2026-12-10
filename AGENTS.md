@@ -61,8 +61,8 @@ src/core/          herdr client, registry, watcher, classifier, outbox, spawn, r
 src/daemon/        the daemon: protocol, server, client, lock, relay, parent service
 src/integrations/  the tool list, shared by both adapters, with pi/ and claude/
 bin/               the bellwether command and MCP server, run from the sources in a checkout
-dist/              the compiled JavaScript that npm publishes, built by `npm run build`
-plugin/dist/       the compiled JavaScript the Claude Code plugin runs, built by `npm run plugin:build`, ignored on main and published to the `plugin` branch
+dist/              one bundle per entry point, which npm publishes, built by `npm run build` from scripts/bundle.ts
+plugin/dist/       the same bundles, which the Claude Code plugin runs, built by `npm run plugin:build`, ignored on main and published to the `plugin` branch
 scripts/           the release script, the site build and the phase 0 probe scripts
 docs/              user topics, probe results and test briefs
 site/              the documentation site's page template and stylesheet

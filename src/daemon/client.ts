@@ -23,6 +23,8 @@ import type { Topology, TopologyEvent } from '../core/topology.ts';
 import { rosterFrom, type RosterChild } from '../core/roster.ts';
 import { reportedRoute } from '../core/routes.ts';
 import { handOverAgentNotice } from '../core/ssh-agent.ts';
+import type { RelayRecord } from '../core/relay-records.ts';
+import type { RelayCleanupAnswer } from '../core/relay-register.ts';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const START_TIMEOUT_MS = 10_000;
@@ -1538,6 +1540,21 @@ export async function daemonAncestry(socketPath: string, agent: string, timeoutM
  */
 export function daemonWatchRemove(watch: string, options: ConnectOptions = {}): Promise<string> {
   return askDaemonOnce({ type: 'watch-remove', id: 'wr1', watch }, 'watch-remove', options);
+}
+
+/**
+ * Record a child of a parent on another machine through this machine's daemon,
+ * the relay record's only writer, for `bellwether relay-register` (issue
+ * #486). It starts the daemon first, and a daemon that predates the request is
+ * refused by name. Answers the record the daemon wrote.
+ */
+export async function daemonRelayRegister(run: Omit<Extract<DaemonRequest, { type: 'relay-register' }>, 'type' | 'id'>, options: ConnectOptions = {}): Promise<RelayRecord> {
+  return JSON.parse(await askDaemonOnce({ type: 'relay-register', id: 'rg1', ...run }, 'relay-register', options)) as RelayRecord;
+}
+
+/** Remove what relay-register wrote for a child that is gone, through this machine's daemon, for `bellwether relay-cleanup` (issue #486). */
+export async function daemonRelayCleanup(childId: string, options: ConnectOptions = {}): Promise<RelayCleanupAnswer> {
+  return JSON.parse(await askDaemonOnce({ type: 'relay-cleanup', id: 'rc1', childId }, 'relay-cleanup', options)) as RelayCleanupAnswer;
 }
 
 /** A request that needs no hello, sent to this machine's daemon, which it starts first. Answers the result text, or throws its error. */

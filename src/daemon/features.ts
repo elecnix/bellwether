@@ -76,6 +76,9 @@ const PR_ADOPT_SHELL = 578;
 /** The pull request that made a channel resolve on the machine that runs the child (issue #574). */
 const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
 
+/** The pull request that made the daemon the only writer of a relay record (issue #486). */
+const PR_RELAY_RECORD_WRITER = 0;
+
 /** The pull request that brought a give, which moves a child to another session in one call (issue #600). */
 const PR_GIVE = 611;
 
@@ -587,6 +590,15 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
   }, [689]),
+  // The daemon becomes the only writer of a relay record (issue #486, decision
+  // 2 of docs/storage.md). `bellwether relay-register` and `relay-cleanup` start
+  // this machine's daemon, which hands over an older one, and send it the
+  // record. A daemon that still predates the request answers unknown_type, and
+  // the verb refuses by name rather than write the record beside it.
+  ...brought('request', 6, '0.1.36', {
+    'relay-register': "`bellwether relay-register` hands a far child's relay record to its machine's daemon, which keeps what it held for an earlier run of the same child.",
+    'relay-cleanup': "`bellwether relay-cleanup` asks its machine's daemon to remove a gone child's files and settle its relay record, so the daemon keeps an acknowledgement that arrives meanwhile.",
+  }, [PR_RELAY_RECORD_WRITER]),
 ];
 
 /**

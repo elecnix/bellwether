@@ -16,7 +16,7 @@ import type { ChildRecord, FreedChild, ParentRecord } from '../../src/core/types
 import { DAEMON_PROTOCOL, formatRequest, parseRequest, type DaemonReply } from '../../src/daemon/protocol.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type Daemon, type ParentService } from '../../src/daemon/server.ts';
-import { stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { actingCall, actingTools, requestSamples } from '../fixtures/observe-requests.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -463,4 +463,87 @@ test('the CLI makes a credential, lists it, watches with it, and removes it', as
       watcher.kill('SIGINT');
     }
   });
+});
+
+/** A `bellwether observe` process for one observer, with what it printed so far and how it ended. */
+interface Watcher {
+  out(): string;
+  err(): string;
+  until(what: string, ok: () => boolean, ms?: number): Promise<void>;
+  ended: Promise<number | null>;
+}
+
+async function watchAs(t: test.TestContext, w: World, name: string): Promise<Watcher> {
+  const tokenFile = path.join(w.root, `${name}-token`);
+  const added = await cli(w, ['observer', 'add', name, '--out', tokenFile]);
+  assert.equal(added.code, 0, added.stderr);
+  const child = execFile(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, 'observe', '--observer', name, '--token-file', tokenFile], { env: { ...process.env, BELLWETHER_HOME: w.home, BELLWETHER_DAEMON_SOCKET: w.socket }, encoding: 'utf8' });
+  let out = '';
+  let err = '';
+  child.stdout?.on('data', (chunk: string) => (out += chunk));
+  child.stderr?.on('data', (chunk: string) => (err += chunk));
+  const ended = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+  // The watcher ends before the world's daemon closes, for the reason the CLI case gives.
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGINT');
+    await ended;
+  });
+  return {
+    out: () => out,
+    err: () => err,
+    ended,
+    async until(what, ok, ms = 10_000) {
+      const deadline = Date.now() + ms;
+      while (!ok() && Date.now() < deadline) await delay(25);
+      assert.ok(ok(), `the observer never showed ${what}; it printed:\n${out}\n${err}`);
+    },
+  };
+}
+
+/** A daemon on the world's home and socket, like the one `world` starts, closed when the case ends. */
+async function restartDaemon(t: test.TestContext, w: World): Promise<Daemon> {
+  const links = new RelayLinks({ resolve: async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true }), initialDelayMs: 50, maxDelayMs: 100, readTimeoutMs: 10_000, log: (line) => w.logs.push(line) });
+  const daemon = await startDaemon({ socketPath: w.socket, home: w.home, factory: () => stubService(), links, log: (line) => w.logs.push(line) });
+  t.after(() => daemon.close());
+  return daemon;
+}
+
+const WAITING = /no daemon answers on .*daemon\.sock, so this observer waits for one, and attaches when one starts/;
+
+test('an observer whose daemon stops starts none, says so once, and ends with one sentence when the home goes (issue #728)', async (t) => {
+  const w = await world(t);
+  writeParent((record) => {
+    record.children = [];
+  });
+  const watcher = await watchAs(t, w, 'stays');
+  await watcher.until('its snapshot', () => watcher.out().includes('TOPOLOGY 1 session(s)'));
+  await w.daemon.close();
+  await watcher.until('that it waits', () => WAITING.test(watcher.err()));
+  // Long enough for several of its tries at the first waits.
+  await delay(2_000);
+  assert.deepEqual(daemonsUnder(w.root), [], 'an observer is a view, and starting a daemon is an act');
+  assert.equal(watcher.err().match(new RegExp(WAITING.source, 'g'))?.length, 1, 'it says it waits once, not at every try');
+  fs.rmSync(w.home, { recursive: true, force: true });
+  const code = await Promise.race([watcher.ended, delay(60_000).then(() => 'still running')]);
+  assert.equal(code, 1);
+  assert.match(watcher.err(), /Bellwether's home .* was removed, so this observer has no daemon to wait for and stops\./);
+  assert.equal(fs.existsSync(w.home), false, 'the observer leaves the home gone');
+});
+
+test('an observer that starts before its daemon waits, and attaches by itself once one starts (issue #728)', async (t) => {
+  const w = await world(t);
+  writeParent((record) => {
+    record.children = [];
+  });
+  await w.daemon.close();
+  const watcher = await watchAs(t, w, 'early');
+  await watcher.until('that it waits', () => WAITING.test(watcher.err()));
+  await delay(1_000);
+  assert.deepEqual(daemonsUnder(w.root), [], 'its first connection starts no daemon either');
+  await restartDaemon(t, w);
+  await watcher.until('its snapshot from the new daemon', () => watcher.out().includes('TOPOLOGY 1 session(s)'), 45_000);
+  writeParent((record) => {
+    record.children = [childRecord('c1', 'worker')];
+  });
+  await watcher.until('a change on the new daemon', () => watcher.out().includes('child-spawned'));
 });

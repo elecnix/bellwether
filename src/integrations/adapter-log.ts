@@ -52,6 +52,10 @@ export interface AdapterLogLine {
 export function adapterLog(options: AdapterLogOptions): (message: string) => void {
   const file = adapterLogPath(options.home);
   const mirror = options.mirror ?? process.env[ADAPTER_DEBUG_VARIABLE] === '1';
+  // The first line may come before any daemon made the home, so it makes the
+  // directory. After a line landed, a home that is gone stays gone: a person
+  // or a test removed it, and only a daemon makes one (issue #728).
+  let wrote = false;
   return (message: string): void => {
     const line: AdapterLogLine = {
       at: new Date().toISOString(),
@@ -61,8 +65,9 @@ export function adapterLog(options: AdapterLogOptions): (message: string) => voi
       message,
     };
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      if (!wrote) fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       fs.appendFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+      wrote = true;
     } catch {
       // The home may be gone, read-only or full. An adapter that cannot write
       // its diagnosis still serves its session, which is the whole point.

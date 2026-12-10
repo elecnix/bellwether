@@ -7,6 +7,7 @@
 // versions and models.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
@@ -110,7 +111,7 @@ async function machine(cleanup: Tree, root: string, name: string, workspace: str
 /** This machine and `box`, joined by the fake ssh, with a parent on this machine. */
 export async function twoMachines(t: test.TestContext, respond: { here?: Respond; box?: Respond } = {}, hold: { here?: (request: RecordedRequest) => boolean; box?: (request: RecordedRequest) => boolean } = {}): Promise<TwoMachines> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-two-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-two-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   // The removal stops every process this case starts in the tree, wherever its
   // hook lands among the case's hooks (issue #468).

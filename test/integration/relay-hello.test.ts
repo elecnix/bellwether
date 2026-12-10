@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -117,7 +118,7 @@ async function snapshotOf(socketPath: string, name: string): Promise<Topology> {
 
 test('a hello replaces the relay record: the stop before it leaves the state, every stored spelling and the topology (issue #445)', async (t) => {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-hello-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-hello-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');

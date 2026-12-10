@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -154,7 +155,7 @@ async function room(t: test.TestContext, adopted = false, spelling: 'id' | 'path
   const resolveHere = async (selector: string): Promise<MachineProfile> => pickMachine(profilesHere, selector);
   const host = options.host ?? 'child-box';
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-free-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-free-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));

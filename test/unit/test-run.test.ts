@@ -25,13 +25,13 @@ function fixtures(t: test.TestContext, files: Record<string, string>): string {
 }
 
 /** Run the runner on the files under `dir`, with the given bound, and give its exit code, output and time. */
-function runOn(dir: string, fileTimeoutMs: number): Promise<{ code: number; output: string; ms: number }> {
+function runOn(dir: string, fileTimeoutMs: number, env: NodeJS.ProcessEnv = process.env): Promise<{ code: number; output: string; ms: number }> {
   const started = Date.now();
   return new Promise((resolve) => {
     execFile(
       process.execPath,
       ['--disable-warning=ExperimentalWarning', runner, '--concurrency=2', `--file-timeout=${fileTimeoutMs}`, '--test-timeout=20000', '--import', preload, '--disable-warning=ExperimentalWarning', `${dir}/*.test.mjs`],
-      { cwd: root, timeout: 60_000 },
+      { cwd: root, timeout: 60_000, env },
       (error, stdout, stderr) => resolve({ code: error ? ((error as { code?: number }).code ?? 1) : 0, output: `${stdout}${stderr}`, ms: Date.now() - started }),
     );
   });
@@ -106,4 +106,41 @@ test('the runner passes test flags to each file and refuses a flag it does not k
   assert.throws(() => parseArgs(['--concurrency=0', 'a.test.ts']), /positive whole number/);
   assert.throws(() => parseArgs(['--fast', 'a.test.ts']), /does not know --fast/);
   assert.throws(() => parseArgs(['--concurrency=2']), /at least one file/);
+});
+
+/** An empty temporary directory for one run, removed when the case ends. */
+function scratch(t: test.TestContext): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-scratch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('a root a file makes under the temporary directory and never removes is gone once the file ends (issue #605)', async (t) => {
+  const dir = fixtures(t, {
+    'keeps-root.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\nimport os from 'node:os';\nimport path from 'node:path';\ntest('makes a root and forgets it', () => { fs.writeFileSync(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kept-')), 'f'), 'x'); });\n",
+  });
+  const tmp = scratch(t);
+  const run = await runOn(dir, 20_000, { ...process.env, TMPDIR: tmp });
+  assert.equal(run.code, 0, run.output);
+  assert.deepEqual(fs.readdirSync(tmp), [], 'the preload owns every root a file makes, and removes it with its own');
+});
+
+test('a file whose exit leaves its temporary root behind fails by name, with what it left (issue #605)', async (t) => {
+  const dir = fixtures(t, {
+    'late-write.test.mjs': "import test from 'node:test';\nimport fs from 'node:fs';\nimport os from 'node:os';\nimport path from 'node:path';\nconst at = os.tmpdir();\nprocess.on('exit', () => { fs.mkdirSync(at, { recursive: true }); fs.writeFileSync(path.join(at, 'written-late'), 'x'); });\ntest('passes', () => {});\n",
+  });
+  const tmp = scratch(t);
+  const run = await runOn(dir, 20_000, { ...process.env, TMPDIR: tmp });
+  assert.equal(run.code, 1, run.output);
+  assert.match(run.output, /✖ \S*late-write\.test\.mjs left its temporary root \S+ behind, holding written-late/);
+  assert.deepEqual(fs.readdirSync(tmp), [], 'the runner removes what the file left');
+});
+
+test('a file that fails on a full temporary directory says the quota, not the code, is at fault (issue #605)', async (t) => {
+  const dir = fixtures(t, {
+    'quota.test.mjs': "import test from 'node:test';\ntest('writes a stub', () => { const error = new Error('EDQUOT: disk quota exceeded, write'); error.code = 'EDQUOT'; throw error; });\n",
+  });
+  const run = await runOn(dir, 20_000);
+  assert.equal(run.code, 1, run.output);
+  assert.match(run.output, /✖ \S*quota\.test\.mjs failed on a full disk: a write returned EDQUOT, so the quota on \S+ ran out\. The failure says nothing about the code/);
 });

@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -82,7 +83,7 @@ test('the Codex drill: a real Codex gets its brief, reports to its parent throug
   // The child's MCP server starts a daemon for the home its pane inherits, so
   // the case gets a home of its own, set before the lab herdr starts, and the
   // cleanup stops whatever daemon that server started there.
-  const root = fs.mkdtempSync('/tmp/bw-cxl-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cxl-'));
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   const codexHome = path.join(root, 'codex-home');

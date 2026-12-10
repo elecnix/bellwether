@@ -102,6 +102,17 @@ observing connection serves only this purpose.
 Older daemons answer `unknown_type` to this new request. `bellwether observe`
 names the release that brings it. Every other tool keeps working.
 
+## When no daemon runs
+
+An observer never starts a daemon. Starting one is an act. When no daemon
+answers on its socket, `bellwether observe` prints one line on standard error and
+tries again later. Each wait doubles, from a quarter of a second up to 30 seconds.
+Once a daemon starts, the observer attaches to it and prints the snapshot again.
+So a collector that a service manager runs, for weeks at a time, keeps running
+through every restart of the daemon it watches. If someone
+removes the Bellwether home, though, there is nothing left to wait for: the
+observer prints one sentence and exits with status 1.
+
 ## Credential security
 
 The daemon's socket is mode 0600, and the daemon accepts a session's identity on

@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { tightenHome } from '../core/private-modes.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
 import { locateHerdr } from '../core/herdr-bin.ts';
@@ -57,6 +58,8 @@ import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
 import { updateChild } from '../core/registry.ts';
+import { MUTE_GRACE_MS, judgedForMute, muteText, refusedHelloRemedy } from '../core/mute.ts';
+import { muteEnded, muteFound } from '../core/incarnation.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
 import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
@@ -135,6 +138,8 @@ export interface DaemonOptions {
   starter?: DaemonStarter;
   /** The watch supervisor, which a test builds with its own plugin directories and waits. Default: one over this home's plugins. */
   watchSupervisor?: (onEvent: (event: WatchEvent) => void) => WatchSupervisor;
+  /** How long the daemon waits, after it starts or a child's connection is refused or closes, before it calls a live child mute (issue #552). Default 60 s. */
+  muteGraceMs?: number;
   /** How long a drain waits for calls in flight before it closes anyway. Default 60 s. */
   drainGraceMs?: number;
   /** How often the idle tick prunes the state no live session needs, after the first prune. Default an hour; false never prunes. */
@@ -273,6 +278,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (await canConnect(options.socketPath)) throw new DaemonRunning(options.socketPath, home, readLock(home));
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
+
+  // A home a release before issue #487 wrote keeps 0644 records and 0755
+  // directories until something writes them again, so the daemon narrows them
+  // once here, before it serves anyone.
+  try {
+    const narrowed = tightenHome(home);
+    if (narrowed.length) log(`private modes: narrowed ${narrowed.length} path${narrowed.length === 1 ? '' : 's'} under ${home} to 0600 or 0700 (issue #487)`);
+  } catch (error) {
+    log(`private modes: could not narrow ${home}: ${(error as Error).message}`);
+  }
 
   // The machine's channel list moved from a text file to the JSON config with
   // 0.1.26 (issue #572). A daemon from this release is the first process that
@@ -622,6 +637,88 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     childSockets(childId)
       .filter(([, entry]) => entry.parent.accepts?.includes('message'))
       .at(-1)?.[0];
+
+  /**
+   * A live child that cannot report (issue #552). Each refused hello, each
+   * hello that offers the child no parent_report, each closed connection that
+   * left it none, and the daemon's own start, set one timer per child; when it
+   * fires, the daemon reads its connections and the record in one synchronous
+   * step, so no hello lands between the two. A finding goes on the record and
+   * in the parent's spool under a receipt for this run, so the parent hears it
+   * once, even from a daemon that crashed between the two writes.
+   */
+  const muteGraceMs = options.muteGraceMs ?? MUTE_GRACE_MS;
+  const muteTimers = new Map<string, NodeJS.Timeout>();
+  /** What the daemon last saw go wrong for a child, by child id: a refused hello or a closed connection, which a finding quotes. */
+  const refusedHellos = new Map<string, string>();
+  const judgeMuteLater = (childId: string): void => {
+    if (muteTimers.has(childId) || closed) return;
+    const timer = setTimeout(() => {
+      muteTimers.delete(childId);
+      judgeMute(childId);
+    }, muteGraceMs);
+    timer.unref?.();
+    muteTimers.set(childId, timer);
+  };
+  const judgeMute = (childId: string): void => {
+    const found = localParentOf(childId);
+    if (!found) return;
+    const { parent, child } = found;
+    const verdict = judgedForMute(child, now());
+    if (verdict === 'later') return judgeMuteLater(childId);
+    if (verdict === 'skip' || offersReport(childId)) {
+      refusedHellos.delete(childId);
+      return;
+    }
+    const fromPane = [...attached].some(([socket, entry]) => socket.writable && entry.parent.paneId === child.paneId && !entry.parent.childId);
+    const why =
+      refusedHellos.get(childId) ??
+      (fromPane
+        ? `a Bellwether server of its session is connected from pane ${child.paneId} without its child id, so it offers no parent_report, and the child's own server has not said hello to this machine's daemon`
+        : `no Bellwether adapter of its session has said hello to this machine's daemon within ${Math.round(muteGraceMs / 1000)} s, so nothing offers it parent_report`);
+    refusedHellos.delete(childId);
+    const ownTools = new Set(servedTools({}).map((tool) => tool.name));
+    const lost = servedTools({ reportsTo: parent.id, childId }).map((tool) => tool.name).filter((name) => !ownTools.has(name));
+    const mute = { at: new Date(now()).toISOString(), why, lost };
+    const receipt = `mute:${childId}:${child.paneId}:${child.launchedAt ?? child.resumedAt ?? child.startedAt}`;
+    try {
+      // TODO(api): #696 gives the daemon's own events a path of their own into the parent's inbox. Until then the finding rides the spool as a report line, marked by `mute`, which the watcher turns into a `mute` event.
+      if (!spoolHasReceipt(parent.id, receipt)) writeReport({ parentId: parent.id, ...(parent.paneId ? { parentPaneId: parent.paneId } : {}), childId, childName: child.name, paneId: child.paneId, status: 'progress', text: muteText(child, mute, !inboxSocket(childId)), receipt, mute: { childId, ...mute } });
+      updateChild(parent.id, childId, (entry) => muteFound(entry, mute));
+      log(`child ${child.name} (${childId}) of ${parent.id} cannot report: ${why}`);
+    } catch (error) {
+      log(`could not record that child ${childId} cannot report: ${(error as Error).message}`);
+    }
+  };
+  /** A connection of this child offers parent_report again, so the mark goes. */
+  const muteHeard = (childId: string): void => {
+    refusedHellos.delete(childId);
+    if (!offersReport(childId) || !localParentOf(childId)?.child.mute) return;
+    const found = localParentOf(childId);
+    if (found) updateChild(found.parent.id, childId, (entry) => muteEnded(entry));
+    log(`child ${childId} offers parent_report again`);
+  };
+  /** The live child on this machine that runs in a pane, for a connection that names no child id. */
+  const childAtPane = (paneId: string | undefined, session: string | undefined): string | undefined => {
+    if (!paneId) return undefined;
+    for (const record of listParents()) {
+      const child = record.children.find((entry) => !entry.exitedAt && entry.paneId === paneId && hostOf(entry) === LOCAL_HOST && (!session || !entry.session || entry.session.value === session || entry.session.value.includes(session)));
+      if (child) return child.id;
+    }
+    return undefined;
+  };
+  /** The child a hello this daemon could not parse names, read from the line as it came. */
+  const refusedHelloChild = (line: string): string | undefined => {
+    try {
+      const value = JSON.parse(line) as { type?: unknown; parent?: { childId?: unknown; paneId?: unknown; session?: unknown } };
+      if (value.type !== 'hello' || typeof value.parent !== 'object' || value.parent === null) return undefined;
+      const { childId, paneId, session } = value.parent;
+      if (typeof childId === 'string' && childId) return childId;
+      return childAtPane(typeof paneId === 'string' ? paneId : undefined, typeof session === 'string' ? session : undefined);
+    } catch {
+      return undefined;
+    }
+  };
 
   /** Whether a child is a session a parent adopted, by this machine's registry or by a claim a parent on another machine left here. */
   const isAdopted = (childId: string): boolean => {
@@ -1017,7 +1114,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       wait.settle({ delivered: true, via: 'session', unanswered: "its session's connection to the daemon closed before it answered" });
     }
     sockets.delete(socket);
+    // A child whose last connection that offered parent_report just closed is judged once the grace passes: its harness may be ending, or restarting, or gone mute (issue #552).
+    const leaving = attached.get(socket);
+    const leavingChild = leaving ? childIdOf(leaving) : undefined;
+    // A closing socket is no longer writable, so the leaving connection's own tool list says whether it offered the tool.
+    const offered = leaving !== undefined && leavingChild !== undefined && sessionTools(leaving.parent).some((tool) => tool.name === 'parent_report');
     const wasAttached = attached.delete(socket);
+    if (leavingChild && offered && !offersReport(leavingChild)) {
+      refusedHellos.set(leavingChild, `its last connection to this machine's daemon that offered parent_report closed at ${new Date(now()).toISOString()}, and none came back within ${Math.round(muteGraceMs / 1000)} s`);
+      judgeMuteLater(leavingChild);
+    }
     if (wasAttached) topologyChanged();
     observers.delete(socket);
     childLeft(socket);
@@ -1286,6 +1392,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (closing) return closing;
     closed = true;
     if (drainTimer) clearInterval(drainTimer);
+    for (const timer of muteTimers.values()) clearTimeout(timer);
+    muteTimers.clear();
     // Each plugin gets stop and finishes its frame in flight, and what it commits meanwhile is on disk
     // before this daemon lets go of the lock, so the next one starts each from its cursor and never
     // beside a plugin this one still runs.
@@ -1895,7 +2003,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // connection's end. The line's own id, when it carries one, settles the
         // one request, so the peer keeps the link that every report rides (issue #318).
         const id = namedRequestId(line);
-        reply({ type: 'error', ...(id ? { id } : {}), code: fault.code, message: fault.message, ...(fault.code === 'protocol_mismatch' ? servedRange : {}) });
+        // A hello this daemon refuses comes from an adapter older than it: the
+        // refusal says what restores the channel, and the child's parent hears
+        // of it once the grace passes with no other connection that offers
+        // parent_report (issue #552).
+        const refused = fault.code === 'invalid_hello' ? refusedHelloChild(line) : undefined;
+        const message = fault.code === 'invalid_hello' ? `${fault.message}${refusedHelloRemedy(BELLWETHER_VERSION, refused)}` : fault.message;
+        if (refused) {
+          refusedHellos.set(refused, `its adapter's hello was refused at ${new Date(now()).toISOString()} (${fault.message}), because that adapter predates this daemon, Bellwether ${BELLWETHER_VERSION}`);
+          judgeMuteLater(refused);
+        }
+        reply({ type: 'error', ...(id ? { id } : {}), code: fault.code, message, ...(fault.code === 'protocol_mismatch' ? servedRange : {}) });
         return;
       }
       // An observer reads the fleet and never drives it (issue #332). The
@@ -2600,7 +2718,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (request.type === 'hello') {
         // Every protocol back to the last breaking bump is served, so a session that predates a hand-over keeps working.
         if (!acceptsClientProtocol(request.protocol)) {
-          reply({ type: 'error', code: 'protocol_mismatch', message: `the client spoke protocol ${request.protocol}, and this daemon serves ${MIN_CLIENT_PROTOCOL} to ${ownProtocol}`, ...servedRange });
+          // A child's adapter that speaks a protocol below the floor predates this daemon, so its parent hears of it as of a refused hello (issue #552).
+          const refused = request.protocol < MIN_CLIENT_PROTOCOL ? (request.parent.childId ?? childAtPane(request.parent.paneId, request.parent.session)) : undefined;
+          if (refused) {
+            refusedHellos.set(refused, `its adapter's hello was refused at ${new Date(now()).toISOString()}, because that adapter speaks protocol ${request.protocol} and this daemon, Bellwether ${BELLWETHER_VERSION}, serves ${MIN_CLIENT_PROTOCOL} to ${ownProtocol}`);
+            judgeMuteLater(refused);
+          }
+          const remedy = refused ? refusedHelloRemedy(BELLWETHER_VERSION, refused) : '';
+          reply({ type: 'error', code: 'protocol_mismatch', message: `the client spoke protocol ${request.protocol}, and this daemon serves ${MIN_CLIENT_PROTOCOL} to ${ownProtocol}${remedy}`, ...servedRange });
           socket.end();
           return;
         }
@@ -2660,6 +2785,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A child's session that reconnects, after a hand-over or a restart of its server, takes again what it has not read.
         // An adopted session's adapter, which says hello without a child id, takes them by the adoption of its pane.
         const replayTo = childIdOf(attached.get(socket) as Attached);
+        // A child's session whose connection offers parent_report is heard again; one from a child's pane that offers none is judged once the grace passes (issue #552).
+        const paneChild = replayTo ?? childAtPane(hello.paneId, hello.session);
+        if (paneChild) {
+          if (offersReport(paneChild)) muteHeard(paneChild);
+          else judgeMuteLater(paneChild);
+        }
         if (replayTo && request.parent.accepts?.includes('message')) {
           replayMessages(socket, replayTo);
           // A start that waits to hand this child its brief goes on now.
@@ -2785,6 +2916,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   repairTools();
   // A child whose session is not connected has no watcher, so this daemon reads the panes once at its start (issue #428).
   reconcileQuiet();
+  // A daemon that starts judges each live child on this machine once the grace passes, so a child whose adapter never says hello again is told to its parent (issue #552).
+  for (const record of listParents()) for (const child of record.children) if (!child.exitedAt && hostOf(child) === LOCAL_HOST) judgeMuteLater(child.id);
   // The watches the daemon owns come from their presets first (issue #595), then every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
   await watchService.armDaemonWatches();
   supervisor.armAll();

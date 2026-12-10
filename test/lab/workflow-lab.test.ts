@@ -18,7 +18,7 @@ import { promisify } from 'node:util';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { store } from '../../src/core/store/index.ts';
 import type { WorkflowRecord } from '../../src/core/workflow-types.ts';
-import { DaemonClient } from '../../src/daemon/client.ts';
+import { DaemonClient, drainDaemon } from '../../src/daemon/client.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { hasHerdr, herdrBinary, startLab } from './herdr-lab.ts';
 import { piAvailability } from './harness-probe.ts';
@@ -112,6 +112,8 @@ test('a workflow of five real pi steps ends with five results across a daemon sw
   t.after(async () => {
     await owner?.close();
     for (const daemon of daemons) await daemon.close().catch(() => undefined);
+    // A daemon a step's adapter started after the drain runs detached on the lab's home.
+    await drainDaemon(socket).catch(() => undefined);
     await lab.stop();
     await models.stop();
     for (const [key, value] of Object.entries(saved)) {
@@ -136,8 +138,18 @@ test('a workflow of five real pi steps ends with five results across a daemon sw
   await until(() => (journal().some((entry) => entry.type === 'spawned') ? true : undefined), 'a step to start', 180_000).catch(explain);
   const settledBefore = journal().filter((entry) => entry.type === 'settle').length;
   assert.ok(settledBefore < STEPS, `the swap came after ${settledBefore} of ${STEPS} steps settled`);
-  await (daemons.shift() as Daemon).close();
-  daemons.push(await startDaemon({ socketPath: socket, home, pruneEveryMs: false, log }));
+  // The swap is a hand-over, as an upgrade makes one: the daemon drains, a
+  // call in flight still gets its answer, and a call after the drain began
+  // is answered with a retry that the caller's client sends to the next one.
+  const first = daemons.shift() as Daemon;
+  await drainDaemon(socket);
+  await first.whenClosed();
+  try {
+    daemons.push(await startDaemon({ socketPath: socket, home, pruneEveryMs: false, log }));
+  } catch (error) {
+    // A step's adapter reconnected first and started the next daemon, as after a real drain.
+    log(`the next daemon was already running: ${(error as Error).message}`);
+  }
 
   const ended = await until(() => {
     const record = store().workflow(wf);

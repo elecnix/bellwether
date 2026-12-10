@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { bellwetherHome } from '../../src/core/paths.ts';
 import { ensureWorktree, repoBaseAt, WorktreeRefused } from '../../src/core/repo-base.ts';
 
 function git(cwd: string, ...args: string[]): string {
@@ -72,4 +73,16 @@ test('a workflow start records the repository and its commit, and reads nothing 
   const { repo, base } = repository();
   assert.deepEqual(repoBaseAt(repo), { repo, commit: base });
   assert.equal(repoBaseAt(fs.mkdtempSync(path.join(os.tmpdir(), 'bw-notrepo2-'))), undefined);
+});
+
+test("a root under the Bellwether home, and a plain directory at the place's path, are each refused by a sentence", () => {
+  const { repo, base } = repository();
+  const underHome = path.join(bellwetherHome(), 'worktrees');
+  assert.throws(() => ensureWorktree({ cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root: underHome }), /sits under the Bellwether home/);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-worktree-root-'));
+  const ask = { cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root };
+  // The same workflow and place name the same path: a plain directory there is refused before git speaks.
+  const plain = path.join(root, 'wf_abc', '0-aaaaaaaaaa-1-effcd83ec246');
+  fs.mkdirSync(plain, { recursive: true });
+  assert.throws(() => ensureWorktree(ask), /already exists and is not a git worktree/);
 });

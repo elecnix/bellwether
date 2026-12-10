@@ -75,8 +75,12 @@ export function ensureWorktree(ask: { cwd: string; base: string; workflow: strin
   const dir = path.join(root, ask.workflow, `${slug.slice(0, 48)}-${short}`);
   const branch = `bellwether/${ask.workflow}/${slug.slice(0, 40)}-${short}`;
   if (path.resolve(dir).startsWith(`${path.resolve(repo)}${path.sep}`) || path.resolve(dir) === path.resolve(repo)) throw new WorktreeRefused(`the worktree ${dir} would sit inside the repository ${repo}, and Bellwether builds a step's worktree outside it.`);
-  if (!writable(path.dirname(root))) throw new WorktreeRefused(`the worktree root ${root} is not writable on this machine, and a step's harness writes in its worktree.`);
+  // Never under the daemon's own home, whatever repository sits inside it: a home cleanup would strand the step's work.
+  const home = path.resolve(bellwetherHome());
+  if (path.resolve(root) === home || path.resolve(root).startsWith(`${home}${path.sep}`)) throw new WorktreeRefused(`the worktree root ${root} sits under the Bellwether home ${home}, and a step's harness writes in its worktree. Point the step at a repository outside the home.`);
+  if (!writable(root)) throw new WorktreeRefused(`the worktree root ${root} is not writable on this machine, and a step's harness writes in its worktree.`);
   const here = run(dir, ['rev-parse', 'HEAD']);
+  if (!here.ok && fs.existsSync(dir)) throw new WorktreeRefused(`${dir} already exists and is not a git worktree, and Bellwether doesn't replace it.`);
   if (here.ok) {
     const branchHere = run(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
     const commonHere = run(dir, ['rev-parse', '--git-common-dir']);
@@ -102,7 +106,7 @@ function sameRepository(here: string, hereFrom: string, repo: string, repoFrom: 
   }
 }
 
-/** Whether a directory can take a worktree, checked by its nearest existing ancestor. */
+/** Whether a directory can take a worktree: the directory itself when it exists, and otherwise its nearest existing ancestor. */
 function writable(dir: string): boolean {
   let at = path.resolve(dir);
   while (!fs.existsSync(at)) {

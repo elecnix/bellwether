@@ -11,7 +11,7 @@
 // last tick started, starts one only with proof that it ended, or holds. The
 // clock records what that decision left, with the next due time.
 import { ChildBusyError, withChildLock } from '../core/child-lock.ts';
-import { activeJobs, coalesceTick, dueWindow, parseForJob, recordTick, rearmJob } from '../core/schedules.ts';
+import { activeJobs, allJobs, coalesceTick, jobsAwaitingStop, dueWindow, parseForJob, recordTick, rearmJob } from '../core/schedules.ts';
 import type { TickOutcome } from '../core/schedule-tick.ts';
 import { nextDue } from '../core/schedule-time.ts';
 import type { JobAction, JobRecord, TickWindow } from '../core/schedule-types.ts';
@@ -34,6 +34,11 @@ export interface ScheduleClockOptions {
   /** The tick itself. Without one the tick records a `noop`, which is what a caller that only drives the clock wants. */
   act?: TickAct;
   now?: () => number;
+  /**
+   * The end of a job (issue #631): end one its until has passed, or take the
+   * stop an hour after that. Runs under the job's lock, before any tick.
+   */
+  finish?: (job: JobRecord, now: number) => Promise<unknown>;
   /** The wait between passes, which a test answers at once. Default: a timer that `wake()` cuts short. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -42,6 +47,7 @@ export class ScheduleClock {
   private readonly store: Store;
   private readonly log: (line: string) => void;
   private readonly act: TickAct;
+  private readonly finish: ((job: JobRecord, now: number) => Promise<unknown>) | undefined;
   private readonly now: () => number;
   private readonly wait: (ms: number) => Promise<void>;
   private readonly cuts = new Set<() => void>();
@@ -62,13 +68,19 @@ export class ScheduleClock {
     this.store = options.store;
     this.log = options.log ?? (() => {});
     this.act = options.act ?? (async () => 'noop');
+    this.finish = options.finish;
     this.now = options.now ?? (() => Date.now());
     this.wait = options.sleep ?? ((ms) => this.timer(ms));
   }
 
   /** Whether a job still ticks here, which keeps the daemon from its idle exit. */
   holdsActiveJobs(): boolean {
-    return activeJobs(this.store).length > 0;
+    return activeJobs(this.store).length > 0 || jobsAwaitingStop(this.store).length > 0;
+  }
+
+  /** The jobs whose end this pass must take: past their until, or with a stop due (issue #631). */
+  private endsDue(now: number): JobRecord[] {
+    return allJobs(this.store).filter((job) => (job.state !== 'ended' && Date.parse(job.until) <= now) || (job.state === 'ended' && Boolean(job.stopDueAt)));
   }
 
   /**
@@ -81,8 +93,13 @@ export class ScheduleClock {
     const now = this.now();
     for (const job of activeJobs(this.store)) {
       const backoff = this.backoff.get(job.id);
-      const due = backoff && backoff.until > now ? backoff.until : Date.parse(job.nextDueAt);
+      const due = backoff && backoff.until > now ? backoff.until : Math.min(Date.parse(job.nextDueAt), Date.parse(job.until));
       if (earliest === undefined || due < earliest) earliest = due;
+    }
+    // A paused job still ends at its until, and an ended one still owes its stop.
+    for (const job of allJobs(this.store)) {
+      const due = job.state === 'paused' ? Date.parse(job.until) : job.state === 'ended' && job.stopDueAt ? Date.parse(job.stopDueAt) : undefined;
+      if (due !== undefined && (earliest === undefined || due < earliest)) earliest = due;
     }
     return earliest;
   }
@@ -100,6 +117,15 @@ export class ScheduleClock {
    * is re-armed from that instant.
    */
   async pass(): Promise<void> {
+    if (this.finish) {
+      for (const job of this.endsDue(this.now())) {
+        try {
+          await this.end(job);
+        } catch (error) {
+          this.log(`schedule: job ${job.name} (${job.id}) could not take its end: ${(error as Error).message}`);
+        }
+      }
+    }
     for (const job of activeJobs(this.store)) {
       const now = this.now();
       const waiting = this.backoff.get(job.id);
@@ -207,6 +233,19 @@ export class ScheduleClock {
       this.counted.add(due);
       coalesceTick(this.store, job.id, Date.parse(job.nextDueAt));
       this.log(`schedule: job ${job.name} holds its lock at ${new Date(now).toISOString()}, so its tick at ${job.nextDueAt} is coalesced`);
+    }
+  }
+
+  /** The end under the job's lock, so it never meets a tick or a replace half way (model/Schedule.tla, Stop). */
+  private async end(job: JobRecord): Promise<void> {
+    try {
+      await withChildLock(`schedule:${job.id}`, `job ${job.name}`, 'ended', async () => {
+        const current = this.store.job(job.id);
+        if (current) await (this.finish as NonNullable<typeof this.finish>)(current, this.now());
+      }, this.now, undefined, { action: 'ended' });
+    } catch (error) {
+      // A tick or a replace holds the job: the next pass takes the end.
+      if (!(error instanceof ChildBusyError)) throw error;
     }
   }
 

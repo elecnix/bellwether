@@ -51,7 +51,11 @@ The job pauses when its last three agents each ended without a `parent_report`, 
 
 ## Ending a job
 
-A job ends at its `until`, or when `cron_remove` ends it. Either way, no tick fires for it again, and `cron_list` keeps showing it. A running agent gets one last message telling it to finish, report and retire. That message keeps one id, so it never reaches the agent twice.
+A job ends at its `until`, or when `cron_remove` ends it. Either way, no tick fires for it again, and `cron_list` keeps showing it for a week. A running agent gets one last message telling it to finish, report and retire. That message keeps one id, so it never reaches the agent twice.
+
+An hour after a job ends at its `until`, Bellwether stops an agent that still runs. It stops the agent as `agent_stop` does without force, and only once the agent is idle and its work is safe elsewhere: committed, pushed, and with any pull request closed or merged. An agent in a turn, or one whose worktree contains a change, a stash, an unpushed commit or an open pull request, keeps running, and you hear which check kept it. Stop it yourself with `agent_stop` when you want it gone. Either way you get one event about the stop, even when your session had disconnected by then.
+
+A `cron_add` with the same name, `replace: true` and a later `until` brings the job back before that hour is up. That cancels the stop, and the job keeps its agent. A `cron_remove` leaves the agent running, unless you pass `stop_agent: true`, which stops the agent at once. When your session retires, its jobs end with it, and the retirement's `children` answer decides what becomes of each agent.
 
 ## From the shell
 

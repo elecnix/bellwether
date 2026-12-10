@@ -1656,7 +1656,7 @@ export interface ScheduleNotice {
   job: string;
   name: string;
   /** Held or paused by its ticks, or ended or resumed by a person at the shell (issue #630). */
-  kind: 'held' | 'paused' | 'ended' | 'resumed';
+  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped';
 }
 
 /** What a resume on request tells the session that holds the child now (issue #596). */

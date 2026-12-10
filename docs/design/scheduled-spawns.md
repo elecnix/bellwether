@@ -28,7 +28,7 @@ That request joins two things that live apart today: a clock, and the part of Be
 
 4. **A tick message gives its due time and the job's tick text, and a job keeps at most one unread tick.** A per-job lock and a `pending` mark written before each spawn stop two ticks from starting two agents.
 
-5. **The brief specifies the retirement condition, and Bellwether enforces the end.** A job needs an `until` at most 30 days away. When that date passes, Bellwether sends the agent a last message and stops the agent an hour later. When three spawns in a row end without a report, the daemon pauses the job.
+5. **The brief specifies the retirement condition, and Bellwether enforces the end.** A job needs an `until` at most 30 days away. When that date passes, Bellwether sends the agent a last message and stops the agent an hour later, unless the agent still holds work. When three spawns in a row end without a report, the daemon pauses the job.
 
 6. **Three built-in tools, `cron_add`, `cron_list` and `cron_remove`, plus `bellwether cron` for a person.** `cron_add` refuses a machine the daemon has no route to, a job with no end, a period under five minutes, and a caller that may not spawn.
 
@@ -188,7 +188,7 @@ You were started by the scheduled job nightly-triage, tick 3.
 Further ticks arrive as messages while you run.
 Retire when the issue list holds no untriaged issue: call request_retirement, then close your tab.
 If you make a worktree, name it as worktree on request_retirement.
-The job ends at 2026-12-31 23:59 UTC; after that you get one last message and are stopped an hour later.
+The job ends at 2026-12-31T23:59:00.000Z. Then you get one last message, and an hour later Bellwether stops you, unless your worktree holds uncommitted or unpushed work or an open pull request.
 ```
 
 The job never sets `owns_worktree`. A job's `cwd` is a directory that existed before the job, such as a repository's main checkout.
@@ -201,8 +201,10 @@ On 2026-12-04, three agents of one burst could not retire, because their spawner
 
 "Please retire when X happens" is a sentence in a brief. X is whatever the owner wrote, so no check can verify it. Bellwether doesn't enforce X. It enforces the end of the job and caps the cost of an agent that never retires.
 
-- **Jobs end on a set date.** The job needs an `until`, at most 30 days ahead. `cron_add` refuses a job without one. When `until` passes, the job's state changes to `ended`. The current agent gets one last message saying so, and an hour later the daemon calls `agent_stop` on it if it still runs. The owner extends a job by calling `cron_add` again with the same name and a later `until`. That call needs a live session.
-- **The owner's retirement ends its jobs.** Retiring the owner removes its watches today, and it ends its jobs the same way, with the same last message and stop. An owner that only exits, without retiring, keeps its jobs.
+- **Jobs end on a set date.** The job needs an `until`, at most 30 days ahead. `cron_add` refuses a job without one. When `until` passes, the job's state changes to `ended`. The owner hears of it first, then the record ends, then the current agent gets one last message. An hour later the daemon stops that agent if it still runs, with or without the owner's session online, and the owner gets one event either way. The owner extends a job by calling `cron_add` again with the same name and a later `until`, which cancels a stop still due and keeps the agent. That call needs a live session, and it waits for the job's lock, so it never lands half way through a stop.
+- **The daemon never forces the stop.** It takes `agent_stop` without force, after checks for a turn in progress, a change or stash in the worktree, commits on no remote, and an open pull request. When a check refuses, the agent keeps running and the job remains ended. The owner's event quotes the check and points at `agent_stop` for the owner to call. A timer never destroys work that a person's own `agent_stop` would have kept. `model/JobStop.tla` checks the stop across two daemons.
+- **The owner's retirement ends its jobs.** Retiring the owner removes its watches and, in the same pass, ends its jobs with the same last message; what becomes of each agent then follows the retirement's `children` answer, since the daemon doesn't stop it. An owner that only exits, without retiring, keeps its jobs.
+- **The prune removes an ended job a week after it ended.** Until then `cron_list` shows it. A job whose stop is still due stays, whatever its age.
 - **A crash loop pauses the job.** `spawnsWithoutReport` counts spawns in a row whose child ended without one `parent_report`. The tick adds to that count in the write that gives the next child its id, so a tick that stops between the two counts it once. At three the tick pauses the job in the write that records it, the owner gets one event with the job name and the count, and ticks stop spawning until the owner calls `cron_add` again or a person runs `bellwether cron resume <name>`. This is the same three-strikes rule a parent applies to an executor.
 - **An agent that never retires** keeps receiving ticks, and that is the intended behaviour: the job has one agent at a time. It costs one pane and one idle session until `until`, and never more than one, because a tick never spawns beside a live agent. `cron_list` shows how long the current agent has run and when it last reported, so an owner sees an agent that stopped doing anything useful.
 
@@ -227,7 +229,7 @@ It also refuses what belongs to the job alone, each with a sentence that says wh
 - a schedule whose period is under five minutes, or a cron expression that never matches a time before `until`;
 - an owner that already holds ten jobs that are active or paused.
 
-`cron_list` shows the caller's jobs: name, schedule, next due time, `until`, state, current agent with its liveness evidence, the last tick's action, `coalesced` and `spawnsWithoutReport`. A person runs `bellwether cron list` to see every job on the machine. `cron_remove name=<name>` ends a job at once, with the same last message to the current agent. With `stop_agent=true` it also stops the agent. A person runs `bellwether cron remove <id>`.
+`cron_list` shows the caller's jobs: name, schedule, next due time, `until`, state, current agent with its liveness evidence, the last tick's action, `coalesced` and `spawnsWithoutReport`. A person runs `bellwether cron list` to see every job on the machine. `cron_remove name=<name>` ends a job at once, with the same last message to the current agent, and leaves that agent running. With `stop_agent=true` it also stops the agent. A person runs `bellwether cron remove <id>`.
 
 Jobs fire on the owner's daemon, that is, the machine where `cron_add` ran. The spawned agent runs on `spawn.machine`, which may differ, as with any spawn.
 

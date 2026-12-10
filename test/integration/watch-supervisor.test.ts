@@ -115,6 +115,22 @@ test('a plugin past the memory ceiling its manifest sets is ended as a crash, an
   }
 });
 
+test('a manifest key the daemon does not know raises one warning that names it, and the plugin still runs', async () => {
+  const { roots } = setup({ futureKey: true } as PluginOverrides);
+  const supervisor = new WatchSupervisor({ roots });
+  const id = watch({ items: items('k1') });
+  try {
+    supervisor.start(id);
+    await waitFor('the event', () => ids(id).length === 1);
+    const warnings = store().watchEvents(OWNER, { watchId: id }).filter((event) => event.kind === 'health' && /futureKey/.test(event.text));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]?.text ?? '', /manifest sets futureKey, which this daemon \(Bellwether [0-9.]+\) does not know and ignores; a newer release may use it/);
+    assert.equal(store().watch(id)?.watchState, 'running');
+  } finally {
+    await supervisor.stopAll();
+  }
+});
+
 test('five exits within ten minutes put a watch in failing, and it keeps retrying', async () => {
   const { roots } = setup();
   const supervisor = new WatchSupervisor({ roots, backoffStartMs: 10, backoffMaxMs: 200 });

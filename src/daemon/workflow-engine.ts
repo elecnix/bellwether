@@ -25,6 +25,9 @@ import { restartDelay, type RunnerHandlers, type RunnerStart } from './workflow-
 /** Attempts at one place: the first, and one retry for a step that ended without a result. */
 export const MAX_ATTEMPTS = 2;
 
+/** How long the end waits for a settled step's retirement to record its outcome, so the end event can name a kept worktree. */
+export const RETIREMENT_COMPOSE_MS = 30_000;
+
 type CallFrame = Extract<FromRunner, { type: 'call' }>;
 type Reply = (answer: Extract<ToRunner, { type: 'result' }>) => void;
 
@@ -51,6 +54,8 @@ export interface EngineDeps {
   ownerPlace(ownerId: string): { host: string; depth: number; herdr?: string } | undefined;
   /** Wait before a restart; a test shortens it. */
   restartDelay?(crashes: number): number;
+  /** How long the end waits for a step's retirement outcome; a test shortens it. */
+  retireWaitMs?(workflowId: string): number;
   /** The repository and commit at a directory, which a step's worktree builds from (issue #717). */
   repoBase?(cwd: string): { repo: string; commit: string } | undefined;
 }
@@ -87,6 +92,8 @@ export class WorkflowEngine {
   private readonly live = new Map<string, Live>();
   /** The last phase each runner named, for workflow_list. */
   private readonly phases = new Map<string, string>();
+  /** Stops still running, by workflow, so the end can wait for the retirement outcome a kept worktree is named from. */
+  private readonly stopping = new Map<string, Promise<void>[]>();
 
   constructor(deps: EngineDeps) {
     this.deps = deps;
@@ -307,7 +314,10 @@ export class WorkflowEngine {
     const live = this.live.get(id);
     for (const waiter of live?.waiting.get(placeKey(place)) ?? []) waiter.reply(held.ok ? { type: 'result', request: waiter.request, ok: true, value: held.value } : { type: 'result', request: waiter.request, ok: false, error: held.error });
     live?.waiting.delete(placeKey(place));
-    if (step && !step.child.exitedAt) void this.deps.stopStep(step.holder, step.child).catch((error: Error) => this.deps.log(`workflow ${id}: could not retire step ${step.child.name}: ${error.message}`));
+    if (step && !step.child.exitedAt) {
+      const stopped = this.deps.stopStep(step.holder, step.child).catch((error: Error) => this.deps.log(`workflow ${id}: could not retire step ${step.child.name}: ${error.message}`));
+      this.stopping.set(id, [...(this.stopping.get(id) ?? []), stopped]);
+    }
     this.release(id);
   }
 
@@ -397,12 +407,39 @@ export class WorkflowEngine {
     for (const child of holder?.children.filter((candidate) => !candidate.exitedAt) ?? []) {
       await this.deps.stopStep(holder as ParentRecord, child).catch((error: Error) => this.deps.log(`workflow ${id}: could not stop step ${child.name}: ${error.message}`));
     }
+    // A step that settled just before the end may still be stopping: wait for it, and for its retirement's outcome, so the end names a kept worktree.
+    await this.awaitRetirements(id, holder, (this.deps.retireWaitMs ?? (() => RETIREMENT_COMPOSE_MS))(id));
     if (record.workflowState !== 'ended') clearRunnerCrashes(this.deps.store, id);
     const ended = endWorkflow(this.deps.store, id, { outcome: end.outcome, ...(end.result === undefined ? {} : { result: end.result }), ...(end.reason ? { reason: end.reason } : {}) }, this.deps.now());
     live?.unwatch?.();
     this.live.delete(id);
     if (ended) this.notify(ended);
     return ended;
+  }
+
+  /**
+   * Wait for each stop still running and for each step's retirement outcome,
+   * up to the bound. Past the bound the end is written as it stands, so a
+   * retirement that never answers cannot hold the end: its worktree then goes
+   * unnamed, and doctor still shows the retirement in flight.
+   */
+  private async awaitRetirements(id: string, holder: ParentRecord | undefined, boundMs: number): Promise<void> {
+    const running = this.stopping.get(id) ?? [];
+    this.stopping.delete(id);
+    const deadline = Date.now() + boundMs;
+    await Promise.allSettled(running);
+    for (const child of holder?.children.filter((candidate) => candidate.ownsWorktree) ?? []) {
+      while (!this.retired(child.id) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      if (!this.retired(child.id)) this.deps.log(`workflow ${id}: step ${child.name}'s retirement had not recorded an outcome within ${Math.round(boundMs / 1000)} s`);
+    }
+  }
+
+  private retired(childId: string): boolean {
+    for (const parent of this.deps.store.parents()) {
+      const child = parent.children.find((candidate) => candidate.id === childId);
+      if (child && (child.retiredAt !== undefined || child.retireOutcome !== undefined)) return true;
+    }
+    return false;
   }
 
   /** End a workflow from an event, where no caller waits: a failure goes to the log. */

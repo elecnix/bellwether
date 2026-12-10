@@ -4,6 +4,7 @@
 // never from wherever the branch has moved. Nothing is cloned or fetched: a
 // machine that lacks the repository refuses the step by name.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bellwetherHome } from './paths.ts';
@@ -65,18 +66,22 @@ export function ensureWorktree(ask: { cwd: string; base: string; workflow: strin
   const top = run(ask.cwd, ['rev-parse', '--show-toplevel']);
   if (!top.ok) throw new WorktreeRefused(`${ask.cwd} is not in a git repository on this machine, and Bellwether clones nothing. Point the step at a directory whose machine already holds the repository.`);
   const repo = top.out;
-  const head = run(repo, ['rev-parse', 'HEAD']);
-  if (!head.ok || head.out !== ask.base) throw new WorktreeRefused(`the repository at ${repo} stands at ${head.ok ? head.out : 'no commit'}, and the workflow's base is ${ask.base}. Check that repository out at the base, or start the workflow again.`);
-  const root = ask.root ?? path.join(bellwetherHome(), 'worktrees');
-  // A place carries colons and a 64-character hash; the path and the branch both take a slug of it.
+  // The machine must already hold the base commit. It may hold later work too: a worktree adds from the base wherever the branch stands.
+  if (!run(repo, ['cat-file', '-e', `${ask.base}^{commit}`]).ok) throw new WorktreeRefused(`the repository at ${repo} does not hold the workflow's base commit ${ask.base}, and Bellwether never fetches. Bring that commit to this machine, or start the workflow again.`);
+  const root = ask.root ?? path.join(path.dirname(repo), '.bellwether-worktrees');
+  // A place carries colons and a 64-character hash; the path and the branch both take a slug of it and a short hash, so two places never share either.
   const slug = ask.place.replace(/[^A-Za-z0-9]+/g, '-');
-  const dir = path.join(root, ask.workflow, slug);
-  const branch = `bellwether/${ask.workflow}/${slug}`;
-  if (dir === repo || path.resolve(dir).startsWith(`${path.resolve(repo)}${path.sep}`)) throw new WorktreeRefused(`the worktree ${dir} would sit inside the repository ${repo}, and Bellwether builds a step's worktree outside it.`);
+  const short = createHash('sha256').update(ask.place).digest('hex').slice(0, 12);
+  const dir = path.join(root, ask.workflow, `${slug.slice(0, 48)}-${short}`);
+  const branch = `bellwether/${ask.workflow}/${slug.slice(0, 40)}-${short}`;
+  if (path.resolve(dir).startsWith(`${path.resolve(repo)}${path.sep}`) || path.resolve(dir) === path.resolve(repo)) throw new WorktreeRefused(`the worktree ${dir} would sit inside the repository ${repo}, and Bellwether builds a step's worktree outside it.`);
+  if (!writable(path.dirname(root))) throw new WorktreeRefused(`the worktree root ${root} is not writable on this machine, and a step's harness writes in its worktree.`);
   const here = run(dir, ['rev-parse', 'HEAD']);
   if (here.ok) {
     const branchHere = run(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (here.out === ask.base && branchHere.out === branch) return { dir, branch, created: false };
+    const commonHere = run(dir, ['rev-parse', '--git-common-dir']);
+    const commonRepo = run(repo, ['rev-parse', '--git-common-dir']);
+    if (here.out === ask.base && branchHere.out === branch && sameRepository(commonHere.out, dir, commonRepo.out, repo)) return { dir, branch, created: false };
     throw new WorktreeRefused(`${dir} already holds another worktree (at ${here.out}, on ${branchHere.out || 'no branch'}), and Bellwether doesn't replace it.`);
   }
   if (run(repo, ['rev-parse', '--verify', `refs/heads/${branch}`]).ok) throw new WorktreeRefused(`branch ${branch} exists and is not this step's worktree, and Bellwether doesn't reuse it.`);
@@ -84,4 +89,31 @@ export function ensureWorktree(ask: { cwd: string; base: string; workflow: strin
   const added = spawnSync(git, ['-C', repo, 'worktree', 'add', '-b', branch, dir, ask.base], { encoding: 'utf8' });
   if (added.status !== 0) throw new WorktreeRefused(`git could not build the worktree ${dir} from ${ask.base}: ${(added.stderr || added.stdout).trim()}`);
   return { dir, branch, created: true };
+}
+
+/** Two git common directories name one repository, whether git printed a relative path or an absolute one, and each is read from the directory git ran in. */
+function sameRepository(here: string, hereFrom: string, repo: string, repoFrom: string): boolean {
+  if (!here || !repo) return false;
+  const resolve = (value: string, from: string): string => path.resolve(path.isAbsolute(value) ? value : path.join(from, value));
+  try {
+    return fs.realpathSync(resolve(here, hereFrom)) === fs.realpathSync(resolve(repo, repoFrom));
+  } catch {
+    return resolve(here, hereFrom) === resolve(repo, repoFrom);
+  }
+}
+
+/** Whether a directory can take a worktree, checked by its nearest existing ancestor. */
+function writable(dir: string): boolean {
+  let at = path.resolve(dir);
+  while (!fs.existsSync(at)) {
+    const up = path.dirname(at);
+    if (up === at) return false;
+    at = up;
+  }
+  try {
+    fs.accessSync(at, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }

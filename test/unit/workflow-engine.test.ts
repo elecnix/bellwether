@@ -140,6 +140,27 @@ test("a start records the repository and the commit its worktrees build from, re
   assert.deepEqual(r.deps.store.workflow(record.id)?.base, { repo: '/work', commit: 'a'.repeat(40) });
 });
 
+test("the end event waits for a settled step's retirement, so a kept worktree is named once (issue #717)", async () => {
+  const r = rig();
+  r.deps.retireWaitMs = () => 2_000;
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  const answer = call(r, record.id, 0, 'isolated');
+  await tick();
+  const step = stepOf(r, record.id, 0);
+  // The stop answers after the settle and writes the retirement outcome the end event reads.
+  r.deps.stopStep = async (holder, child) => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    upsertChild(holder.id, { ...child, exitedAt: new Date().toISOString(), ownsWorktree: true, cwd: '/home/.bellwether/worktrees/wf/place', retireOutcome: 'refused', retireReason: 'the worktree has unpushed commits' });
+  };
+  r.event(step.id, 'report', 'step-isolated reported done:\nresult');
+  await answer;
+  r.engine.handlers.onReturn(record.id, 'done');
+  const deadline = Date.now() + 3_000;
+  while (r.notices.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(r.notices.length, 1);
+  assert.equal((r.notices[0]?.text ?? '').split('unpushed commits').length - 1, 1, 'the kept worktree appears once');
+});
+
 test('a runner crash replays the script: the settled step answers from the journal, the live one is reattached, and nothing spawns twice', async () => {
   const r = rig();
   const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });

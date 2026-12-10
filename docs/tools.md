@@ -70,7 +70,7 @@ The daemon keeps a journal of every call. After a crash of the runner, or a rest
 
 A step runs on this machine unless its `agent` call names one with `machine`, and that name goes through the same lookup and checks `agent_spawn` uses, so a saved machine works and a typo settles the call as null with the reason. A step on another machine opens there, under the workflow's own record here, and its report crosses the relay as any far child's does.
 
-A step that also passes `isolation: 'worktree'` gets a worktree of its own, built on its machine from the commit recorded at the workflow's start. That machine must already have the repository at that commit, and Bellwether clones nothing. The step's record claims the worktree, and retirement removes it under the usual proofs, and the workflow's end event names each worktree it kept, once, with the reason.
+A step that also passes `isolation: 'worktree'` gets a worktree of its own, built on its machine from the commit recorded at the workflow's start, in a `.bellwether-worktrees` directory beside the repository. That machine must already have the repository at that commit, and Bellwether clones nothing. The step's record claims the worktree, and retirement removes it under the usual proofs, and the workflow's end event names each worktree it kept, once, with the reason.
 
 The caps come from `workflows.json` beside the machine's `config.json`, in `~/.config/bellwether` unless `BELLWETHER_CONFIG` names another document: `maxSteps`, `maxConcurrent` and `wallMinutes`, 20, 4 and 240 when the file leaves one out. A start can lower each one with `max_steps`, `max_concurrent` and `wall_minutes`, and never raise it. A call past a cap settles as null, with the reason in the journal.
 

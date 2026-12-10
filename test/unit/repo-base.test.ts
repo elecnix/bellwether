@@ -39,23 +39,28 @@ test('a worktree is built once from the recorded base, and the same place return
   assert.equal(fs.readdirSync(path.join(root, 'wf_abc')).length, 1, 'one worktree for the place');
 });
 
-test('a repository that moved off the base is refused, and nothing is built', () => {
+test('a repository ahead of the base still holds it, so the worktree builds; a base it lacks is refused and nothing is built', () => {
   const { repo, base, root } = repository();
   fs.writeFileSync(path.join(repo, 'file.txt'), 'two\n');
   git(repo, 'commit', '-q', '-am', 'two');
-  assert.throws(() => ensureWorktree({ cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root }), (error: unknown) => error instanceof WorktreeRefused && /stands at .*, and the workflow's base is/.test(error.message));
-  assert.equal(fs.existsSync(path.join(root, 'wf_abc')), false);
+  const built = ensureWorktree({ cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root });
+  assert.equal(git(built.dir, 'rev-parse', 'HEAD'), base, 'the worktree stands at the base, not at the branch tip');
+  assert.throws(() => ensureWorktree({ cwd: repo, base: 'b'.repeat(40), workflow: 'wf_abc2', place: '0:bbbbbbbbbb:1', root }), (error: unknown) => error instanceof WorktreeRefused && /does not hold the workflow's base commit .* never fetches/.test(error.message));
+  assert.equal(fs.existsSync(path.join(root, 'wf_abc2')), false);
 });
 
-test("another worktree at the place's path or branch is refused rather than replaced", () => {
+test('a worktree another repository made at the same path, branch and commit is refused', () => {
   const { repo, base, root } = repository();
   const ask = { cwd: repo, base, workflow: 'wf_abc', place: '0:aaaaaaaaaa:1', root };
-  ensureWorktree(ask);
-  // A different base at the same place is not this step's worktree.
-  fs.writeFileSync(path.join(repo, 'file.txt'), 'two\n');
-  git(repo, 'commit', '-q', '-am', 'two');
-  const moved = git(repo, 'rev-parse', 'HEAD');
-  assert.throws(() => ensureWorktree({ ...ask, base: moved }), WorktreeRefused);
+  const made = ensureWorktree(ask);
+  // A clone holds the same commit and can carry the same branch name: only the repository tells them apart.
+  const clone = `${repo}-clone`;
+  git(path.dirname(repo), 'clone', '-q', repo, clone);
+  execFileSync('git', ['-C', made.dir, 'worktree', 'remove', '--force', made.dir]);
+  execFileSync('git', ['-C', repo, 'branch', '-D', made.branch]);
+  const foreign = execFileSync('git', ['-C', clone, 'worktree', 'add', '-b', made.branch, made.dir, base], { encoding: 'utf8' });
+  assert.equal(typeof foreign, 'string');
+  assert.throws(() => ensureWorktree(ask), (error: unknown) => error instanceof WorktreeRefused && /already holds another worktree/.test(error.message));
 });
 
 test('a directory that is not in a repository is refused by name, and Bellwether clones nothing', () => {

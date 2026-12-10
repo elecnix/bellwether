@@ -704,7 +704,7 @@ The main bounds are two calls, two turns, one far restart and one dropped link, 
 
 Each `FarJudge-<Property>.cfg` runs one property at the main bounds, `FarJudgeHandBack-<Property>.cfg` and `FarJudgeHandBackCall-<Property>.cfg` at the hand-back bounds, and the calibrations are `FarJudge<Calibration>-<Property>.cfg`.
 
-### A far child's dialogs and the end of its pane, at bcf3fbeb
+### A far child's dialogs and the end of its pane, at 1065982b
 
 `FarJudge.tla` also covers issue [#762](https://github.com/elecnix/bellwether/issues/762), where the daemon on a child's machine tells the end of the child's pane as an `exit` entry and the parent's daemon holds no herdr subscription there. The pane ends once, at any time. The far daemon tells the end of a pane it announced, to a parent that takes ends, with the entry on the outbox before the record's `endTold`, and a daemon that starts again follows no pane whose end the record notes. The parent offers the end once, read from its record first, whether its own subscription or the far entry tells it. It drops that subscription once it holds a far epoch whose announcement covers the end and it has told every turn up to the announcement's base.
 
@@ -718,6 +718,17 @@ Each `FarJudge-<Property>.cfg` runs one property at the main bounds, `FarJudgeHa
 | `OneJudge`, with ends | | **Holds**, 323,982 states | **A live child still has a judge on one side**, and a pane that ended needs none. |
 
 `FarJudge-OneEndPerPane.cfg`, `FarJudge-EndTold.cfg`, `FarJudgeEnds-OneJudge.cfg` and `FarJudgeEnds-EachTurnTold.cfg` run the properties, and the calibrations are `FarJudgeParentNoEndCheck-OneEndPerPane.cfg`, `FarJudgeSilentEnd-EndTold.cfg`, `FarJudgeRecordBeforeEntry-EndTold.cfg` and `FarJudgeDropEarly-EachTurnTold.cfg`. `test/integration/far-judge.test.ts` covers the code.
+
+A far daemon can also halt while ssh and its socket accept connections. `Hang` leaves the link up and the daemon silent, and `Resume` wakes it. A holder with live far children there and no subscription says `unreachable` once, and says `reachable` once when the daemon answers. A wake stays impossible until that notice when the holder has a live far child, because a wake before the watcher's next look would leave the outage unsaid. `OutageTold` and `ReachableTold` carry the liveness, and `OneOutageNotice` and `NoNoticeWhileConnected` the safety. The notices are modelled, not the ping that detects the halt: three missed answers end the link, which is the `link` transition in this model.
+
+| Property | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OutageTold`, under weak fairness | Breaks in 1,656 states with `SilentOutage`, where the watcher says nothing when the daemon halts | **Holds**, 2,376 states | **A holder with a live far child hears that its machine is unobserved.** |
+| `OneOutageNotice` | | **Holds**, 2,376 states | **One notice per outage**, not per child or per tick. |
+| `NoNoticeWhileConnected` | | **Holds**, 2,376 states | **The current outage notice exists only while the daemon is halted**, and a wake clears it before the answers-again notice. |
+| `ReachableTold`, under weak fairness | | **Holds**, 2,376 states | **The holder hears once when the machine answers again**, and the verdicts that waited arrive after it. |
+
+`FarJudgeOutage.cfg` runs the two invariants and the two liveness properties with `Ends` and `MaxEnds` on and no call or turn, and `FarJudgeSilentOutage-OutageTold.cfg` is the calibration. `test/integration/far-judge.test.ts` stops a far daemon with `SIGSTOP` by its recorded pid, with its socket open, and checks one notice, one return notice, and one queued verdict.
 
 ### A peer link, at PEERLINK_COMMIT
 

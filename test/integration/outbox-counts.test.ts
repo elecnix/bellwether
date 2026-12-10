@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { DaemonClient } from '../../src/daemon/client.ts';
@@ -28,7 +29,7 @@ interface Space {
 }
 
 function space(t: { after: (fn: () => Promise<void>) => void }): Space {
-  const root = fs.mkdtempSync('/tmp/bw-count-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-count-'));
   // The removal runs after every hook this case registers, so a client it closes last cannot reopen a daemon (issue #468).
   tree(t, root);
   const home = path.join(root, '.bellwether');

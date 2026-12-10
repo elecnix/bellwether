@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -134,7 +135,7 @@ interface World {
 }
 
 async function world(t: test.TestContext, options: { far?: boolean } = {}): Promise<World> {
-  const root = fs.mkdtempSync('/tmp/bw-observer-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-observer-'));
   assert.ok(!root.startsWith(LIVE_HOME));
   const home = path.join(root, 'here', '.bellwether');
   fs.mkdirSync(home, { recursive: true });

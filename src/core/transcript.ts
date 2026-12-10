@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { ActivityEvent } from './turn-clock.ts';
 import type { ChildSession } from './types.ts';
 
 /** Claude Code's state root, which a lab overrides with CLAUDE_CONFIG_DIR. */
@@ -471,6 +472,62 @@ function openCallInLines(lines: readonly string[]): OpenCall | undefined {
   if (!open) return undefined;
   const detail = detailOf(open.input);
   return { id: open.id, tool: open.tool, ...(detail ? { detail } : {}), ...(open.since ? { since: open.since } : {}) };
+}
+
+/**
+ * The turn-clock events in transcript lines, oldest first (issue #693). An
+ * assistant entry is a model message, and each call in it starts a tool call;
+ * a result names the call it ends. Both Claude Code's entries and pi's are
+ * read: Claude Code writes `tool_use` blocks and answers them with
+ * `tool_result` blocks in a user entry, and pi writes `toolCall` blocks and
+ * answers each with a `toolResult` message. A subagent's entries are its own,
+ * and an entry an extension writes, or a hook's attachment, is not the turn
+ * producing anything. An entry with no time of its own takes `now`.
+ */
+export function transcriptActivity(lines: readonly string[], now: number): ActivityEvent[] {
+  const events: ActivityEvent[] = [];
+  for (const line of lines) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    if (record['isSidechain'] === true) continue;
+    const body = typeof record['message'] === 'object' && record['message'] !== null ? (record['message'] as Record<string, unknown>) : undefined;
+    if (!body) continue;
+    const stamp = typeof record['timestamp'] === 'string' ? Date.parse(record['timestamp']) : typeof body['timestamp'] === 'number' ? body['timestamp'] : NaN;
+    const at = Number.isFinite(stamp) ? stamp : now;
+    const blocks = Array.isArray(body['content']) ? (body['content'] as unknown[]) : [];
+    const assistant = record['type'] === 'assistant' || body['role'] === 'assistant';
+    if (assistant) {
+      const message = typeof body['id'] === 'string' ? body['id'] : undefined;
+      events.push({ kind: 'produced', at, ...(message ? { message } : {}) });
+      for (const block of blocks) {
+        if (typeof block !== 'object' || block === null) continue;
+        const part = block as Record<string, unknown>;
+        if ((part['type'] !== 'tool_use' && part['type'] !== 'toolCall') || typeof part['id'] !== 'string') continue;
+        const input = typeof part['input'] === 'object' && part['input'] !== null ? (part['input'] as Record<string, unknown>) : typeof part['arguments'] === 'object' && part['arguments'] !== null ? (part['arguments'] as Record<string, unknown>) : undefined;
+        const detail = detailOf(input);
+        events.push({ kind: 'tool-start', at, id: part['id'], tool: typeof part['name'] === 'string' ? part['name'] : 'a tool', ...(detail ? { detail } : {}), ...(message ? { message } : {}) });
+      }
+      continue;
+    }
+    for (const block of blocks) {
+      if (typeof block !== 'object' || block === null) continue;
+      const part = block as Record<string, unknown>;
+      if (part['type'] === 'tool_result' && typeof part['tool_use_id'] === 'string') events.push({ kind: 'produced', at, call: part['tool_use_id'] });
+    }
+    if (typeof body['toolCallId'] === 'string') events.push({ kind: 'produced', at, call: body['toolCallId'] });
+  }
+  return events;
+}
+
+/** What a call names, on one shortened line, from the input an adapter saw: its command, its path, or its own words. */
+export function callDetail(input: unknown): string | undefined {
+  return detailOf(typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : undefined);
 }
 
 /** What a call names, on one shortened line: its command, its path, or its own words. */

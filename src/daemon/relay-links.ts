@@ -215,7 +215,7 @@ export class RelayLinks {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.initialDelayMs = options.initialDelayMs ?? 1_000;
-    this.maxDelayMs = options.maxDelayMs ?? 5 * 60_000;
+    this.maxDelayMs = options.maxDelayMs ?? RELAY_MAX_DELAY_MS;
     this.readTimeoutMs = options.readTimeoutMs ?? 15_000;
     this.heartbeatMs = options.heartbeatMs ?? 15_000;
     this.env = options.env ?? process.env;
@@ -979,7 +979,7 @@ export class RelayLinks {
       link.state.status = 'reconnecting';
       link.state.since = this.iso();
     }
-    const delay = Math.min(this.maxDelayMs, this.initialDelayMs * 2 ** Math.min(link.state.attempts - 1, 20));
+    const delay = reconnectDelay(link.state.attempts, this.initialDelayMs, this.maxDelayMs);
     link.state.nextAttemptAt = new Date(this.now() + delay).toISOString();
     this.log(`relay: ${was === 'connected' ? 'lost' : 'could not reach'} machine ${link.host}, retry in ${Math.max(1, Math.round(delay / 1000))} s: ${ended.reason}`);
     this.remember(link);
@@ -1268,6 +1268,18 @@ export class RelayLinks {
  */
 function channelAsk(child: RelayRestartChild): boolean {
   return Boolean(child.channelChange?.add?.length || child.channelChange?.remove?.length || child.channelPlan?.added?.length || child.channelPlan?.removed?.length);
+}
+
+/**
+ * The longest a link waits between two attempts. A machine that is off costs
+ * nothing to try, and one that has come back waits out the whole delay, so the
+ * cap stays at a minute (issue #528).
+ */
+export const RELAY_MAX_DELAY_MS = 60_000;
+
+/** How long a link waits before the attempt after `attempts` ended ones: doubling from the first delay, up to the cap. */
+export function reconnectDelay(attempts: number, initialMs: number, maxMs: number = RELAY_MAX_DELAY_MS): number {
+  return Math.min(maxMs, initialMs * 2 ** Math.min(Math.max(attempts, 1) - 1, 20));
 }
 
 /** One sentence that says a far daemon is too old for a request, and which release brings it. */

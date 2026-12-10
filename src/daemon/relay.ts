@@ -7,7 +7,7 @@
 // nothing, and the receipt in each report makes a second delivery harmless.
 import { relayOutboxPath } from '../core/paths.ts';
 import { reportsWaiting } from '../core/relay-register.ts';
-import { listForwards, newReportReceipt, retireAnswerReceipt, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
+import { listForwards, newReportReceipt, verdictReceipt, retireAnswerReceipt, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
 import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
@@ -187,13 +187,13 @@ export class RelayOutbox {
 
   /**
    * A verdict the far judge reached about a child on this machine (issue
-   * #693). It waits on disk like a report until the parent's daemon takes it,
+   * #693), under the receipt `key` gives it. It waits on disk like a report until the parent's daemon takes it,
    * and goes to each connected daemon of that parent now, without waiting for
    * the acknowledgement. Its status and text read as a progress report, for a
    * parent's daemon that predates the field.
    */
-  verdict(record: RelayRecord, verdict: RelayVerdict): void {
-    const entry: ForwardEntry = { receipt: newReportReceipt(), childId: record.childId, parentId: record.parentId, status: 'progress', text: verdictText(record, verdict), at: new Date(this.now()).toISOString(), verdict };
+  verdict(record: RelayRecord, verdict: RelayVerdict, key: string): void {
+    const entry: ForwardEntry = { receipt: verdictReceipt(record.childId, key), childId: record.childId, parentId: record.parentId, status: 'progress', text: verdictText(record, verdict), at: new Date(this.now()).toISOString(), verdict };
     this.keep(entry);
     for (const listener of this.subscribers) if (listener.parentIds.has(entry.parentId)) listener.send(toReport(entry));
   }
@@ -624,6 +624,7 @@ export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, lo
 /** The words a parent's daemon that predates verdicts shows for one, as a progress report. */
 function verdictText(record: RelayRecord, verdict: RelayVerdict): string {
   if (verdict.event === 'stuck') return verdict.call ? `${record.name} has been inside one ${verdict.call.tool} call since ${verdict.call.since}, with no result recorded, on its own machine.` : `${record.name} has produced nothing since ${verdict.quietSince ?? 'its last activity'}, and herdr on its machine has no status for it.`;
+  if (verdict.event === 'judging') return `${record.name} is judged on its own machine from now on, in pane ${verdict.paneId ?? 'unknown'}.`;
   if (verdict.event === 'inactive') return `${record.name} has been quiet since ${verdict.quietSince ?? 'its last activity'} on its own machine.`;
   return `${record.name} finished turn ${verdict.completionSeq ?? 'unnumbered'} on its own machine${verdict.turnFailed ? `, which failed: ${verdict.turnFailed.message}` : ''}.`;
 }

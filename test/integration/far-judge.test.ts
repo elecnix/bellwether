@@ -23,6 +23,10 @@ import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import type { ChildRecord, SpoolReport } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
+import { ActivityBook } from '../../src/core/turn-clock.ts';
+import { RelayJudge } from '../../src/daemon/relay-judge.ts';
+import { saveRelayParentList } from '../../src/core/relay-records.ts';
+import type { RelayVerdict } from '../../src/core/types.ts';
 import { DaemonClient, postReport } from '../../src/daemon/client.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, formatReply, formatRequest } from '../../src/daemon/protocol.ts';
 import { RelayOutbox } from '../../src/daemon/relay.ts';
@@ -200,7 +204,7 @@ const EMPTY_PROMPT = '\u276f \n  \u23f5\u23f5 auto mode on (shift+tab to cycle)\
 
 /** A herdr on child-box that holds the child's pane, at rest on an empty prompt. */
 async function farHerdr(t: test.TestContext): Promise<{ herdr: Awaited<ReturnType<typeof startFakeHerdr>>; client: HerdrClient }> {
-  const agent = (status: string): Record<string, unknown> => ({ pane_id: 'w1:p5', workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: 'term-5', agent: 'claude', agent_status: status, completion_seq: null, state_change_seq: 1 });
+  const agent = (status: string): Record<string, unknown> => ({ pane_id: 'w1:p5', workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: 'term-5', agent: 'claude', agent_status: status, completion_seq: status === 'idle' ? 1 : 0, state_change_seq: 1 });
   let status = 'working';
   const herdr = await startFakeHerdr({
     respond: (request) => {
@@ -216,7 +220,7 @@ async function farHerdr(t: test.TestContext): Promise<{ herdr: Awaited<ReturnTyp
   const client = new HerdrClient({ socketPath: herdr.socketPath });
   (herdr as unknown as { idle: () => void }).idle = () => {
     status = 'idle';
-    herdr.send({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p5', workspace_id: 'w1', agent_status: 'idle', completion_seq: null, state_change_seq: 2 } });
+    herdr.send({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p5', workspace_id: 'w1', agent_status: 'idle', completion_seq: 1, state_change_seq: 2 } });
   };
   return { herdr, client };
 }
@@ -224,6 +228,12 @@ async function farHerdr(t: test.TestContext): Promise<{ herdr: Awaited<ReturnTyp
 
 function connected(relayLinks: RelayLinks, host = 'child-box'): boolean {
   return relayLinks.state(host)?.status === 'connected';
+}
+
+function farTranscript(w: World, cwd: string, session: string, text: string): void {
+  const dir = path.join(path.dirname(w.childHome), '.claude', 'projects', claudeProjectDir(cwd));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })}\n`);
 }
 
 /** The verdict lines the parent's spool holds, oldest first. */
@@ -262,4 +272,93 @@ test('#693: a far pi child that holds one call open past its stuck threshold dra
   await delay(1_500);
   assert.equal(stucks().length, 1, JSON.stringify(verdicts(w)));
   assert.ok(verdicts(w).every((verdict) => verdict.event !== 'idle'), JSON.stringify(verdicts(w)));
+});
+
+test("#693: one turn end of a far child reaches the parent once, from its own machine, with the turn's last message", async (t) => {
+  const w = world(t);
+  const session = '7f3c2a10-aaaa-bbbb-cccc-000000000693';
+  const cwd = '/work/far-judged';
+  farTranscript(w, cwd, session, 'the far machine judged this turn');
+  parentHolds(w, 'c-one', { cwd, session: { kind: 'id', value: session }, harnessSeenAt: new Date().toISOString() });
+  inHome(w.childHome, () => saveRelayRecord({ ...relayRecord('c-one'), cwd }));
+  const { herdr, client } = await farHerdr(t);
+  const { links: relayLinks } = await parentDaemon(w);
+  await until(() => connected(relayLinks), 'the parent to connect to child-box');
+  // The watcher hands over every unread entry at each publish, so an entry counts once, by its receipt.
+  const offered = new Map<string, string>();
+  const events = (): string[] => [...offered.values()];
+  const watcher = inHome(w.parentHome, () => new Watcher({ client, clientFor: async () => client, parentId: PARENT_ID, limits: { idleMs: 40, blockedMs: 20, stuckMs: 60_000 }, tickMs: 15, screenPollMs: 0, relayState: (host) => relayLinks.state(host), onEntries: (list) => {
+    for (const entry of list) offered.set(entry.receipt, `${entry.event}: ${entry.text}`);
+  } }));
+  w.closers.push(() => watcher.stop());
+  watcher.start();
+  // The child's own adapter says hello there, and that machine says it judges the child in its pane.
+  const adapter = await DaemonClient.connect(
+    { harness: 'claude-code', session, cwd, host: 'child-box', depth: 1, herdrSocket: herdr.socketPath, childId: 'c-one', paneId: 'w1:p5' },
+    { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock'), spawn: false },
+  );
+  w.closers.push(() => adapter.close());
+  await until(() => inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-one')?.judgedFar?.paneId === 'w1:p5'), 'the parent to learn that child-box judges the child');
+  (herdr as unknown as { idle: () => void }).idle();
+  await until(() => events().some((line) => line.startsWith('idle:')), 'the idle event', 15_000, () => ({ events: events(), verdicts: verdicts(w), relay: inHome(w.childHome, () => readRelayRecord('c-one')), far: fs.readdirSync(w.childHome).filter((f) => f.endsWith('.log')).map((f) => fs.readFileSync(path.join(w.childHome, f), 'utf8').split('\n').filter((l) => /judge|relay/.test(l)).slice(-8)) }));
+  await delay(1_000);
+  const idles = events().filter((line) => line.startsWith('idle:'));
+  assert.equal(idles.length, 1, idles.join('\n---\n'));
+  assert.match(idles[0] ?? '', /the far machine judged this turn/);
+  assert.equal(verdicts(w).filter((verdict) => verdict.event === 'idle').length, 1, JSON.stringify(verdicts(w)));
+  assert.deepEqual(inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-one')?.turnNotified), { paneId: 'w1:p5', seq: 1 });
+});
+
+test('#693: a far daemon that starts again tells neither the open call nor the pane a second time', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-again'), kind: 'pi', stuckMs: 400 } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-again'], at: new Date().toISOString(), verdicts: true });
+  const { herdr } = await farHerdr(t);
+  const book = new ActivityBook();
+  let clock = Date.now();
+  const sent: RelayVerdict[] = [];
+  const judgeOnce = (): RelayJudge => {
+    const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict) => void sent.push(verdict) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
+    w.closers.push(() => judge.stop());
+    judge.follow({}, 'c-again', 'w1:p5', { session: 'session-c-again', herdrSocket: herdr.socketPath });
+    return judge;
+  };
+  book.note('c-again', 'w1:p5', [{ kind: 'turn-start', at: clock }, { kind: 'tool-start', id: 'call_once', tool: 'bash', detail: 'sleep 999', at: clock }]);
+  const first = judgeOnce();
+  await herdr.waitFor('agent.list');
+  clock += 1_000;
+  for (let pass = 0; pass < 50 && !sent.some((verdict) => verdict.event === 'stuck'); pass += 1) {
+    await first.pass();
+    await delay(20);
+  }
+  first.stop();
+  assert.deepEqual(sent.map((verdict) => verdict.event).filter((event) => event !== 'inactive'), ['judging', 'stuck']);
+  assert.equal(readRelayRecord('c-again')?.stuckCall, 'call_once', 'the call went on the record before the verdict');
+  assert.equal(readRelayRecord('c-again')?.judging, 'w1:p5');
+
+  const second = judgeOnce();
+  await delay(200);
+  clock += 1_000;
+  for (let pass = 0; pass < 5; pass += 1) await second.pass();
+  assert.deepEqual(sent.map((verdict) => verdict.event).filter((event) => event !== 'inactive'), ['judging', 'stuck'], JSON.stringify(sent));
+});
+
+test('#693: a far daemon sends no verdict to a parent whose daemon never said it takes them', async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-older'), kind: 'pi', stuckMs: 400 } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-older'], at: new Date().toISOString() });
+  const { herdr } = await farHerdr(t);
+  const book = new ActivityBook();
+  let clock = Date.now();
+  const sent: RelayVerdict[] = [];
+  const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict) => void sent.push(verdict) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
+  w.closers.push(() => judge.stop());
+  book.note('c-older', 'w1:p5', [{ kind: 'tool-start', id: 'call_old', tool: 'bash', at: clock }]);
+  judge.follow({}, 'c-older', 'w1:p5', { session: 'session-c-older', herdrSocket: herdr.socketPath });
+  await herdr.waitFor('agent.list');
+  await delay(100);
+  clock += 5_000;
+  for (let pass = 0; pass < 3; pass += 1) await judge.pass();
+  assert.deepEqual(sent, []);
+  assert.equal(readRelayRecord('c-older')?.stuckCall, undefined);
 });

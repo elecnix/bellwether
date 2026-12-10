@@ -521,6 +521,12 @@ export interface ChildRecord {
    * id names one call of one run, so a later run's calls never match it.
    */
   readonly stuckCall?: string;
+  /**
+   * The pane in which the child's own machine judges its turns and sends each
+   * verdict (issue #693). While it names the child's pane, the parent's
+   * watcher offers no stuck, inactive or idle event of its own for the child.
+   */
+  readonly judgedFar?: { paneId: string; since: string; after?: number };
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */
@@ -1455,7 +1461,8 @@ export interface OutboxEntry {
  * from these fields, as it words its own.
  */
 export interface RelayVerdict {
-  event: 'stuck' | 'inactive' | 'idle';
+  /** `judging` says that machine judges the child in `paneId` from now on, and carries no event for the parent. */
+  event: 'judging' | 'stuck' | 'inactive' | 'idle';
   /** herdr's status for the child on its own machine when the verdict was reached. */
   status?: string;
   /** When the quiet that a stuck or inactive verdict speaks for began. */
@@ -1464,7 +1471,11 @@ export interface RelayVerdict {
   call?: { id: string; tool: string; detail?: string; since: string };
   /** For an inactive verdict: how many notices this quiet spell has sent, this one included. */
   notices?: number;
-  /** For an idle verdict: the turn number herdr gave, and the pane that ran it. */
+  /**
+   * For an idle verdict: the turn number herdr gave, and the pane that ran it.
+   * For a judging verdict: the pane, and the turn number that machine counts
+   * after, whose end and every earlier one stay the parent's to tell.
+   */
   completionSeq?: number;
   paneId?: string;
   /** For an idle verdict: the provider or authentication error the turn ended on, with `firstTurn` when the pane had finished none. */

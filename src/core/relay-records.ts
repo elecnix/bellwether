@@ -115,6 +115,11 @@ export interface RelayRecord {
    */
   stuckCall?: string;
   /**
+   * The pane this machine told the parent it judges the child in, written
+   * before that verdict goes in the outbox (issue #693).
+   */
+  judging?: string;
+  /**
    * The newest turn this machine sent an idle verdict for, with the pane that
    * ran it, written before the verdict goes in the outbox (issue #693).
    */
@@ -190,6 +195,17 @@ export function retireAnswerReceipt(requestId: string): string {
   return `rr-${requestId}`;
 }
 
+/**
+ * The receipt of a verdict the far judge sends, from what it tells: the pane
+ * it judges in, the call it names or the turn it ends (issue #693). A daemon
+ * that stops between appending the entry and writing the relay record sends
+ * it again after its start under the same receipt, and the parent's daemon
+ * takes a receipt once (model/FarJudge.tla, FreshReceipts).
+ */
+export function verdictReceipt(childId: string, key: string): string {
+  return `rv-${crypto.createHash('sha256').update(`${childId}\0${key}`).digest('hex').slice(0, 16)}`;
+}
+
 export function newReportReceipt(): string {
   return `rp-${crypto.randomBytes(8).toString('hex')}`;
 }
@@ -231,6 +247,8 @@ export interface RelayParentList {
   parentId: string;
   childIds: string[];
   at: string;
+  /** Whether the parent's daemon said, at its last subscribe, that it takes verdicts (issue #693). */
+  verdicts?: boolean;
 }
 
 export function readRelayParentList(parentId: string): RelayParentList | undefined {

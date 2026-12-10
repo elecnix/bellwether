@@ -31,6 +31,7 @@ import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayJudge } from './relay-judge.ts';
+import { RELAY_VERDICT } from '../core/tool-names.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
@@ -2240,7 +2241,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // one whose children are no longer here, which is no longer the list that
         // was saved for it (issue #445). A subscribe with no `children` at all is
         // from a daemon before the field and says nothing (issue #439).
-        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString() });
+        // Whether that parent's daemon takes the verdicts this machine reaches about its children (issue #693).
+        const verdicts = request.takes?.includes(RELAY_VERDICT) === true;
+        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}) });
         if (request.children) {
           const listed = new Set(request.children.map((list) => list.parentId));
           for (const parentId of parentIds) if (!listed.has(parentId)) removeRelayParentList(parentId);

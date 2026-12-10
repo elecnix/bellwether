@@ -46,8 +46,7 @@ import { endingOf } from './link-ending.ts';
 import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
 import { agentNamed } from './placement.ts';
 import { DEFAULT_INACTIVE_MS, INACTIVE_BATCH_WAIT_MS, batchedNotice, inactiveDueAfter, releasable } from './inactivity.ts';
-import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
-import { RELAY_VERDICT } from './tool-names.ts';
+import { busyAt, inactiveNoticed, judgedFarFrom, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
 import { cleanupDone, cleanupExpired, cleanupLeft, cleanupSuperseded } from './cleanup-pending.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 
@@ -1307,8 +1306,12 @@ export class Watcher {
       // A child its own machine judges gets its stuck, inactive and idle
       // events from there (issue #693), so a turn end reaches the parent from
       // one source. The parent still answers a dialog and reads an exit.
-      if (event !== 'blocked' && event !== 'exited' && this.judgedFar(child)) {
-        this.states.set(child.id, next);
+      if (event !== 'blocked' && event !== 'exited' && this.judgedFar(child, event ?? 'stuck', seqHere(child))) {
+        // The state keeps the turn this watcher last told, not the one it
+        // passed over, so the record never claims a turn the parent heard
+        // from nobody. A verdict read while this pass waited set it last.
+        const latest = this.states.get(child.id);
+        this.states.set(child.id, { ...next, reportedFor: latest && latest.paneId === next.paneId ? latest.reportedFor : state.reportedFor });
         continue;
       }
       // A pane herdr closed with no event reaching this watcher, as a
@@ -2014,6 +2017,19 @@ export class Watcher {
     const state = held && held.paneId === child.paneId ? held : seedFor(child, now, { crossed: held !== undefined });
     const call = verdict.call ? { id: verdict.call.id, tool: verdict.call.tool, since: Date.parse(verdict.call.since), ...(verdict.call.detail ? { detail: verdict.call.detail } : {}) } : undefined;
     const quietSince = verdict.quietSince ? Date.parse(verdict.quietSince) : now;
+    if (verdict.event === 'judging') {
+      // No event for the parent: from here on that machine's verdicts speak
+      // for this pane. A second announcement for the pane, from a daemon there
+      // that stopped before it wrote the first down, can name a later base
+      // turn, and the parent keeps the higher one, so every turn up to it
+      // stays its own to tell (FarJudge.tla).
+      const pane = verdict.paneId;
+      if (!pane || pane !== child.paneId) return;
+      const held = child.judgedFar?.paneId === pane ? child.judgedFar : undefined;
+      const after = held?.after === undefined ? verdict.completionSeq : verdict.completionSeq === undefined ? held.after : Math.max(held.after, verdict.completionSeq);
+      if (!held || held.after !== after) updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after));
+      return;
+    }
     if (verdict.event === 'stuck') {
       // That machine wrote the call before it sent the verdict, and this record keeps it too, so a copy never tells one call twice.
       if (call && child.stuckCall === call.id) return;
@@ -2029,6 +2045,8 @@ export class Watcher {
     } else {
       const seq = verdict.completionSeq;
       const pane = verdict.paneId ?? child.paneId;
+      // This watcher told that turn itself before it read that the child's machine judges it.
+      if (seq !== undefined && child.turnNotified?.paneId === pane && child.turnNotified.seq >= seq) return;
       if (verdict.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, verdict.turnFailed));
       else if (child.turnFailed) updateChild(this.parentId, child.id, (entry) => turnFailed(entry, undefined));
       if (seq !== undefined && pane === child.paneId) {
@@ -2043,20 +2061,19 @@ export class Watcher {
   }
 
   /**
-   * Whether the child's own machine judges it and sends each verdict (issue
-   * #693). Once a link there names the feature, the watcher holds to that for
-   * its life, so a dropped link never leaves the parent judging the child by
-   * the screen while that machine's verdicts wait to cross.
+   * Whether the child's own machine judges this event and sends it as a
+   * verdict (issue #693): that machine said so for the pane the child runs in
+   * now. A turn up to the one it counts after stays this watcher's to tell,
+   * so a turn that ended as that machine began is never told by neither
+   * side (FarJudge.tla, StopAtJudging). The record is read again, because a
+   * verdict read from the spool while this pass waited may have changed it.
    */
-  private judgedFar(child: ChildRecord): boolean {
-    const host = hostOf(child);
-    if (host === LOCAL_HOST) return false;
-    if (this.relayState?.(host)?.farFeatures?.includes(RELAY_VERDICT)) this.verdictHosts.add(host);
-    return this.verdictHosts.has(host);
+  private judgedFar(child: ChildRecord, event: ChildEventKind, seq: number | undefined): boolean {
+    if (hostOf(child) === LOCAL_HOST) return false;
+    const judged = (readParent(this.parentId)?.children.find((entry) => entry.id === child.id) ?? child).judgedFar;
+    if (!judged || judged.paneId !== child.paneId) return false;
+    return !(event === 'idle' && judged.after !== undefined && seq !== undefined && seq <= judged.after);
   }
-
-  /** The machines whose daemon sends verdicts, as judgedFar learned them. */
-  private readonly verdictHosts = new Set<string>();
 
   /**
    * A give this session made, read from the spool line it wrote for the

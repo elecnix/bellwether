@@ -410,6 +410,14 @@ export interface RelaySubscribeRequest {
    * nothing it already handed over (issue #428).
    */
   drain?: boolean;
+  /**
+   * What this parent's daemon takes from the machine beyond reports, by
+   * feature name. `relay-report.verdict` says it takes the verdicts that
+   * machine reaches about its children (issue #693). A daemon from before
+   * the field leaves it out, and the machine sends it no verdict, so it goes
+   * on judging its children itself.
+   */
+  takes?: string[];
 }
 
 /**
@@ -899,6 +907,9 @@ export interface RelayRegisterRequest {
   cwd?: string;
   brief?: string;
   registeredAt: string;
+  /** The thresholds the parent set for the child (issue #693). A verb from before the field leaves both out. */
+  stuckMs?: number;
+  inactiveMs?: number;
 }
 
 /**
@@ -1625,6 +1636,11 @@ function parseRelayReport(value: unknown): RelayReport | undefined {
   };
 }
 
+/** A threshold in milliseconds: a whole number above zero, else nothing. */
+function positiveMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -1830,7 +1846,8 @@ export function parseRequest(line: string): DaemonRequest {
       }
       const parentIds = Array.isArray(value['parentIds']) ? value['parentIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const children = relayChildren(value['children']);
-      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}) };
+      const takes = Array.isArray(value['takes']) ? value['takes'].filter((entry): entry is string => typeof entry === 'string') : undefined;
+      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}), ...(takes ? { takes } : {}) };
     }
     case 'relay-ack': {
       const receipt = text(value['receipt']);
@@ -2165,7 +2182,9 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !childId || !name || !kind || !parentId || !registeredAt) throw new ProtocolError('invalid_relay_register', 'a relay-register request needs an id, a child id, a name, a kind, a parent id and a start time');
       const cwd = text(value['cwd']);
       const brief = text(value['brief']);
-      return { type: 'relay-register', id, childId, name, kind, parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt };
+      const stuckMs = positiveMs(value['stuckMs']);
+      const inactiveMs = positiveMs(value['inactiveMs']);
+      return { type: 'relay-register', id, childId, name, kind, parentId, ...(cwd ? { cwd } : {}), ...(brief ? { brief } : {}), registeredAt, ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) };
     }
     case 'relay-cleanup': {
       const id = text(value['id']);

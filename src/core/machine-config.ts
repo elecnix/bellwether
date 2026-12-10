@@ -21,11 +21,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { ChannelRefused } from './channels.ts';
-import { withConfigLock, writeConfigDocument } from './channel-config.ts';
+import { withConfigLock, writeConfigDocument } from './config-lock.ts';
 import { configHome, defaultSocket, HerdrClient, sessionSocket, socketOfMachineHerdr } from './herdr-client.ts';
 import { machineConfigPath, readMachineConfig, readMachineDocument, type MachineHerdr, type SeededFrom } from './machine-file.ts';
 import { bellwetherHome } from './paths.ts';
+
+/** The machine file could not be written as asked, with the reason and what to do. */
+export class MachineConfigRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MachineConfigRefused';
+  }
+}
 
 export { machineConfigPath, readMachineConfig };
 
@@ -168,7 +175,7 @@ export function setMachineHerdr(herdr: { session: string } | { socket: string },
   const file = machineConfigPath(env);
   withConfigLock(options.home ?? bellwetherHome(), () => {
     const read = readMachineDocument(file);
-    if (!read.doc) throw new ChannelRefused(`${read.problem}. Fix or remove it first; nothing was written.`);
+    if (!read.doc) throw new MachineConfigRefused(`${read.problem}. Fix or remove it first; nothing was written.`);
     writeConfigDocument(file, { ...read.doc, herdr });
   });
   return file;

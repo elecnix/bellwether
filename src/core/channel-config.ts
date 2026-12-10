@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isAlive } from '../daemon/lock.ts';
+import { ConfigLockHeld, withConfigLock as withSharedLock, writeConfigDocument } from './config-lock.ts';
 import { ChannelRefused, channelEntryForms, channelEntryProblem, harnessKindsFor, namesOwn, type ConfigProblem, type LaunchConfig } from './channels.ts';
 import { harnesses, requireHarness, type HarnessEntry } from './harnesses/index.ts';
 import { bellwetherHome } from './paths.ts';
@@ -523,76 +523,20 @@ function sectionChannels(doc: Record<string, unknown>, kind: string): string[] {
   return existing as string[];
 }
 
-/** Write a config document: a temporary file beside it, then a rename, so a reader sees the old document or the new one. */
-export function writeConfigDocument(file: string, doc: Record<string, unknown>): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`);
-  try {
-    fs.renameSync(temp, file);
-  } catch (error) {
-    fs.rmSync(temp, { force: true });
-    throw error;
-  }
-}
-
-/** How long a command waits for another writer, and when a lock whose holder is gone counts as free. */
-const LOCK_WAIT_MS = 5_000;
-const LOCK_STALE_MS = 30_000;
-
-/** The lock file that serializes everything that writes the document, under the home. */
-export function configLockPath(home: string = bellwetherHome()): string {
-  return path.join(home, 'locks', 'channel-config.lock');
-}
-
-/** Wait without an event-loop timer, so a synchronous read and write stay one step. */
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
+/** Write a config document through the temporary file and the rename every writer beside it shares. */
+export { writeConfigDocument, configLockPath } from './config-lock.ts';
 
 /**
- * Run one read and write of the document while holding the lock, so a
- * command's change and the daemon's move cannot both write the file from the
- * same old copy. A lock whose holder is gone, or that is older than any write,
- * is taken over.
+ * Run one read and write of the document while holding the lock every writer
+ * beside it shares, with the refusal a channel command gives when another
+ * process holds it past the wait.
  */
 export function withConfigLock<T>(home: string, work: () => T): T {
-  const file = configLockPath(home);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const token = JSON.stringify({ pid: process.pid, at: Date.now() });
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      const fd = fs.openSync(file, 'wx', 0o600);
-      fs.writeSync(fd, `${token}\n`);
-      fs.closeSync(fd);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      let holder: { pid?: number; at?: number } | undefined;
-      try {
-        holder = JSON.parse(fs.readFileSync(file, 'utf8')) as { pid?: number; at?: number };
-      } catch {
-        holder = undefined;
-      }
-      const alive = typeof holder?.pid === 'number' && isAlive(holder.pid);
-      const age = typeof holder?.at === 'number' ? Date.now() - holder.at : Number.POSITIVE_INFINITY;
-      if (!alive || age > LOCK_STALE_MS) {
-        fs.rmSync(file, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) throw new ChannelRefused(`${file} is held by process ${holder?.pid ?? 'unknown'}, which is writing the same file. Wait for it, or remove the lock once that process is gone.`);
-      sleepSync(20);
-    }
-  }
   try {
-    return work();
-  } finally {
-    try {
-      if (fs.readFileSync(file, 'utf8').trim() === token) fs.rmSync(file, { force: true });
-    } catch {
-      // Already gone.
-    }
+    return withSharedLock(home, work);
+  } catch (error) {
+    if (error instanceof ConfigLockHeld) throw new ChannelRefused(error.message);
+    throw error;
   }
 }
 

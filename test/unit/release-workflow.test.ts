@@ -38,12 +38,56 @@ test('a publish is never cancelled halfway', () => {
   assert.match(concurrency, /cancel-in-progress: false/);
 });
 
+/** The text of one job under `jobs:`, up to the next job. */
+function job(text: string, name: string): string {
+  const start = text.indexOf(`\n  ${name}:\n`);
+  assert.ok(start >= 0, `no job ${name} in the workflow`);
+  const rest = text.slice(start + 1);
+  const end = rest.slice(1).search(/\n {2}(?:# |[a-z])/);
+  return end < 0 ? rest : rest.slice(0, end + 1);
+}
+
 test('the job runs where npm accepts an OIDC token, in the environment the trust names', () => {
-  assert.match(workflow, /^ {4}runs-on: ubuntu-latest$/m, 'npm refuses a self-hosted runner');
-  assert.match(workflow, /^ {4}environment: npm$/m);
-  assert.match(workflow, /^ {6}id-token: write$/m);
+  const publish = job(workflow, 'publish');
+  assert.match(publish, /^ {4}runs-on: ubuntu-latest$/m, 'npm refuses a self-hosted runner');
+  assert.match(publish, /^ {4}environment: npm$/m);
+  assert.match(publish, /^ {6}id-token: write$/m);
   assert.match(block(workflow, 'permissions'), /contents: read/);
-  assert.doesNotMatch(workflow, /contents: write|NPM_TOKEN|NODE_AUTH_TOKEN:/, 'the publish needs no token and no write to the repository');
+  assert.doesNotMatch(publish, /contents: write/, 'the publish needs no write to the repository');
+  assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN:/, 'the publish needs no token');
+});
+
+// Issue #734: the plugin job is the one that writes, to the plugin branch and
+// its tag. It runs after the npm job, and its token reaches the push alone.
+test('only the plugin job writes to the repository, and its token reaches only the step that pushes', () => {
+  const plugin = job(workflow, 'plugin');
+  assert.match(plugin, /^ {4}needs: publish$/m);
+  assert.match(plugin, /^ {6}contents: write$/m);
+  assert.doesNotMatch(plugin, /id-token|environment:/, 'the plugin job holds no npm trust');
+  assert.equal([...workflow.matchAll(/contents: write/g)].length, 1, 'one job writes');
+  assert.match(plugin, /npm ci --ignore-scripts/, 'no package script runs in the job that writes');
+  assert.equal([...plugin.matchAll(/github\.token|secrets\./g)].length, 1, 'the token appears once');
+  const steps = plugin.split(/\n {6}- /);
+  const holder = steps.filter((step) => step.includes('github.token'));
+  assert.equal(holder.length, 1);
+  assert.match(holder[0]!, /plugin-branch\.ts publish "\$version" \\\n\s+--tree /, 'the push step builds nothing');
+  assert.match(plugin, /scripts\/plugin-build\.ts --out/, 'an earlier step builds the tree');
+  assert.match(plugin, /plugin-branch\.ts verify "\$version"/, 'the job installs from the tag it pushed');
+});
+
+// A token on a command line sits in the process arguments, and git echoes a
+// remote URL that holds one in its errors. The push token reaches the push step
+// through its environment alone, and scripts/plugin-branch.ts hands it to git
+// as an http.extraheader set in git's environment (issue #734).
+test('no run line interpolates a token: the push step takes it from its environment, against the plain https remote', () => {
+  const runs = workflow.split(/\n {8}run: /).slice(1).map((step) => step.split(/\n {6}- /)[0]!);
+  assert.ok(runs.length > 0, workflow);
+  for (const run of runs) {
+    assert.doesNotMatch(run, /github\.token|secrets\.|PUSH_TOKEN|x-access-token/, `a run line names the token:\n${run}`);
+  }
+  const plugin = job(workflow, 'plugin');
+  assert.match(plugin, /^ {10}PUSH_TOKEN: \$\{\{ github\.token \}\}$/m, 'the push step holds the token in its env');
+  assert.match(plugin, /--remote "https:\/\/github\.com\/\$\{GITHUB_REPOSITORY\}\.git"/, 'the remote is the plain https URL');
 });
 
 test('the workflow pins the same action commits as ci, keeps no credentials, and caches nothing', () => {

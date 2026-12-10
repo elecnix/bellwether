@@ -42,6 +42,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `PeerLink.tla` | Two links of one pair of running sessions (issue #686): the probe of the target's book, the token each link chooses, the far write, the caller's own write last, and two links that start at the pair's two ends at once |
 | `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
 | `StuckCall.tla` | The stuck notice for one tool call (issue #693): a call the harness's record shows open, its age from its own start, the one notice past the stuck threshold, the call id the record keeps, and a daemon that crashes between the record and the offer |
+| `QuietCall.tla` | A quiet stretch with one call open, where the call's stuck notice and the inactivity steps meet (issue #693): the step the stuck event stands for, the record's two writes before the offer, and a restart between any two of them |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, the wrong order that loses the child, and the child on another machine that exited before this machine could free it |
 | `MissedClose.tla` | A pane herdr closed with no event reaching the watcher: the stuck and inactivity backstops, the check of the pane before an alert, and the record that ends when herdr no longer lists it |
 | `CardGate.tla` | The cards a retirement leaves in the person's inbox: the open card, the answer nobody read, the refusal that names them, and the caller's word to orphan them |
@@ -635,6 +636,18 @@ The steps are time passing, a call that starts and one that returns, the stuck n
 | `StuckPastThreshold` | Breaks in 45 states, on `Tick, Tick, StartCall, Stuck`, with `IdleGapCounts` on | **Holds**, 2,108 states | **A stuck event speaks only for a call older than the threshold.** The age counts from the call's own start, so the quiet before a turn is never charged to its first call. |
 
 `StuckCall.cfg` runs both invariants together. Each `StuckCall-<Invariant>.cfg` runs one, and the calibrations are `StuckCallStuckWriteAfterPublish-OneStuckPerCall.cfg` and `StuckCallIdleGapCounts-StuckPastThreshold.cfg`.
+
+### The call's notice beside the inactivity steps, at 1a173ce
+
+`QuietCall.tla` composes the two specs above at small bounds, because the classifier's stuck branch also writes the inactivity fields when a step is due in the same pass, and a split spec cannot show that interleaving. When the stuck event for a call comes due together with an inactivity step, the classifier counts that step as spoken, so the stuck event stands for it. The watcher then writes the call's id and the spell's count on the record, each before the offer.
+
+The bounds are one child, one call open for the whole stretch, one threshold for both rules, two inactivity steps and one restart. A call that returns is activity and starts a new spell, so the stretch ends there.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneNoticePerStep` | Breaks in 63 states, on `Tick, Tick, StuckPass, WriteTold, WriteNotices, Offer, InactivePass, WriteNotices, Offer`, with `StuckNoMark` on | **Holds**, 82 distinct states | **Each step of a quiet stretch gets one notice: a stuck event for the call or an inactive event, never both.** A stuck branch that left the step unmarked would let the next pass repeat the same step as an inactive event. |
+
+`QuietCall.cfg` and `QuietCall-OneNoticePerStep.cfg` run the invariant, and `QuietCallStuckNoMark-OneNoticePerStep.cfg` is the calibration.
 
 ### A peer link, at PEERLINK_COMMIT
 

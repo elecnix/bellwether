@@ -13,7 +13,7 @@ import { schedulePath } from '../../src/core/paths.ts';
 import { FILES_SELECTION, KNOWN_BACKENDS, STORE_INTERFACE, type Store } from '../../src/core/store/interface.ts';
 import { openStore, readSelection, StoreRefused } from '../../src/core/store/index.ts';
 import { FilesStore } from '../../src/core/store/files/store.ts';
-import { FilesHarness, LooseStore, StaleStore, tornWrite } from '../fixtures/store-harness.ts';
+import { FilesHarness, joiningAppend, LooseStore, StaleStore, tornWrite } from '../fixtures/store-harness.ts';
 
 function run(harness: FilesHarness, entry: StoreCase): void {
   try {
@@ -30,7 +30,7 @@ test('every promise in docs/storage.md has a case', () => {
   }
 });
 
-test('backend 1 keeps every promise, except the spool defect the page names', () => {
+test('backend 1 keeps every promise', () => {
   const harness = new FilesHarness();
   const unkept: string[] = [];
   for (const entry of CONFORMANCE) {
@@ -47,7 +47,7 @@ test('backend 1 keeps every promise, except the spool defect the page names', ()
       harness.cleanup();
     }
   }
-  assert.deepEqual(unkept, ['a report written after a call that stopped inside an append is readable'], 'only the report a crash inside an append leaves half written is unkept on backend 1');
+  assert.deepEqual(unkept, [], 'backend 1 marks no case unkept, now that an append starts its own line (issue #485)');
 });
 
 test('the suite fails a backend that writes a record in place', () => {
@@ -62,7 +62,24 @@ test('the suite fails a backend that changes a record from an older copy', () =>
 
 test('the suite fails a backend that ignores a report receipt', () => {
   const failures = failingCaseNames(new FilesHarness({ make: (home, selection, io) => new LooseStore({ home, selection, io }) }));
-  assert.deepEqual(failures, ['a report with a receipt applies once, and a retry says it was a duplicate'], 'a report applied twice breaks the one-application promise');
+  assert.deepEqual(
+    failures,
+    ['a report with a receipt applies once, and a retry says it was a duplicate', 'a report whose append stopped partway applies once when it is tried again'],
+    'a report applied twice breaks the one-application promise',
+  );
+});
+
+test('the suite fails a backend whose append joins the half line a crash left', () => {
+  const failures = failingCaseNames(new FilesHarness({ fault: joiningAppend }));
+  assert.deepEqual(
+    failures,
+    [
+      'a report written after a call that stopped inside an append is readable',
+      'a report whose append stopped partway applies once when it is tried again',
+      'an event a crash stopped is neither in the inbox nor in the cursor, and the next commit reads whole',
+    ],
+    'an append that does not start its own line loses the line after a torn one, in the spool and in a watch inbox (issue #485)',
+  );
 });
 
 function failingCaseNames(harness: FilesHarness): string[] {

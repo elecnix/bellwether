@@ -4,6 +4,7 @@
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
 import { translateCall } from '../core/agent-patch.ts';
+import { tightenHome } from '../core/private-modes.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
 import { locateHerdr } from '../core/herdr-bin.ts';
@@ -275,6 +276,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (await canConnect(options.socketPath)) throw new DaemonRunning(options.socketPath, home, readLock(home));
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
+
+  // A home a release before issue #487 wrote keeps 0644 records and 0755
+  // directories until something writes them again, so the daemon narrows them
+  // once here, before it serves anyone.
+  try {
+    const narrowed = tightenHome(home);
+    if (narrowed.length) log(`private modes: narrowed ${narrowed.length} path${narrowed.length === 1 ? '' : 's'} under ${home} to 0600 or 0700 (issue #487)`);
+  } catch (error) {
+    log(`private modes: could not narrow ${home}: ${(error as Error).message}`);
+  }
 
   // The machine's channel list moved from a text file to the JSON config with
   // 0.1.26 (issue #572). A daemon from this release is the first process that

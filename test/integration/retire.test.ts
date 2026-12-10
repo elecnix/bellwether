@@ -810,7 +810,7 @@ test('a child whose working directory is gone is named by agent_read and request
   assert.equal(read.split('\n')[0], gone);
 
   await assert.rejects(runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller), (error: Error) => {
-    assert.equal(error.message, 'Your working directory /work/x/feat-x no longer exists, so a harness that starts each command there fails every shell command, and there is no worktree left to retire. Call parent_report, which needs no shell, to tell your parent, and ask it to close you with agent_stop. Nothing was written.');
+    assert.equal(error.message, 'The worktree check failed: Your working directory /work/x/feat-x no longer exists, so a harness that starts each command there fails every shell command, and there is no worktree left to retire. Call parent_report, which needs no shell, to tell your parent, and ask it to close you with agent_stop. Nothing was written.');
     return true;
   });
   assert.equal(w.child().retireRequestedAt, undefined);

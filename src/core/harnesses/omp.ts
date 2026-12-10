@@ -28,6 +28,7 @@ import { lastAssistantMessage, locateSessionPath } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
 import type { HarnessEntry, HerdrRequester } from './types.ts';
+import { OMP } from './kinds.ts';
 
 /**
  * The variable that turns off omp's first-run setup wizard. The wizard asks
@@ -81,10 +82,7 @@ export async function requireOmpIntegration(herdr: HerdrRequester | undefined, n
 }
 
 export const omp: HarnessEntry = {
-  kind: 'omp',
-  harness: 'omp',
-  label: 'omp',
-  since: { protocol: 4, version: '0.1.5' },
+  ...OMP,
   // The brief arrives through the child's Bellwether extension as a message.
   brief: { where: 'prompts' },
   // omp takes the model alone, as `provider/id` or a name it matches; --provider is its legacy flag.

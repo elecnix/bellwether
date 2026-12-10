@@ -37,6 +37,7 @@ import type { RelayConsultAnswer, RelayConsultAsk } from '../core/knowledge-resu
 import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRestartChild } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
+import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
 import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
@@ -85,7 +86,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -191,6 +192,12 @@ export class RelayLinks {
   private readonly heartbeatMs: number;
   private readonly env: NodeJS.ProcessEnv;
   private readonly links = new Map<string, Link>();
+  /**
+   * Each link this daemon closed because no live work needed it, keyed as
+   * `links` is, until a spawn opens it again or the daemon stops. Only memory
+   * holds it: a daemon that restarted closed nothing yet (issue #699).
+   */
+  private readonly closed = new Map<string, RelayHostState>();
   /** Hosts a read holds open, though no child there needs a connection. */
   private readonly pins = new Map<string, number>();
   /** The names herdr has given this daemon's machines, so every spelling of one compares as one machine (issue #396). */
@@ -215,7 +222,7 @@ export class RelayLinks {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.initialDelayMs = options.initialDelayMs ?? 1_000;
-    this.maxDelayMs = options.maxDelayMs ?? 5 * 60_000;
+    this.maxDelayMs = options.maxDelayMs ?? RELAY_MAX_DELAY_MS;
     this.readTimeoutMs = options.readTimeoutMs ?? 15_000;
     this.heartbeatMs = options.heartbeatMs ?? 15_000;
     this.env = options.env ?? process.env;
@@ -259,6 +266,7 @@ export class RelayLinks {
     this.stopped = true;
     for (const link of this.links.values()) this.close(link, 'the daemon is stopping');
     this.links.clear();
+    this.closed.clear();
   }
 
   /** The machines this daemon holds a connection to now (issue #310). */
@@ -285,8 +293,15 @@ export class RelayLinks {
   }
 
   /** The state of every connection, for doctor and the log. */
-  states(): RelayHostState[] {
-    return [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] })).sort((a, b) => a.host.localeCompare(b.host));
+  /**
+   * Every open link's state. With `closed`, each link this daemon closed for no
+   * live work follows, so a reader that asks hears why a machine has no
+   * connection; a watcher and an observer read the open ones (issue #699).
+   */
+  states(options: { closed?: boolean } = {}): RelayHostState[] {
+    const open = [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] }));
+    const closed = options.closed ? [...this.closed.values()].map((entry) => ({ ...entry, children: [] })) : [];
+    return [...open, ...closed].sort((a, b) => a.host.localeCompare(b.host));
   }
 
   /**
@@ -360,6 +375,7 @@ export class RelayLinks {
       // Ended rather than killed: an acknowledgement written just before, such as the last one a drain waited for, still reaches the far daemon.
       this.close(link, 'no child there needs it', true);
       this.links.delete(key);
+      this.closed.set(key, closedState(link.state, this.iso()));
       this.statusChanged();
       this.log(`relay: closed the connection to machine ${link.host}, which runs no child this daemon waits for`);
     }
@@ -670,6 +686,25 @@ export class RelayLinks {
     return this.ask(host, 'relay-watch', (id) => ({ type: 'relay-watch', id, parentId, childId, args }));
   }
 
+  /**
+   * Send a depth grant to the machine a child runs on (issue #610). A daemon
+   * there that predates the request is refused by name, and a refusal there
+   * comes back as an answer, so only a lost answer throws anything else.
+   */
+  async depth(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine takes its grant here');
+    const text = await this.ask(host, 'relay-depth', (id) => ({ type: 'relay-depth', id, ...ask }));
+    let answer: Partial<{ ceiling: unknown; refused: unknown }>;
+    try {
+      answer = JSON.parse(text) as typeof answer;
+    } catch {
+      throw new Error(`machine ${host} answered the depth grant with ${JSON.stringify(text.slice(0, 120))}`);
+    }
+    if (typeof answer.refused === 'string') return { refused: answer.refused };
+    if (typeof answer.ceiling !== 'number') throw new Error(`machine ${host} answered the depth grant with ${JSON.stringify(text.slice(0, 120))}`);
+    return { ceiling: answer.ceiling };
+  }
+
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
   private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string): Promise<string> {
     // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
@@ -689,7 +724,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -853,6 +888,8 @@ export class RelayLinks {
     const key = this.names.identity(host);
     const shown = this.names.label(key) ?? host;
     const remembered = this.memoryFor(key, shown);
+    // Live work opens the link again, and its close is no longer what holds there (issue #699).
+    this.closed.delete(key);
     const link: Link = {
       key,
       host: shown,
@@ -979,7 +1016,7 @@ export class RelayLinks {
       link.state.status = 'reconnecting';
       link.state.since = this.iso();
     }
-    const delay = Math.min(this.maxDelayMs, this.initialDelayMs * 2 ** Math.min(link.state.attempts - 1, 20));
+    const delay = reconnectDelay(link.state.attempts, this.initialDelayMs, this.maxDelayMs);
     link.state.nextAttemptAt = new Date(this.now() + delay).toISOString();
     this.log(`relay: ${was === 'connected' ? 'lost' : 'could not reach'} machine ${link.host}, retry in ${Math.max(1, Math.round(delay / 1000))} s: ${ended.reason}`);
     this.remember(link);
@@ -1268,6 +1305,42 @@ export class RelayLinks {
  */
 function channelAsk(child: RelayRestartChild): boolean {
   return Boolean(child.channelChange?.add?.length || child.channelChange?.remove?.length || child.channelPlan?.added?.length || child.channelPlan?.removed?.length);
+}
+
+/** Why a link with no live work closed, as relay-status says it (issue #699). */
+export const NO_LIVE_WORK = 'no live work: no child of a parent here runs there, every report there was drained since the last exit, no freed or linked peer is there, and no read waits on it';
+
+/**
+ * What relay-status gives for a link this daemon closed for no live work: when
+ * it closed, why, and the last connection and drain, which stay true after the
+ * close. An attempt, an error or a far build belongs to the connection that
+ * ended, so none of them carries over.
+ */
+function closedState(state: RelayHostState, at: string): RelayHostState {
+  return {
+    host: state.host,
+    ...(state.target ? { target: state.target } : {}),
+    status: 'closed',
+    since: at,
+    closedAt: at,
+    closedReason: NO_LIVE_WORK,
+    attempts: 0,
+    children: [],
+    ...(state.lastConnectedAt ? { lastConnectedAt: state.lastConnectedAt } : {}),
+    ...(state.lastDrainAt ? { lastDrainAt: state.lastDrainAt } : {}),
+  };
+}
+
+/**
+ * The longest a link waits between two attempts. A machine that is off costs
+ * nothing to try, and one that has come back waits out the whole delay, so the
+ * cap stays at a minute (issue #528).
+ */
+export const RELAY_MAX_DELAY_MS = 60_000;
+
+/** How long a link waits before the attempt after `attempts` ended ones: doubling from the first delay, up to the cap. */
+export function reconnectDelay(attempts: number, initialMs: number, maxMs: number = RELAY_MAX_DELAY_MS): number {
+  return Math.min(maxMs, initialMs * 2 ** Math.min(Math.max(attempts, 1) - 1, 20));
 }
 
 /** One sentence that says a far daemon is too old for a request, and which release brings it. */

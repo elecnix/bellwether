@@ -44,6 +44,8 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/core/harnesses/kinds.ts',
   'src/core/has-agent.ts',
   'src/core/herdr-client.ts',
+  // The machine file's reader, which a herdr lookup with no variable of its own reads (issue #504). It loads nothing of Bellwether's.
+  'src/core/machine-file.ts',
   'src/core/host-name.ts',
   'src/core/label.ts',
   'src/core/layout.ts',
@@ -73,6 +75,10 @@ const ON_DEMAND: readonly { edge: string; when: string }[] = [
   {
     edge: 'src/daemon/client.ts -> src/core/ssh-agent.ts',
     when: 'A client that hands the daemon over to its own newer release says whether the new daemon lost the SSH agent a relay needs, which reads the registry for the machines a relay reaches.',
+  },
+  {
+    edge: 'src/daemon/client.ts -> src/core/machine-seed.ts',
+    when: 'A client that hands a daemon over, or drains it, first writes the herdr session that daemon watched into the machine file, when the file has none yet (issue #504). The module exports that one call, so a bundle leaves the file\'s other writers out.',
   },
 ];
 

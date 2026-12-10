@@ -21,6 +21,7 @@ import { hostOf } from './machine.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from './knowledge-resume.ts';
 import type { DroppedMirror, RelayFreeAsk } from './free.ts';
+import type { FarDepthAnswer, FarDepthAsk } from './depth.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from './peer-link.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
 import type { RouteSettings } from './harnesses/types.ts';
@@ -101,6 +102,8 @@ export interface RemoteOps {
   peerHosts?(): string[];
   /** Ask a running session's machine to write its side of a peer link (issue #686). Absent when the session holds no relay. */
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
+  /** Send a depth grant to the machine a child runs on (issue #610). Absent when the session holds no relay. */
+  depth?(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer>;
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
@@ -187,6 +190,8 @@ export interface RemoteReader {
   connectedHosts?(): string[];
   /** Write a session's side of a peer link on its machine, over the same connection (issue #686). */
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
+  /** Write a depth grant on a child's machine, over the same connection (issue #610). */
+  depth?(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer>;
 }
 
 /** The arguments `bellwether relay-route` takes on the child's machine. */
@@ -282,6 +287,7 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     ...(reader?.message ? { peerMessage: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => (reader.message as NonNullable<RemoteReader['message']>).call(reader, host, parentId, childId, message, { peer }) } : {}),
     ...(reader?.connectedHosts ? { peerHosts: () => (reader.connectedHosts as NonNullable<RemoteReader['connectedHosts']>).call(reader) } : {}),
     ...(reader?.peerLink ? { peerLink: (host: string, ask: RelayPeerAsk) => (reader.peerLink as NonNullable<RemoteReader['peerLink']>).call(reader, host, ask) } : {}),
+    ...(reader?.depth ? { depth: (host: string, ask: FarDepthAsk) => (reader.depth as NonNullable<RemoteReader['depth']>).call(reader, host, ask) } : {}),
   };
 }
 

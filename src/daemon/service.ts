@@ -2,6 +2,7 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
+import { childrenClient } from '../core/herdr-link.ts';
 import type { ActivityBook } from '../core/turn-clock.ts';
 import { HerdrClient } from '../core/herdr-client.ts';
 import { localMachineId } from '../core/machine-identity.ts';
@@ -17,7 +18,8 @@ import { armParentTeleport, abandonParentCrossing, finishParentCrossing, movedNo
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { emptyParent, mutateParent, parentId, readParent, saveParent } from '../core/registry.ts';
 import { Watcher } from '../core/watcher.ts';
-import { runBellwetherTool, type ToolContext } from '../integrations/tools.ts';
+import { resendDepthGrants, runBellwetherTool, type ToolContext } from '../integrations/tools.ts';
+import { grantedCeiling } from '../core/depth.ts';
 import type { ScheduleHooks } from '../integrations/cron-tools.ts';
 import { rosterDue, rosterOf, type RosterChild } from '../core/roster.ts';
 import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
@@ -132,13 +134,20 @@ export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps
 /** The herdr-backed service, one per parent session. */
 export function createHerdrService(parent: ParentHello, id: string, deps: ServiceDeps = {}): ParentService {
   const existing = readParent(id);
-  const identity = { ...(parent.childId ? { childId: parent.childId } : {}), ...(parent.maxDepth === undefined || parent.depth === 0 ? {} : { maxDepth: parent.maxDepth }) };
+  // The ceiling a hello brings is the one the spawn put in the environment. A grant from a parent on
+  // another machine raised it later (issue #610), so the same child keeps the larger of the two.
+  const kept = existing && existing.childId === parent.childId ? existing.maxDepth : undefined;
+  const ceiling = parent.maxDepth === undefined || parent.depth === 0 ? undefined : Math.max(parent.maxDepth, kept ?? 0, grantedCeiling(parent.childId) ?? 0);
+  const identity = { ...(parent.childId ? { childId: parent.childId } : {}), ...(ceiling === undefined ? {} : { maxDepth: ceiling }) };
   const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, herdrSocket: parent.herdrSocket, depth: parent.depth, ...identity }));
   // A record an older release wrote carries no machine id, and this hello proves the session runs here (issue #309).
   if (record.machineId === undefined) mutateParent(record.id, (parentRecord) => { parentRecord.machineId = localMachineId(); });
   // A session resumed under a new spawn carries the child id and ceiling that spawn gave it.
   if (existing && Object.entries(identity).some(([key, value]) => existing[key as keyof typeof identity] !== value)) saveParent(Object.assign(existing, identity));
-  const client = new HerdrClient({ socketPath: parent.herdrSocket });
+  // The session's own pane lives in the herdr its hello names. Its children live where src/core/herdr-link.ts
+  // says, which is that herdr unless live children of this session already sit in another (issue #504).
+  const ownPane = new HerdrClient({ socketPath: parent.herdrSocket });
+  const client = childrenClient(record.id, parent.herdrSocket);
   // A parent's own pane, followed by the session id herdr reports (issue #479).
   // The passes that call it arrive in bursts, so one runs at a time and a later
   // one asks for a single more pass once it ends.
@@ -153,7 +162,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       try {
         do {
           followAgain = false;
-          const agents = await client.agentList().catch((error: unknown) => {
+          const agents = await ownPane.agentList().catch((error: unknown) => {
             deps.log?.(`could not read the agents herdr lists for session ${record.id}: ${(error as Error).message}`);
             return undefined;
           });
@@ -205,10 +214,20 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by
   // adoption (issue #257). A link already up when the service starts counts as just connected.
+  // And send again each depth grant whose answer that machine never gave (issue #610).
+  const resend = (host: string): void => {
+    void resendDepthGrants(context, (granted) => deps.links?.sameMachine(granted, host) ?? granted === host).catch((error: Error) => deps.log?.(`depth: resending grants to machine ${host} failed: ${error.message}`));
+  };
   const stopConfirming = deps.links?.onConnected((host, fresh) => {
-    if (fresh) watcher.relayUp(host);
+    if (!fresh) return;
+    watcher.relayUp(host);
+    resend(host);
   });
-  for (const state of deps.links?.states() ?? []) if (state.status === 'connected') watcher.relayUp(state.host);
+  for (const state of deps.links?.states() ?? []) {
+    if (state.status !== 'connected') continue;
+    watcher.relayUp(state.host);
+    resend(state.host);
+  }
   // Finish a restart a daemon stopped part of the way through.
   armPendingRestarts(client, record, restart);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).

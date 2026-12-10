@@ -4,6 +4,8 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
+import { placementLines } from './core/herdr-link.ts';
+import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
@@ -21,6 +23,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
+import { machineHerdrReport, machineHerdrSession, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
@@ -52,7 +55,7 @@ import { addObserver, listObservers, observerDoctorLines, removeObserver } from 
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
 import { readMemory, runsOn } from './daemon/relay-links.ts';
-import { endingOf } from './core/link-ending.ts';
+import { describeClosedLink, endingOf } from './core/link-ending.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
 import { describePiTools, guardlessPiCopies } from './core/pi-extension.ts';
 import { describeClaudeTools, describeToolSource, findAmbientServers } from './core/tool-source.ts';
@@ -63,7 +66,7 @@ import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, claudeConfig
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
 import { DaemonRunning, reportAlreadyRunning } from './daemon/already-running.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
-import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from './core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, listMachines, machineClients, machineNames, sshFarSessionProbe, type MachineLister, type MachineProfile } from './core/machine.ts';
 import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
@@ -391,7 +394,16 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   for (const line of describeState({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
   // What waits in each outbox, split by what became of it and how old it is (issue #427, face 3).
   for (const line of outboxReportLines({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
-  const socket = resolveSocketPath();
+  // The herdr session this machine's daemon watches, from the machine file (issue #504).
+  const daemonHerdr = daemonLive ? readLock(bellwetherHome())?.herdr : undefined;
+  const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
+  const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
+  for (const line of machine.lines) console.log(`  ${line}`);
+  // The saved herdr machines, listed once for the move check and the placement lines below.
+  let listing: Promise<MachineProfile[]> | undefined;
+  const savedMachines: MachineLister = () => (listing ??= listMachines());
+  failures += machine.failures;
+  const socket = machine.socket;
   if (!fs.existsSync(socket)) {
     console.log(`  fail  herdr socket: ${socket} does not exist`);
     return 1;
@@ -435,7 +447,9 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   // that machine's to judge.
   const sessionEnv: LiveSessionEnv[] = [];
   for (const parent of listParents()) {
-    const sessionEntry = harnessNamed(parent.harness);
+    // A workflow's record launches no harness, so no variable of its environment can mute it.
+    const holder = sessionOf(parent);
+    const sessionEntry = holder ? harnessNamed(holder.harness) : undefined;
     if (sessionEntry) sessionEnv.push({ label: `session ${parent.id} (${sessionEntry.label})`, entry: sessionEntry, ...(parent.cwd ? { cwd: parent.cwd } : {}) });
     for (const child of parent.children) {
       if (child.exitedAt || hostOf(child) !== LOCAL_HOST) continue;
@@ -514,7 +528,15 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
     const gone = goneSessionLines(listParents(), view, { connected, now: Date.now(), isLocal: (record) => sameMachine(record, here) });
     for (const line of gone) console.log(`  ${line}`);
   }
-  failures += await checkMoves(socket, unreachable, warned);
+  failures += await checkMoves(socket, unreachable, warned, savedMachines);
+  // Where each session's children live, when that is not where a reader would look first (issue #504). The
+  // profiles come from the listing the move check made within its bound; a listing still out leaves the far lines unsaid.
+  let profiles: MachineProfile[] = [];
+  await Promise.race([savedMachines().then((list) => (profiles = list), () => undefined), new Promise((resolve) => setImmediate(resolve))]);
+  for (const line of placementLines(listParents(), (host) => {
+    const profile = profiles.find((entry) => entry.label === host || entry.id === host);
+    return profile ? { session: profile.session, named: profile.sessionNamed === true } : undefined;
+  })) console.log(`  ${line}`);
   // One line for the whole run, so each warning above stays about its machine.
   if (warned.size && unreachable === 'warn') console.log(`  info  unreachable: a machine doctor cannot connect to is a warning, because the fleet cannot read it to find a fault; pass --unreachable fail to count it`);
   return failures;
@@ -633,13 +655,13 @@ function unreadMachine(failure: Error | undefined): string {
  * for it does, and the relay's own line carries the detail once it printed
  * one (issue #511).
  */
-async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, warned: Set<string>): Promise<number> {
+async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, warned: Set<string>, lister: MachineLister = listMachines): Promise<number> {
   let failures = 0;
   const budgetMs = MOVE_CHECK_BUDGET_MS;
   const signal = AbortSignal.timeout(budgetMs);
   let hosts: string[];
   try {
-    hosts = await within(knownHosts(), signal, budgetMs);
+    hosts = await within(knownHosts(lister), signal, budgetMs);
   } catch (error) {
     console.log(`  info  move: the saved herdr machines could not be listed (${(error as Error).message}), so only this machine is checked`);
     hosts = [LOCAL_HOST];
@@ -648,7 +670,7 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
   const endpointFor = moveEndpoints(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal });
   const probes = new Map<string, ProbeResult | Error>();
   // herdr's integrations on each machine, from the integration.list call a move makes there, beside the probe.
-  const clientFor = machineClients(new HerdrClient({ socketPath: herdrSocket }));
+  const clientFor = machineClients(new HerdrClient({ socketPath: herdrSocket }), resolveMachine, { probe: sshFarSessionProbe(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal }) });
   const integrations = new Map<string, Map<string, string> | Error>();
   const readIntegrations = async (host: string): Promise<void> => {
     try {
@@ -766,6 +788,26 @@ async function cronCommand(verb: string | undefined, named: string | undefined, 
  * JSON file every session Bellwether starts or restarts reads (issues #561,
  * #572). `list` prints the file it read, so a person can edit it by hand.
  */
+/**
+ * `bellwether machine herdr`: write the herdr session this machine's daemon
+ * watches into the machine file (issue #504). A running daemon reads the file
+ * at each call, so nothing restarts.
+ */
+function machineCommand(verb: string | undefined, flags: Flags): number {
+  if (verb !== 'herdr') throw new Error(`unknown machine command ${verb ?? '(none)'}; expected \`bellwether machine herdr --session NAME\` or \`--socket PATH\``);
+  // A parent's daemon on another machine asks which session to bridge to: the one this file records, or none.
+  if (flags['print'] === true) {
+    console.log(JSON.stringify(machineHerdrSession() ?? {}));
+    return 0;
+  }
+  const session = str(flags, 'session');
+  const socket = str(flags, 'socket');
+  if (Boolean(session) === Boolean(socket)) throw new Error('machine herdr needs one of --session NAME or --socket PATH');
+  const file = setMachineHerdr(session ? { session } : { socket: path.resolve(socket as string) });
+  console.log(`${file} names herdr ${session ? `session ${session}` : `socket ${path.resolve(socket as string)}`}; this machine's daemon watches it from its next call`);
+  return 0;
+}
+
 async function channelsCommand(verb: string | undefined, args: string[], home: string): Promise<number> {
   if (!verb || verb === 'list') {
     const listed = listChannelConfig(args[0]);
@@ -850,6 +892,8 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'watch-host', text: '  watch-host MODULE                         run a watch plugin written as a JavaScript module; a plugin manifest names it as its command' },
   { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
   { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
+  { verb: 'machine', text: '  machine herdr --session NAME | --socket PATH  name the herdr session this machine\'s daemon watches, in ~/.config/bellwether/machine.json' },
+  { verb: 'machine', text: '  machine herdr --print                        print that session as JSON, which a parent on another machine bridges to' },
   { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
   { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
   { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },
@@ -957,7 +1001,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     const home = bellwetherHome();
     let daemon: Awaited<ReturnType<typeof startDaemon>>;
     try {
-      daemon = await startDaemon({ socketPath, home, entry: DAEMON_ENTRY, foreground: true, log: (message) => console.error('[bellwether-daemon]', message) });
+      daemon = await startDaemon({ socketPath, home, entry: DAEMON_ENTRY, foreground: true, machineHerdr: true, log: (message) => console.error('[bellwether-daemon]', message) });
     } catch (error) {
       // A daemon a unit runs finds the holder that serves this machine as the normal case, and says so in one line whose reader is the journal (issue #556).
       if (!(error instanceof DaemonRunning)) throw error;
@@ -1022,6 +1066,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
+  if (command === 'machine') return machineCommand(positional[0], flags);
   if (command === 'channels') return await channelsCommand(positional[0], positional.slice(1), bellwetherHome());
   if (command === 'report') return report(rest);
   if (command === 'adopt') return adoptCommand(rest);
@@ -1040,13 +1085,20 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   const parent = readParent(parentId);
   if (!parent) throw new Error(`no parent ${parentId} on this machine, whose registries sit in ${path.join(bellwetherHome(), 'parents')}; \`bellwether parents\` lists the ones here, and a parent on another machine starts its children there`);
   // The daemon's invalid_hello names no record, so the registry that lacks a field is named here, before the hello (issue #569).
-  const missing = (['session', 'cwd'] as const).filter((field) => !parent[field]);
-  if (missing.length) throw new Error(`the parent registry ${parentId} has no ${missing.join(' and ')}, and a hello needs a session, cwd, host and herdr socket; \`bellwether parents\` lists the registries here, and a command run without --parent writes this folder's own with all four`);
+  // A command speaks as a session; a workflow's record has none to speak as, and gets the refusal that says so.
+  let holder: SessionHolder | undefined;
+  try {
+    holder = requireSession(parent, `bellwether ${command}`);
+  } catch (error) {
+    if (error instanceof NotASession) throw error;
+  }
+  const missing = [...(holder ? [] : ['session']), ...(parent.cwd ? [] : ['cwd'])];
+  if (!holder || missing.length) throw new Error(`the parent registry ${parentId} has no ${missing.join(' and ')}, and a hello needs a session, cwd, host and herdr socket; \`bellwether parents\` lists the registries here, and a command run without --parent writes this folder's own with all four`);
   // A record an earlier release wrote holds that empty $HOSTNAME, and this command answers for it rather than refusing every command after it (issue #569).
   const host = parent.host && parent.host !== 'unknown' ? parent.host : hostName();
   const daemon = await DaemonClient.connect({
-    harness: parent.harness,
-    session: parent.session,
+    harness: holder.harness,
+    session: holder.session,
     cwd: parent.cwd,
     host,
     paneId: parent.paneId,
@@ -1165,7 +1217,9 @@ async function ancestryCommand(agent: string | undefined, flags: Flags): Promise
 async function resumeCommand(target: string | undefined, flags: Flags): Promise<number> {
   if (!target) throw new Error('resume needs a session: its registry id, its session id or the pane it last ran in. `bellwether doctor` lists each session whose pane is gone.');
   try {
-    console.log(await daemonResume({ target, herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
+    // Without a flag, the daemon resumes in the session its machine file names (issue #504).
+    const herdrSocket = str(flags, 'herdr-socket') || str(flags, 'session') ? resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }) : undefined;
+    console.log(await daemonResume({ target, ...(herdrSocket ? { herdrSocket } : {}), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
     return 0;
   } catch (error) {
     console.error(`bellwether resume: ${(error as Error).message}`);
@@ -1238,7 +1292,7 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     }
     const described = entries.filter((entry) => entry.description).length;
     if (!findings) console.log(`ok    ${described} of ${entries.length} entries carry a description, and each passes every rule; nothing rewrites a paragraph on its own`);
-    else console.log(`find  ${findings} finding${findings === 1 ? '' : 's'} in this machine's ${entries.length} entries. Write the paragraph again with knowledge_write or \`bellwether knowledge write\`, and nothing rewrites it for you.`);
+    else console.log(`find  ${findings} finding${findings === 1 ? '' : 's'} in this machine's ${entries.length} entries. Write the paragraph again with agent_patch and its knowledge field, or with \`bellwether knowledge write\`, and nothing rewrites it for you.`);
     return findings ? 1 : 0;
   }
   if (verb === 'search') {
@@ -1726,7 +1780,12 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
   const known = readMemory();
   if (daemonLive) {
     try {
-      for (const state of await relayStatus(daemonSocket)) {
+      for (const state of await relayStatus(daemonSocket, undefined, { closed: true })) {
+        // A link the daemon closed for no live work is no fault: it says when and why, and a spawn there opens it again (issue #699).
+        if (state.status === 'closed') {
+          console.log(`  info  relay ${state.host}: ${describeClosedLink(state)}`);
+          continue;
+        }
         const line = describeRelayHost(state);
         if (line.ok) ok(line.label, line.detail);
         // A machine whose connection stopped is one that works: it answers again on its own, so this is no failure to fix (issue #432).

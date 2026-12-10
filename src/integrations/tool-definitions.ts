@@ -8,8 +8,8 @@
 import { agentKinds } from '../core/harnesses/kinds.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import {
-  FREE_TOOL, GIVE_TOOL, GRANT_DEPTH_TOOL, KNOWLEDGE_WRITE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
-  SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL,
+  AGENT_PATCH_TOOL, FREE_TOOL, GIVE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
+  SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL,
   CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL, CRON_SPAWN_ARGS,
 } from '../core/tool-names.ts';
 
@@ -55,7 +55,7 @@ export const parentTools: ToolDefinition[] = [
         add_channels: { type: 'array', items: { type: 'string' }, description: 'Channel entries this launch adds to the child\'s line beside the list its own machine holds, in the form its harness loads: server:<name> or plugin:<name>@<marketplace> for Claude Code, extension:<source> for pi. Only the names cross: the machine that runs the child resolves each one against its own settings, and a name that machine cannot load stops the spawn before the tab opens, naming the entry and what to install there. A child on this machine takes them as they are, with no check. The record keeps them, so every later restart keeps them on the line.' },
         owns_worktree: { type: 'boolean', description: 'The parent\'s claim that the directory in cwd is the worktree it made for this child, so retirement removes that worktree and its branch once the child is gone, and only when it can prove the work merged, is on a remote branch or in a merged pull request. Without it, retirement leaves the directory alone: it existed before the child did, so it may be another session\'s worktree or the repository\'s shared checkout, and the stop or the request says so. A child that makes a worktree of its own names it as worktree on request_retirement instead.' },
         stuck_minutes: { type: 'number', description: 'How long the child may be quiet before it counts as stuck. Defaults to 10.' },
-        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440, and agent_watch changes it later. It cannot be turned off.' },
+        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440, and the watch field of agent_patch changes it later. It cannot be turned off.' },
         max_depth: { type: 'number', description: 'The deepest generation the child\'s own descendants may reach: with 2, your child may spawn children but they may not. Defaults to 2. From the session at the top of the tree, it also sets the tree\'s ceiling, which no grant goes past, and it gates this call: the child itself, one level down, must fit under it, so max_depth 0 refuses the spawn. From any other session, it is held to your own ceiling. A child in a workspace of its own counts the same depth as any other.' },
         machine: { type: 'string', description: `${MACHINE_DESCRIPTION} With resume, a known child always goes back to its own machine.` },
         workspace: { type: 'string', description: 'The herdr workspace for the child\'s tab. "new" creates a workspace for the child, on the child\'s machine, and starts the child in its first tab; the child\'s own children then open there too, so its subtree stays out of your workspace, and Bellwether closes that workspace once nothing is left in it. An existing workspace\'s id or label puts the child there, on the child\'s machine, and Bellwether never closes it; a name that matches nothing is refused. With resume, it opens the resumed child\'s tab in that workspace, refuses a name that matches nothing there, and never makes a second workspace under the same label; a child still alive in another workspace is refused, because a message cannot move it. Omit it to open the child in your own workspace, as before.' },
@@ -97,19 +97,6 @@ export const parentTools: ToolDefinition[] = [
     },
   },
   {
-    name: WATCH_TOOL,
-    description: 'Change how closely Bellwether watches a live child, with no restart: the stuck threshold and the inactivity threshold. A turn end is not what these set. The idle event already follows herdr\'s turn signal about 5 s after each turn ends, so a parent hears every turn boundary already, and a child that stops on a dialog gives a blocked event after 3 s. The thresholds are the backstops for a turn that raises no event: stuck for a child that went quiet in the middle of one, and inactive for a child whose screen moved in no way at all. The default is 10 minutes and 5 minutes. Lower them on a child you need to hear from soon after it goes quiet, one child at a time: with a dozen children, tight thresholds wake you for every quiet spell, and the child that matters is lost among them. Neither threshold can be turned off: the inactivity one has a floor of 1 min and a cap of 1440 min, and the stuck one a floor of 1 s. The child record keeps both, so agent_list names the children watched this way and a daemon that starts again keeps them. Called with no threshold, it reports the current ones.',
-    schema: {
-      type: 'object',
-      properties: {
-        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
-        stuck_minutes: { type: 'number', description: 'How long the child may be quiet in the middle of a turn before you are told it is stuck, in minutes. It has a floor of 1 s, and there is no way to switch it off. Omit it to keep the current value.' },
-        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told, in minutes. Clamped to between 1 and 1440, and it cannot be turned off. Omit it to keep the current value.' },
-      },
-      required: ['child'],
-    },
-  },
-  {
     name: 'agent_read',
     description: 'Read a child: its last assistant message by default, or its screen when you pass lines.',
     schema: {
@@ -132,20 +119,6 @@ export const parentTools: ToolDefinition[] = [
         keys: { type: 'array', items: { type: 'string' }, description: 'Key presses to send instead of a prompt, named as ctrl+c or enter.' },
       },
       required: ['child'],
-    },
-  },
-  {
-    name: GRANT_DEPTH_TOOL,
-    description: `Answer a child's ${REQUEST_DEPTH_TOOL}, which reaches you as a report: grant levels to raise its ceiling to its depth plus levels, or pass 0 to refuse, with no reason needed. Either way the child is told. A grant past your own ceiling goes on to your own parent with a line saying who asks and why, and lands when that parent grants; nobody can grant past the ceiling the top of the tree was given. Every grant goes on the child's record, with who granted it, when, how far and why, and agent_list shows it.`,
-    schema: {
-      type: 'object',
-      properties: {
-        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
-        levels: { type: 'number', description: 'How many generations below the child to allow: 1 lets it spawn children, 2 lets those spawn too. 0 refuses.' },
-        request: { type: 'string', description: 'The request id the report named. Defaults to the child\'s newest open request.' },
-        reason: { type: 'string', description: 'Why, for the record, when you grant without a request. Defaults to the child\'s own reason.' },
-      },
-      required: ['child', 'levels'],
     },
   },
   {
@@ -331,23 +304,53 @@ export const secretParentTools: ToolDefinition[] = [
 ];
 
 /**
- * The tool every session gets: an agent writes the paragraph that tells a
- * reader when to resume it, and a parent may write one for a child it holds.
+ * The tool every session gets: one call patches an agent's metadata, its own
+ * or a child's (issue #593, docs/design/agent-metadata.md). It took over
+ * agent_grant_depth, agent_watch and knowledge_write, whose calls from an
+ * adapter older than 0.1.36 the daemon translates into it.
  */
-export const knowledgeTools: ToolDefinition[] = [
+export const patchTools: ToolDefinition[] = [
   {
-    name: KNOWLEDGE_WRITE_TOOL,
-    description: 'Write the knowledge entry a reader finds months after this session has gone. Give four parts, and Bellwether joins them into one paragraph of at most 600 characters: worked_on says what you worked on in one clause, can_answer what you can tell a reader without reading the tree now, would_reread what you would read again before answering, and do_not_resume when a reader should skip you, which is the part that saves them the most. Name what you know, never a status report: a list of pull requests, a checklist or a status line is refused, because months from now it says nothing. A credential is refused, and no pattern finds a private repository name, so the entry stays on this machine with mode 0600: never quote one from it into a pull request, a ticket or a commit. A parent may name a child to write its paragraph, and the entry then says its parent wrote it. Writing again replaces the paragraph, and nothing else rewrites it.',
+    name: AGENT_PATCH_TOOL,
+    description: "Patch an agent's metadata: a child's depth ceiling, how closely Bellwether watches a child, and the knowledge paragraph a reader finds months after a session has gone, yours or a child's. Name only the fields you change: an omitted field keeps its value, and a field sent as null loses it, where the schema allows null. Every field is checked before any is written, so a refusal changes nothing. Omit agent to patch this session itself, which is how a session writes its own knowledge paragraph; a session never raises its own depth or sets its own watch thresholds, which are its parent's to write. Called with no field, it reports the agent's depth, knowledge and watch, and changes nothing. A child on another machine takes watch here, while its depth and its paragraph are that machine's.",
     schema: {
       type: 'object',
       properties: {
-        worked_on: { type: 'string', description: 'What this session worked on, in one clause, such as "the relay between two machines".' },
-        can_answer: { type: 'string', description: 'What you can answer from memory, without reading the tree now, such as "why a link waits for a drain".' },
-        would_reread: { type: 'string', description: 'What you would read again before answering, such as "src/daemon/relay-links.ts", or why nothing needs reading.' },
-        do_not_resume: { type: 'string', description: 'When a reader should not resume you, such as "for a change to the CLI". Required, because it is the cheapest thing a reader can learn.' },
-        child: { type: 'string', description: 'A child of this session, by its name, its id or its pane, when a parent writes the paragraph for it. Omit it to write your own entry.' },
+        agent: { type: 'string', description: "The child to patch: the name you gave it, its id or its pane. Omit it to patch this session's own metadata, which is how a session writes its own knowledge paragraph." },
+        depth: {
+          type: 'object',
+          description: "The child's depth ceiling, as a parent's grant: levels above the child's own depth, or 0 to refuse an open request. A child's agent_request_depth reaches you as a report naming the levels to grant. A patch that gives this field without agent is refused, because a ceiling is a parent's grant to its child. This field takes no null: a ceiling never comes down. A grant past the caller's own ceiling goes on to the caller's parent, and takes effect when that parent grants; nobody grants past the ceiling the top of the tree was given. The child is told either way, and agent_list shows each grant with who made it, when and why.",
+          properties: {
+            levels: { type: 'integer', minimum: 0, description: 'How many generations below the child to allow: 1 lets it spawn children, 2 lets those spawn too. 0 refuses the open request.' },
+            request: { type: 'string', description: "The depth request id that the child's report gave. Defaults to the child's newest open request." },
+            reason: { type: 'string', description: "Why, for the record, when you grant without a request. Defaults to the child's own reason." },
+          },
+          required: ['levels'],
+          additionalProperties: false,
+        },
+        knowledge: {
+          type: ['object', 'null'],
+          description: 'The paragraph a reader finds months after this session has gone, in four parts that Bellwether joins into one of at most 600 characters. Omit it to keep the paragraph you have. Send null to clear it. When you send it, send all four parts, because the four join into one paragraph and Bellwether checks the whole of it. Name what you know, never a status report: a list of pull requests, a checklist or a status line is refused, and so is a credential. The entry stays on this machine with mode 0600, so never quote a private repository name from it into a pull request, a ticket or a commit. A parent that names a child writes the paragraph as the parent\'s words, and the entry says so.',
+          properties: {
+            worked_on: { type: 'string', description: 'What the session worked on, in one clause, such as "the relay between two machines".' },
+            can_answer: { type: 'string', description: 'What it can tell a reader without reading the tree now, such as "why a link waits for a drain".' },
+            would_reread: { type: 'string', description: 'What it would read again before answering, such as "src/daemon/relay-links.ts", or why no reading is needed.' },
+            do_not_resume: { type: 'string', description: 'When a reader should skip it, such as "for a change to the CLI". Required, because it is the cheapest thing for a reader to learn.' },
+          },
+          required: ['worked_on', 'can_answer', 'would_reread', 'do_not_resume'],
+          additionalProperties: false,
+        },
+        watch: {
+          type: ['object', 'null'],
+          description: "How closely Bellwether watches a child, with no restart: the stuck threshold and the inactivity threshold. A turn end is not what these set: the idle event already follows herdr's turn signal about 5 s after each turn ends, and a dialog gives a blocked event after 3 s. These are the backstops for a turn that raises no event. Lower them on a child you need to hear from soon after it goes quiet, one child at a time: with a dozen children, tight thresholds wake you for every quiet spell. A patch that gives this field without agent is refused, because the watcher reads them from your parent's record of you. Send null to restore both defaults.",
+          properties: {
+            stuck_minutes: { type: ['number', 'null'], description: 'How long the child may be quiet in the middle of a turn before you are told it is stuck. The floor is a sixtieth of a minute (0.0167, one second): a smaller value counts as the floor, and it cannot be switched off. Omit it to keep the threshold the child has. Send null to restore the default of 10 minutes.' },
+            inactive_minutes: { type: ['number', 'null'], description: 'How long the child may show no activity of any kind, blocked included, before you are told. Clamped between 1 and 1440 minutes, and it cannot be switched off. Omit it to keep the threshold the child has. Send null to restore the default of 5 minutes.' },
+          },
+          additionalProperties: false,
+        },
       },
-      required: ['worked_on', 'can_answer', 'would_reread', 'do_not_resume'],
+      additionalProperties: false,
     },
   },
 ];
@@ -521,7 +524,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...cronTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -569,9 +572,9 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }

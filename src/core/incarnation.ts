@@ -92,6 +92,7 @@ export const LIFETIMES = {
   ownsWorkspace: 'child',
   ownsWorktree: 'child',
   host: 'start',
+  paneHerdr: 'start',
   origin: 'child',
   resumedAt: 'start',
   launchedAt: 'start',
@@ -110,6 +111,7 @@ export const LIFETIMES = {
   maxDepth: 'child',
   depthRequests: 'child',
   depthGrants: 'child',
+  depthFarGrants: 'child',
   briefs: 'child',
   messages: 'child',
   secrets: 'child',
@@ -228,11 +230,12 @@ function place(record: ChildRecord, where: Place): void {
 }
 
 /** The incarnation of a record that has never run: a spawn, an adoption, a resume of a session no child ran. */
-export function firstRun(start: { paneId: string; tabId?: string | undefined; host: string; cwd?: string | undefined; session?: ChildSession | undefined; status?: AgentStatus }): Pick<ChildRecord, 'paneId' | 'tabId' | 'host' | 'cwd' | 'session' | 'lastStatus'> {
+export function firstRun(start: { paneId: string; tabId?: string | undefined; host: string; paneHerdr?: string | undefined; cwd?: string | undefined; session?: ChildSession | undefined; status?: AgentStatus }): Pick<ChildRecord, 'paneId' | 'tabId' | 'host' | 'paneHerdr' | 'cwd' | 'session' | 'lastStatus'> {
   return {
     paneId: start.paneId,
     ...(start.tabId === undefined ? {} : { tabId: start.tabId }),
     host: start.host,
+    ...(start.paneHerdr === undefined ? {} : { paneHerdr: start.paneHerdr }),
     ...(start.cwd === undefined ? {} : { cwd: start.cwd }),
     ...(start.session === undefined ? {} : { session: start.session }),
     lastStatus: start.status ?? 'unknown',
@@ -389,6 +392,8 @@ export function restoreRun(record: ChildRecord, snapshot: RunSnapshot): void {
 /** The record points at another machine, after a move, a teleport, or a crossing a stopped daemon left half done. */
 export function relocated(record: ChildRecord, to: { host: string } & Place): void {
   writable(record).host = to.host;
+  // The session the old machine's file chose says nothing about the new one, which the next read asks.
+  if (record.paneHerdr !== undefined) delete writable(record).paneHerdr;
   place(record, to);
 }
 

@@ -46,7 +46,7 @@ let owners = 0;
 /** A parent record of its own for one case, so no case reads another's registry. */
 function newOwner(): ParentRecord {
   owners += 1;
-  return saveParent(emptyParent('pi', `tick-owner-${owners}`, '/work', { host: 'local' }));
+  return saveParent(emptyParent('pi', `tick-owner-${owners}`, '/work', { host: 'local', herdrSocket: '/scratch/owner-herdr.sock' }));
 }
 
 function draft(owner: string, extra: Partial<JobDraft> = {}): JobDraft {
@@ -646,6 +646,7 @@ test('the spawn path starts the job\'s child with its brief, and names it on the
     log: () => {},
     now: () => AT,
     clientFor: async () => stub as unknown as HerdrClient,
+    herdrAt: () => stub as unknown as HerdrClient,
     inbox,
     liveness: () => ({ connected: [], watched: [] }),
     adopted: (ownerId, childId) => adopted.push(`${ownerId}:${childId}`),
@@ -678,6 +679,7 @@ test('the send path puts the message on the child under the id the job kept, and
     log: () => {},
     now: () => AT,
     clientFor: async () => ({ paneList: async () => [], agentList: async () => [], workspaceList: async () => [] }) as unknown as HerdrClient,
+    herdrAt: () => ({ paneList: async () => [], agentList: async () => [], workspaceList: async () => [] }) as unknown as HerdrClient,
     liveness: () => ({ connected: [{ parentId: owner.id, childId: 'c-1', connectedAt: new Date(AT).toISOString() }], watched: [] }),
     inbox: (async (_parentId: string, _child: ChildRecord, message: { id: string; text: string }) => {
       seen.push({ id: message.id, text: message.text });
@@ -707,7 +709,7 @@ test('cron_remove ends the job first, sends its live agent one last message unde
     parentId: run.owner.id,
     caller: {},
     schedules: { deps: () => run.deps, wake: () => {} },
-    clientFor: () => run.deps.clientFor('local'),
+    clientFor: () => run.deps.clientFor('local', run.owner),
     spawnHooks: {},
     stop: async (childId: string) => {
       stopped.push(childId);

@@ -102,9 +102,9 @@ export function offerInto(entries: OutboxEntry[], next: OutboxEntry, settle: (en
   // A peer's message and a give's notice carry text no later state repeats, so no newer entry replaces them.
   // A resume's notice says who brought the child back, which no later state repeats either, and so does a job's notice to its owner (issue #629).
   // A child that cannot report says what it lost, which no later state repeats (issue #552).
-  const keeps = next.event === 'peer-message' || next.event === 'given' || next.event === 'resumed' || next.event === 'schedule' || next.event === 'mute';
+  const keeps = next.event === 'peer-message' || next.event === 'given' || next.event === 'resumed' || next.event === 'schedule' || next.event === 'mute' || next.event === 'workflow';
   for (const existing of keeps ? [] : entries) {
-    if (existing.childId !== next.childId || existing.read || existing.event === 'report' || existing.event === 'peer-message' || existing.event === 'schedule' || existing.event === 'mute') continue;
+    if (existing.childId !== next.childId || existing.read || existing.event === 'report' || existing.event === 'peer-message' || existing.event === 'schedule' || existing.event === 'mute' || existing.event === 'workflow') continue;
     settle(existing, next.receipt);
   }
   entries.push(next);

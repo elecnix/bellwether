@@ -11,7 +11,7 @@ import { store } from './store/index.ts';
 import type { RelayRestartAnswer } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
 import type { SecretDelivery } from './secrets.ts';
-import type { ReportStatus, ReportVia } from './types.ts';
+import type { FarDepthRequest, ReportStatus, ReportVia } from './types.ts';
 
 export const RELAY_SCHEMA = 1;
 
@@ -75,6 +75,13 @@ export interface RelayRecord {
    * daemon takes the request, and `bellwether doctor` here shows it until then.
    */
   readonly teleportRequest?: { at: string; receipt: string; machine?: string; refused?: string };
+  /**
+   * Each depth grant the parent's daemon sent for this child (issue #610), by
+   * its request id, so a grant that arrives twice is written once. The
+   * child's ceiling here is the largest of them and of the one its spawn gave
+   * it, and a hello never lowers it.
+   */
+  depthGrants?: { requestId: string; ceiling: number; at: string }[];
   /**
    * Set once the child's parent freed it (issue #262). The record stays, for
    * the relay link that still carries the pair's messages, but its reports,
@@ -149,6 +156,13 @@ export interface ForwardEntry {
    * predates the field.
    */
   secretRequest?: { request: string; name: string; purpose: string; ttlMinutes?: number; kid: string; publicKey: JsonWebKey; instance?: string };
+  /**
+   * Set on an entry that asks the parent's daemon to record a depth request
+   * from a child on this machine, whose record it holds (issue #610). Its
+   * status and text read as a request for input, for a parent's daemon that
+   * predates the field.
+   */
+  depthRequest?: FarDepthRequest;
   /** Set on an entry that carries no report but what a child's adapter did with a grant: the path it wrote, or why it failed (issue #209). */
   secretTaken?: { request: string; kid?: string; path?: string; failed?: string };
   /** Set on an entry that carries no report but whether a child's adapter deleted a revoked value, and why not (issue #321). */

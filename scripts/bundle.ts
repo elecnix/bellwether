@@ -24,6 +24,7 @@ export const BUNDLED_ENTRIES: readonly { source: string; out: string }[] = [
   { source: 'src/integrations/claude/channel.ts', out: 'integrations/claude/channel' },
   { source: 'src/integrations/claude/stand-down.ts', out: 'integrations/claude/stand-down' },
   { source: 'src/integrations/pi/extension.ts', out: 'integrations/pi/extension' },
+  { source: 'src/workflows/runner.ts', out: 'workflows/runner' },
 ];
 
 /** Write every entry's bundle under `dist`, after removing what was there. */

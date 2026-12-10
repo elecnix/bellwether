@@ -138,3 +138,39 @@ test('a daemon that stops while a step runs leaves the workflow running, and the
     await herdr.stop();
   }
 });
+
+// A step opens in the herdr the workflow's record names, the owner's, never in
+// whichever herdr this machine's default socket reaches: in a test process,
+// and on a machine whose daemon a session from another herdr started, that
+// default is someone else's server.
+test("a step opens in the herdr the workflow's record names, never this machine's default", async () => {
+  const home = bellwetherHome();
+  fs.mkdirSync(home, { recursive: true });
+  const store = openStore(home);
+  let herdr: FakeHerdr | undefined;
+  herdr = await startFakeHerdr({
+    respond: (request) => {
+      if (takesTypedLine(request, (pane) => herdr?.send({ event: 'pane_agent_status_changed', data: { pane_id: pane ?? 'w1:p1', agent_status: 'working' } }))) return undefined;
+      return undefined;
+    },
+  });
+  // The default socket reaches another herdr, which must hear nothing about the step.
+  const decoy = await startFakeHerdr();
+  const previous = process.env['HERDR_SOCKET_PATH'];
+  process.env['HERDR_SOCKET_PATH'] = decoy.socketPath;
+  const owner = saveParent(emptyParent('pi', `workflow-owner-c-${process.pid}`, home, { workspaceId: 'w1', herdrSocket: herdr.socketPath }));
+  const record = startWorkflow(store, { ownerId: owner.id, script: SCRIPT, cwd: home, budget: { maxSteps: 3, maxConcurrent: 2 }, host: 'local', ownerDepth: 0, herdrSocket: herdr.socketPath, name: 'socket' });
+  const daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), factory: services().factory, home, idleMs: 60_000 });
+  try {
+    await until(() => harnessStarts(herdr as FakeHerdr).length === 1 || decoy.requests.some((request) => request.method === 'tab.create'), 'a step start in either herdr');
+    assert.deepEqual(decoy.requests.filter((request) => request.method === 'tab.create'), [], "the default socket's herdr opened no tab");
+    assert.equal(harnessStarts(herdr).length, 1, "the step started in the herdr the record names");
+    assert.ok(readParent(record.holderId)?.children.length, 'the step is on the workflow record');
+  } finally {
+    await daemon.close().catch(() => undefined);
+    if (previous === undefined) delete process.env['HERDR_SOCKET_PATH'];
+    else process.env['HERDR_SOCKET_PATH'] = previous;
+    await herdr.stop();
+    await decoy.stop();
+  }
+});

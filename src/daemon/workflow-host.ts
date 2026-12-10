@@ -3,7 +3,7 @@
 // and the owner's spool. src/daemon/workflow-engine.ts decides; this file
 // gives it what the daemon holds, so a test can hand the engine its own.
 import { childCeiling } from '../core/depth.ts';
-import { LOCAL_HOST, type ClientFor } from '../core/machine.ts';
+import { LOCAL_HOST } from '../core/machine.ts';
 import { listParents, readParent } from '../core/registry.ts';
 import { writeReport } from '../core/report.ts';
 import type { Inbox } from '../core/send.ts';
@@ -12,6 +12,7 @@ import type { Store } from '../core/store/interface.ts';
 import type { OutboxEntry, ParentRecord, WorkflowNotice } from '../core/types.ts';
 import type { WorkflowRecord } from '../core/workflow-types.ts';
 import { parseWorkspaces } from '../core/workspace.ts';
+import type { HerdrClient } from '../core/herdr-client.ts';
 import type { EngineDeps } from './workflow-engine.ts';
 import type { ParentService } from './service.ts';
 
@@ -22,7 +23,8 @@ export interface WorkflowHostOptions {
   store: Store;
   log: (line: string) => void;
   now: () => number;
-  clientFor: ClientFor;
+  /** A herdr client on the socket named, which a step's spawn reaches its holder's herdr through. */
+  herdrAt(socketPath: string): HerdrClient;
   inbox?: Inbox;
   /** The service that watches a workflow's parent record, started when none runs. */
   holderService(holder: ParentRecord): ParentService;
@@ -47,7 +49,20 @@ export function ownerRefusal(ownerId: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The herdr a step opens in: the one the workflow's record names, which is its
+ * owner's. This machine's default socket can reach another session's server,
+ * so a record without a socket gets a refusal rather than that default. When
+ * src/core/herdr-link.ts (#764) chooses where a child goes, this is the one
+ * function that changes.
+ */
+function stepHerdrOf(options: WorkflowHostOptions, holder: ParentRecord): HerdrClient {
+  if (!holder.herdrSocket) throw new Error(`the workflow's record ${holder.id} names no herdr socket, so a step has no herdr to open in`);
+  return options.herdrAt(holder.herdrSocket);
+}
+
 export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'runner' | 'restartDelay' | 'takeHints'> {
+  const stepHerdr = (holder: ParentRecord): HerdrClient => stepHerdrOf(options, holder);
   return {
     store: options.store,
     log: options.log,
@@ -67,12 +82,12 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
         ...(call.via === undefined ? {} : { via: call.via }),
         ...(call.model === undefined ? {} : { model: call.model }),
       };
-      const client = await options.clientFor(LOCAL_HOST);
+      const client = stepHerdr(holder);
       const { child } = await spawnChild(client, holder, spawnOptions, undefined, {
         beforeRecord,
         ...(options.inbox ? { inbox: options.inbox } : {}),
         from: `Bellwether, for the workflow ${holder.workflowId ?? holder.id}`,
-        localWorkspaces: async () => parseWorkspaces(await options.clientFor(LOCAL_HOST).then((local) => local.workspaceList())),
+        localWorkspaces: async () => parseWorkspaces(await client.workspaceList()),
       });
       options.adopted?.(holder.id, child.id);
       options.log(`workflow ${holder.workflowId}: started step ${child.name} (${child.id}) in pane ${child.paneId}`);

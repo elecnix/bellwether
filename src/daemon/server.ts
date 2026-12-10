@@ -1439,7 +1439,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       store: homeStore(),
       log,
       now,
-      clientFor: (host) => machineClients(herdrOfThisMachine())(host),
+      herdrAt: (socketPath) => (options.herdr ? options.herdr() : new HerdrClient({ socketPath })),
       inbox,
       holderService,
       closeHolderService: (holderId) => {

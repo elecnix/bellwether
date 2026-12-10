@@ -5,6 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
+import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -327,11 +328,15 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     // names the inbox channel beside Bellwether's own here, and the reply says
     // that machine could not confirm it (issue #635).
     const named = far && !files.launchChannels ? fallbackChannels(kind, { ...(child.cwd ? { cwd: child.cwd } : {}) }) : [];
-    const undecided = [files.channelNote, named.length ? `The launch names ${named.join(', ')} beside Bellwether's own, which machine ${hostOf(child)} could not confirm it can load.` : undefined].filter(Boolean).join(' ');
+    // That machine's policy decides each entry's flag, and one that did not
+    // say gets the flag that loads under any policy (issue #714).
+    const admitted = far ? (files.admitted ?? []) : undefined;
+    const flags = far && !files.admitted ? undecidedFlagsNote(kind, hostOf(child), files.launchChannels ?? named) : undefined;
+    const undecided = [files.channelNote, named.length ? `The launch names ${named.join(', ')} beside Bellwether's own, which machine ${hostOf(child)} could not confirm it can load.` : undefined, flags].filter(Boolean).join(' ');
     launched = listed
       ? launchChannels({ kind, plan: child.channelPlan, reported: child.channels, list: listed.list, config: listed.config, ...(child.cwd ? { cwd: child.cwd } : {}) })
       : files.launchChannels
-        ? { channels: files.launchChannels, plan: files.channelPlan ?? {}, added: [], removed: [], ...(files.channelNote ? { note: files.channelNote } : {}) }
+        ? { channels: files.launchChannels, plan: files.channelPlan ?? {}, added: [], removed: [], ...(files.channelNote || flags ? { note: [files.channelNote, flags].filter(Boolean).join(' ') } : {}) }
         : { channels: named, plan: {}, added: [], removed: [], ...(undecided ? { note: undecided } : {}) };
     const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
     // A child whose harness ended in a pane that still shows its shell comes
@@ -387,7 +392,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
-    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}) });
+    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}), ...(admitted ? { admitted } : {}) });
     const place = keptPane ? { inPlace: { ...(child.cwd ? { cwd: child.cwd } : {}), env, unset: staleEnvNames(env) } } : {};
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs) } : {}) }, signal);
   } catch (error) {

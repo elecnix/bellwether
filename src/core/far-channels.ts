@@ -15,6 +15,7 @@
 // install check.
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, launchChannels, type ChannelOutcome } from './channels.ts';
+import { requireHarness } from './harnesses/index.ts';
 import type { ChannelChange, ChannelPlan } from './types.ts';
 
 /** What a launch on another machine asks that machine to decide. */
@@ -35,7 +36,7 @@ export interface FarChannelAsk {
 
 /** What the machine that runs the child decided, or why it will not start the child. */
 export type FarChannelAnswer =
-  | ({ ok: true } & ChannelOutcome)
+  | ({ ok: true; admitted?: string[] } & ChannelOutcome)
   | { ok: false; why: string };
 
 /**
@@ -58,7 +59,11 @@ export function decideFarChannels(ask: FarChannelAsk): FarChannelAnswer {
       list: listed.list,
       config: listed.config,
     });
-    return { ok: true, ...launched };
+    // Which of those entries this machine's harness loads without a dialog,
+    // from its own policy, so the parent never puts an entry on a flag this
+    // machine refuses (issue #714). Only names cross back.
+    const admits = requireHarness(ask.kind).channels?.admits;
+    return { ok: true, ...launched, admitted: admits ? launched.channels.filter((entry) => admits(entry)) : [] };
   } catch (error) {
     if (error instanceof ChannelRefused) return { ok: false, why: error.message };
     throw error;
@@ -109,7 +114,21 @@ export function readFarChannelAnswer(value: unknown): FarChannelAnswer | undefin
     added: names(parsed['added']),
     removed: names(parsed['removed']),
     ...(typeof parsed['note'] === 'string' && parsed['note'] ? { note: parsed['note'] as string } : {}),
+    // A machine from before 0.1.36 decided the entries but not their flags.
+    ...(Array.isArray(parsed['admitted']) ? { admitted: names(parsed['admitted']) } : {}),
   };
+}
+
+/**
+ * The sentence a far launch's reply gives when the machine that runs the
+ * child named no flag for its entries, so each loads on the development flag
+ * (issue #714). Undefined for a harness whose flag no policy decides, or a
+ * launch with no entry beyond Bellwether's own server.
+ */
+export function undecidedFlagsNote(kind: string, machine: string, channels: readonly string[]): string | undefined {
+  const form = requireHarness(kind).channels;
+  if (!form?.admits || !channels.some((entry) => !form.own.includes(entry))) return undefined;
+  return `Machine ${machine} did not say which channel entries its ${requireHarness(kind).label} policy admits on --channels, so the launch loads each one on --dangerously-load-development-channels, which loads under any policy. Upgrade @elecnix/bellwether there to let that machine decide.`;
 }
 
 /** What a launch asks the far machine for, as the one argument `relay-register --channels` takes. */

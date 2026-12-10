@@ -80,6 +80,14 @@ export interface LaunchInput {
    * Bellwether server of its own; an empty list loads no channel at all.
    */
   channels?: readonly string[];
+  /**
+   * The entries of `channels` that the machine running the session loads
+   * without a dialog, as that machine decided (issue #714). A far child's
+   * launch always passes it, empty when that machine could not say, so every
+   * entry goes on the flag that loads under any policy. Absent for a session
+   * on this machine, whose own policy decides.
+   */
+  admitted?: readonly string[];
 }
 
 /** A request to herdr on the child's machine, for a check that herdr's API answers. */
@@ -349,8 +357,19 @@ export interface ChannelForm {
    * loads on its own makes it exit, and the reply names the file.
    */
   loadedBySettings?(entry: string, where: { cwd?: string }): string | undefined;
-  /** The arguments a launch line carries for these entries. */
-  args(entries: readonly string[]): string[];
+  /**
+   * The arguments a launch line carries for these entries. `admitted` names
+   * the entries the machine that runs the session loads without a dialog, as
+   * that machine decided; absent, this machine's own policy decides.
+   */
+  args(entries: readonly string[], admitted?: readonly string[]): string[];
+  /**
+   * Whether this machine's harness loads the entry without the dialog a
+   * development channel shows, for a harness whose policy decides the flag
+   * (issue #714). The machine that runs a far child answers it there, so the
+   * parent never reads its own policy for another machine's launch line.
+   */
+  admits?(entry: string): boolean;
   /**
    * Why a removal cannot take an entry off this harness's launch for good, for
    * a harness that loads channels from somewhere beside its launch line.

@@ -68,7 +68,7 @@ test('launch arguments put an allowed entry on --channels and every other on the
   });
   const policy = readChannelPolicy({}, dir);
   assert.deepEqual(
-    channelArgs(['plugin:gh-monitor@elecnix-plugins', 'plugin:slack-bot@claude-slack-bot', 'server:bellwether'], policy),
+    channelArgs(['plugin:gh-monitor@elecnix-plugins', 'plugin:slack-bot@claude-slack-bot', 'server:bellwether'], undefined, policy),
     ['--channels=plugin:gh-monitor@elecnix-plugins', '--dangerously-load-development-channels=plugin:slack-bot@claude-slack-bot', '--dangerously-load-development-channels=server:bellwether'],
   );
 });

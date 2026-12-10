@@ -61,6 +61,8 @@ export interface RemoteRegistration {
   channelPlan?: ChannelPlan;
   /** Every entry that machine's launch line names, which is what the child loads. */
   launchChannels?: string[];
+  /** The entries of `launchChannels` that machine loads without a dialog, from its own policy (issue #714). An install from before it answers leaves it out. */
+  admitted?: string[];
   /** Why that machine could not decide them, for the reply, when it is older than the question. */
   channelNote?: string;
 }
@@ -127,6 +129,7 @@ export function parseRegistration(target: string, stdout: string, kind?: string,
   if (answer?.ok) {
     registration.channelPlan = answer.plan;
     registration.launchChannels = answer.channels;
+    if (answer.admitted) registration.admitted = answer.admitted;
   }
   const why = answer && !answer.ok ? answer.why : stale;
   if (why) registration.channelNote = why;

@@ -15,7 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { resumeChild } from '../../src/core/resume.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
@@ -37,6 +38,23 @@ interface Homes {
 interface HomesOptions {
   parentConfig?: Record<string, unknown>;
   farConfig?: Record<string, unknown>;
+  /** The plugins the parent's machine's managed settings admit on --channels, or no managed settings at all when absent. */
+  parentPolicy?: string[];
+  /** The same for the child's machine. */
+  farPolicy?: string[];
+}
+
+/** A managed settings folder that admits these plugins on --channels, or an empty folder, which admits none. */
+function policyFolder(dir: string, plugins: string[] | undefined): string {
+  fs.mkdirSync(dir, { recursive: true });
+  if (plugins) {
+    const allowedChannelPlugins = plugins.map((entry) => {
+      const [plugin, marketplace] = entry.replace(/^plugin:/, '').split('@');
+      return { plugin, marketplace };
+    });
+    fs.writeFileSync(path.join(dir, 'managed-settings.json'), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins }));
+  }
+  return dir;
 }
 
 function channelsFor(kind: string, entries: string[]): Record<string, unknown> {
@@ -55,9 +73,13 @@ async function homes(t: test.TestContext, options: HomesOptions = {}): Promise<H
   const farConfig = path.join(childUserHome, 'config.json');
   if (options.parentConfig) fs.writeFileSync(parentConfig, JSON.stringify(options.parentConfig));
   if (options.farConfig) fs.writeFileSync(farConfig, JSON.stringify(options.farConfig));
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: childUserHome, env: { BELLWETHER_CONFIG: farConfig, CLAUDE_CONFIG_DIR: path.join(childUserHome, '.claude') } } });
+  // Each machine reads its own Claude Code policy (issue #714).
+  const farPolicy = policyFolder(path.join(root, 'child-policy'), options.farPolicy);
+  const parentPolicy = policyFolder(path.join(root, 'parent-policy'), options.parentPolicy);
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: childUserHome, env: { BELLWETHER_CONFIG: farConfig, CLAUDE_CONFIG_DIR: path.join(childUserHome, '.claude'), BELLWETHER_CLAUDE_POLICY_DIR: farPolicy } } });
 
-  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'], config: process.env['BELLWETHER_CONFIG'] };
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'], config: process.env['BELLWETHER_CONFIG'], policy: process.env['BELLWETHER_CLAUDE_POLICY_DIR'] };
+  process.env['BELLWETHER_CLAUDE_POLICY_DIR'] = parentPolicy;
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
   // The parent's own file, which a far child must never be started from.
@@ -70,6 +92,7 @@ async function homes(t: test.TestContext, options: HomesOptions = {}): Promise<H
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
     if (saved.config === undefined) delete process.env['BELLWETHER_CONFIG'];
     else process.env['BELLWETHER_CONFIG'] = saved.config;
+    process.env['BELLWETHER_CLAUDE_POLICY_DIR'] = saved.policy;
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -263,4 +286,102 @@ test('a Claude Code child on a machine from before 0.1.27 still loads the inbox 
   assert.match(line, /--dangerously-load-development-channels=plugin:your-attention@elecnix-plugins/, `the inbox channel is on the line: ${line}`);
   assert.match(line, /--dangerously-load-development-channels=server:bellwether/, `with Bellwether's own server beside it: ${line}`);
   assert.match(channelNote ?? '', /could not confirm it can load/, 'the reply says that machine could not confirm the entry it never named');
+});
+
+// A channel entry's flag is the policy of the machine whose Claude Code loads
+// it (issue #714). A machine with no managed settings admits no plugin on
+// --channels, and Claude Code drops such an entry without a word, so the
+// session comes up online and mute. The parent's own policy never decides a
+// far child's flags, in either direction.
+const PLUGINS = ['plugin:example-inbox@example-market', 'plugin:example-monitor@example-market'];
+
+/** Each plugin entry's flag on a launch line: `channels` or `development`. */
+function flagsOf(line: string): Record<string, string> {
+  return Object.fromEntries(PLUGINS.map((entry) => [entry, line.includes(`--channels=${entry}`) ? 'channels' : line.includes(`--dangerously-load-development-channels=${entry}`) ? 'development' : 'absent']));
+}
+
+const EVERY = (flag: string): Record<string, string> => Object.fromEntries(PLUGINS.map((entry) => [entry, flag]));
+
+test('a Claude Code child here, on a machine with no managed settings, loads both plugin entries on the development flag', async (t) => {
+  const w = await homes(t, { parentConfig: channelsFor('claude', PLUGINS) });
+  const holder = parent();
+  await spawnChild(w.client, holder, { kind: 'claude', name: 'near-mute' });
+  assert.deepEqual(flagsOf(typedLine(w.herdr)), EVERY('development'));
+});
+
+test("a far Claude Code child loads its plugin entries on the flag its own machine's policy admits, not its parent's", async (t) => {
+  for (const [parentPolicy, farPolicy, expected] of [
+    [PLUGINS, undefined, 'development'],
+    [undefined, PLUGINS, 'channels'],
+  ] as const) {
+    await t.test(`parent admits ${parentPolicy ? 'both' : 'none'}, child's machine admits ${farPolicy ? 'both' : 'none'}`, async (t) => {
+      const w = await homes(t, { farConfig: channelsFor('claude', PLUGINS), ...(parentPolicy ? { parentPolicy: [...parentPolicy] } : {}), ...(farPolicy ? { farPolicy: [...farPolicy] } : {}) });
+      const holder = parent();
+      const ops = remoteOps(machines);
+      await spawnChild(w.client, holder, { kind: 'claude', name: 'far-policy', host: 'child-box' }, undefined, {
+        registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+        cleanupRemote: (entry) => ops.cleanup(entry),
+      });
+      assert.deepEqual(flagsOf(typedLine(w.herdr)), EVERY(expected));
+    });
+  }
+});
+
+test("a far Claude Code child resumes with its plugin entries on the flag its own machine's policy admits, not its parent's", async (t) => {
+  for (const [parentPolicy, farPolicy, expected] of [
+    [PLUGINS, undefined, 'development'],
+    [undefined, PLUGINS, 'channels'],
+  ] as const) {
+    await t.test(`parent admits ${parentPolicy ? 'both' : 'none'}, child's machine admits ${farPolicy ? 'both' : 'none'}`, async (t) => {
+      const w = await homes(t, { farConfig: channelsFor('claude', PLUGINS), ...(parentPolicy ? { parentPolicy: [...parentPolicy] } : {}), ...(farPolicy ? { farPolicy: [...farPolicy] } : {}) });
+      const holder = parent();
+      const at = new Date(Date.now() - 3_600_000).toISOString();
+      upsertChild(holder.id, {
+        id: 'child-far-resume',
+        name: 'far-resume',
+        kind: 'claude',
+        harness: 'claude-code',
+        paneId: 'w1:p9',
+        host: 'child-box',
+        startedAt: at,
+        lastStatus: 'unknown',
+        statusChangedAt: at,
+        lastBusyAt: at,
+        session: { kind: 'id', value: 'example-session' },
+        depth: 1,
+        exitedAt: at,
+      });
+      const ops = remoteOps(machines);
+      const record = readParent(holder.id)!;
+      await resumeChild(w.client, record, { child: record.children[0] }, {
+        registerRemote: (entry, brief, settings, channels) => ops.register(record, entry, brief, settings, channels),
+      });
+      assert.deepEqual(flagsOf(typedLine(w.herdr)), EVERY(expected));
+    });
+  }
+});
+
+/**
+ * Make the child's machine run a Bellwether from 0.1.27 to 0.1.35: it decides
+ * the entries but does not say which of them its policy admits.
+ */
+function undecidingThere(w: Homes): void {
+  const shim = path.join(w.ssh.dir, 'bellwether');
+  const real = path.join(w.ssh.dir, 'bellwether-current');
+  fs.renameSync(shim, real);
+  const strip = 'let s="";process.stdin.on("data",(c)=>{s+=c});process.stdin.on("end",()=>{process.stdout.write(s.split("\\n").map((l)=>{try{const o=JSON.parse(l);if(o&&o.channels)delete o.channels.admitted;return JSON.stringify(o)}catch{return l}}).join("\\n"))})';
+  fs.writeFileSync(shim, `#!/bin/sh\nif [ "$1" = "relay-register" ]; then\n  "${real}" "$@" | node -e '${strip}'\n  exit $?\nfi\nexec "${real}" "$@"\n`, { mode: 0o755 });
+}
+
+test('a far machine that does not say what its policy admits gets every entry on the development flag, whatever the parent admits, and the reply says why', async (t) => {
+  const w = await homes(t, { farConfig: channelsFor('claude', PLUGINS), parentPolicy: [...PLUGINS], farPolicy: [...PLUGINS] });
+  undecidingThere(w);
+  const holder = parent();
+  const ops = remoteOps(machines);
+  const { channelNote } = await spawnChild(w.client, holder, { kind: 'claude', name: 'far-undecided', host: 'child-box' }, undefined, {
+    registerRemote: (entry, brief, settings, channels) => ops.register(holder, entry, brief, settings, channels),
+    cleanupRemote: (entry) => ops.cleanup(entry),
+  });
+  assert.deepEqual(flagsOf(typedLine(w.herdr)), EVERY('development'));
+  assert.match(channelNote ?? '', /Machine child-box did not say which channel entries its Claude Code policy admits on --channels/, channelNote);
 });

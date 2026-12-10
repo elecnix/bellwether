@@ -196,7 +196,7 @@ test('relay-register and relay-cleanup refuse by name against a daemon that pred
   const m: Machine = { root, home, socket: socketPath, pause: path.join(root, 'pause'), logs: [] };
   fs.mkdirSync(m.pause);
 
-  const register = await runVerb(m, ['relay-register', '--child', 'c-old', '--name', 'old', '--kind', 'claude', '--parent', PARENT_ID]);
+  const register = await runVerb(m, ['relay-register', '--child', 'c-old', '--name', 'old', '--kind', 'claude', '--parent', PARENT_ID, '--brief-stdin', 'yes'], 'the task');
   assert.equal(register.status, 1);
   assert.match(register.stderr, /^bellwether relay-register: `relay-register` needs protocol \d+ \(Bellwether \d+\.\d+\.\d+\)/m);
   const cleanup = await runVerb(m, ['relay-cleanup', '--child', 'c-old']);
@@ -204,4 +204,6 @@ test('relay-register and relay-cleanup refuse by name against a daemon that pred
   assert.match(cleanup.stderr, /^bellwether relay-cleanup: `relay-cleanup` needs protocol \d+ \(Bellwether \d+\.\d+\.\d+\)/m);
   assert.equal(fs.existsSync(path.join(home, 'relay', 'children')), false, 'neither verb wrote a relay record beside the daemon');
   assert.equal(fs.existsSync(path.join(m.pause, 'touched')), false);
+  // The refusal comes before the files a harness opens, so none is left with no record to remove it by.
+  assert.deepEqual(['mcp', 'claude-settings', 'prompts'].filter((dir) => fs.existsSync(path.join(home, dir)) && fs.readdirSync(path.join(home, dir)).length > 0), [], 'a refused register leaves no brief, MCP config or settings');
 });

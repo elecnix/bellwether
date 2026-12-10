@@ -1552,6 +1552,30 @@ export async function daemonRelayRegister(run: Omit<Extract<DaemonRequest, { typ
   return JSON.parse(await askDaemonOnce({ type: 'relay-register', id: 'rg1', ...run }, 'relay-register', options)) as RelayRecord;
 }
 
+/**
+ * Refuse, before a verb writes anything, when this machine's daemon does not
+ * serve a request the verb needs. It starts the daemon first, which hands
+ * over an older one. A daemon that answers no list of what it serves, or
+ * predates the sessions request, counts as not serving it, and the refusal
+ * names the release that brings it. `relay-register` asks this before it
+ * writes the files a harness opens, so a refusal leaves none behind with no
+ * record to remove them by (issue #486).
+ */
+export async function requireDaemonFeature(feature: string, options: ConnectOptions = {}): Promise<void> {
+  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  let served: string[] | undefined;
+  try {
+    served = (await daemonSessions(socketPath, options.timeoutMs ?? START_TIMEOUT_MS * 2)).daemon.features;
+  } catch (error) {
+    if (!/^unknown_type:/.test((error as Error).message)) throw error;
+  }
+  if (served?.includes(feature)) return;
+  const lock = readLock(home);
+  throw new Error(missingFeatureMessage(feature, { protocol: lock?.protocol ?? 0, ...versionOf(lock), ...(served ? { features: served } : {}) }));
+}
+
 /** Remove what relay-register wrote for a child that is gone, through this machine's daemon, for `bellwether relay-cleanup` (issue #486). */
 export async function daemonRelayCleanup(childId: string, options: ConnectOptions = {}): Promise<RelayCleanupAnswer> {
   return JSON.parse(await askDaemonOnce({ type: 'relay-cleanup', id: 'rc1', childId }, 'relay-cleanup', options)) as RelayCleanupAnswer;

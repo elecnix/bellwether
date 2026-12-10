@@ -632,6 +632,13 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.36', {
     'relay-report.depthRequest': "A depth request from a child on another machine waits in that machine's relay outbox for the daemon that keeps its record, which puts it in the parent's spool.",
   }, [770]),
+  // A link that no live work needs closes, and the daemon remembers why until a
+  // spawn opens it again or the daemon stops (issue #699). It lists that close
+  // only to a reader that asks, so an older doctor reads the open links it
+  // always did, and a daemon that predates the field ignores it.
+  ...brought('argument', 6, '0.1.36', {
+    'relay-status.closed': '`bellwether doctor` says why the daemon closed the connection to a machine: no child runs there and nothing waits, and it gives when the link closed.',
+  }, [755]),
 ];
 
 /**

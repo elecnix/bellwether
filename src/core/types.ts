@@ -1618,8 +1618,8 @@ export interface ModelPair {
   id: string;
 }
 
-/** How a parent's daemon stands with one remote host. */
-export type RelayLinkStatus = 'connecting' | 'connected' | 'reconnecting';
+/** How a parent's daemon stands with one remote host. `closed` is listed only to a reader that asks for closed links (issue #699). */
+export type RelayLinkStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 export interface RelayHostState {
   /** The herdr machine the children run on, as their records name it. */
@@ -1629,6 +1629,10 @@ export interface RelayHostState {
   status: RelayLinkStatus;
   /** When the link entered its status. */
   since: string;
+  /** When this daemon closed the link because no live work needed it, on a `closed` entry only (issue #699). */
+  closedAt?: string;
+  /** Why it closed, in the daemon's own words. */
+  closedReason?: string;
   /**
    * Why the newest connection failed. A close that was meant is a stop, and
    * goes in `lastStoppedAt` instead, so a machine that works never reads as

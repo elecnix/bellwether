@@ -3,11 +3,12 @@
 // socket, and a guard refuses to start if the resolved path ever is the live
 // one. The full four-pair matrix with scripted model replies builds on this.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { carryingVariable } from '../../scripts/test-run.ts';
 import { isCredential, KEEP_VARIABLE } from './credentials.ts';
 
 const run = promisify(execFile);
@@ -50,6 +51,8 @@ export interface Lab {
 export interface LabOptions {
   /** Keep the temp root and print the attach command, instead of cleaning up. */
   keep?: boolean;
+  /** The directory the lab root goes in. Defaults to /tmp, or the temp directory where there is none. */
+  base?: string;
   /**
    * Credentials the lab's panes receive, by name. The lab run has already
    * removed every credential the person did not name in BELLWETHER_LAB_KEYS,
@@ -66,6 +69,9 @@ export interface LabOptions {
 export function labEnvironment(root: string, base: NodeJS.ProcessEnv = process.env, keys: readonly string[] = []): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...base,
+    // Every process the lab starts carries its root, so a teardown finds the
+    // harness daemons a pane left running however they detached (issue #506).
+    [LAB_ROOT_VARIABLE]: root,
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, 'config'),
     XDG_STATE_HOME: path.join(root, 'state'),
@@ -87,6 +93,112 @@ export function labEnvironment(root: string, base: NodeJS.ProcessEnv = process.e
   return env;
 }
 
+/** The variable every process of a lab carries: the lab's root. */
+export const LAB_ROOT_VARIABLE = 'BELLWETHER_LAB_ROOT';
+/** The file in a lab root that names the process that owns the lab. */
+export const LAB_OWNER_FILE = 'lab-owner.json';
+const LAB_PREFIX = 'bw-lab-';
+
+interface LabOwner {
+  pid: number;
+  /** The owner's start time as ps prints it, so a reused pid is not taken for the owner. */
+  started: string;
+  session: string;
+}
+
+/** When a process started, as ps prints it, or undefined when no such process runs. */
+function startedAt(pid: number): string | undefined {
+  try {
+    return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readOwner(root: string): LabOwner | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, LAB_OWNER_FILE), 'utf8')) as LabOwner;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a lab root's owner is gone: the root names an owner, and no process with that pid and start time runs. */
+export function abandoned(root: string): LabOwner | undefined {
+  const owner = readOwner(root);
+  if (!owner) return undefined;
+  return startedAt(owner.pid) === owner.started ? undefined : owner;
+}
+
+/** The lab roots under a base whose owner is gone, each a run that was killed before it could clean up. */
+export function abandonedLabs(base: string): { root: string; owner: LabOwner }[] {
+  const entries = fs.existsSync(base) ? fs.readdirSync(base).filter((name) => name.startsWith(LAB_PREFIX)) : [];
+  return entries.flatMap((name) => {
+    const root = path.join(base, name);
+    const owner = abandoned(root);
+    return owner ? [{ root, owner }] : [];
+  });
+}
+
+/** The command that removes an abandoned lab root and stops what runs under it. */
+export function reapCommand(root: string): string {
+  return `node scripts/lab-reap.ts ${root}`;
+}
+
+/**
+ * Stop every process that carries a lab's root, its herdr server and any
+ * harness daemon a pane started, then remove the root. SIGTERM first, and
+ * SIGKILL for what is still there after the grace.
+ */
+export async function reapLab(root: string, graceMs = 2_000): Promise<string[]> {
+  const left = carryingVariable(LAB_ROOT_VARIABLE, root);
+  for (const { pid } of left) signal(pid, 'SIGTERM');
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && left.some(({ pid }) => running(pid))) await new Promise((resolve) => setTimeout(resolve, 50));
+  for (const { pid } of [...left, ...carryingVariable(LAB_ROOT_VARIABLE, root)]) signal(pid, 'SIGKILL');
+  fs.rmSync(root, { recursive: true, force: true });
+  return left.map(({ command }) => command);
+}
+
+function signal(pid: number, name: NodeJS.Signals): void {
+  try {
+    process.kill(pid, name);
+  } catch {
+    // Gone already.
+  }
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The labs this process started and has not stopped, which a signal tears down. */
+const live = new Map<string, () => Promise<void>>();
+
+/**
+ * A run that receives SIGTERM or SIGINT stops every lab it started, then ends
+ * on the same signal, so its parent still reads how it ended (issue #506).
+ */
+function teardownOnSignal(): void {
+  for (const name of ['SIGTERM', 'SIGINT'] as const) {
+    if (process.listeners(name).some((listener) => (listener as { labTeardown?: true }).labTeardown)) continue;
+    const handler = Object.assign(
+      async () => {
+        await Promise.allSettled([...live.values()].map((stop) => stop()));
+        process.removeListener(name, handler);
+        process.kill(process.pid, name);
+      },
+      { labTeardown: true as const },
+    );
+    process.on(name, handler);
+  }
+}
+
 async function waitForSocket(socketPath: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!fs.existsSync(socketPath)) {
@@ -104,18 +216,46 @@ async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void
   }
 }
 
+/**
+ * The directory lab roots go in. A Unix socket path is capped at 104 bytes on
+ * macOS and 108 on Linux, and the default temp directory, or a test's own
+ * temporary root, is already long, so the lab root goes directly under /tmp.
+ */
+export function labBase(): string {
+  return fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
+}
+
 /** Start a real herdr server in its own config root and session. */
 export async function startLab(options: LabOptions = {}): Promise<Lab> {
-  // A Unix socket path is capped at 104 bytes on macOS, and the default temp
-  // directory is already long there, so the lab root goes directly under /tmp.
-  const base = fs.existsSync('/tmp') ? '/tmp' : os.tmpdir();
-  const root = fs.mkdtempSync(path.join(base, 'bw-lab-'));
+  const base = options.base ?? labBase();
+  // A run killed outright could not clean up, and its herdr and daemons may still run (issue #506).
+  const left = abandonedLabs(base);
+  if (left.length) {
+    const lines = left.map(({ root, owner }) => `${root}, whose owner pid ${owner.pid} is gone: ${reapCommand(root)}`);
+    throw new Error(`refusing to start a lab beside ${left.length === 1 ? 'a lab root' : 'lab roots'} a killed run left behind. Remove each with the command after it:\n${lines.join('\n')}`);
+  }
+  const root = fs.mkdtempSync(path.join(base, LAB_PREFIX));
   const session = `bw-${Math.random().toString(36).slice(2, 10)}`;
   const env = labEnvironment(root, process.env, options.keys);
   const socketPath = path.join(String(env['XDG_CONFIG_HOME']), 'herdr', 'sessions', session, 'herdr.sock');
   assertNotLiveSocket(socketPath);
 
+  const owner: LabOwner = { pid: process.pid, started: startedAt(process.pid) ?? '', session };
+  fs.writeFileSync(path.join(root, LAB_OWNER_FILE), `${JSON.stringify(owner)}\n`);
+  teardownOnSignal();
   const child = spawn(herdrBinary(), ['--session', session, 'server'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> =>
+    (stopping ??= (async () => {
+      live.delete(root);
+      await run(herdrBinary(), ['--session', session, 'server', 'stop'], { env, timeout: 15_000 }).catch(() => undefined);
+      child.kill('SIGTERM');
+      await waitForExit(child, 10_000).catch(() => undefined);
+      if (options.keep) return;
+      // The harness daemons a pane started outlive the server, so the teardown ends them by the root they carry.
+      await reapLab(root);
+    })());
+  live.set(root, stop);
   await waitForSocket(socketPath, 20_000);
   if (options.keep) console.log(`lab kept: herdr --session ${session} (root ${root})`);
 
@@ -124,11 +264,6 @@ export async function startLab(options: LabOptions = {}): Promise<Lab> {
     session,
     socketPath,
     pid: child.pid,
-    async stop(): Promise<void> {
-      await run(herdrBinary(), ['--session', session, 'server', 'stop'], { env, timeout: 15_000 }).catch(() => undefined);
-      child.kill('SIGTERM');
-      await waitForExit(child, 10_000);
-      if (!options.keep) fs.rmSync(root, { recursive: true, force: true });
-    },
+    stop,
   };
 }

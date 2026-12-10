@@ -22,6 +22,19 @@
 \* on the far disk until the parent's acknowledgement removes it, so a link
 \* that drops after the parent took an entry hands it over again, and the
 \* parent takes a receipt once. Entries cross in any order.
+\*
+\* The far judge follows the pane, not the adapter's connection: a hello
+\* tells it the pane, and a connection that closes leaves the following as it
+\* was. A daemon there that starts again follows each pane its relay record
+\* says it judges, and announces it again under the same receipt. When it
+\* cannot go on, as when herdr refuses the subscription, it hands judging back
+\* with a `released` entry under the epoch it judged in, and the parent judges
+\* the child again from its next turn. Every entry carries its epoch, and the
+\* parent takes no far verdict from an epoch handed back, so a far daemon
+\* that keeps judging after a hand-back it sent is never heard twice.
+\* The `judging` announcement goes on the record before the outbox, so a
+\* restart between the two announces it again; every other entry goes on the
+\* outbox first.
 EXTENDS Naturals, FiniteSets
 
 \* Calibrations, each FALSE in the code:
@@ -37,11 +50,17 @@ EXTENDS Naturals, FiniteSets
 \*   number at that moment, not from the relay record.
 \* StopAtJudging: the parent stops telling turns when it takes `judging`,
 \*   even a turn up to the number the far daemon counts after.
-CONSTANTS MaxCalls, MaxTurns, MaxRestarts, MaxDrops,
-          RecordBeforeEntry, FreshReceipts, ParentNoCheck, BothOffer, SeedAtFollow, StopAtJudging
+\* SilentStop: the far judge stops following when the adapter's last
+\*   connection closes or herdr refuses it, sends nothing, and a daemon there
+\*   that starts again waits for a hello. This is the gap as first built.
+\* StrictEpoch: the parent hears a far verdict only under the epoch it
+\*   holds, so a verdict that crosses ahead of its own announcement is lost
+\*   while the parent has already stopped telling that turn.
+CONSTANTS MaxCalls, MaxTurns, MaxRestarts, MaxDrops, MaxRefusals,
+          RecordBeforeEntry, FreshReceipts, ParentNoCheck, BothOffer, SeedAtFollow, StopAtJudging, SilentStop, StrictEpoch
 
-ASSUME MaxCalls \in Nat /\ MaxTurns \in Nat /\ MaxRestarts \in Nat /\ MaxDrops \in Nat
-ASSUME RecordBeforeEntry \in BOOLEAN /\ FreshReceipts \in BOOLEAN /\ ParentNoCheck \in BOOLEAN /\ BothOffer \in BOOLEAN /\ SeedAtFollow \in BOOLEAN /\ StopAtJudging \in BOOLEAN
+ASSUME MaxCalls \in Nat /\ MaxTurns \in Nat /\ MaxRestarts \in Nat /\ MaxDrops \in Nat /\ MaxRefusals \in Nat
+ASSUME RecordBeforeEntry \in BOOLEAN /\ FreshReceipts \in BOOLEAN /\ ParentNoCheck \in BOOLEAN /\ BothOffer \in BOOLEAN /\ SeedAtFollow \in BOOLEAN /\ StopAtJudging \in BOOLEAN /\ SilentStop \in BOOLEAN /\ StrictEpoch \in BOOLEAN
 
 Notices == {"stuck"} \X (1..MaxCalls) \cup {"idle"} \X (1..MaxTurns)
 Max(a, b) == IF a > b THEN a ELSE b
@@ -54,63 +73,92 @@ Max(a, b) == IF a > b THEN a ELSE b
 \* pending the entry it is writing, at step; outbox the entries on its disk,
 \* each <<kind, number, receipt>>, where the receipt is 0 unless
 \* FreshReceipts; nextR the next fresh receipt.
-\* The parent: taken the entries it took.
+\* rEpoch is the relay record's epoch, which each hand-back raises, and each
+\* entry is <<kind, number, epoch, receipt>>. conn says whether an adapter
+\* connection of the child is open there, and refusals counts the times herdr
+\* refused the far judge.
+\* The parent: taken the entries it took, pFar the epoch it holds from a
+\* `judging` entry (0 while it judges the child itself), pReleased the highest
+\* epoch handed back.
 \* offered how many times each notice
-\* reached the parent, pJudges whether it still judges the child itself,
+\* reached the parent,
 \* pBase the turn the far daemon counts after, pTold and pStuck the turn and
 \* call its record says it told.
-VARIABLES open, calls, turns, stuckDue,
-          rTold, rTurn, rJudging, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts,
-          taken, offered, pJudges, pBase, pTold, pStuck,
+VARIABLES open, calls, turns, stuckDue, conn,
+          rTold, rTurn, rJudging, rEpoch, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals,
+          taken, offered, pFar, pReleased, pBase, pTold, pStuck,
           link, drops
 
-child == <<open, calls, turns, stuckDue>>
-far == <<rTold, rTurn, rJudging, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts>>
-parent == <<taken, offered, pJudges, pBase, pTold, pStuck>>
+child == <<open, calls, turns, stuckDue, conn>>
+far == <<rTold, rTurn, rJudging, rEpoch, mTold, mTurn, following, pending, step, outbox, nextR, down, restarts, refusals>>
+parent == <<taken, offered, pFar, pReleased, pBase, pTold, pStuck>>
 net == <<link, drops>>
 vars == <<child, far, parent, net>>
 
 NoPending == <<"none", 0>>
 
 Init ==
-  /\ open = 0 /\ calls = 0 /\ turns = 0 /\ stuckDue = FALSE
-  /\ rTold = 0 /\ rTurn = 0 /\ rJudging = FALSE
+  /\ open = 0 /\ calls = 0 /\ turns = 0 /\ stuckDue = FALSE /\ conn = TRUE
+  /\ rTold = 0 /\ rTurn = 0 /\ rJudging = FALSE /\ rEpoch = 1
   /\ mTold = 0 /\ mTurn = 0 /\ following = FALSE
   /\ pending = NoPending /\ step = 0 /\ outbox = {} /\ nextR = 1
-  /\ down = FALSE /\ restarts = 0
-  /\ taken = {} /\ offered = [n \in Notices |-> 0] /\ pJudges = TRUE /\ pBase = 0 /\ pTold = 0 /\ pStuck = 0
+  /\ down = FALSE /\ restarts = 0 /\ refusals = 0
+  /\ taken = {} /\ offered = [n \in Notices |-> 0] /\ pFar = 0 /\ pReleased = 0 /\ pBase = 0 /\ pTold = 0 /\ pStuck = 0
   /\ link = TRUE /\ drops = 0
 
 \* The child's turn: a call starts, outlives the threshold, returns; a turn ends.
 StartCall ==
   /\ open = 0 /\ calls < MaxCalls
   /\ calls' = calls + 1 /\ open' = calls + 1 /\ stuckDue' = FALSE
-  /\ UNCHANGED <<turns, far, parent, net>>
+  /\ UNCHANGED <<turns, conn, far, parent, net>>
 CallAges ==
   /\ open # 0 /\ ~stuckDue
   /\ stuckDue' = TRUE
-  /\ UNCHANGED <<open, calls, turns, far, parent, net>>
+  /\ UNCHANGED <<open, calls, turns, conn, far, parent, net>>
 EndCall ==
   /\ open # 0
   /\ open' = 0 /\ stuckDue' = FALSE
-  /\ UNCHANGED <<calls, turns, far, parent, net>>
+  /\ UNCHANGED <<calls, turns, conn, far, parent, net>>
 EndTurn ==
   /\ open = 0 /\ turns < MaxTurns
   /\ turns' = turns + 1
-  /\ UNCHANGED <<open, calls, stuckDue, far, parent, net>>
+  /\ UNCHANGED <<open, calls, stuckDue, conn, far, parent, net>>
 
-\* The child's adapter says hello, and the far daemon starts to follow it. A
-\* pane it announced before comes back from the record; a new one is
-\* announced, counting after the turns herdr numbered so far, which the parent
-\* judged itself.
-Follow ==
-  /\ ~down /\ ~following /\ pending = NoPending
+\* The far daemon starts to follow the child's pane. A pane it announced
+\* before comes back from the record and is announced again under the same
+\* receipt; a new one is announced, counting after the turns herdr numbered
+\* so far, which the parent judged itself.
+StartFollowing ==
   /\ following' = TRUE /\ mTold' = rTold
   /\ IF rJudging
        THEN /\ mTurn' = IF SeedAtFollow THEN turns ELSE rTurn
-            /\ UNCHANGED <<pending, step>>
-       ELSE /\ mTurn' = turns /\ pending' = <<"judging", turns>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, outbox, nextR, down, restarts, parent, net>>
+            /\ pending' = IF SilentStop THEN NoPending ELSE <<"judging", rTurn>>
+       ELSE /\ mTurn' = turns /\ pending' = <<"judging", turns>>
+  /\ step' = 0
+
+\* The child's adapter says hello.
+Follow ==
+  /\ ~down /\ conn /\ ~following /\ pending = NoPending
+  /\ StartFollowing
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, outbox, nextR, down, restarts, refusals, parent, net>>
+
+\* The adapter's connection opens or closes. Closing leaves the following as
+\* it was, unless SilentStop.
+AdapterUp ==
+  /\ ~conn /\ conn' = TRUE
+  /\ UNCHANGED <<open, calls, turns, stuckDue, far, parent, net>>
+AdapterDown ==
+  /\ conn /\ conn' = FALSE
+  /\ IF SilentStop /\ pending = NoPending THEN following' = FALSE ELSE UNCHANGED following
+  /\ UNCHANGED <<open, calls, turns, stuckDue, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, pending, step, outbox, nextR, down, restarts, refusals, parent, net>>
+
+\* herdr refuses the far judge for the pane. It hands judging back, or with
+\* SilentStop it stops and sends nothing.
+Refuse ==
+  /\ ~down /\ following /\ pending = NoPending /\ refusals < MaxRefusals
+  /\ refusals' = refusals + 1 /\ following' = FALSE
+  /\ pending' = (IF SilentStop THEN NoPending ELSE <<"released", 0>>) /\ step' = 0
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, outbox, nextR, down, restarts, parent, net>>
 
 \* The far judge decides a notice, then writes the record and appends the
 \* entry, in the order the code uses unless RecordBeforeEntry.
@@ -118,70 +166,93 @@ JudgeStuck ==
   /\ ~down /\ following /\ pending = NoPending
   /\ open # 0 /\ stuckDue /\ mTold # open
   /\ mTold' = open /\ pending' = <<"stuck", open>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, mTurn, following, outbox, nextR, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTurn, following, outbox, nextR, down, restarts, refusals, parent, net>>
 JudgeIdle ==
   /\ ~down /\ following /\ pending = NoPending
   /\ turns > mTurn
   /\ mTurn' = mTurn + 1 /\ pending' = <<"idle", mTurn + 1>> /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, mTold, following, outbox, nextR, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, following, outbox, nextR, down, restarts, refusals, parent, net>>
 
 WriteRecord ==
   /\ rTold' = IF pending[1] = "stuck" THEN pending[2] ELSE rTold
   /\ rTurn' = IF pending[1] \in {"idle", "judging"} THEN pending[2] ELSE rTurn
-  /\ rJudging' = (rJudging \/ pending[1] = "judging")
+  /\ rJudging' = IF pending[1] = "released" THEN FALSE ELSE (rJudging \/ pending[1] = "judging")
+  /\ rEpoch' = IF pending[1] = "released" THEN rEpoch + 1 ELSE rEpoch
 Append ==
-  /\ outbox' = outbox \cup {<<pending[1], pending[2], IF FreshReceipts THEN nextR ELSE 0>>}
+  /\ outbox' = outbox \cup {<<pending[1], pending[2], rEpoch, IF FreshReceipts THEN nextR ELSE 0>>}
   /\ nextR' = IF FreshReceipts THEN nextR + 1 ELSE nextR
+
+\* The announcement goes on the record first; every other entry goes on the
+\* outbox first, unless RecordBeforeEntry.
+RecordFirst == RecordBeforeEntry \/ pending[1] = "judging"
 
 FirstWrite ==
   /\ ~down /\ pending # NoPending /\ step = 0
-  /\ IF RecordBeforeEntry
+  /\ IF RecordFirst
        THEN WriteRecord /\ UNCHANGED <<outbox, nextR>>
-       ELSE Append /\ UNCHANGED <<rTold, rTurn, rJudging>>
+       ELSE Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch>>
   /\ step' = 1
-  /\ UNCHANGED <<child, mTold, mTurn, following, pending, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, mTold, mTurn, following, pending, down, restarts, refusals, parent, net>>
 SecondWrite ==
   /\ ~down /\ pending # NoPending /\ step = 1
-  /\ IF RecordBeforeEntry
-       THEN Append /\ UNCHANGED <<rTold, rTurn, rJudging>>
+  /\ IF RecordFirst
+       THEN Append /\ UNCHANGED <<rTold, rTurn, rJudging, rEpoch>>
        ELSE WriteRecord /\ UNCHANGED <<outbox, nextR>>
   /\ pending' = NoPending /\ step' = 0
-  /\ UNCHANGED <<child, mTold, mTurn, following, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, mTold, mTurn, following, down, restarts, refusals, parent, net>>
 
 \* The parent's daemon takes an entry over the link, once per receipt. The
 \* acknowledgement that removes it is a separate step a dropped link can lose.
 Offer(n) == offered' = [offered EXCEPT ![n] = @ + 1]
 
+\* Whether the parent judges the child itself: it holds no far epoch, or it
+\* keeps judging anyway under BothOffer.
+ParentJudges == pFar = 0 \/ BothOffer
+
+\* A far verdict is not heard from an epoch handed back, or from one older
+\* than the epoch the parent holds. One that crosses ahead of its own
+\* announcement is heard: the parent still judges the child then, and its
+\* own turn check keeps the two from doubling.
+Heard(e) ==
+  \/ BothOffer
+  \/ IF StrictEpoch THEN pFar # 0 /\ e[3] = pFar ELSE e[3] > pReleased /\ e[3] >= pFar
+
 Take(e) ==
   /\ link /\ e \in outbox /\ e \notin taken
   /\ taken' = taken \cup {e}
   /\ CASE e[1] = "judging" ->
-            /\ pJudges' = BothOffer /\ pBase' = Max(pBase, e[2])
-            /\ UNCHANGED <<offered, pTold, pStuck>>
+            /\ IF e[3] > pReleased /\ e[3] >= pFar
+                 THEN pFar' = e[3] /\ pBase' = Max(pBase, e[2])
+                 ELSE UNCHANGED <<pFar, pBase>>
+            /\ UNCHANGED <<offered, pReleased, pTold, pStuck>>
+       [] e[1] = "released" ->
+            /\ pReleased' = Max(pReleased, e[3])
+            /\ pFar' = IF pFar # 0 /\ pFar <= e[3] THEN 0 ELSE pFar
+            /\ UNCHANGED <<offered, pBase, pTold, pStuck>>
        [] e[1] = "stuck" ->
-            /\ IF ~ParentNoCheck /\ pStuck = e[2]
+            /\ IF ~Heard(e) \/ (~ParentNoCheck /\ pStuck = e[2])
                  THEN UNCHANGED <<offered, pStuck>>
                  ELSE Offer(<<"stuck", e[2]>>) /\ pStuck' = e[2]
-            /\ UNCHANGED <<pJudges, pBase, pTold>>
+            /\ UNCHANGED <<pFar, pReleased, pBase, pTold>>
        [] e[1] = "idle" ->
-            /\ IF ~BothOffer /\ e[2] <= pTold
+            /\ IF ~Heard(e) \/ (~BothOffer /\ e[2] <= pTold)
                  THEN UNCHANGED <<offered, pTold>>
                  ELSE Offer(<<"idle", e[2]>>) /\ pTold' = Max(pTold, e[2])
-            /\ UNCHANGED <<pJudges, pBase, pStuck>>
+            /\ UNCHANGED <<pFar, pReleased, pBase, pStuck>>
   /\ UNCHANGED <<child, far, net>>
 Ack(e) ==
   /\ link /\ ~down /\ e \in outbox /\ e \in taken
   /\ outbox' = outbox \ {e}
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, mTold, mTurn, following, pending, step, nextR, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, following, pending, step, nextR, down, restarts, refusals, parent, net>>
 
 \* The parent's own watcher, while it judges the child, and after that for a
 \* turn up to the one the far daemon counts after: it writes the turn it
 \* tells on the record before it offers the idle event.
 ParentIdle ==
   /\ pTold < turns
-  /\ pJudges \/ (~StopAtJudging /\ pTold < pBase)
+  /\ ParentJudges \/ (~StopAtJudging /\ pTold < pBase)
   /\ pTold' = pTold + 1 /\ Offer(<<"idle", pTold + 1>>)
-  /\ UNCHANGED <<child, far, taken, pJudges, pBase, pStuck, net>>
+  /\ UNCHANGED <<child, far, taken, pFar, pReleased, pBase, pStuck, net>>
 
 LinkDrops ==
   /\ link /\ drops < MaxDrops
@@ -195,10 +266,15 @@ LinkComes ==
 Crash ==
   /\ ~down /\ restarts < MaxRestarts
   /\ down' = TRUE /\ following' = FALSE /\ pending' = NoPending /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, mTold, mTurn, outbox, nextR, restarts, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, mTold, mTurn, outbox, nextR, restarts, refusals, parent, net>>
+\* A daemon that starts again follows the pane its record says it judges,
+\* with no hello, unless SilentStop.
 Restart ==
   /\ down /\ down' = FALSE /\ restarts' = restarts + 1
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, mTold, mTurn, following, pending, step, outbox, nextR, parent, net>>
+  /\ IF rJudging /\ ~SilentStop
+       THEN StartFollowing
+       ELSE UNCHANGED <<mTold, mTurn, following, pending, step>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, outbox, nextR, refusals, parent, net>>
 
 Far ==
   \/ Follow \/ JudgeStuck \/ JudgeIdle \/ FirstWrite \/ SecondWrite
@@ -207,9 +283,9 @@ Far ==
   \/ ParentIdle
 
 Next ==
-  \/ StartCall \/ CallAges \/ EndCall \/ EndTurn
+  \/ StartCall \/ CallAges \/ EndCall \/ EndTurn \/ AdapterUp \/ AdapterDown
   \/ Far
-  \/ LinkDrops \/ Crash
+  \/ LinkDrops \/ Crash \/ Refuse
 
 \* Every step but the child's own and the faults is taken when enabled.
 Fair ==
@@ -232,5 +308,16 @@ OneIdlePerTurn == \A t \in 1..MaxTurns : offered[<<"idle", t>>] <= 1
 \* speaks for the turns that ended before it, so the parent's record reaching
 \* the turn, or a later one, is the turn told.
 EachTurnTold == \A t \in 1..MaxTurns : (turns >= t) ~> (pTold >= t)
+
+\* A live far child has a judge, or a hand-back in flight: the parent judges
+\* it itself, or the far daemon judges it under the epoch the parent holds,
+\* following it or down with a record that brings the following back, or a
+\* `released` entry for that epoch is on its way. OneIdlePerTurn and
+\* OneStuckPerCall show that the overlap at a hand-over never doubles an event.
+HandBackInFlight ==
+  \/ pending[1] = "released"
+  \/ \E e \in outbox : e[1] = "released" /\ e[3] = pFar
+FarJudges == pFar # 0 /\ rEpoch = pFar /\ rJudging /\ (following \/ down)
+OneJudge == ParentJudges \/ FarJudges \/ HandBackInFlight
 
 ====

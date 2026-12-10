@@ -15,10 +15,20 @@
 // two sends the verdict again under the same receipt, which the parent's
 // daemon takes once, and one that stops after them reads the record and
 // tells neither again (model/FarJudge.tla).
+//
+// The judge follows the pane, not the adapter's connection. A hello tells it
+// the pane, and a connection that closes leaves the following as it was: the
+// turn clock then comes from the transcript, as after a daemon restart. A
+// daemon here that starts again follows each pane its relay records say it
+// judges, with no hello. The following ends when the pane ends or a new run
+// says hello from another pane. When the judge cannot go on, as when herdr
+// refuses its subscription or the relay record is gone, it hands judging back
+// with a `released` entry under its epoch, and the parent judges the child
+// again (FarJudge.tla, OneJudge).
 import { DEFAULT_LIMITS, advance, initialState, isReady, type ClassifierState, type SettleLimits } from '../core/classifier.ts';
 import type { HerdrClient, HerdrEvent, Subscription } from '../core/herdr-client.ts';
 import { harnessFor } from '../core/harnesses/index.ts';
-import { readRelayParentList, readRelayRecord, updateRelayRecord, type RelayRecord } from '../core/relay-records.ts';
+import { listRelayRecords, readRelayParentList, readRelayRecord, updateRelayRecord, type RelayRecord } from '../core/relay-records.ts';
 import { lastAssistantMessage, transcriptActivity } from '../core/transcript.ts';
 import { readAppended, type TranscriptCursor } from '../core/transcript-cursor.ts';
 import { EMPTY_CLOCK, foldActivity, foldAll, oldestCall, type ActivityBook, type TurnClock } from '../core/turn-clock.ts';
@@ -26,6 +36,9 @@ import type { AgentStatus, RelayVerdict } from '../core/types.ts';
 
 /** How often the judge looks at each child, for the settle times and the thresholds. */
 export const JUDGE_TICK_MS = 1_000;
+
+/** How many times a subscription herdr closes is opened again before the judge hands judging back. */
+const RESUBSCRIBE_LIMIT = 3;
 
 /** Where a verdict goes: this machine's relay outbox. */
 export interface VerdictSink {
@@ -48,6 +61,13 @@ interface Judged {
   childId: string;
   paneId: string;
   session?: string;
+  herdrSocket: string;
+  /** The relay record as the judge last read it, so a hand-back still names the parent once the record is gone. */
+  last: RelayRecord;
+  /** Whether this process announced the pane, which a daemon that starts again does once more under the same receipt. */
+  announced?: boolean;
+  /** How many times herdr closed the subscription since the judge last heard from the pane. */
+  reopened: number;
   client: HerdrClient;
   status: AgentStatus;
   completionSeq?: number;
@@ -89,8 +109,23 @@ export class RelayJudge {
    */
   follow(connection: object, childId: string, paneId: string, ran: { session?: string; herdrSocket?: string }): void {
     this.connections.set(connection, childId);
+    if (ran.herdrSocket) this.start(childId, paneId, { ...(ran.session ? { session: ran.session } : {}), herdrSocket: ran.herdrSocket });
+  }
+
+  /**
+   * Follow each pane this machine's relay records say it judges, with the
+   * session and herdr the hello named then. A daemon that starts again calls
+   * it, so a child whose adapter is gone is still judged.
+   */
+  resume(): void {
+    for (const record of listRelayRecords()) {
+      if (record.judging && record.judgedIn) this.start(record.childId, record.judging, record.judgedIn);
+    }
+  }
+
+  private start(childId: string, paneId: string, ran: { session?: string; herdrSocket: string }): void {
     const record = readRelayRecord(childId);
-    if (!record || record.retiredAt || record.freed || !ran.herdrSocket) return;
+    if (!record || record.retiredAt || record.freed) return;
     // A harness whose turn this machine cannot read, from its adapter's events
     // or its transcript, is judged by its parent from the screen, as before.
     const source = harnessFor(record.kind)?.classify.activity;
@@ -98,19 +133,26 @@ export class RelayJudge {
     const held = this.judged.get(childId);
     if (held && held.paneId === paneId) return;
     if (held) this.drop(childId);
-    const judged: Judged = { childId, paneId, ...(ran.session ? { session: ran.session } : {}), client: this.herdrFor(ran.herdrSocket), status: 'unknown', abort: new AbortController() };
+    const judged: Judged = { childId, paneId, ...(ran.session ? { session: ran.session } : {}), herdrSocket: ran.herdrSocket, last: record, reopened: 0, client: this.herdrFor(ran.herdrSocket), status: 'unknown', abort: new AbortController() };
     this.judged.set(childId, judged);
     void this.subscribe(judged);
   }
 
-  /** An adapter connection closed. The judge stops following its child once none of the child's is left. */
+  /**
+   * An adapter connection closed. The judge keeps following the pane: the
+   * child may still be working there, and its turn clock now comes from the
+   * transcript.
+   */
   leave(connection: object): void {
-    const childId = this.connections.get(connection);
     this.connections.delete(connection);
-    if (childId && ![...this.connections.values()].includes(childId)) this.drop(childId);
   }
 
-  /** Stop following a child: its record went, or nothing here proves it runs. */
+  /** Whether an adapter connection of the child is open here, whose events fill its turn clock. */
+  private connected(childId: string): boolean {
+    return [...this.connections.values()].includes(childId);
+  }
+
+  /** Stop following a child: its pane ended, its run ended, or the judge handed it back. */
   private drop(childId: string): void {
     const held = this.judged.get(childId);
     if (!held) return;
@@ -125,21 +167,70 @@ export class RelayJudge {
     for (const childId of [...this.judged.keys()]) this.drop(childId);
   }
 
-  /** Subscribe first, then read the pane's status, so no change between the two is lost. */
+  /**
+   * Subscribe first, then read the pane's status, so no change between the
+   * two is lost. A pane herdr no longer lists has ended, and the following
+   * ends with it. A subscription herdr refuses, or keeps closing, hands
+   * judging back.
+   */
   private async subscribe(judged: Judged): Promise<void> {
+    judged.ready = false;
     try {
-      judged.subscription = await judged.client.subscribe([{ type: 'pane.agent_status_changed', pane_id: judged.paneId }], (event) => this.onEvent(judged, event), judged.abort.signal);
+      const subscription = await judged.client.subscribe([
+        { type: 'pane.agent_status_changed', pane_id: judged.paneId },
+        { type: 'pane.exited', pane_id: judged.paneId },
+        { type: 'pane.closed', pane_id: judged.paneId },
+      ], (event) => this.onEvent(judged, event), judged.abort.signal);
+      judged.subscription = subscription;
+      void subscription.closed.then(() => this.closed(judged));
       const pane = (await judged.client.agentList(judged.abort.signal)).find((entry) => entry.paneId === judged.paneId);
-      if (pane) this.saw(judged, pane.agentStatus, pane.completionSeq);
+      if (!pane) return this.drop(judged.childId);
+      this.saw(judged, pane.agentStatus, pane.completionSeq);
       judged.ready = true;
     } catch (error) {
-      if (!judged.abort.signal.aborted) this.log(`relay judge: could not follow pane ${judged.paneId} of child ${judged.childId}: ${(error as Error).message}`);
+      if (judged.abort.signal.aborted) return;
+      this.log(`relay judge: could not follow pane ${judged.paneId} of child ${judged.childId}: ${(error as Error).message}`);
+      this.release(judged, (error as Error).message);
     }
   }
 
+  /** herdr closed the subscription: open it again, a few times, then hand judging back. */
+  private closed(judged: Judged): void {
+    if (judged.abort.signal.aborted || this.judged.get(judged.childId) !== judged) return;
+    judged.reopened += 1;
+    if (judged.reopened > RESUBSCRIBE_LIMIT) return this.release(judged, `herdr closed the subscription ${judged.reopened} times`);
+    void this.subscribe(judged);
+  }
+
+  /**
+   * Hand judging back to the parent (FarJudge.tla, Refuse): the entry under
+   * this epoch goes in the outbox first, then the record starts the next
+   * epoch, so a daemon that stops between the two judges under the epoch the
+   * parent has let go of, and the parent hears none of it.
+   */
+  private release(judged: Judged, why: string): void {
+    const record = readRelayRecord(judged.childId);
+    const told = record ?? judged.last;
+    if (told.judging === judged.paneId && readRelayParentList(told.parentId)?.verdicts) {
+      const epoch = told.judgeEpoch ?? 1;
+      this.send(told, `released:${judged.paneId}:${epoch}`, { event: 'released', paneId: judged.paneId, epoch });
+      this.log(`relay judge: hands child ${judged.childId} in pane ${judged.paneId} back to its parent: ${why}`);
+    }
+    if (record?.judging === judged.paneId) {
+      updateRelayRecord(judged.childId, (entry) => {
+        entry.judgeEpoch = (entry.judgeEpoch ?? 1) + 1;
+        delete entry.judging;
+        delete entry.judgedIn;
+      });
+    }
+    this.drop(judged.childId);
+  }
+
   private onEvent(judged: Judged, event: HerdrEvent): void {
-    if (event.event !== 'pane.agent_status_changed' && event.event !== 'pane_agent_status_changed') return;
     if (event.data['pane_id'] !== judged.paneId) return;
+    if (event.event === 'pane.exited' || event.event === 'pane_exited' || event.event === 'pane.closed' || event.event === 'pane_closed') return this.drop(judged.childId);
+    if (event.event !== 'pane.agent_status_changed' && event.event !== 'pane_agent_status_changed') return;
+    judged.reopened = 0;
     const status = event.data['agent_status'];
     const seq = event.data['completion_seq'];
     if (typeof status === 'string') this.saw(judged, status as AgentStatus, typeof seq === 'number' ? seq : undefined);
@@ -164,7 +255,9 @@ export class RelayJudge {
 
   private judge(judged: Judged): void {
     const record = readRelayRecord(judged.childId);
-    if (!record || record.retiredAt || record.freed) return this.drop(judged.childId);
+    if (!record) return this.release(judged, 'its relay record is gone');
+    if (record.retiredAt || record.freed) return this.drop(judged.childId);
+    judged.last = record;
     if (!judged.ready) return;
     // A parent's daemon that never said it takes verdicts judges the child
     // itself, so this machine stays silent and keeps no state for it.
@@ -178,16 +271,26 @@ export class RelayJudge {
     // to tell, and the relay record keeps that number, so a daemon here that
     // starts again counts from it rather than from a later turn (FarJudge.tla,
     // SeedAtFollow).
-    if (record.judging !== judged.paneId) {
-      const after = judged.completionSeq;
-      // The base turn is part of the receipt: one this daemon announces again
-      // after a stop is a new entry, and the parent keeps the higher base.
-      this.send(record, `judging:${judged.paneId}:${after ?? 'none'}`, { event: 'judging', paneId: judged.paneId, ...(after === undefined ? {} : { completionSeq: after }) });
+    // The announcement goes on the record first, so a daemon here that stops
+    // before the entry follows the pane again when it starts and announces it
+    // then. A daemon that starts again announces the pane once more, with the
+    // turn its record says it told: the base turn and the epoch are part of
+    // the receipt, so an announcement the parent already took is the same
+    // entry, and one with a later base is a new one, of which the parent
+    // keeps the higher base.
+    const epoch = record.judgeEpoch ?? 1;
+    if (record.judging !== judged.paneId || !judged.announced) {
+      const fresh = record.judging !== judged.paneId;
+      const after = fresh ? judged.completionSeq : record.turnTold?.paneId === judged.paneId ? record.turnTold.seq : undefined;
       updateRelayRecord(record.childId, (entry) => {
         entry.judging = judged.paneId;
+        entry.judgedIn = { ...(judged.session ? { session: judged.session } : {}), herdrSocket: judged.herdrSocket };
+        if (!fresh) return;
         if (after === undefined) delete entry.turnTold;
         else entry.turnTold = { seq: after, paneId: judged.paneId };
       });
+      this.send(record, `judging:${judged.paneId}:${epoch}:${after ?? 'none'}`, { event: 'judging', paneId: judged.paneId, epoch, ...(after === undefined ? {} : { completionSeq: after }) });
+      judged.announced = true;
       delete judged.state;
       return this.judge(judged);
     }
@@ -201,13 +304,13 @@ export class RelayJudge {
     if (event === 'stuck') {
       const named = next.firedStuckCall !== undefined && next.firedStuckCall !== state.firedStuckCall ? call : undefined;
       const quietSince = new Date(next.lastBusyAt).toISOString();
-      this.send(record, named ? `stuck:${named.id}` : `stuck:${judged.paneId}:${quietSince}`, { event: 'stuck', status: judged.status, quietSince, ...(named ? { call: callOf(named) } : {}) });
+      this.send(record, named ? `stuck:${named.id}` : `stuck:${judged.paneId}:${quietSince}`, { event: 'stuck', epoch, status: judged.status, quietSince, ...(named ? { call: callOf(named) } : {}) });
       if (named) updateRelayRecord(record.childId, (entry) => void (entry.stuckCall = named.id));
       return;
     }
     if (event === 'inactive') {
       const quietSince = new Date(next.lastInactiveAt ?? next.lastActivityAt).toISOString();
-      this.send(record, `inactive:${judged.paneId}:${quietSince}:${next.inactiveNotices ?? 1}`, { event: 'inactive', status: judged.status, quietSince, ...(next.inactiveNotices === undefined ? {} : { notices: next.inactiveNotices }), ...(call ? { call: callOf(call) } : {}) });
+      this.send(record, `inactive:${judged.paneId}:${quietSince}:${next.inactiveNotices ?? 1}`, { event: 'inactive', epoch, status: judged.status, quietSince, ...(next.inactiveNotices === undefined ? {} : { notices: next.inactiveNotices }), ...(call ? { call: callOf(call) } : {}) });
       return;
     }
     if (event === 'idle') {
@@ -216,7 +319,7 @@ export class RelayJudge {
       // told, and none before it began, when the parent judged the child.
       const told = record.turnTold?.paneId === judged.paneId ? record.turnTold.seq : 0;
       const firstTurn = told === 0;
-      this.send(record, `idle:${judged.paneId}:${seq ?? now}`, { event: 'idle', status: judged.status, paneId: judged.paneId, ...(seq === undefined ? {} : { completionSeq: seq }), ...this.outcomeOf(record, judged, firstTurn) });
+      this.send(record, `idle:${judged.paneId}:${seq ?? now}`, { event: 'idle', epoch, status: judged.status, paneId: judged.paneId, ...(seq === undefined ? {} : { completionSeq: seq }), ...this.outcomeOf(record, judged, firstTurn) });
       if (seq !== undefined) updateRelayRecord(record.childId, (entry) => void (entry.turnTold = { seq, paneId: judged.paneId }));
     }
   }
@@ -241,9 +344,10 @@ export class RelayJudge {
    * child on its own machine.
    */
   private turnOf(record: RelayRecord, judged: Judged, state: ClassifierState): { movedAt?: number; call?: { id: string; tool: string; detail?: string; since: number } } {
-    const source = harnessFor(record.kind)?.classify.activity;
-    let clock = this.activity.read(judged.childId, judged.paneId);
-    if (!clock && source === 'transcript') {
+    // The adapter's events while a connection of it is open; the transcript
+    // otherwise, as after a daemon restart.
+    let clock = this.connected(judged.childId) ? this.activity.read(judged.childId, judged.paneId) : undefined;
+    if (!clock) {
       const file = this.transcriptOf(record, judged);
       const added = file ? readAppended(file, judged.cursor) : undefined;
       if (added) {

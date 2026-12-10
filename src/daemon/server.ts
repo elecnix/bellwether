@@ -259,6 +259,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const outbox = options.relayOutbox ?? new RelayOutbox({ log, saved: () => handOverWaiting() });
   // Each child here whose parent runs on another machine is judged here, where its turn is (issue #693).
   const judge = new RelayJudge({ activity, sink: outbox, herdrFor: (socketPath) => new HerdrClient({ socketPath }), log });
+  // A pane this machine judged before it stopped is followed again, with no hello (issue #693).
+  judge.resume();
   // A tool file written before an upgrade can name an install path the
   // upgrade deleted, and this install's path takes its place (issue #266).
   const repairTools = (childId?: string): void => {

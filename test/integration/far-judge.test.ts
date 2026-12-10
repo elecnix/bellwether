@@ -318,8 +318,9 @@ test('#693: a far daemon that starts again tells neither the open call nor the p
   const book = new ActivityBook();
   let clock = Date.now();
   const sent: RelayVerdict[] = [];
+  const keys: string[] = [];
   const judgeOnce = (): RelayJudge => {
-    const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict) => void sent.push(verdict) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
+    const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict, key) => void (sent.push(verdict), keys.push(key)) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
     w.closers.push(() => judge.stop());
     judge.follow({}, 'c-again', 'w1:p5', { session: 'session-c-again', herdrSocket: herdr.socketPath });
     return judge;
@@ -341,7 +342,10 @@ test('#693: a far daemon that starts again tells neither the open call nor the p
   await delay(200);
   clock += 1_000;
   for (let pass = 0; pass < 5; pass += 1) await second.pass();
-  assert.deepEqual(sent.map((verdict) => verdict.event).filter((event) => event !== 'inactive'), ['judging', 'stuck'], JSON.stringify(sent));
+  // The second daemon announces the pane once more, under the receipt of the first, which the parent's spool takes once.
+  assert.deepEqual(sent.map((verdict) => verdict.event).filter((event) => event !== 'inactive'), ['judging', 'stuck', 'judging'], JSON.stringify(sent));
+  const announced = keys.filter((key) => key.startsWith('judging:'));
+  assert.equal(new Set(announced).size, 1, JSON.stringify(announced));
 });
 
 test('#693: a far daemon sends no verdict to a parent whose daemon never said it takes them', async (t) => {
@@ -420,4 +424,107 @@ test("#693: agent_watch's thresholds for a far child reach the relay record its 
   await relayLinks.thresholds('child-box', { parentId: PARENT_ID, childId: 'c-watch', stuckMs: 90_000 });
   assert.equal(inHome(w.childHome, () => readRelayRecord('c-watch'))?.inactiveMs, undefined, 'a threshold left out goes back to the default');
   await assert.rejects(relayLinks.thresholds('child-box', { parentId: 'someone-else', childId: 'c-watch', stuckMs: 90_000 }), /holds no running child c-watch for parent someone-else/);
+});
+
+/** A far judge in this process, on the child's home, whose verdicts land in `sent`. */
+function judgeHere(w: World, book: ActivityBook, sent: RelayVerdict[], clock: () => number): RelayJudge {
+  const judge = new RelayJudge({ activity: book, sink: { verdict: (_record, verdict) => void sent.push(verdict) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: clock, tickMs: 3_600_000 });
+  w.closers.push(() => judge.stop());
+  return judge;
+}
+
+async function passUntil(judge: RelayJudge, done: () => boolean, passes = 100): Promise<void> {
+  for (let pass = 0; pass < passes && !done(); pass += 1) {
+    await judge.pass();
+    await delay(20);
+  }
+}
+
+test("#693: a far child whose adapter's last connection closes is still judged on its own machine, from its transcript", async (t) => {
+  const w = world(t, 'child');
+  saveRelayRecord({ ...relayRecord('c-left'), kind: 'pi' } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-left'], at: new Date().toISOString(), verdicts: true });
+  const { herdr } = await farHerdr(t);
+  const sent: RelayVerdict[] = [];
+  let clock = Date.now();
+  const judge = judgeHere(w, new ActivityBook(), sent, () => clock);
+  const connection = {};
+  judge.follow(connection, 'c-left', 'w1:p5', { session: 'session-c-left', herdrSocket: herdr.socketPath });
+  await herdr.waitFor('agent.list');
+  await passUntil(judge, () => sent.some((verdict) => verdict.event === 'judging'));
+  judge.leave(connection);
+  (herdr as unknown as { idle: () => void }).idle();
+  await passUntil(judge, () => false, 5);
+  clock += 6_000;
+  await passUntil(judge, () => sent.some((verdict) => verdict.event === 'idle'));
+  assert.deepEqual(sent.map((verdict) => verdict.event).filter((event) => event !== 'inactive'), ['judging', 'idle'], JSON.stringify(sent));
+});
+
+test('#693: a far daemon that starts again follows the pane its relay record judges, with no hello, and announces it under the same receipt', async (t) => {
+  const w = world(t, 'child');
+  const { herdr } = await farHerdr(t);
+  saveRelayRecord({ ...relayRecord('c-back'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-back', herdrSocket: herdr.socketPath }, turnTold: { seq: 0, paneId: 'w1:p5' } } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-back'], at: new Date().toISOString(), verdicts: true });
+  const sent: { verdict: RelayVerdict; key: string }[] = [];
+  let clock = Date.now();
+  const judge = new RelayJudge({ activity: new ActivityBook(), sink: { verdict: (_record, verdict, key) => void sent.push({ verdict, key }) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), now: () => clock, tickMs: 3_600_000 });
+  w.closers.push(() => judge.stop());
+  judge.resume();
+  await herdr.waitFor('agent.list');
+  (herdr as unknown as { idle: () => void }).idle();
+  await passUntil(judge, () => false, 5);
+  clock += 6_000;
+  await passUntil(judge, () => sent.some(({ verdict }) => verdict.event === 'idle'));
+  assert.deepEqual(sent.map(({ verdict }) => verdict.event).filter((event) => event !== 'inactive'), ['judging', 'idle'], JSON.stringify(sent));
+  assert.equal(sent[0]?.key, 'judging:w1:p5:1:0', 'the announcement repeats the receipt the first one had');
+});
+
+test('#693: a far judge that herdr refuses hands judging back to the parent, and the relay record starts a new epoch', async (t) => {
+  const w = world(t, 'child');
+  const herdr = await startFakeHerdr({
+    subscribe: (socket, request) => {
+      socket.write(`${JSON.stringify({ id: (request as unknown as { id: string }).id, error: { code: 'refused', message: 'no such pane' } })}\n`);
+      return true;
+    },
+  });
+  t.after(() => herdr.stop());
+  saveRelayRecord({ ...relayRecord('c-refused'), kind: 'pi', judging: 'w1:p5', judgedIn: { session: 'session-c-refused', herdrSocket: herdr.socketPath }, turnTold: { seq: 2, paneId: 'w1:p5' } } as RelayRecord);
+  saveRelayParentList({ parentId: PARENT_ID, childIds: ['c-refused'], at: new Date().toISOString(), verdicts: true });
+  const sent: { verdict: RelayVerdict; key: string }[] = [];
+  const judge = new RelayJudge({ activity: new ActivityBook(), sink: { verdict: (_record, verdict, key) => void sent.push({ verdict, key }) }, herdrFor: (socketPath) => new HerdrClient({ socketPath }), tickMs: 3_600_000 });
+  w.closers.push(() => judge.stop());
+  judge.resume();
+  await until(() => sent.some(({ verdict }) => verdict.event === 'released'), 'the hand-back', 5_000, () => sent);
+  const released = sent.find(({ verdict }) => verdict.event === 'released');
+  assert.equal(released?.key, 'released:w1:p5:1');
+  assert.deepEqual([released?.verdict.paneId, released?.verdict.epoch], ['w1:p5', 1]);
+  const record = readRelayRecord('c-refused');
+  assert.deepEqual([record?.judging, record?.judgedIn, record?.judgeEpoch], [undefined, undefined, 2]);
+});
+
+test("#693: the parent takes a hand-back, ignores the far machine's verdicts from that epoch, and judges the child itself again", async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-handed', { completionSeq: 0, turnNotified: { seq: 0, paneId: 'w1:p5' } });
+  const line = (receipt: string, verdict: RelayVerdict) => inHome(w.parentHome, () => store().appendReport({ parentId: PARENT_ID, childId: 'c-handed', childName: 'child-c-handed', status: 'progress', text: 'from child-box', receipt, verdict }));
+  const { herdr, client } = await farHerdr(t);
+  const offered = new Map<string, string>();
+  const watcher = inHome(w.parentHome, () => new Watcher({ client, clientFor: async () => client, parentId: PARENT_ID, limits: { idleMs: 40, blockedMs: 20, stuckMs: 60_000 }, tickMs: 15, screenPollMs: 0, onEntries: (list) => {
+    for (const entry of list) offered.set(entry.receipt, `${entry.event}: ${entry.text}`);
+  } }));
+  w.closers.push(() => watcher.stop());
+  watcher.start();
+  const child = () => inHome(w.parentHome, () => readParent(PARENT_ID)?.children.find((entry) => entry.id === 'c-handed'));
+  line('rv-00000000000000a1', { event: 'judging', paneId: 'w1:p5', completionSeq: 0, epoch: 1 });
+  await until(() => child()?.judgedFar?.epoch === 1, 'the parent to hold epoch 1');
+  line('rv-00000000000000a2', { event: 'released', paneId: 'w1:p5', epoch: 1 });
+  await until(() => child()?.judgedFar === undefined && child()?.farReleased === 1, 'the hand-back to clear judgedFar');
+  line('rv-00000000000000a3', { event: 'idle', paneId: 'w1:p5', completionSeq: 1, epoch: 1, lastMessage: 'a verdict from a judge that handed back' });
+  line('rv-00000000000000a4', { event: 'judging', paneId: 'w1:p5', completionSeq: 0, epoch: 1 });
+  (herdr as unknown as { idle: () => void }).idle();
+  await until(() => [...offered.values()].some((text) => text.startsWith('idle:')), 'the parent\'s own idle', 5_000, () => [...offered.values()]);
+  await delay(300);
+  const idles = [...offered.values()].filter((text) => text.startsWith('idle:'));
+  assert.equal(idles.length, 1, idles.join('\n---\n'));
+  assert.doesNotMatch(idles[0] ?? '', /a judge that handed back/);
+  assert.equal(child()?.judgedFar, undefined, 'an announcement from the epoch handed back does not take judging again');
 });

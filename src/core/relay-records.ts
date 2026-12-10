@@ -126,6 +126,14 @@ export interface RelayRecord {
    */
   judging?: string;
   /**
+   * The session and the herdr socket the child's adapter named when this
+   * machine began to judge it, so a daemon here that starts again follows the
+   * pane with no hello (issue #693).
+   */
+  judgedIn?: { session?: string; herdrSocket: string };
+  /** The epoch this machine judges in, which each hand-back raises; 1 when absent. */
+  judgeEpoch?: number;
+  /**
    * The newest turn this machine sent an idle verdict for, with the pane that
    * ran it, written before the verdict goes in the outbox (issue #693).
    */

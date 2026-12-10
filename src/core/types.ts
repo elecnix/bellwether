@@ -527,7 +527,13 @@ export interface ChildRecord {
    * verdict (issue #693). While it names the child's pane, the parent's
    * watcher offers no stuck, inactive or idle event of its own for the child.
    */
-  readonly judgedFar?: { paneId: string; since: string; after?: number };
+  readonly judgedFar?: { paneId: string; since: string; after?: number; epoch?: number };
+  /**
+   * The highest epoch the child's own machine handed judging back in (issue
+   * #693). An announcement from that epoch or an earlier one, which can cross
+   * after the hand-back, takes nothing back.
+   */
+  readonly farReleased?: number;
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */
@@ -1471,10 +1477,19 @@ export interface OutboxEntry {
 export interface RelayVerdict {
   /**
    * `judging` says that machine judges the child in `paneId` from now on, and
-   * carries no event for the parent. `mute` says the child cannot report
-   * (issue #552), and `heard` that it can again.
+   * carries no event for the parent. `released` hands judging back: that
+   * machine can no longer judge the child, and the parent judges it again
+   * from its next turn. `mute` says the child cannot report (issue #552), and
+   * `heard` that it can again.
    */
-  event: 'judging' | 'stuck' | 'inactive' | 'idle' | 'mute' | 'heard';
+  event: 'judging' | 'released' | 'stuck' | 'inactive' | 'idle' | 'mute' | 'heard';
+  /**
+   * The epoch that machine judged in, which each hand-back raises. The parent
+   * takes a stuck, inactive or idle verdict only under the epoch it holds, so
+   * a judge that goes on after a hand-back it sent is never heard twice
+   * (model/FarJudge.tla, OneJudge). Absent from a daemon that predates it, which counts as 1.
+   */
+  epoch?: number;
   /** For a mute verdict: what that machine saw, and what the child lost. */
   mute?: ChildMute;
   /** herdr's status for the child on its own machine when the verdict was reached. */

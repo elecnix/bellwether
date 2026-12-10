@@ -48,7 +48,7 @@ import { harnessSeen, muteEnded, muteFound, reportPending, runEnds, sessionSeen,
 import { muteText } from './mute.ts';
 import { agentNamed } from './placement.ts';
 import { DEFAULT_INACTIVE_MS, INACTIVE_BATCH_WAIT_MS, batchedNotice, inactiveDueAfter, releasable } from './inactivity.ts';
-import { busyAt, inactiveNoticed, judgedFarFrom, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
+import { busyAt, inactiveNoticed, judgedFarEnded, judgedFarFrom, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
 import { cleanupDone, cleanupExpired, cleanupLeft, cleanupSuperseded } from './cleanup-pending.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 
@@ -1835,9 +1835,10 @@ export class Watcher {
   private async turnRecord(child: ChildRecord, state: ClassifierState): Promise<{ movedAt?: number; call?: ActivityCall } | undefined> {
     // TODO(api): a child on another machine is judged there once that
     // machine's daemon says so (judgedFar, issue #693), and this watcher then
-    // offers none of its stuck, inactive or idle events. Until then, and for
-    // good on a machine whose Bellwether predates the far judge or for a
-    // harness that keeps no record that machine can read, the screen diff in
+    // offers none of its stuck, inactive or idle events. Until then, after
+    // that machine hands judging back, and for good on a machine whose
+    // Bellwether predates the far judge or for a harness that keeps no record
+    // that machine can read, the screen diff in
     // childIsBusy stands in: its transcript and its adapter's events are on
     // that machine, and no clock crosses.
     if (hostOf(child) !== LOCAL_HOST) return undefined;
@@ -2029,11 +2030,22 @@ export class Watcher {
       // that stopped before it wrote the first down, can name a later base
       // turn, and the parent keeps the higher one, so every turn up to it
       // stays its own to tell (FarJudge.tla).
+      // An announcement from an epoch that machine handed back, or older than
+      // the one this record holds, crossed late and takes nothing back.
       const pane = verdict.paneId;
-      if (!pane || pane !== child.paneId) return;
+      const epoch = verdict.epoch ?? 1;
+      if (!pane || pane !== child.paneId || epoch <= (child.farReleased ?? 0)) return;
       const held = child.judgedFar?.paneId === pane ? child.judgedFar : undefined;
+      if (held && (held.epoch ?? 1) > epoch) return;
       const after = held?.after === undefined ? verdict.completionSeq : verdict.completionSeq === undefined ? held.after : Math.max(held.after, verdict.completionSeq);
-      if (!held || held.after !== after) updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after));
+      if (!held || held.after !== after || (held.epoch ?? 1) !== epoch) updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after, epoch));
+      return;
+    }
+    if (verdict.event === 'released') {
+      // That machine can no longer judge the child, so this watcher judges it
+      // again from its next turn (FarJudge.tla, OneJudge).
+      const epoch = verdict.epoch ?? 1;
+      if (epoch > (child.farReleased ?? 0)) updateChild(this.parentId, child.id, (entry) => judgedFarEnded(entry, epoch));
       return;
     }
     if (verdict.event === 'mute') {
@@ -2049,6 +2061,14 @@ export class Watcher {
       if (child.mute) updateChild(this.parentId, child.id, (entry) => muteEnded(entry));
       return;
     }
+    // A stuck, inactive or idle verdict from an epoch that machine handed
+    // back, or older than the one this record holds, is not heard: this
+    // watcher judges the child again. One that crossed ahead of its own
+    // announcement is heard, because this watcher stopped no turn of its own
+    // for it, and the turn and call checks below keep the two from doubling
+    // (FarJudge.tla, Heard).
+    const epoch = verdict.epoch ?? 1;
+    if (epoch <= (child.farReleased ?? 0) || epoch < (child.judgedFar?.epoch ?? 1)) return;
     if (verdict.event === 'stuck') {
       // That machine wrote the call before it sent the verdict, and this record keeps it too, so a copy never tells one call twice.
       if (call && child.stuckCall === call.id) return;

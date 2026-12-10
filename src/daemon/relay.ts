@@ -626,6 +626,7 @@ function verdictText(record: RelayRecord, verdict: RelayVerdict): string {
   if (verdict.event === 'stuck') return verdict.call ? `${record.name} has been inside one ${verdict.call.tool} call since ${verdict.call.since}, with no result recorded, on its own machine.` : `${record.name} has produced nothing since ${verdict.quietSince ?? 'its last activity'}, and herdr on its machine has no status for it.`;
   if (verdict.event === 'mute') return `${record.name} cannot report: ${verdict.mute?.why ?? 'its session offers no parent_report'}.`;
   if (verdict.event === 'heard') return `${record.name} can report again.`;
+  if (verdict.event === 'released') return `${record.name}'s machine hands judging back to its parent.`;
   if (verdict.event === 'judging') return `${record.name} is judged on its own machine from now on, in pane ${verdict.paneId ?? 'unknown'}.`;
   if (verdict.event === 'inactive') return `${record.name} has been quiet since ${verdict.quietSince ?? 'its last activity'} on its own machine.`;
   return `${record.name} finished turn ${verdict.completionSeq ?? 'unnumbered'} on its own machine${verdict.turnFailed ? `, which failed: ${verdict.turnFailed.message}` : ''}.`;

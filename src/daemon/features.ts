@@ -570,6 +570,12 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.29', {
     'relay-adopt.takenFrom': "A far machine's answer to an adoption says it took the pane from a parent session that no longer ran, and gives that session, the child it held, and why the daemon found it gone.",
   }),
+  // An agent finds another live agent by keywords, on this machine and each
+  // saved machine, and learns how it reaches it (issue #687). A daemon that
+  // predates it does not list the tool, and the adapter refuses it by name.
+  ...brought('tool', 6, '0.1.36', {
+    search_agent: 'An agent finds a live agent by keywords, ranked with BM25 over its tab label, name, ids, session, knowledge paragraph, folder, branch and machine. Each result says whether the agent is a child or a peer the caller can contact.',
+   }, [688]),
 ];
 
 /**

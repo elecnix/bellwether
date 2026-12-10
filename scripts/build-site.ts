@@ -61,7 +61,7 @@ export const PAGES: readonly Page[] = [
 export const WITHHELD: Readonly<Record<string, string>> = {
   'docs/storage.md': 'the survey of what the home stores and the engine proposed for it, a decision page read by whoever builds the store rather than a page to read forward',
   'docs/design-matrix.md': 'the matrix of requirements against design parameters, read by whoever moves a module boundary',
-  'docs/design/architecture.md': 'the architecture as built and its target of eight concepts, with the rule that admits a feature, read by whoever proposes, triages or reviews a change rather than a page to read forward',
+  'docs/design/architecture.md': 'the architecture as built and its target of nine concepts, with the rule that admits a feature, read by whoever proposes, triages or reviews a change rather than a page to read forward',
   'docs/design/watch-plugins.md': 'the design of watch plugins, read by whoever builds or changes the watch system rather than a page to read forward',
   'docs/design/rename-propagation.md': 'the design of how a session rename reaches every surface that shows a name, read by whoever builds or changes naming rather than a page to read forward',
   'docs/design/agent-metadata.md': 'the design of one tool that patches an agent\'s depth, knowledge paragraph and watch thresholds, read by whoever builds or changes the tool surface rather than a page to read forward',

@@ -3,7 +3,7 @@
 // transport and the operator's SSH configuration as it stands: BatchMode, so
 // a prompt fails instead of waiting, and no key or known_hosts entry of its
 // own. Nothing here writes under ~/.ssh.
-import { toolPath } from './machine-binaries.ts';
+import { toolPath } from './tool-path.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';

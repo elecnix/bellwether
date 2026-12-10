@@ -5,7 +5,7 @@
 // usually has none. The resume recreates it at the head SHA retirement
 // recorded: from the branch when the remote still has it, and otherwise from
 // `refs/pull/<n>/head`, on a fresh local branch named after the old one.
-import { toolPath } from './machine-binaries.ts';
+import { toolPath } from './tool-path.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';

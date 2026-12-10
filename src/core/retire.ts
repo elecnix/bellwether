@@ -13,7 +13,7 @@
 // on the child record, and appends one line to retire.log. Each step checks the
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
-import { toolPath } from './machine-binaries.ts';
+import { toolPath } from './tool-path.ts';
 import { machineConfigPath } from './machine-file.ts';
 import { refusal } from './authority.ts';
 import { execFile } from 'node:child_process';

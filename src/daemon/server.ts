@@ -31,7 +31,8 @@ import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
 import { acquire, isAlive, readLock, recordLockBinaries, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
-import { forgetMachineBinaries, resolveMachineBinaries } from '../core/machine-binaries.ts';
+import { forgetMachineBinaries, machineToolPath, resolveMachineBinaries } from '../core/machine-binaries.ts';
+import { useMachineTools } from '../core/tool-path.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -298,6 +299,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // A detached daemon's PATH is the client session's that started it, so only a foreground one, a unit's, reads its own.
     const binaries = await resolveMachineBinaries(process.env, { servicePath: options.foreground === true });
     recordLockBinaries(home, binaries, pid);
+    useMachineTools((name) => machineToolPath(name));
     for (const [name, found] of Object.entries(binaries)) log('path' in found ? `${name}: ${found.path} (${found.via})` : `${name}: ${found.error}`);
   }
 
@@ -1326,6 +1328,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (machineResolver) {
       useMachineHerdr(undefined);
       forgetMachineBinaries();
+      useMachineTools(undefined);
     }
     if (drainTimer) clearInterval(drainTimer);
     // Each plugin gets stop and finishes its frame in flight, and what it commits meanwhile is on disk

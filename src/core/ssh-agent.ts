@@ -6,7 +6,7 @@
 // whether it started with an agent, in its lock and on each relay attempt; a
 // hand-over reads each relay host's `ssh -G` to say which relays will fail.
 // Nothing here talks to an agent or writes under ~/.ssh.
-import { toolPath } from './machine-binaries.ts';
+import { toolPath } from './tool-path.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

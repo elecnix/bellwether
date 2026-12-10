@@ -2,7 +2,7 @@
 // runs `herdr --session <s> remote-api-bridge` over SSH on the saved profile's
 // target, and speaks the socket protocol over that process's stdio. Bellwether
 // does the same, so a subscription to a remote pane works like a local one.
-import { toolPath } from './machine-binaries.ts';
+import { toolPath } from './tool-path.ts';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { herdrBinary } from './herdr-bin.ts';

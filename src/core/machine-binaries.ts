@@ -139,7 +139,7 @@ export function forgetMachineBinaries(): void {
  * the daemon's start pinned while it stays executable, else the bare name,
  * which the PATH of the run resolves.
  */
-export function toolPath(name: MachineTool, env: NodeJS.ProcessEnv = process.env): string {
+export function machineToolPath(name: MachineTool, env: NodeJS.ProcessEnv = process.env): string {
   const chosen = named(name, env);
   if (chosen) return chosen.value;
   const kept = pinned.get(name);

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { binariesLines, forgetMachineBinaries, locateTool, resolveMachineBinaries, toolPath } from '../../src/core/machine-binaries.ts';
+import { binariesLines, forgetMachineBinaries, locateTool, resolveMachineBinaries, machineToolPath } from '../../src/core/machine-binaries.ts';
 import { machineConfigPath } from '../../src/core/machine-file.ts';
 import { setMachineBinary, setMachineHerdr } from '../../src/core/machine-config.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -41,10 +41,10 @@ function program(dir: string, name: string): string {
 test('a gh only the login shell can see is found at the start, and every later run uses that file', async (t) => {
   const space = room(t);
   const gh = program(space.loginBin, 'gh');
-  assert.equal(toolPath('gh', space.env), 'gh', 'before the start, the bare name');
+  assert.equal(machineToolPath('gh', space.env), 'gh', 'before the start, the bare name');
   const found = await resolveMachineBinaries(space.env);
   assert.deepEqual(found.gh, { path: gh, via: 'login shell' });
-  assert.equal(toolPath('gh', space.env), gh);
+  assert.equal(machineToolPath('gh', space.env), gh);
 });
 
 test('a unit\'s daemon finds a program on the service manager\'s PATH, and keeps its full path for every later run', async (t) => {
@@ -52,7 +52,7 @@ test('a unit\'s daemon finds a program on the service manager\'s PATH, and keeps
   const unitGit = program(path.join(space.root, 'unit-bin'), 'git');
   const found = await resolveMachineBinaries(space.env, { servicePath: true });
   assert.deepEqual(found.git, { path: unitGit, via: 'service PATH' });
-  assert.equal(toolPath('git', { ...space.env, PATH: '/nowhere' }), unitGit, 'a later run with another PATH reaches the same file');
+  assert.equal(machineToolPath('git', { ...space.env, PATH: '/nowhere' }), unitGit, 'a later run with another PATH reaches the same file');
 });
 
 test('a daemon a client session started passes over that session\'s PATH, so two starters give one answer', async (t) => {
@@ -61,7 +61,7 @@ test('a daemon a client session started passes over that session\'s PATH, so two
   const loginGit = program(space.loginBin, 'git');
   const found = await resolveMachineBinaries(space.env, { servicePath: false });
   assert.deepEqual(found.git, { path: loginGit, via: 'login shell' });
-  assert.equal(toolPath('git', space.env), loginGit);
+  assert.equal(machineToolPath('git', space.env), loginGit);
 });
 
 test('the machine file names a program outright, and a name that is not an executable is an error, never a search', async (t) => {
@@ -72,7 +72,7 @@ test('the machine file names a program outright, and a name that is not an execu
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ binaries: { gh: chosen, ssh: path.join(space.root, 'missing-ssh') } }));
   assert.deepEqual(await locateTool('gh', space.env), { path: chosen, via: 'machine file' });
-  assert.equal(toolPath('gh', space.env), chosen, 'read at each call, with no start needed');
+  assert.equal(machineToolPath('gh', space.env), chosen, 'read at each call, with no start needed');
   const ssh = await locateTool('ssh', space.env);
   assert.ok('error' in ssh && ssh.error.includes(`${file} names ssh as ${path.join(space.root, 'missing-ssh')}, which is not an executable file`), JSON.stringify(ssh));
 });

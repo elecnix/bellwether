@@ -12,7 +12,7 @@ import type { Readable, Writable } from 'node:stream';
 import { entryFile } from '../core/layout.ts';
 import { workflowRunnerPidPath } from '../core/paths.ts';
 import { formatToRunner, MAX_FRAME_BYTES, parseRunnerFrame, type FromRunner, type ToRunner } from '../workflows/protocol.ts';
-import { backoffWait, daemonMemoryWatch, endLeftover, killGroup, MemoryWatch, writePidFile } from './process-keeper.ts';
+import { backoffWait, endLeftover, killGroup, MemoryWatch, writePidFile } from './process-keeper.ts';
 
 /** A runner's memory ceiling in MiB, unless the start names another. */
 export const RUNNER_MEMORY_MB = 512;
@@ -79,12 +79,16 @@ function defaultCommand(): string[] {
 export class WorkflowSupervisor {
   private readonly runs = new Map<string, Running>();
   private readonly memory: MemoryWatch;
+  /** Whether this supervisor built its memory watch, and so stops it in stopAll. */
+  private readonly ownsMemory: boolean;
   private readonly log: (message: string) => void;
   private readonly options: WorkflowSupervisorOptions;
 
   constructor(options: WorkflowSupervisorOptions) {
     this.options = options;
-    this.memory = options.memoryWatch ?? (options.memoryCheckMs !== undefined ? new MemoryWatch({ intervalMs: options.memoryCheckMs }) : daemonMemoryWatch);
+    // The daemon passes the watch it built and stops at its close; a supervisor without one builds its own.
+    this.ownsMemory = options.memoryWatch === undefined;
+    this.memory = options.memoryWatch ?? new MemoryWatch(options.memoryCheckMs === undefined ? {} : { intervalMs: options.memoryCheckMs });
     this.log = options.log ?? (() => {});
   }
 
@@ -156,6 +160,7 @@ export class WorkflowSupervisor {
 
   async stopAll(): Promise<void> {
     await Promise.all([...this.runs.keys()].map((id) => this.stop(id)));
+    if (this.ownsMemory) this.memory.stop();
   }
 
   private env(workflowId: string): Record<string, string> {

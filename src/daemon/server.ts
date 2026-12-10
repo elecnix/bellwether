@@ -1419,6 +1419,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * adapter.
    */
   const workflowSupervisor = new WorkflowSupervisor({
+    memoryWatch,
     handlers: { onCall: (...args) => workflowEngine.handlers.onCall(...args), onPhase: (...args) => workflowEngine.handlers.onPhase?.(...args), onLog: (...args) => workflowEngine.handlers.onLog?.(...args), onReturn: (...args) => workflowEngine.handlers.onReturn(...args), onCrash: (...args) => workflowEngine.handlers.onCrash(...args) },
     log,
     ...(options.workflowRunner ? { command: options.workflowRunner } : {}),
@@ -1465,6 +1466,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     await scheduleClock.stop().catch((error: Error) => log(`could not stop the schedule clock: ${error.message}`));
     // A workflow stays running when its runner stops here: the next daemon replays its script from the journal.
     await workflowEngine.drain().catch((error: Error) => log(`could not stop every workflow runner: ${error.message}`));
+    await workflowSupervisor.stopAll().catch((error: Error) => log(`could not stop every workflow runner: ${error.message}`));
     const serverClosed = new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve()));
     for (const stops of paneWatches.values()) for (const stop of stops) stop();
     paneWatches.clear();

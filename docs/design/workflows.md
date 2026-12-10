@@ -54,7 +54,9 @@ Supervision reuses the code that supervises a watch plugin today, in `src/daemon
 - **A restart after a wait that doubles,** and a pause after repeated crashes, as for a plugin.
 - **A pid file,** so that a daemon starting after a crash ends the runner an earlier daemon left running.
 
-With a token given at start, the runner connects to the daemon's socket. The hello includes the workflow's id. That connection is its only channel: it sends `call` with a place and receives `result`, and it also sends `log`, `phase` and `return`. It never reads or writes a file under the home, and it exits when the connection closes.
+The runner speaks frames on its standard input and output, one JSON object per line, as a plugin/1 plugin does. It doesn't need a token, and it doesn't open a socket. The daemon's first frame, `init`, carries the workflow's id, the script, its arguments and its budget.
+
+Those pipes are the runner's only channel: it sends `call` with a place and receives `result`, and it also sends `log`, `phase`, `heartbeat`, `return` and `throw`. It never reads or writes a file under the home, and it exits when its standard input closes. `src/workflows/protocol.ts` defines the frames.
 
 A script that loops forever or exceeds its ceiling ends its runner and nothing else, and so does a script that throws. The daemon records the cause and waits. It then starts a new runner, which replays the script from its first call. A script that fails the same way three times in a row ends the workflow with that cause.
 

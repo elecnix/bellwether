@@ -658,7 +658,7 @@ const BASE: readonly Feature[] = [
   // far daemon that predates it has no workflows to stop, so the parent skips it.
   ...brought('request', 6, '0.1.36', {
     'relay-departure': "A parent's agent_stop of a child on this machine asks first whether the child owns running workflows here: the daemon refuses with each one named, or stops them when the caller says stop.",
-  }, []),
+  }, [784]),
   ...brought('argument', 6, '0.1.36', {
     'relay-report.depthRequest': "A depth request from a child on another machine waits in that machine's relay outbox for the daemon that keeps its record, which puts it in the parent's spool.",
   }, [770]),

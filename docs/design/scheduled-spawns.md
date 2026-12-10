@@ -64,7 +64,7 @@ pi-schedule keeps its own role: a reminder to the session that set it. It does n
 
 ## The job record
 
-Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. The files backend is the only one today, and the job cases go in the shared conformance suite, so a later backend inherits them. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) is the same fault for parent records.
+Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. The files backend is the only one today, and the job cases go in the shared conformance suite, so a later backend inherits them. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) was the same fault for parent records, outboxes and spools, and they now take the same modes.
 
 ```json
 {

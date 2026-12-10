@@ -71,6 +71,9 @@ import { onStoreChanged, storeChanged } from '../listeners.ts';
 import { applyWatchLine, archivedExpired, compactWatchFold, emptyWatchFold, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale, watchMarkChanges, watchUnread, type WatchFold, type WatchLine } from '../rules.ts';
 import { systemIo, type FileIo } from './io.ts';
 
+/** The mode of a file only its owner reads, in a directory only its owner lists (issue #487). */
+const PRIVATE = { mode: 0o600, dirMode: 0o700 } as const;
+
 /** How many commits `changesSince` can name before a caller has to take a snapshot instead. */
 const CHANGE_LOG_LIMIT = 1024;
 
@@ -122,7 +125,8 @@ export class FilesStore implements Store {
 
   saveParent(record: ParentRecord): ParentRecord {
     record.updatedAt = new Date().toISOString();
-    this.io.writeAtomic(registryPath(record.id, this.home), `${JSON.stringify(record, null, 2)}\n`);
+    // A parent record holds reports, messages and briefs in full, so only its owner reads it (issue #487).
+    this.writePrivate(registryPath(record.id, this.home), record);
     this.record({ kind: 'parent', parentId: record.id });
     storeChanged();
     return record;
@@ -400,7 +404,7 @@ export class FilesStore implements Store {
 
   /** Append one line. The io starts it on a line of its own when a crash left the file without a final newline. */
   private appendLine(watchId: string, line: WatchLine): void {
-    this.io.append(watchInboxPath(watchId, this.home), `${JSON.stringify(line)}\n`);
+    this.io.append(watchInboxPath(watchId, this.home), `${JSON.stringify(line)}\n`, PRIVATE);
   }
 
   /** The inbox as its lines leave it, read forward from where this process last stood. */
@@ -558,7 +562,7 @@ export class FilesStore implements Store {
     const seq = report.seq ?? Date.now();
     const entry: SpoolReport = { ...report, at: report.at ?? new Date().toISOString(), seq };
     if (entry.receipt && this.hasReport(entry.parentId, entry.receipt)) return { report: entry, duplicate: true };
-    this.io.append(spoolPath(entry.parentId, this.home), `${JSON.stringify(entry)}\n`);
+    this.io.append(spoolPath(entry.parentId, this.home), `${JSON.stringify(entry)}\n`, PRIVATE);
     return { report: entry, duplicate: false };
   }
 
@@ -848,12 +852,12 @@ export class FilesStore implements Store {
   }
 
   private saveEntries(parentId: string, entries: readonly OutboxEntry[]): void {
-    this.io.writeAtomic(outboxPath(parentId, this.home), `${JSON.stringify(entries, null, 2)}\n`);
+    this.writePrivate(outboxPath(parentId, this.home), entries);
   }
 
   /** Write atomically with mode 0600 under a directory only its owner lists. */
   private writePrivate(file: string, value: unknown): void {
-    this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
+    this.io.writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`, PRIVATE);
   }
 
   private entryFiles(parentId: string): string[] {

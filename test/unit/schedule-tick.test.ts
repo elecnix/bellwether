@@ -85,6 +85,11 @@ function pane(session: string): HerdrPane {
   return { paneId: 'w1:holder', workspaceId: 'w1', agent: 'pi', agentSessionId: session } as HerdrPane;
 }
 
+/** One pane as herdr lists it, with the agent it runs and the session that agent reported, if any. */
+function listed(paneId: string, agent: string | undefined, session?: string): HerdrPane {
+  return { paneId, workspaceId: 'w1', ...(agent === undefined ? {} : { agent }), ...(session === undefined ? {} : { agentSessionId: session }) } as HerdrPane;
+}
+
 type HerdrAnswer = 'running' | 'empty' | 'silent';
 
 interface Space {
@@ -100,6 +105,8 @@ interface Space {
   reports?: boolean;
   /** The clock the daemon reads, which a tick moves to the moment it runs. */
   at: number;
+  /** The panes herdr lists, when a case names them instead of taking the answer's default. */
+  panes?: HerdrPane[];
   deps: TickDeps;
 }
 
@@ -111,7 +118,7 @@ function depsFor(space: Omit<Space, 'deps'>): TickDeps {
     liveness: (): Liveness => ({ connected: space.connected, watched: space.watched }),
     clientFor: async () => {
       if (space.answer === 'silent') throw new Error('herdr on this machine did not answer');
-      const panes = space.answer === 'running' ? [pane('pi-holder-session')] : [];
+      const panes = space.panes ?? (space.answer === 'running' ? [pane('pi-holder-session')] : []);
       return {
         paneList: async () => panes,
         agentList: async () => [],
@@ -140,10 +147,10 @@ function depsFor(space: Omit<Space, 'deps'>): TickDeps {
   };
 }
 
-function space(options: { answer?: HerdrAnswer; child?: Partial<ChildRecord> } = {}): Space {
+function space(options: { answer?: HerdrAnswer; child?: Partial<ChildRecord>; panes?: HerdrPane[] } = {}): Space {
   const store = openStore(scratch());
   const owner = newOwner();
-  const base: Omit<Space, 'deps'> = { store, owner, connected: [], watched: [], answer: options.answer ?? 'empty', spawns: [], sends: [], notices: [], at: AT };
+  const base: Omit<Space, 'deps'> = { store, owner, connected: [], watched: [], answer: options.answer ?? 'empty', ...(options.panes ? { panes: options.panes } : {}), spawns: [], sends: [], notices: [], at: AT };
   const built = { ...base, deps: undefined as unknown as TickDeps };
   built.deps = depsFor(built);
   return built as Space;
@@ -233,7 +240,7 @@ test('each row of the liveness table decides what the design says', async () => 
     run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
     const after = await tick(run, job);
     assert.equal(after.history.at(-1)?.action, 'spawned', 'no pane and no connection spawns');
-    assert.match(after.history.at(-1)?.evidence ?? '', /holds session .* in no pane and no adapter of it is connected/);
+    assert.match(after.history.at(-1)?.evidence ?? '', /herdr lists no pane .* for this child, and no adapter of it is connected/);
   }
   // unwatched: herdr does not answer.
   {
@@ -263,6 +270,50 @@ test('each row of the liveness table decides what the design says', async () => 
     run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-archived', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
     run.deps.archived = () => child('c-archived', { exitedAt: new Date(AT - 1000).toISOString() });
     assert.equal((await tick(run, job)).history.at(-1)?.action, 'spawned', 'an archived child counts as exited');
+  }
+});
+
+test("the record's own pane decides when herdr reports no session, as it does for a harness with a store of its own", async () => {
+  // Codex keeps its own store, so herdr's agent list carries no session for it (src/core/spawn.ts:513).
+  {
+    const run = space({ panes: [listed('w1:codex', 'codex')] });
+    const job = addJob(run.store, draft(run.owner.id), AT);
+    upsertChild(run.owner.id, child('c-1', { kind: 'codex', harness: 'codex', paneId: 'w1:codex', session: { kind: 'id', value: 'codex-store-session' } }));
+    run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT).toISOString(), tick: 1 } }));
+    const after = await tick(run, job);
+    assert.equal(after.history.at(-1)?.action, 'delivered', 'an agent in the record\'s pane delivers, though it reports no session');
+    assert.match(after.history.at(-1)?.evidence ?? '', /herdr shows codex in the child's pane w1:codex, which reports no session of its own/);
+    assert.equal(run.spawns.length, 0, 'and starts no second agent');
+  }
+  // A pane whose agent reports another session, after a /clear or a /new, holds rather than spawn.
+  {
+    const run = space({ panes: [listed('w1:c-1', 'pi', 'pi-new-session')] });
+    const job = addJob(run.store, draft(run.owner.id), AT);
+    upsertChild(run.owner.id, child('c-1', { paneId: 'w1:c-1', session: { kind: 'id', value: 'pi-old-session' } }));
+    run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT).toISOString(), tick: 1 } }));
+    const after = await tick(run, job);
+    assert.equal(after.history.at(-1)?.action, 'held', 'two sessions in one pane, and only one of them belongs to the job');
+    assert.match(after.history.at(-1)?.evidence ?? '', /herdr shows pane w1:c-1 under session pi-new-session, which is not the session its record names/);
+    assert.equal(run.spawns.length, 0);
+  }
+  // A shell in the pane, and a pane herdr no longer lists, are both proof the harness ended.
+  {
+    const run = space({ panes: [listed('w1:c-1', undefined)] });
+    const job = addJob(run.store, draft(run.owner.id), AT);
+    upsertChild(run.owner.id, child('c-1', { paneId: 'w1:c-1' }));
+    run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
+    const after = await tick(run, job);
+    assert.equal(after.history.at(-1)?.action, 'spawned', 'a shell in the pane means the harness ended there');
+    assert.match(after.history.at(-1)?.evidence ?? '', /herdr lists pane w1:c-1 with a shell, so the harness ended there/);
+  }
+  {
+    const run = space({ panes: [listed('w1:elsewhere', 'pi', 'pi-other-session')] });
+    const job = addJob(run.store, draft(run.owner.id), AT);
+    upsertChild(run.owner.id, child('c-1', { paneId: 'w1:c-1' }));
+    run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT - HOUR).toISOString(), tick: 1 } }));
+    const after = await tick(run, job);
+    assert.equal(after.history.at(-1)?.action, 'spawned', 'a pane herdr no longer lists is where nothing runs');
+    assert.match(after.history.at(-1)?.evidence ?? '', /herdr lists no pane w1:c-1 for this child/);
   }
 });
 

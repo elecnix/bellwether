@@ -146,7 +146,9 @@ A child record alone doesn't prove the agent runs. Issue [#552](https://github.c
 For the ambiguous case, a tick asks herdr on the child's machine once, through `herdrView` and `paneHolding` in `src/core/pane-fate.ts`. It decides as follows:
 
 - herdr answers and a pane holds the child's session: alive. Deliver.
-- herdr answers, no pane holds the session, and no adapter of that session connects to the daemon: ended. Spawn.
+- herdr answers, no pane holds the session, and its record's pane runs an agent that doesn't report a session: alive. Deliver. Herdr leaves the session out of its agent list for a harness with a store of its own, which covers Codex, OpenCode, Kilo and Cline, so that pane is the only evidence those harnesses leave.
+- herdr answers, no pane holds the session, and its record's pane runs an agent under another session: hold. The view then shows two sessions, one belonging to the job and one not, which a `/clear` or a `/new` produces in place.
+- herdr answers, no pane holds the session, and herdr lists its record's pane with a shell in it, or lists it not at all, while no adapter of the session connects to the daemon: ended. Spawn.
 - herdr does not answer, or the machine is not reachable: hold.
 
 A held tick waits. The daemon records it with its evidence, and the next tick asks again.

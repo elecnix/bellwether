@@ -13,7 +13,7 @@ import { holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, r
 import type { ChildMessage, ChildRecord, ParentRecord } from './types.ts';
 import type { JobAction, JobCurrent, JobRecord, TickWindow } from './schedule-types.ts';
 import { wordOf } from './delivery.ts';
-import { herdrView, paneHolding, type HerdrView } from './pane-fate.ts';
+import { herdrView, paneHolding, sameSession, type HerdrView } from './pane-fate.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import type { Store } from './store/interface.ts';
 
@@ -146,13 +146,16 @@ function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
 
 /**
  * The ambiguous evidence, settled by one look at herdr on the child's machine.
- * A pane holding the session says it runs. No such pane, while no adapter of
- * that session connects to the daemon, says it ended. Anything else holds.
+ * A pane holding the session says it runs. Herdr reports no session for a
+ * harness that keeps a store of its own, so the pane the record names answers
+ * next: an agent there delivers, a shell there spawns, and a pane whose agent
+ * reports another session holds, because the view then shows two sessions and
+ * only one of them belongs to the job. A pane herdr no longer lists spawns, as
+ * the record's pane is the one Bellwether started the child in.
  */
 async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: ChildRecord; reported: boolean }): Promise<Verdict> {
   const session = child.session?.value;
   const where = hostOf(child) === LOCAL_HOST ? 'this machine' : hostOf(child);
-  if (!session) return { act: 'hold', evidence: 'its record names no harness session, so herdr cannot be asked', child: ended.child };
   let view: HerdrView | undefined;
   try {
     view = await herdrView(await deps.clientFor(hostOf(child)));
@@ -160,10 +163,17 @@ async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: Chil
     return { act: 'hold', evidence: `herdr on ${where} could not be asked: ${(error as Error).message}`, child: ended.child };
   }
   if (!view) return { act: 'hold', evidence: `herdr on ${where} did not answer`, child: ended.child };
-  const holder = paneHolding(view, session);
+  const holder = session ? paneHolding(view, session) : undefined;
   if (holder) return { act: 'deliver', evidence: `herdr shows the session in pane ${holder.paneId}`, child: ended.child };
-  // A pane herdr still lists, now holding a shell or another session, is where the harness ended.
-  return { act: 'spawn', evidence: `herdr holds session ${session} in no pane and no adapter of it is connected`, ...ended };
+  // Herdr reports no session for a harness with a store of its own, so the record's pane says where the child ran.
+  const own = child.paneId ? view.panes.get(child.paneId) : undefined;
+  if (own?.agent) {
+    if (!own.agentSessionId) return { act: 'deliver', evidence: `herdr shows ${own.agent} in the child's pane ${own.paneId}, which reports no session of its own`, child: ended.child };
+    if (session !== undefined && sameSession(own.agentSessionId, session)) return { act: 'deliver', evidence: `herdr shows ${own.agent} in the child's pane ${own.paneId}, under the session its record names`, child: ended.child };
+    return { act: 'hold', evidence: `herdr shows pane ${own.paneId} under session ${own.agentSessionId}, which is not the session its record names`, child: ended.child };
+  }
+  if (own) return { act: 'spawn', evidence: `herdr lists pane ${own.paneId} with a shell, so the harness ended there`, ...ended };
+  return { act: 'spawn', evidence: `herdr lists no pane ${child.paneId || '(none)'} for this child, and no adapter of it is connected`, ...ended };
 }
 
 /**

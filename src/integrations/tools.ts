@@ -4,7 +4,7 @@ import { heldByAdoption, requireAuthority } from '../core/authority.ts';
 import { childPaneEnd, herdrView, sameSession, type HerdrView } from '../core/pane-fate.ts';
 import fs from 'node:fs';
 import os from 'node:os';
-import { HerdrApiError, type HerdrClient, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
@@ -15,6 +15,7 @@ import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
+import { settleCallerPane } from '../core/caller-pane.ts';
 import { holderOf } from '../core/holder.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
@@ -28,7 +29,7 @@ import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
 export { adoptTarget, type AdoptTarget } from '../core/adopt.ts';
 import { LOCAL_HOST, farSessionOf, hostOf, knownHosts, machineNames, overruledLine, type ClientFor, type FarSession } from '../core/machine.ts';
-import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import { farChildrenSession, linkOf, localChildrenHerdr } from '../core/herdr-link.ts';
 import { sessionOf } from '../core/machine-config.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
@@ -436,6 +437,13 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   // A record that holds the child again answers for it, here or through the machine that runs it (issue #600).
   const freedSelf = ownBook?.book.freed && freeNow(caller.childId) ? ownBook.book : undefined;
   if (freedSelf && (name === 'parent_report' || name === REQUEST_DEPTH_TOOL || name === RETIRE_TOOL)) throw new Error(freedRefusal(name, freedSelf));
+  // A pane herdr moved keeps the id its shell started with, so the call may
+  // name the id the pane had before the move (issue #788). Settled here, once,
+  // for every tool that routes by the caller's pane.
+  caller = await settleCallerPane(caller, async (target, holder) => {
+    const socket = linkOf(target, holder);
+    return socket ? new HerdrClient({ socketPath: socket }) : undefined;
+  });
 
   if (name === PEER_SEND_TOOL) {
     const to = optionalString(args['to']);

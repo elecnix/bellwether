@@ -506,6 +506,8 @@ A child started by `agent_spawn` gets these variables, for its own scripts and f
 | `BELLWETHER_ROUTE_TIER` | the tier passed to the launcher, when the route sets one |
 | `BELLWETHER_ROUTE_KEY_FILE` | the key file the launcher runs under, when the spawn passed one. Only the path, never a value |
 
+A pane herdr moves keeps the `HERDR_PANE_ID` its shell started with. A tool call from that session passes the pane's old id, while the child's record has the new one. The daemon accepts the call when herdr resolves both ids to the same terminal. It then writes the id herdr reports now onto the record. Ids that resolve to different terminals still refuse. That refusal gives the line that works from the child's shell, `bellwether report --child <child id> --status done --text "<what it did>"`.
+
 ## The agent tree
 
 `bellwether ancestry AGENT --json` prints the ancestors of one agent, nearest first, and marks which of them still run. A program that needs the tree runs this command instead of reading the files under `~/.bellwether`, whose layout can change in any release. The JSON in this section is the interface, and its fields keep their names and meanings. A change that would break a reader raises `schema`.

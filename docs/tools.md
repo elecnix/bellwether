@@ -28,9 +28,9 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | `secret_grant` | any session | seals a value to a child's request key. The value comes from this session's environment, or from a ciphertext the caller already has. It can decline the request instead |
 | `secret_recipient` | any session | returns the public key of a child's request, so another program, such as a card, can seal a value to it |
 | `secret_revoke` | any session | revokes a granted value: the record loses the ciphertext and the child's adapter deletes its file |
-| `cron_add` | any session | schedules a job whose agents are this session's children: at each due time, a running agent gets a message, and the daemon starts the next once the last has ended. It takes `agent_spawn`'s arguments and refusals, and `replace` replaces a job of the same name. [scheduled-spawns.md](scheduled-spawns.md) gives the refusals and each tick |
+| `cron_add` | any session | schedules a job whose agents are this session's children. At each due time the job's running agent gets a message, or a new agent starts in place of one that ended. It takes `agent_spawn`'s arguments and refusals, and `replace` replaces a job of the same name. [scheduled-spawns.md](scheduled-spawns.md) gives the refusals and each tick |
 | `cron_list` | any session | lists this session's jobs with their schedule, state, current agent and last tick, and why a paused job paused |
-| `cron_remove` | any session | ends one of this session's jobs at once, sends its running agent one last message, and stops that agent with `stop_agent` |
+| `cron_remove` | any session | ends one of this session's jobs at once. Its running agent gets one last message, and `stop_agent` stops it as well |
 
 A parent sends input only to the panes it started, resumed or adopted.
 

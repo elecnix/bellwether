@@ -7,10 +7,10 @@
 import crypto from 'node:crypto';
 import type { Store } from './store/interface.ts';
 import { comesDue, countDue, MIN_PERIOD_MS, nextDue, parseSchedule, ScheduleError, type ParsedSchedule } from './schedule-time.ts';
-import type { JobDraft, JobHistoryEntry, JobHold, JobPending, JobRecord } from './schedule-types.ts';
+import type { JobDraft, JobEndedBy, JobHistoryEntry, JobHold, JobPending, JobRecord } from './schedule-types.ts';
 
 /** The fields only this module writes, which the ownership gate scans for. */
-export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport', 'hold'] as const;
+export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport', 'hold', 'endedAt', 'endedBy'] as const;
 
 /** How many ticks a job keeps. */
 export const JOB_HISTORY_LIMIT = 50;
@@ -26,6 +26,8 @@ export const HOLD_NOTICE_MS = 3_600_000;
 export const PENDING_SETTLE_MS = 5 * 60_000;
 /** How many spawns in a row may end without a report before the job pauses. */
 export const SPAWN_PAUSE_LIMIT = 3;
+/** How many jobs one owner may hold active or paused at once. */
+export const JOB_ACTIVE_LIMIT = 10;
 
 /** Thrown to the caller whose call the design refuses. */
 export class ScheduleRefused extends Error {
@@ -43,15 +45,10 @@ export function newJobId(): string {
 export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = newJobId()): JobRecord {
   if (!JOB_NAME.test(draft.name)) throw new ScheduleRefused(`a job name is 1 to 32 characters, lowercase letters, digits and dashes, and ${JSON.stringify(draft.name)} is not one.`);
   if (findJob(store, draft.name, draft.owner)) throw new ScheduleRefused(`the owner already has a job named ${draft.name}, so this job needs another name or a call that replaces that one.`);
+  const held = runningJobs(store, draft.owner);
+  if (held.length >= JOB_ACTIVE_LIMIT) throw new ScheduleRefused(`the owner already holds ${JOB_ACTIVE_LIMIT} jobs that are active or paused (${held.map((job) => job.name).join(', ')}), so end one with cron_remove before adding another.`);
+  const { until, due } = checkDraft(draft, now);
   const at = new Date(now);
-  const until = Date.parse(draft.until);
-  if (!Number.isFinite(until)) throw new ScheduleRefused(`a job needs an end, as an ISO time such as 2026-12-31T23:59:00Z, and ${JSON.stringify(draft.until)} is not one.`);
-  if (until <= now) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is already past (the job starts ${at.toISOString()}), so the job needs a later end.`);
-  if (until - now > JOB_MAX_END_MS) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is more than 30 days after the job starts, so the job needs an end within 30 days.`);
-  const schedule = parseForJob(draft.schedule);
-  assertPeriod(schedule, draft.schedule, now);
-  if (!comesDue(schedule, now, now, until)) throw new ScheduleRefused(`the schedule never comes due before ${new Date(until).toISOString()}, so the job needs a schedule that fires before its end.`);
-  const due = nextDue(schedule, now, now);
   const record: JobRecord = {
     version: 1,
     id,
@@ -66,7 +63,7 @@ export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = new
     tickText: draft.tickText,
     current: null,
     pending: null,
-    nextDueAt: new Date(due as number).toISOString(),
+    nextDueAt: new Date(due).toISOString(),
     unreadTick: null,
     hold: null,
     coalesced: 0,
@@ -75,6 +72,87 @@ export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = new
     history: [],
   };
   return store.putJob(record);
+}
+
+/** An owner's jobs that still tick or wait to be resumed, which the limit counts. */
+function runningJobs(store: Store, owner: string): JobRecord[] {
+  return jobsOf(store, owner).filter((job) => job.state !== 'ended');
+}
+
+/**
+ * The end and the first due time of a draft, or the sentence that refuses it:
+ * an end that is missing, past or more than 30 days ahead, a period under five
+ * minutes, or a schedule that never fires before the end.
+ */
+export function checkDraft(draft: Pick<JobDraft, 'until' | 'schedule'>, now: number): { until: number; due: number } {
+  const at = new Date(now);
+  const until = Date.parse(draft.until);
+  if (!Number.isFinite(until)) throw new ScheduleRefused(`a job needs an end, as an ISO time such as 2026-12-31T23:59:00Z, and ${JSON.stringify(draft.until)} is not one.`);
+  if (until <= now) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is already past (the job starts ${at.toISOString()}), so the job needs a later end.`);
+  if (until - now > JOB_MAX_END_MS) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is more than 30 days after the job starts, so the job needs an end within 30 days.`);
+  const schedule = parseForJob(draft.schedule);
+  assertPeriod(schedule, draft.schedule, now);
+  if (!comesDue(schedule, now, now, until)) throw new ScheduleRefused(`the schedule never comes due before ${new Date(until).toISOString()}, so the job needs a schedule that fires before its end.`);
+  return { until, due: nextDue(schedule, now, now) as number };
+}
+
+/**
+ * `cron_add` with replace on a job the owner already holds: the same id, the
+ * agent it runs and its history, under the new draft. The job is active again
+ * with its count of spawns without a report at zero, so a replace is also how
+ * a session resumes a paused job, and how an owner extends an ended one. The
+ * caller refuses a change of machine or kind while the agent runs.
+ */
+export function replaceJob(store: Store, id: string, draft: JobDraft, now = Date.now()): JobRecord {
+  const { until, due } = checkDraft(draft, now);
+  const written = store.updateJob(id, (job) => {
+    const { endedAt: _endedAt, endedBy: _endedBy, ...kept } = job;
+    return {
+      ...kept,
+      schedule: draft.schedule,
+      until: new Date(until).toISOString(),
+      spawn: draft.spawn,
+      brief: draft.brief,
+      retireWhen: draft.retireWhen,
+      tickText: draft.tickText,
+      nextDueAt: new Date(due).toISOString(),
+      hold: null,
+      spawnsWithoutReport: 0,
+      state: 'active' as const,
+    };
+  });
+  if (!written) throw new ScheduleRefused(`no job ${id} in this store, so the replace had nothing to replace.`);
+  return written;
+}
+
+/**
+ * End a job: no tick spawns or sends for it again. The record keeps what ended
+ * it, and the id of the last message to its agent, so the message names the
+ * same id however often it goes.
+ */
+export function endJob(store: Store, id: string, by: JobEndedBy, now = Date.now(), lastMessage?: string): JobRecord {
+  const before = store.job(id);
+  if (!before) throw new ScheduleRefused(`no job ${id} in this store, so there is nothing to end.`);
+  if (before.state === 'ended') throw new ScheduleRefused(`job ${before.name} (${id}) already ended at ${before.endedAt ?? 'an earlier time'}.`);
+  const written = store.updateJob(id, (job) => (job.state === 'ended' ? job : { ...job, state: 'ended' as const, endedAt: new Date(now).toISOString(), endedBy: by, pending: null, ...(lastMessage ? { unreadTick: lastMessage } : {}) }));
+  if (!written || written.state !== 'ended') throw new ScheduleRefused(`job ${id} could not be ended.`);
+  return written;
+}
+
+/**
+ * `bellwether cron resume`: a paused job ticks again, with its count of spawns
+ * without a report at zero and its next due time after now, so the due times
+ * it missed while paused do not fire at once.
+ */
+export function resumeJob(store: Store, id: string, now = Date.now()): JobRecord {
+  const before = store.job(id);
+  if (!before) throw new ScheduleRefused(`no job ${id} in this store, so there is nothing to resume.`);
+  if (before.state !== 'paused') throw new ScheduleRefused(`job ${before.name} (${id}) is ${before.state}, not paused, so it has nothing to resume.`);
+  const next = nextDue(parseForJob(before.schedule), now, Date.parse(before.createdAt));
+  if (next === undefined || next > Date.parse(before.until)) throw new ScheduleRefused(`job ${before.name} (${id}) never comes due again before its end ${before.until}, so resuming it would start nothing. Replace it with cron_add and a later until.`);
+  const written = store.updateJob(id, (job) => (job.state === 'paused' ? { ...job, state: 'active' as const, spawnsWithoutReport: 0, hold: null, nextDueAt: new Date(next).toISOString() } : job));
+  if (!written) throw new ScheduleRefused(`job ${id} could not be resumed.`);
+  return written;
 }
 
 /** A schedule the record and the clock both read the same way, or the sentence that refuses it. */

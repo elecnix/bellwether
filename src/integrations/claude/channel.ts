@@ -15,9 +15,6 @@
 //
 // stdout carries the MCP protocol, so every log line goes to stderr.
 import os from 'node:os';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { DaemonClient } from '../../daemon/client.ts';
 import { resolveSocketPath } from '../../core/herdr-client.ts';
 import { hostName } from '../../core/host-name.ts';
@@ -31,6 +28,7 @@ import { composeWatchEvent, composeWatchFlush, type WatchPushEvent } from '../..
 import { BELLWETHER_VERSION } from '../../core/version.ts';
 import { fallbackTools } from '../tool-definitions.ts';
 import { SecretAdapter, isSecretTool, newAdapterInstance } from '../secret-tools.ts';
+import { ErrorCode, McpError, McpServer } from './mcp-server.ts';
 import { ReceiptScan, claudeConfigDir } from './transcript.ts';
 import { bellwetherChannelFlag, channelEntries, currentClaudeSession, processArgv } from './launch.ts';
 
@@ -78,7 +76,7 @@ function argument(argv: string[], flag: string): string | undefined {
 const childId = argument(process.argv.slice(2), '--child') ?? process.env['BELLWETHER_CHILD'];
 const reportsTo = process.env['BELLWETHER_PARENT'] || undefined;
 
-const mcp = new Server(
+const mcp = new McpServer(
   { name: 'bellwether', version: BELLWETHER_VERSION },
   {
     capabilities: { experimental: { 'claude/channel': {} }, tools: { listChanged: true } },
@@ -104,7 +102,7 @@ const mcp = new Server(
  * that hello changed without a push, so the server compares and says when they differ.
  */
 let announced = JSON.stringify(fallbackTools({ reportsTo, childId }, undefined));
-mcp.setRequestHandler(ListToolsRequestSchema, async () => {
+mcp.setRequestHandler('tools/list', () => {
   const tools = daemon ? daemon.tools() : fallbackTools({ reportsTo, childId }, undefined);
   announced = JSON.stringify(tools);
   return { tools: tools.map(({ name, description, schema }) => ({ name, description, inputSchema: schema })) };
@@ -116,7 +114,10 @@ let connectFailure = 'Bellwether is not running: the daemon did not start for th
 /** The first connection attempt, awaited by any tool call that arrives early. */
 let ready: Promise<void> = Promise.resolve();
 
-mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
+mcp.setRequestHandler('tools/call', async (params) => {
+  const name = params['name'];
+  if (typeof name !== 'string') throw new McpError(ErrorCode.InvalidParams, 'tools/call names no tool');
+  const args = (params['arguments'] && typeof params['arguments'] === 'object' ? params['arguments'] : {}) as Record<string, unknown>;
   const text = (body: unknown): { content: { type: 'text'; text: string }[] } => ({
     content: [{ type: 'text', text: typeof body === 'string' ? body : JSON.stringify(body, null, 2) }],
   });
@@ -124,8 +125,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (!daemon) return { ...text(connectFailure), isError: true };
   try {
     // The secret tools run here, where the value and the key live; everything else goes to the daemon.
-    if (secrets && isSecretTool(request.params.name)) return text(await secrets.run(request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>));
-    return text(await daemon.tool(request.params.name, (request.params.arguments ?? {}) as Record<string, unknown>));
+    if (secrets && isSecretTool(name)) return text(await secrets.run(name, args));
+    return text(await daemon.tool(name, args));
   } catch (error) {
     return { ...text((error as Error).message), isError: true };
   }
@@ -425,7 +426,7 @@ process.on('SIGTERM', quit);
 process.on('SIGINT', quit);
 mcp.onclose = quit;
 
-await mcp.connect(new StdioServerTransport());
+mcp.connect();
 ready = (async () => {
   try {
     daemon = await DaemonClient.start({

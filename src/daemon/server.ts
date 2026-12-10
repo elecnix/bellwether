@@ -4,6 +4,7 @@
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
 import { splitNotice } from '../core/herdr-link.ts';
+import { tightenHome } from '../core/private-modes.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
 import { locateHerdr } from '../core/herdr-bin.ts';
@@ -297,6 +298,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const binaries = await resolveMachineBinaries();
     recordLockBinaries(home, binaries, pid);
     for (const [name, found] of Object.entries(binaries)) log('path' in found ? `${name}: ${found.path} (${found.via})` : `${name}: ${found.error}`);
+  }
+
+  // A home a release before issue #487 wrote keeps 0644 records and 0755
+  // directories until something writes them again, so the daemon narrows them
+  // once here, before it serves anyone.
+  try {
+    const narrowed = tightenHome(home);
+    if (narrowed.length) log(`private modes: narrowed ${narrowed.length} path${narrowed.length === 1 ? '' : 's'} under ${home} to 0600 or 0700 (issue #487)`);
+  } catch (error) {
+    log(`private modes: could not narrow ${home}: ${(error as Error).message}`);
   }
 
   // The machine's channel list moved from a text file to the JSON config with

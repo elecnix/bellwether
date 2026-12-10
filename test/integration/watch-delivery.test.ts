@@ -77,7 +77,7 @@ async function connected(space: Room, childId: string): Promise<void> {
 }
 
 /** A daemon, a fake herdr, a parent session whose registry lists the children, and a plugin directory of the case's own. */
-async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
+async function room(t: test.TestContext, kids: Kid[], clock?: { now: () => number }): Promise<Room> {
   const { root, home } = isolate(t, 'bellwether-watch-');
   const plugins = path.join(root, 'plugins');
   fs.mkdirSync(plugins, { mode: 0o700 });
@@ -89,7 +89,7 @@ async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
   world.emit = (frame) => fake.send(frame);
   process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
   const socketPath = path.join(home, 'daemon.sock');
-  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false });
+  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false, ...(clock ? { now: clock.now } : {}) });
   const session = `parent-${path.basename(root)}`;
   const parentId = saveParent(emptyParent('claude-code', session, root, { paneId: 'w1:p0', workspaceId: 'w1' })).id;
   for (const kid of kids) upsertChild(parentId, record(kid));
@@ -223,16 +223,22 @@ test('a pi session takes its own watch as one steered message, message_end marks
 });
 
 test('events kept while the owner is away arrive at its next hello, oldest first, with the late note', async (t) => {
-  const space = await room(t, [PIKID]);
+  // The daemon's clock stands still, so the note measures the data and not the runner (issue #598).
+  const sent = Date.parse('2026-12-01T12:00:00.000Z');
+  const space = await room(t, [PIKID], { now: () => sent });
   writePlugin(space.plugins, 'example-fake', { runnable: true });
-  const old = new Date(Date.now() - 10 * 60_000).toISOString();
-  const older = new Date(Date.now() - 20 * 60_000).toISOString();
+  const old = new Date(sent - 10 * 60_000).toISOString();
+  const older = new Date(sent - 20 * 60_000).toISOString();
   const added = await space.parent.tool('watch_add', { plugin: 'example-fake', params: { items: items(['o_2', 'second', old], ['o_1', 'first', older]) }, child: 'planner' });
   const watchId = watchIdIn(added);
   await until('both committed', () => store().watchInboxSize(watchId).unread === 2);
   const session = await piChild(t, space, PIKID);
   const message = await until('the replay', () => session.sent.find((entry) => entry.customType === 'bellwether-watch'));
-  assert.match(message.content, /Watch event o_2 [^\n]*\(late by 10m00s: it happened at [^)]*\)\.[\s\S]*Watch event o_1 [^\n]*\(late by 20m00s/, 'one watch keeps its own order, and each says it is late');
+  const o2 = message.content.indexOf('Watch event o_2 ');
+  const o1 = message.content.indexOf('Watch event o_1 ');
+  assert.ok(o2 >= 0 && o1 > o2, 'one watch keeps its own order');
+  assert.ok(message.content.includes('Watch event o_2 from watch "example-fake" (plugin example-fake), kind example, at 11:50:00 UTC (late by 10m00s: it happened at 11:50:00 UTC).'), message.content);
+  assert.ok(message.content.includes('Watch event o_1 from watch "example-fake" (plugin example-fake), kind example, at 11:40:00 UTC (late by 20m00s: it happened at 11:40:00 UTC).'), message.content);
   await session.fire('message_end', { message: { role: 'custom', customType: 'bellwether-watch', details: message.details } });
   await until('read', () => unreadOf(watchId) === 0);
 });

@@ -2,6 +2,8 @@
 
 Bellwether is the agent-supervision tool described in the design at `/Users/nicolas/design/bellwether.html`. Read that first. It carries the decisions, the references and the phase plan.
 
+[docs/design/architecture.md](docs/design/architecture.md) states the architecture as built and its target of nine concepts. It also gives the five tests a new feature has to pass. Read it before you propose a feature, triage an issue or review a pull request for design fit.
+
 The [README](README.md) is for a person deciding whether to use Bellwether, and `docs/` is for one who has decided. Keep the README to its five questions, and put any detail a user needs into the topic file under `docs/` that covers it.
 
 ## Parts and their roles

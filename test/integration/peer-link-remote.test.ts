@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -120,7 +121,7 @@ function listen(client: DaemonClient): Party {
 
 async function room(t: test.TestContext): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync('/tmp/bw-peer-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-peer-'));
   tree(t, root);
   assert.ok(!root.startsWith(LIVE_HOME));
   const parentHome = path.join(root, 'parent', '.bellwether');

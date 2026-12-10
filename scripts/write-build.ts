@@ -1,5 +1,5 @@
 // Write dist/build.json, which names the commit and the time of this build.
-// `npm run build` runs it after the compiler, so every installed copy of the
+// `npm run build` runs it after the bundler, so every installed copy of the
 // package can say which code it runs, not only which version number. Without
 // git, the file still records the time, and the commit stays unknown. Its one
 // line goes to standard error, because `npm pack --json` runs the build and

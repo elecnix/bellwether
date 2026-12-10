@@ -80,7 +80,7 @@ interface RoomOptions {
 }
 
 async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Room> {
-  const root = fs.mkdtempSync('/tmp/bw-kr-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-kr-'));
   tree(t, root);
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');

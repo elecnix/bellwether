@@ -3,8 +3,8 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
-import { splitNotice } from '../core/herdr-link.ts';
-import { sessionIfWhole, sessionOf } from '../core/holder.ts';
+import { localChildrenHerdr, splitNotice } from '../core/herdr-link.ts';
+import { requireSession, sessionIfWhole, sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
 import { MemoryWatch } from './process-keeper.ts';
@@ -929,15 +929,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return service.tool('agent_stop', { child: childId }, {});
   }
 
-  /** The hello a session would send, from its registry record. */
+  /**
+   * The hello a session would send, from its registry record, on the herdr
+   * herdr-link.ts chooses for its children here. A workflow's record and a
+   * session with nowhere to find its children throw, and the stop leaves the
+   * agent running with that reason.
+   */
   function helloOf(record: ParentRecord): ParentHello {
+    const holder = requireSession(record, "a scheduled job's stop");
+    const link = localChildrenHerdr(record);
+    if ('none' in link) throw new Error(`the owner ${record.id} has no herdr to stop its agent in: ${link.none}`);
     return {
-      harness: record.harness,
-      session: record.session,
+      harness: holder.harness,
+      session: holder.session,
       cwd: record.cwd,
       host: record.host,
       depth: record.depth,
-      herdrSocket: record.herdrSocket ?? herdrOfThisMachine().socketPath,
+      herdrSocket: link.socket,
       ...(record.paneId ? { paneId: record.paneId } : {}),
       ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
       ...(record.childId ? { childId: record.childId } : {}),

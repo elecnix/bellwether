@@ -25,7 +25,7 @@ const ALLOWED: Record<string, string> = {
   'daemon/protocol.ts': 'the wire: a hello, a resume, a consult and an adoption carry the caller\'s socket',
   'daemon/client.ts': 'the wire',
   'daemon/service.ts': 'the session\'s own pane, and the fallback before its record exists',
-  'daemon/server.ts': 'a hello writes the socket, follows the session\'s own pane, and serves a resume, a consult and an adoption on the caller\'s own herdr',
+  'daemon/server.ts': 'a hello writes the socket, follows the session\'s own pane, and serves a resume, a consult and an adoption on the caller\'s own herdr; a scheduled job\'s stop builds an absent owner\'s hello on the herdr localChildrenHerdr chooses',
   'cli.ts': 'a command passes its own pane\'s socket on the wire',
   'core/adopt-shell.ts': 'a shell adopts a pane in its own herdr',
   'core/pane-claims.ts': 'a hello records which pane a session ran in, to judge a claim on that pane',

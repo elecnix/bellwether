@@ -4,16 +4,21 @@
 // and installs nothing beside it, so the plugin's server cannot load a package
 // from node_modules. This bundles each entry point the plugin starts, with its
 // dependencies inlined, under plugin/dist/, and the plugin's manifest names
-// one of those files. The tree is committed: `npm run plugin:build` refreshes
-// it, and the unit tier fails while it is behind the sources.
+// one of those files. Main does not track the tree (issue #734): a release
+// builds it and publishes it to the plugin branch, through
+// scripts/plugin-branch.ts, and `npm run plugin:build` writes it into a
+// checkout for anyone who wants to try the plugin from there.
 //
 // scripts/bundle.ts names the entries, and `npm run build` writes the same
 // bundles into the npm package's dist/ (issue #712).
 import path from 'node:path';
-import { bundleEntries } from './bundle.ts';
+import { BUNDLED_ENTRIES, bundleEntries } from './bundle.ts';
 import { runsAsScript } from './entry.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
+
+/** Every file a build writes under the tree's dist/, as paths relative to it. */
+export const PLUGIN_FILES: readonly string[] = BUNDLED_ENTRIES.map(({ out }) => `${out}.js`);
 
 /** The directory the tree is written to: `plugin` beside the sources, unless `--out` names another. */
 function outputDirectory(argv: readonly string[]): string {

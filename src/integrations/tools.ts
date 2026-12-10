@@ -916,7 +916,20 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (freed) throw new Error(freedNotice(freed));
     throw new Error(`No child of this session matches "${target}". Call agent_list to see them.`);
   }
-  if (name === WATCH_TOOL) return changeWatch(ctx.parentId, child, args);
+  if (name === WATCH_TOOL) {
+    const said = changeWatch(ctx.parentId, child, args);
+    // A child on another machine is judged there, so its machine keeps the new thresholds too (issue #693).
+    const host = hostOf(child);
+    const now = readParent(ctx.parentId)?.children.find((entry) => entry.id === child.id);
+    if (host === LOCAL_HOST || !now || (now.stuckMs === child.stuckMs && now.inactiveMs === child.inactiveMs)) return said;
+    if (!ctx.remote?.thresholds) return `${said}\nThis session holds no connection to machine ${host}, so the daemon there judges ${child.name} by the thresholds it had until a restart or resume registers it again.`;
+    try {
+      await ctx.remote.thresholds(host, { parentId: ctx.parentId, childId: child.id, ...(now.stuckMs === undefined ? {} : { stuckMs: now.stuckMs }), ...(now.inactiveMs === undefined ? {} : { inactiveMs: now.inactiveMs }) });
+      return `${said}\nMachine ${host}, which judges ${child.name}, keeps them too.`;
+    } catch (error) {
+      return `${said}\nMachine ${host} did not take them: ${(error as Error).message}. Its daemon judges ${child.name} by the thresholds it had until a restart or resume registers it again.`;
+    }
+  }
 
   // Pane ids are scoped to one herdr server, so every call goes to the child's host.
   const herdr = await clientFor(ctx, hostOf(child));

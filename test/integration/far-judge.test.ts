@@ -407,3 +407,17 @@ test("#552: the parent's watcher takes a mute verdict from another machine throu
   line('rv-0000000000000002', { event: 'heard' });
   await until(() => child()?.mute === undefined, 'the mark to go', 5_000);
 });
+
+test("#693: agent_watch's thresholds for a far child reach the relay record its machine judges it by", async (t) => {
+  const w = world(t);
+  parentHolds(w, 'c-watch');
+  childHolds(w, 'c-watch');
+  const { links: relayLinks } = await parentDaemon(w);
+  await until(() => connected(relayLinks), 'the parent to connect to child-box');
+  await relayLinks.thresholds('child-box', { parentId: PARENT_ID, childId: 'c-watch', stuckMs: 90_000, inactiveMs: 120_000 });
+  const far = inHome(w.childHome, () => readRelayRecord('c-watch'));
+  assert.deepEqual([far?.stuckMs, far?.inactiveMs], [90_000, 120_000]);
+  await relayLinks.thresholds('child-box', { parentId: PARENT_ID, childId: 'c-watch', stuckMs: 90_000 });
+  assert.equal(inHome(w.childHome, () => readRelayRecord('c-watch'))?.inactiveMs, undefined, 'a threshold left out goes back to the default');
+  await assert.rejects(relayLinks.thresholds('child-box', { parentId: 'someone-else', childId: 'c-watch', stuckMs: 90_000 }), /holds no running child c-watch for parent someone-else/);
+});

@@ -102,6 +102,8 @@ export interface RemoteOps {
   peerHosts?(): string[];
   /** Ask a running session's machine to write its side of a peer link (issue #686). Absent when the session holds no relay. */
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
+  /** Hand a child's thresholds to its machine, which judges it there (issue #693). Absent when the session holds no relay. */
+  thresholds?(host: string, ask: FarThresholds): Promise<void>;
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
@@ -191,6 +193,16 @@ export interface RemoteReader {
   connectedHosts?(): string[];
   /** Write a session's side of a peer link on its machine, over the same connection (issue #686). */
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
+  /** Hand a child's thresholds to its machine, which judges it there (issue #693). */
+  thresholds?(host: string, ask: FarThresholds): Promise<void>;
+}
+
+/** The thresholds a parent hands a child's machine with agent_watch (issue #693). */
+export interface FarThresholds {
+  parentId: string;
+  childId: string;
+  stuckMs?: number;
+  inactiveMs?: number;
 }
 
 /** The arguments `bellwether relay-route` takes on the child's machine. */
@@ -293,6 +305,7 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     ...(reader?.message ? { peerMessage: (host: string, parentId: string, childId: string, message: InboxMessage, peer: { from: string; token: string }) => (reader.message as NonNullable<RemoteReader['message']>).call(reader, host, parentId, childId, message, { peer }) } : {}),
     ...(reader?.connectedHosts ? { peerHosts: () => (reader.connectedHosts as NonNullable<RemoteReader['connectedHosts']>).call(reader) } : {}),
     ...(reader?.peerLink ? { peerLink: (host: string, ask: RelayPeerAsk) => (reader.peerLink as NonNullable<RemoteReader['peerLink']>).call(reader, host, ask) } : {}),
+    ...(reader?.thresholds ? { thresholds: (host: string, ask: FarThresholds) => (reader.thresholds as NonNullable<RemoteReader['thresholds']>).call(reader, host, ask) } : {}),
   };
 }
 

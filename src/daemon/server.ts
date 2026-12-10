@@ -2612,6 +2612,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'relay-thresholds') {
+        // A parent's daemon on another machine changed a child's thresholds with agent_watch, so the far judge here reads them (issue #693).
+        const relay = readRelayRecord(request.childId);
+        if (!relay || relay.parentId !== request.parentId || relay.retiredAt) {
+          reply({ type: 'result', id: request.id, error: `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
+          return;
+        }
+        updateRelayRecord(request.childId, (farRecord) => {
+          if (request.stuckMs === undefined) delete farRecord.stuckMs;
+          else farRecord.stuckMs = request.stuckMs;
+          if (request.inactiveMs === undefined) delete farRecord.inactiveMs;
+          else farRecord.inactiveMs = request.inactiveMs;
+        });
+        reply({ type: 'result', id: request.id, text: 'thresholds kept' });
+        return;
+      }
       if (request.type === 'relay-peer') {
         // A session on another machine links with a session this machine runs, as peers (issue #686): the target's side of the pair goes here.
         try {

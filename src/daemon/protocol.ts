@@ -651,6 +651,22 @@ export interface RelayPeerRequest {
 }
 
 /**
+ * A parent's daemon changes the thresholds of a child it holds on this machine
+ * with agent_watch (issue #693): the relay record keeps them, and the far
+ * judge reads them on its next pass. A threshold left out goes back to the
+ * default. Added without a protocol bump: a daemon that predates it answers
+ * unknown_type, and the parent keeps judging the child by its own record.
+ */
+export interface RelayThresholdsRequest {
+  type: 'relay-thresholds';
+  id: string;
+  parentId: string;
+  childId: string;
+  stuckMs?: number;
+  inactiveMs?: number;
+}
+
+/**
  * The answer to a `relay-free` that asks for `mirrors`: `freed`, with the
  * mirror records the freeing dropped here. Each names the session's own
  * registry id on this machine and the child id it dropped there (issue #397).
@@ -1185,7 +1201,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1224,6 +1240,7 @@ export const REQUEST_TYPES = [
   'resume',
   'relay-free',
   'relay-peer',
+  'relay-thresholds',
   'relay-give',
   'relay-secret-open',
   'relay-secret',
@@ -1916,6 +1933,15 @@ export function parseRequest(line: string): DaemonRequest {
       const byAddresses = Array.isArray(value['byAddresses']) ? value['byAddresses'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       const bySession = text(value['bySession']);
       return { type: 'relay-free', id, parentId, childId, token, by, byName: text(value['byName']) || by, at, ...(reason ? { reason } : {}), ...(value['askedBy'] === 'child' ? { askedBy: 'child' as const } : {}), ...(session ? { session } : {}), ...(byAddresses.length ? { byAddresses } : {}), ...(bySession ? { bySession } : {}), ...(value['mirrors'] === true ? { mirrors: true as const } : {}) };
+    }
+    case 'relay-thresholds': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      if (!id || !parentId || !childId) throw new ProtocolError('invalid_relay_thresholds', 'a relay-thresholds request needs an id, a parent id and a child id');
+      const stuckMs = positiveMs(value['stuckMs']);
+      const inactiveMs = positiveMs(value['inactiveMs']);
+      return { type: 'relay-thresholds', id, parentId, childId, ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) };
     }
     case 'relay-peer': {
       const id = text(value['id']);

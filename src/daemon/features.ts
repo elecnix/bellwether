@@ -613,6 +613,9 @@ const BASE: readonly Feature[] = [
     'relay-report.verdict': "The machine a child runs on judges its turns, and the parent on another machine hears one stuck event per call and one idle event per turn, with the turn's outcome, from that machine alone.",
   }, [PR_FAR_JUDGE]),
   ...brought('request', 6, '0.1.36', {
+    'relay-thresholds': "agent_watch hands a far child's new thresholds to the machine that judges it, which uses them from its next look.",
+  }, [PR_FAR_JUDGE]),
+  ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
   }, [689]),
   // The daemon becomes the only writer of a relay record (issue #486, decision

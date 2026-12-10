@@ -14,8 +14,8 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
 import { remoteOps } from '../../src/core/remote.ts';
-import { emptyParent, listParents, parentId, readParent, saveParent } from '../../src/core/registry.ts';
-import type { OutboxEntry } from '../../src/core/types.ts';
+import { emptyParent, listParents, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import type { ParentHello } from '../../src/daemon/protocol.ts';
@@ -36,6 +36,12 @@ const FAR_SESSION = '7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d';
 const FAR_ID = parentId('claude-code', FAR_SESSION);
 // A live agent there whose session never loaded a Bellwether adapter.
 const BARE_PANE = 'w1:p6';
+// On child-box, a session that is a child of another session there and a parent of its own child.
+const HOLDER = { pane: 'w1:p7', session: 'sess-far-holder-07' };
+const MIDDLE = { pane: 'w1:p1', session: 'sess-far-middle-01', childId: 'f1dd1ef1dd1ef1dd' };
+const GRANDCHILD = { id: 'ca11ab1eca11ab1e', pane: 'w1:p2', session: 'sess-far-grand-02' };
+// On child-box, a session the caller adopts, so it is the caller's own child on another machine.
+const KID = { pane: 'w1:p8', session: 'sess-far-kid-0008' };
 
 const profiles: MachineProfile[] = [{ id: 'child-box', label: 'child-box', target: 'child-box', session: 'default', enabled: true }];
 const resolve = async (label: string): Promise<MachineProfile> => pickMachine(profiles, label);
@@ -55,6 +61,10 @@ function farHerdr(): (request: RecordedRequest) => { result: unknown } | undefin
   const agents = [
     { ...base, pane_id: FAR_PANE, tab_id: 'w1:t5', terminal_id: 'term-5', name: 'far-mate', agent_session: { value: FAR_SESSION } },
     { ...base, pane_id: BARE_PANE, tab_id: 'w1:t6', terminal_id: 'term-6', name: 'bare', agent_session: { value: 'sess-bare-0006' } },
+    { ...base, pane_id: HOLDER.pane, tab_id: 'w1:t7', terminal_id: 'term-7', name: 'harbour', agent_session: { value: HOLDER.session } },
+    { ...base, pane_id: MIDDLE.pane, tab_id: 'w1:t1', terminal_id: 'term-1', name: 'bosun', agent_session: { value: MIDDLE.session } },
+    { ...base, pane_id: GRANDCHILD.pane, tab_id: 'w1:t2', terminal_id: 'term-2', name: 'cabin-boy', agent_session: { value: GRANDCHILD.session } },
+    { ...base, pane_id: KID.pane, tab_id: 'w1:t8', terminal_id: 'term-8', name: 'deckhand', agent_session: { value: KID.session } },
   ];
   return (request) => {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: agents.find((each) => each.pane_id === request.params['target']) ?? agents[0] } };
@@ -92,6 +102,7 @@ interface Party {
 
 interface Room {
   childHome: string;
+  farHerdrSocket: string;
   links: RelayLinks;
   caller: Party;
   far: Party;
@@ -153,7 +164,7 @@ async function room(t: test.TestContext): Promise<Room> {
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
   });
-  return { childHome, links, caller, far };
+  return { childHome, farHerdrSocket: farHerdrServer.socketPath, links, caller, far };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false, timeoutMs = 20_000): Promise<T> {
@@ -217,4 +228,89 @@ test('a far agent whose session never loaded Bellwether is refused there, and ne
   await assert.rejects(space.caller.client.tool('agent_peer', { target: BARE_PANE, machine: 'child-box' }), /no Bellwether session/);
   assert.equal(readPeerBook(CALLER_ID), undefined);
   assert.equal(inHome(space.childHome, () => readPeerBook(FAR_ID)), undefined);
+});
+
+function farChild(id: string, name: string, pane: string, session: string): ChildRecord {
+  const at = new Date(Date.now() - 60_000).toISOString();
+  return { id, name, kind: 'claude', harness: 'claude-code', paneId: pane, host: LOCAL_HOST, origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: session } };
+}
+
+/** Every registry record on one machine, by the fields a link must leave alone: who is whose child, and who was freed. */
+function registries(home?: string): string {
+  const read = (): string =>
+    JSON.stringify(
+      listParents()
+        .map((record) => ({ id: record.id, childId: record.childId, children: record.children.map((child) => ({ id: child.id, name: child.name, paneId: child.paneId, host: child.host, origin: child.origin })), freed: record.freed }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    );
+  return home ? inHome(home, read) : read();
+}
+
+async function farSession(t: test.TestContext, space: Room, session: string, paneId: string, childId?: string): Promise<Party> {
+  const party = listen(await DaemonClient.connect({ harness: 'claude-code', session, cwd: '/far/work', host: 'child-box', paneId, depth: childId ? 1 : 0, ...(childId ? { childId } : {}), herdrSocket: space.farHerdrSocket, accepts: ['message', 'tools'] }, { home: space.childHome, socketPath: path.join(space.childHome, 'daemon.sock') }));
+  t.after(() => party.client.close());
+  return party;
+}
+
+test('a far session that is a child there and a parent of its own child stays both after the link, and no registry on either machine changes', async (t) => {
+  const space = await room(t);
+  // On child-box, harbour holds bosun as its child, and bosun holds cabin-boy.
+  const holderId = parentId('claude-code', HOLDER.session);
+  const middleId = parentId('claude-code', MIDDLE.session);
+  inHome(space.childHome, () => {
+    saveParent(emptyParent('claude-code', HOLDER.session, '/far/work', { paneId: HOLDER.pane }));
+    upsertChild(holderId, farChild(MIDDLE.childId, 'bosun', MIDDLE.pane, MIDDLE.session));
+    saveParent(emptyParent('claude-code', MIDDLE.session, '/far/work', { paneId: MIDDLE.pane, childId: MIDDLE.childId, depth: 1 }));
+    upsertChild(middleId, farChild(GRANDCHILD.id, 'cabin-boy', GRANDCHILD.pane, GRANDCHILD.session));
+  });
+  const middle = await farSession(t, space, MIDDLE.session, MIDDLE.pane, MIDDLE.childId);
+  const here = registries();
+  const there = registries(space.childHome);
+  assert.match(there, new RegExp(`"id":"${holderId}".*"id":"${MIDDLE.childId}"`), 'harbour holds bosun before the link');
+  assert.match(there, new RegExp(`"id":"${middleId}","childId":"${MIDDLE.childId}","children":\\[\\{"id":"${GRANDCHILD.id}"`), 'bosun holds cabin-boy before the link');
+
+  const reply = await space.caller.client.tool('agent_peer', { target: MIDDLE.pane, machine: 'child-box' });
+  assert.match(reply, new RegExp(`address ${MIDDLE.childId} on machine child-box`), 'a child there goes by its child id');
+  await until('bosun to hear of the link', () => peerEvents(middle)[0]);
+  assert.equal(registries(), here, "no registry on the caller's machine changed");
+  assert.equal(registries(space.childHome), there, 'no registry on child-box changed: harbour still holds bosun, and bosun still holds cabin-boy');
+  assert.equal(inHome(space.childHome, () => readPeerBook(MIDDLE.childId)?.peers.find((entry) => entry.address === CALLER_ID)?.relation), 'peer');
+
+  await space.caller.client.tool('peer_send', { to: MIDDLE.childId, text: 'Ping from the parent box.' });
+  await until('bosun to get the message', () => peerEvents(middle).find((entry) => /Ping from the parent box\./.test(entry.text ?? '')));
+  await middle.client.tool('peer_send', { to: CALLER_ID, text: 'Pong from child-box.' });
+  await until('the caller to get the answer', () => peerEvents(space.caller).find((entry) => /Pong from child-box\./.test(entry.text ?? '')));
+  assert.equal(registries(space.childHome), there, 'the messages changed no registry on child-box either');
+});
+
+test("a session links with its own child on another machine, which stays its child, and the child's reports still arrive as a child's", async (t) => {
+  const space = await room(t);
+  const kid = await farSession(t, space, KID.session, KID.pane);
+  const adopted = await space.caller.client.tool('agent_adopt', { target: KID.pane, machine: 'child-box' });
+  assert.match(adopted, /parent_report/, adopted);
+  await until('the far child to gain parent_report', () => kid.client.tools().some((tool) => tool.name === 'parent_report'));
+  const child = readParent(CALLER_ID)?.children[0];
+  assert.ok(child, 'the adoption wrote the child here');
+  await until('the relay to hold child-box open for the child', () => (space.links.state('child-box')?.children ?? []).includes(child.id));
+  const here = registries();
+  const there = registries(space.childHome);
+
+  const reply = await space.caller.client.tool('agent_peer', { target: child.name });
+  const address = /address (\S+) on machine child-box/.exec(reply)?.[1];
+  assert.ok(address, reply);
+  await until('the child to hear of the link', () => peerEvents(kid)[0]);
+  assert.equal(registries(), here, "the child is still this session's child, under the same id");
+  assert.equal(registries(space.childHome), there, 'no registry on child-box changed');
+  assert.ok((space.links.state('child-box')?.children ?? []).includes(child.id), 'the relay still carries the child');
+
+  // A report is still a child's report, and a peer message is a peer's.
+  await kid.client.tool('parent_report', { status: 'progress', text: 'Halfway through the rebase.' });
+  const report = await until('the report to cross the relay', () => space.caller.events.find((entry) => /Halfway through the rebase\./.test(entry.text ?? '')));
+  assert.notEqual(report.event, 'peer-message', 'a report from a child stays a report');
+  assert.equal(report.childId, child.id);
+  await kid.client.tool('peer_send', { to: CALLER_ID, text: 'Aside, as a peer.' });
+  await until('the peer message to arrive', () => peerEvents(space.caller).find((entry) => /Aside, as a peer\./.test(entry.text ?? '')));
+  await space.caller.client.tool('peer_send', { to: address, text: 'Noted, peer.' });
+  await until('the child to get the peer message', () => peerEvents(kid).find((entry) => /Noted, peer\./.test(entry.text ?? '')));
+  assert.equal(registries(), here, 'the messages changed no registry here');
 });

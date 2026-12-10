@@ -74,6 +74,8 @@ import { newChildId } from '../core/outbox.ts';
 import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
+import { CRON_SPAWN_ARGS } from '../core/cron-preflight.ts';
+import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
 
 export interface ToolContext {
   /** The parent's own herdr. */
@@ -130,6 +132,8 @@ export interface ToolContext {
   secretTransport?: SecretTransport;
   /** The daemon's watches: the tools, the supervisor and delivery (docs/design/watch-plugins.md). Without it, every watch tool refuses. */
   watches?: WatchService;
+  /** The job store and the clock, which the cron tools need (issue #630). */
+  schedules?: ScheduleHooks;
   /** Register a watch for a child on another machine, over the relay link to that machine. */
   relayWatch?: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => Promise<string>;
   /** Move a child's relay record on its own machine to another parent, over the link this daemon holds there. */
@@ -607,6 +611,59 @@ export const secretChildTools: ToolDefinition[] = [
   },
 ];
 
+/** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
+export const CRON_ADD_TOOL = 'cron_add';
+export const CRON_LIST_TOOL = 'cron_list';
+export const CRON_REMOVE_TOOL = 'cron_remove';
+export const CRON_TOOL_NAMES = [CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL] as const;
+
+/** agent_spawn's own schema for each spawn argument a job takes, so the two never drift apart. */
+function spawnProperties(): Record<string, unknown> {
+  const spawn = parentTools.find((tool) => tool.name === 'agent_spawn');
+  const properties = ((spawn?.schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+  return Object.fromEntries(CRON_SPAWN_ARGS.map(({ arg }) => [arg, properties[arg]]));
+}
+
+export const cronTools: ToolDefinition[] = [
+  {
+    name: CRON_ADD_TOOL,
+    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until at most 30 days ahead, and fires at most every five minutes. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The job name, 1 to 32 lowercase letters, digits and dashes, unique among this session\'s jobs. Each tick\'s agent is named <name>-<tick>.' },
+        cron: { type: 'string', description: 'A five-field cron expression, such as "0 7 * * 1-5". Give cron or every.' },
+        zone: { type: 'string', description: 'The time zone cron reads, such as America/Toronto. UTC when absent.' },
+        every: { type: 'string', description: 'An interval, such as "15m", "2h" or "1d", at least five minutes. Give cron or every.' },
+        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, at most 30 days ahead.' },
+        brief: { type: 'string', description: 'The task each new agent starts with, as agent_spawn\'s prompt.' },
+        tick_text: { type: 'string', description: 'What each tick message asks of a running agent, such as "Triage what arrived since the last tick."' },
+        retire_when: { type: 'string', description: 'The condition under which the agent retires itself, which its brief and each tick message give it.' },
+        ...spawnProperties(),
+        replace: { type: 'boolean', description: 'Replace this session\'s job of the same name: the same id, its agent kept, the new schedule, until, brief, tick text and retire condition, and a paused job resumed.' },
+      },
+      required: ['name', 'until', 'brief', 'tick_text', 'retire_when', 'kind', 'cwd'],
+    },
+  },
+  {
+    name: CRON_LIST_TOOL,
+    description: "This session's scheduled jobs: each one's schedule, next due time, until and state, its current agent with what the registry says about it, the last tick's action and evidence, the ticks it coalesced and its spawns in a row without a report. A paused job says why, with its last three agents, and how to resume it.",
+    schema: { type: 'object', properties: {} },
+  },
+  {
+    name: CRON_REMOVE_TOOL,
+    description: "End one of this session's scheduled jobs at once: no tick fires for it again, and its current agent, while it runs, gets one last message saying so. With stop_agent: true the agent is also stopped and retired, as agent_stop does. The ended job stays readable in cron_list.",
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The job to end, by name or id.' },
+        stop_agent: { type: 'boolean', description: 'Also stop the job\'s current agent, as agent_stop does.' },
+      },
+      required: ['name'],
+    },
+  },
+];
+
 /** The tool a child Bellwether spawned gets, when its environment carries BELLWETHER_CHILD. */
 export const retireTools: ToolDefinition[] = [
   {
@@ -630,7 +687,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
+  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...cronTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -678,7 +735,7 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 /** Every call the daemon runs: the tools, and the notices an adapter sends that no model sees. */
@@ -687,7 +744,7 @@ export function daemonCallNames(): string[] {
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...cronTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }
 
 /**
@@ -884,6 +941,24 @@ async function sendToPeer(ctx: ToolContext, record: ParentRecord, addresses: rea
   }
 }
 
+/** The scheduled-job tools, on the daemon's store and clock, with agent_spawn's machine and route lookups. */
+async function runCronTool(ctx: ToolContext, name: string, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
+  if (!ctx.schedules) throw new Error(`${name} runs in the Bellwether daemon, which holds the job store, and this call did not reach one.`);
+  const call = {
+    parentId: ctx.parentId,
+    caller,
+    schedules: ctx.schedules,
+    clientFor: (host: string) => clientFor(ctx, host),
+    ...(ctx.endpointFor ? { endpointFor: ctx.endpointFor } : {}),
+    spawnHooks: { resolveRemoteRoute: routeThere(ctx), localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()) },
+    // stop_agent is the caller's explicit ask, so a busy agent stops too, as agent_stop with force does.
+    stop: (childId: string) => runBellwetherTool(ctx, 'agent_stop', { child: childId, force: true }, caller),
+  };
+  if (name === CRON_ADD_TOOL) return cronAdd(call, args);
+  if (name === CRON_LIST_TOOL) return cronList(call);
+  return cronRemove(call, args);
+}
+
 /**
  * Run one tool for a session. `caller` is the identity the session's adapter
  * sent with the call; parent_report routes by it and by the child records
@@ -942,6 +1017,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if ((WATCH_TOOL_NAMES as readonly string[]).includes(name)) return runWatchTool(ctx, name, args, caller);
+  if ((CRON_TOOL_NAMES as readonly string[]).includes(name)) return runCronTool(ctx, name, args, caller);
 
   if (name === KNOWLEDGE_WRITE_TOOL) {
     // Routed by the caller's identity and the records this daemon holds, as parent_report is.

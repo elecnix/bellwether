@@ -126,7 +126,9 @@ export function replaceJob(store: Store, id: string, draft: JobDraft, now = Date
 }
 
 /**
- * End a job: no tick spawns or sends for it again. The record keeps what ended
+ * End a job: no tick spawns or sends for it again. The pending mark stays, so
+ * a replace that brings the job back adopts the child a crashed tick started
+ * (model/Schedule.tla, RemoveClearsMark). The record keeps what ended
  * it, and the id of the last message to its agent, so the message names the
  * same id however often it goes.
  */
@@ -134,7 +136,7 @@ export function endJob(store: Store, id: string, by: JobEndedBy, now = Date.now(
   const before = store.job(id);
   if (!before) throw new ScheduleRefused(`no job ${id} in this store, so there is nothing to end.`);
   if (before.state === 'ended') throw new ScheduleRefused(`job ${before.name} (${id}) already ended at ${before.endedAt ?? 'an earlier time'}.`);
-  const written = store.updateJob(id, (job) => (job.state === 'ended' ? job : { ...job, state: 'ended' as const, endedAt: new Date(now).toISOString(), endedBy: by, pending: null, ...(lastMessage ? { unreadTick: lastMessage } : {}) }));
+  const written = store.updateJob(id, (job) => (job.state === 'ended' ? job : { ...job, state: 'ended' as const, endedAt: new Date(now).toISOString(), endedBy: by, ...(lastMessage ? { unreadTick: lastMessage } : {}) }));
   if (!written || written.state !== 'ended') throw new ScheduleRefused(`job ${id} could not be ended.`);
   return written;
 }

@@ -36,6 +36,12 @@ export interface TickOutcome {
 
 /** What a tick needs of the daemon, so a test hands it its own. */
 export interface TickDeps {
+  /**
+   * Why the job's spawn would be refused its route now, or undefined when it
+   * names none or the route still resolves: a route removed after cron_add
+   * holds the job rather than failing a start each tick (issue #630).
+   */
+  routeRefusal?: (job: JobRecord, name: string) => Promise<string | undefined>;
   store: Store;
   now: () => number;
   log?: (line: string) => void;
@@ -74,7 +80,7 @@ export interface OwnerNotice {
   job: JobRecord;
   /** The child the notice is about, when it has one. */
   childId?: string;
-  kind: 'held' | 'paused';
+  kind: 'held' | 'paused' | 'ended' | 'resumed';
   text: string;
   receipt: string;
 }
@@ -115,7 +121,7 @@ export function reportedSince(current: JobCurrent, child: ChildRecord): boolean 
  * "Liveness, made exact"). The record alone never proves the agent runs, and a
  * pane alone does not either, so the ambiguous evidence takes one look at herdr.
  */
-export async function readLiveness(deps: TickDeps, owner: ParentRecord, job: JobRecord): Promise<Verdict> {
+export async function readLiveness(deps: TickDeps, owner: ParentRecord, job: JobRecord, look = true): Promise<Verdict> {
   const child = currentChild(owner, job);
   if (!job.current) return { act: 'spawn', evidence: 'no agent yet' };
   if (!child) {
@@ -137,6 +143,8 @@ export async function readLiveness(deps: TickDeps, owner: ParentRecord, job: Job
   if (level.evidence === 'exited') return { act: 'spawn', evidence: `exited at ${child.exitedAt ?? level.since ?? 'unknown'}`, ...ended };
   if (level.evidence === 'stale') return { act: 'hold', evidence: answer.staleReason ?? 'the daemon did not answer', child };
   // `unwatched`, `disconnected` and anything else: ask herdr once, on the child's machine.
+  // cron_list reads without that look, which stays the tick's.
+  if (!look) return { act: 'hold', evidence: `${level.evidence}: the registry alone cannot tell, and the next tick asks herdr`, child };
   return askHerdr(deps, child, ended);
 }
 
@@ -322,6 +330,9 @@ async function spawnTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, en
   }
   const tick = nextTickNumber(job);
   const name = childName(job, tick);
+  // Before the mark, so a route that is gone starts nothing and leaves nothing to adopt.
+  const refusal = await deps.routeRefusal?.(job, name);
+  if (refusal) return holdTick(deps, job, now, undefined, `its route does not resolve: ${refusal.replace(/[.\s]+$/, '')}`, (streak) => routeNotice(job, streak, refusal));
   markPending(deps.store, job.id, { tick, startedAt: new Date(now).toISOString() });
   let started: { childId: string; session?: string };
   try {
@@ -425,7 +436,38 @@ export function heldNotice(job: JobRecord, child: ChildRecord | undefined, strea
 export function agentlessNotice(job: JobRecord, child: ChildRecord, streak: { ticks: number; since: string }, refusal: string): string {
   return [
     `Job ${job.name} (${job.id}) held on ${streak.ticks} ticks in a row, since ${streak.since}: herdr lists pane ${child.paneId} with no agent, so nothing can be sent to it (${refusal.replace(/[.\s]+$/, '')}).`,
-    `A pane still starting clears by itself at the next tick. When you know ${child.name} (${child.id}) is healthy, restart it with agent_restart, or stop it with agent_stop so the next tick starts another.`,
+    `A pane still starting clears by itself at the next tick. When you know ${child.name} (${child.id}) is healthy, restart it with agent_restart, or end the job with cron_remove and stop_agent: true.`,
+  ].join(' ');
+}
+
+/**
+ * The last message a job's running agent gets when the job ends, under the id
+ * the job keeps for it, so a repeat names the same message.
+ */
+export function lastMessage(job: JobRecord, why: string): string {
+  return [
+    `The scheduled job ${job.name} has ended: ${why}.`,
+    'No more tick messages come, and no agent starts after you.',
+    'Finish or hand over what you are doing, report it with parent_report, then call request_retirement and close your tab.',
+  ].join(' ');
+}
+
+/** The id of a job's last message to its agent. */
+export function lastMessageId(job: JobRecord): string {
+  return `${job.id}-end`;
+}
+
+/** What the owner reads when a person ended or resumed its job from the shell. */
+export function operatorNotice(job: JobRecord, act: 'ended' | 'resumed', detail: string): string {
+  const verb = act === 'ended' ? `ended it with \`bellwether cron remove ${job.id}\`` : `resumed it with \`bellwether cron resume ${job.name}\``;
+  return `Job ${job.name} (${job.id}): a person on this machine ${verb}. ${detail}`;
+}
+
+/** What the owner reads when the route its job's spawn names no longer resolves. */
+export function routeNotice(job: JobRecord, streak: { ticks: number; since: string }, refusal: string): string {
+  return [
+    `Job ${job.name} (${job.id}) held on ${streak.ticks} ticks in a row, since ${streak.since}: its agent cannot start, because ${refusal.replace(/[.\s]+$/, '')}.`,
+    `Put the route back, or call cron_add with the name ${job.name}, replace: true and another via.`,
   ].join(' ');
 }
 
@@ -433,7 +475,7 @@ export function agentlessNotice(job: JobRecord, child: ChildRecord, streak: { ti
 export function pausedNotice(job: JobRecord, count: number): string {
   return [
     `Job ${job.name} (${job.id}) paused: ${count} spawns in a row ended without a parent_report, so a fourth would cost another agent that says nothing.`,
-    'It starts nothing until a person runs `bellwether cron resume`, or the owner calls cron_add again with the same name. `bellwether doctor` shows the job as paused.',
+    `It starts nothing until you call cron_add with the name ${job.name} and replace: true, or a person runs \`bellwether cron resume ${job.name}\`. cron_list and \`bellwether doctor\` show the job as paused.`,
   ].join(' ');
 }
 

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { openStore } from '../../src/core/store/index.ts';
-import { addJob, activeJobs, coalesceTick, dueWindow, endJob, findJob, jobsOf, JOB_ACTIVE_LIMIT, JOB_FIELD_NAMES, JOB_HISTORY_LIMIT, newJobId, recordSpawn, recordTick, rearmJob, replaceJob, resumeJob, ScheduleRefused } from '../../src/core/schedules.ts';
+import { addJob, activeJobs, coalesceTick, dueWindow, endJob, findJob, jobsOf, JOB_ACTIVE_LIMIT, JOB_FIELD_NAMES, JOB_HISTORY_LIMIT, markPending, newJobId, recordSpawn, recordTick, rearmJob, replaceJob, resumeJob, ScheduleRefused } from '../../src/core/schedules.ts';
 import { nextDue, parseSchedule } from '../../src/core/schedule-time.ts';
 import type { JobDraft, JobRecord } from '../../src/core/schedule-types.ts';
 
@@ -202,6 +202,15 @@ test('ending a job keeps it readable, says who ended it, and keeps the last mess
   assert.equal(ended.unreadTick, `${job.id}-end`, 'the last message is the one the record names');
   assert.deepEqual(activeJobs(store), []);
   assert.throws(() => endJob(store, job.id, 'remove', AT + 2_000), /already ended/);
+});
+
+test('an end keeps the pending mark, so a replace that brings the job back adopts the child a crashed tick started (model/Schedule.tla, RemoveClearsMark)', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  markPending(store, job.id, { tick: 1, startedAt: new Date(AT).toISOString() });
+  const ended = endJob(store, job.id, 'remove', AT + 1_000);
+  assert.deepEqual(ended.pending, { tick: 1, startedAt: new Date(AT).toISOString() });
+  assert.deepEqual(replaceJob(store, job.id, draft(), AT + 2_000).pending, { tick: 1, startedAt: new Date(AT).toISOString() });
 });
 
 test('resume takes a paused job back to active, with the count reset and its next due time after now', () => {

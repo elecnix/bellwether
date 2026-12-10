@@ -27,6 +27,7 @@ import { scheduleDeps } from '../../src/daemon/schedule-act.ts';
 import { typedLaunchStub } from '../fixtures/typed-launch.ts';
 import { promptsDir } from '../../src/core/paths.ts';
 import { messageRead } from '../../src/core/delivery.ts';
+import { cronRemove } from '../../src/integrations/cron-tools.ts';
 
 /** Mark a message read the way an adapter's receipt does. */
 function deliveryRead(message: ChildMessage, at: string): void {
@@ -693,4 +694,47 @@ test('the send path puts the message on the child under the id the job kept, and
 
 test('the name a tick gives its child ends with the tick', () => {
   assert.equal(childName({ name: 'nightly-triage' } as JobRecord, 4), 'nightly-triage-4');
+});
+
+test('cron_remove ends the job first, sends its live agent one last message under the job\'s end id, and stops it on request', async () => {
+  const run = space({ answer: 'running' });
+  const job = addJob(run.store, draft(run.owner.id), AT);
+  upsertChild(run.owner.id, child('c-1', { session: { kind: 'id', value: 'pi-holder-session' } }));
+  run.store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-1', spawnedAt: new Date(AT).toISOString(), tick: 1 } }));
+  const stopped: string[] = [];
+  const call = {
+    parentId: run.owner.id,
+    caller: {},
+    schedules: { deps: () => run.deps, wake: () => {} },
+    clientFor: () => run.deps.clientFor('local'),
+    spawnHooks: {},
+    stop: async (childId: string) => {
+      stopped.push(childId);
+      return `Stopped ${childId}.`;
+    },
+  };
+  const text = await cronRemove(call, { name: 'nightly-triage', stop_agent: true });
+  assert.deepEqual(run.sends.map((sent) => sent.id), [`${job.id}-end`]);
+  assert.match(run.sends[0]?.text ?? '', /^The scheduled job nightly-triage has ended: its owner removed it with cron_remove\. No more tick messages come/);
+  const after = run.store.job(job.id);
+  assert.equal(after?.state, 'ended');
+  assert.equal(after?.unreadTick, `${job.id}-end`, 'the record keeps the last message id, so a repeat names the same message');
+  assert.deepEqual(stopped, ['c-1']);
+  assert.match(text, /got the last message, as pushed\.\nStopped c-1\./);
+  await assert.rejects(cronRemove(call, { name: 'nightly-triage' }), /already ended/);
+});
+
+test('a job whose route no longer resolves holds without a start, and its owner hears which route at the third hold', async () => {
+  const run = space();
+  const job = addJob(run.store, draft(run.owner.id, { spawn: { kind: 'pi', cwd: '/work/main', via: 'example-router' } }), AT);
+  run.deps.routeRefusal = async () => 'nightly-triage-1 was not started: route example-router is not defined in the routes file.';
+  let after = await tick(run, job);
+  assert.equal(run.spawns.length, 0, 'nothing starts on a route that is gone');
+  assert.equal(after.pending ?? null, null, 'no mark, since no start began');
+  assert.equal(after.history.at(-1)?.action, 'held');
+  assert.match(after.history.at(-1)?.evidence ?? '', /route example-router is not defined/);
+  after = await tick(run, after, Date.parse(after.nextDueAt) + HOLD_NOTICE_MS);
+  after = await tick(run, after, Date.parse(after.nextDueAt) + HOLD_NOTICE_MS);
+  assert.equal(run.notices.length, 1);
+  assert.match(run.notices[0]?.text ?? '', /^Job nightly-triage \(j-[0-9a-f]{8}\) held on 3 ticks in a row, since .*: its agent cannot start, because nightly-triage-1 was not started: route example-router is not defined in the routes file\. Put the route back, or call cron_add with the name nightly-triage, replace: true and another via\./);
 });

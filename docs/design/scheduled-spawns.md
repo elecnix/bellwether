@@ -213,7 +213,7 @@ On 2026-12-04, three agents of one burst could not retire, because their spawner
 The `cron_add` call creates a job, or replaces the caller's job with the same name.
 
 ```text
-cron_add name=nightly-triage schedule="0 7 * * 1-5" until=2026-12-31
+cron_add name=nightly-triage cron="0 7 * * 1-5" zone=America/Toronto until=2026-12-31
   kind=pi machine=hawthorne via=claude-tier cwd=/home/nicolas/Source/bellwether/main
   brief=@... retire_when="the issue list holds no untriaged issue" tick_text="Triage what arrived since the last tick."
 ```
@@ -227,7 +227,7 @@ It refuses, each with a sentence that says what to pass instead:
 - a schedule whose period is under five minutes, or a cron expression that never matches a time before `until`;
 - a caller whose depth allows no further generation, checked by `src/core/depth.ts` as for `agent_spawn`;
 - a caller the authority table in `src/core/authority.ts` refuses a spawn to, such as an adopted child;
-- an owner that already holds ten active jobs.
+- an owner that already holds ten jobs that are active or paused.
 
 `cron_list` shows the caller's jobs: name, schedule, next due time, `until`, state, current agent with its liveness evidence, the last tick's action, `coalesced` and `spawnsWithoutReport`. A person runs `bellwether cron list` to see every job on the machine.
 

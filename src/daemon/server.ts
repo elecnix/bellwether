@@ -66,6 +66,7 @@ import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
 import { repairToolFiles } from '../core/tool-files.ts';
 import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.ts';
+import { cronForOperator } from '../integrations/cron-tools.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
@@ -1258,6 +1259,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       holderCheck,
       secretTransport,
       watches: watchService,
+      // The cron tools read and write jobs the clock ticks, and wake it for a new due time (issue #630).
+      schedules: { deps: () => scheduleTickDeps(), wake: () => scheduleClock.wake() },
       // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
       ownRecords: (child) => ownRecordIds(child.id),
       // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
@@ -2074,6 +2077,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         try {
           reply({ type: 'result', id: request.id, text: await (watchService as WatchService).removeRecord(record, 'bellwether watch remove') });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        }
+        return;
+      }
+      if (request.type === 'cron') {
+        // `bellwether cron`: a person lists, ends or resumes a job, whoever owns it (issue #630).
+        try {
+          const text = await cronForOperator({
+            deps: scheduleTickDeps(),
+            wake: () => scheduleClock.wake(),
+            stop: async (owner, childId) => {
+              const service = services.get(owner);
+              if (!service) return `The agent ${childId} keeps running: its owner's session has not connected to this daemon since it started, so stop it with agent_stop from that session.`;
+              return service.tool('agent_stop', { child: childId, force: true }, {});
+            },
+          }, request);
+          reply({ type: 'result', id: request.id, text });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         }

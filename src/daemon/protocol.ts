@@ -926,6 +926,26 @@ export interface WatchRemoveRequest {
 }
 
 /**
+ * A person's view of the scheduled jobs on this machine, from `bellwether
+ * cron` (issue #630): list every job, end one, or resume a paused one. Needs
+ * no hello, because the person is not a session, and `by` gives the command
+ * line that acted, which the owner's notice quotes. Added without a protocol
+ * bump: a daemon that predates it answers unknown_type, and the command names
+ * the release.
+ */
+export interface CronRequest {
+  type: 'cron';
+  id: string;
+  op: 'list' | 'remove' | 'resume';
+  /** The job, by id or name, for remove and resume. */
+  job?: string;
+  /** For remove: stop the job's running agent too. */
+  stopAgent?: boolean;
+  /** The command that acted, as the owner's notice quotes it. */
+  by: string;
+}
+
+/**
  * An attached plugin's first frame (docs/design/watch-plugins.md, "The
  * wire"): its name, the token a person granted, its protocol and pid, and the
  * tools it declares. The daemon answers `plugin-ready` with the whole names,
@@ -1174,7 +1194,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | WatchRemoveRequest | CronRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1223,6 +1243,7 @@ export const REQUEST_TYPES = [
   'watch-ack',
   'relay-watch',
   'watch-remove',
+  'cron',
   'relay-register',
   'relay-cleanup',
   'plugin-hello',
@@ -2171,6 +2192,15 @@ export function parseRequest(line: string): DaemonRequest {
       const watch = text(value['watch']);
       if (!id || !watch) throw new ProtocolError('invalid_watch_remove', 'a watch-remove request needs an id and the watch');
       return { type: 'watch-remove', id, watch };
+    }
+    case 'cron': {
+      const id = text(value['id']);
+      const op = value['op'];
+      const by = text(value['by']);
+      const job = text(value['job']);
+      if (!id || !by || (op !== 'list' && op !== 'remove' && op !== 'resume')) throw new ProtocolError('invalid_cron', 'a cron request needs an id, the command that acted, and op list, remove or resume');
+      if (op !== 'list' && !job) throw new ProtocolError('invalid_cron', `a cron ${op} request needs the job`);
+      return { type: 'cron', id, op, by, ...(job ? { job } : {}), ...(value['stopAgent'] === true ? { stopAgent: true } : {}) };
     }
     case 'relay-watch': {
       const id = text(value['id']);

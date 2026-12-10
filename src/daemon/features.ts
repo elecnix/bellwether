@@ -607,6 +607,18 @@ const BASE: readonly Feature[] = [
     'relay-register': "`bellwether relay-register` hands a far child's relay record to its machine's daemon, which keeps what it held for an earlier run of the same child.",
     'relay-cleanup': "`bellwether relay-cleanup` asks its machine's daemon to remove a gone child's files and settle its relay record, so the daemon keeps an acknowledgement that arrives meanwhile.",
   }, [PR_RELAY_RECORD_WRITER]),
+  // A session schedules, lists and ends its jobs, and a person does the same
+  // from the shell through the daemon (issue #630). A daemon from before them
+  // never lists the tools, so no session is offered one, and it answers the
+  // request unknown_type, which the command reports by name.
+  ...brought('tool', 6, '0.1.36', {
+    cron_add: 'A session schedules a job, or replaces one of its jobs by name, which the daemon ticks: a message to the running agent, or the next agent once the last has ended.',
+    cron_list: "A session lists its scheduled jobs with each one's schedule, state, current agent and last tick.",
+    cron_remove: 'A session ends one of its scheduled jobs at once, with a last message to the agent and, on request, its stop.',
+  }),
+  ...brought('request', 6, '0.1.36', {
+    cron: '`bellwether cron list`, `remove` and `resume` read and end every job on the machine, and resume a paused one, through the daemon, which tells the owner that a person acted.',
+  }),
 ];
 
 /**

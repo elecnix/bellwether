@@ -1549,6 +1549,15 @@ export function daemonWatchRemove(watch: string, options: ConnectOptions = {}): 
 }
 
 /**
+ * List, end or resume the machine's scheduled jobs through this machine's
+ * daemon, for `bellwether cron`, starting the daemon first as a report does.
+ * A daemon that predates the request is refused by name.
+ */
+export function daemonCron(ask: { op: 'list' | 'remove' | 'resume'; job?: string; stopAgent?: boolean; by: string }, options: ConnectOptions = {}): Promise<string> {
+  return askDaemonOnce({ type: 'cron', id: 'cr1', ...ask }, 'cron', options);
+}
+
+/**
  * Record a child of a parent on another machine through this machine's daemon,
  * the relay record's only writer, for `bellwether relay-register` (issue
  * #486). It starts the daemon first, and a daemon that predates the request is

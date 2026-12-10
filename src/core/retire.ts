@@ -73,8 +73,11 @@ export interface RetireOps {
   inspect(dir: string): Promise<WorktreeFacts | { error: string }>;
   /** `git status --porcelain` lines: empty for a clean worktree. */
   dirty(worktree: string): Promise<string[]>;
-  /** Stash entries made on this branch. The stash is shared by every worktree of a repository. */
-  stashes(repo: string, branch: string): Promise<string[]>;
+  /**
+   * Stash entries made on this branch, or why git could not read the stash.
+   * The stash is shared by every worktree of a repository.
+   */
+  stashes(repo: string, branch: string): Promise<string[] | { error: string }>;
   /**
    * Whether the branch's work exists somewhere other than this worktree: the
    * default branch contains a commit of the branch's own, every commit on it
@@ -526,12 +529,18 @@ export async function workChecks(ops: Pick<RetireOps, 'dirty' | 'stashes' | 'saf
   const dirty = await ops.dirty(facts.worktree);
   (dirty.length ? failing : passed).push(dirty.length ? `the worktree has ${dirty.length} uncommitted path(s): ${dirty.slice(0, 5).join(', ')}` : 'the worktree is clean');
   const stashes = await ops.stashes(facts.repo, facts.branch);
-  (stashes.length ? failing : passed).push(stashes.length ? `${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${facts.branch}` : 'no stash on the branch');
+  if ('error' in stashes) failing.push(unreadableStash(facts.repo, facts.branch, stashes.error));
+  else (stashes.length ? failing : passed).push(stashes.length ? `${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${facts.branch}` : 'no stash on the branch');
   const safety = await ops.safety({ repo: facts.repo, worktree: facts.worktree, branch: facts.branch, defaultBranch: facts.defaultBranch });
   // A branch with no commit of its own has nothing a move could leave behind,
   // but nothing proves its work finished, so retirement keeps it (issue #599).
   (safety.safe || (judge === 'move' && safety.noOwnCommit) ? passed : failing).push(safety.how);
   return { passed, failing };
+}
+
+/** A stash git could not read, which proves nothing either way, so retirement and a move refuse on it. */
+function unreadableStash(repo: string, branch: string, error: string): string {
+  return `git could not read the stash of ${repo}, so Bellwether cannot tell whether branch ${branch} has a stash: ${error}`;
 }
 
 /** The fields this module owns, which the ownership gate reads (step 5 of docs/design-matrix.md). */
@@ -1154,6 +1163,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
     const dirty = await ops.dirty(intent.worktree);
     if (dirty.length) return refuse(`condition 2 (clean): ${intent.worktree} has ${dirty.length} uncommitted path(s): ${dirty.slice(0, 5).join(', ')}. Commit or discard them, then remove it with \`git worktree remove ${intent.worktree}\`.`);
     const stashes = await ops.stashes(intent.repo, intent.branch);
+    if ('error' in stashes) return refuse(`condition 2 (stash): ${unreadableStash(intent.repo, intent.branch, stashes.error)}. Look at the stash by hand, then remove the worktree by hand.`);
     if (stashes.length) return refuse(`condition 2 (stash): ${stashes.length} stash entr${stashes.length === 1 ? 'y' : 'ies'} on ${intent.branch} (${stashes[0]}). Apply or drop them, then remove the worktree by hand.`);
   }
 
@@ -1420,7 +1430,7 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const ref = await git(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash']);
       if (ref.code !== 0) return [];
       const list = await git(repo, ['log', '--walk-reflogs', '--format=%gs', 'refs/stash']);
-      if (list.code !== 0) return [`git could not read the stash: ${(list.stderr || list.stdout).trim().split('\n')[0]}`];
+      if (list.code !== 0) return { error: (list.stderr || list.stdout).trim().split('\n')[0] || `git exited ${list.code}` };
       return list.stdout.split('\n').filter((line) => line.startsWith(`WIP on ${branch}:`) || line.startsWith(`On ${branch}:`));
     },
     async safety({ repo, worktree, branch, defaultBranch }) {

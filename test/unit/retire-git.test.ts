@@ -282,3 +282,30 @@ test('a move leaves nothing at risk in a branch with no commit of its own, while
   assert.equal(risks.length, 1, 'an unpushed commit of its own is at risk');
   assert.match(risks[0]?.risks.join('; ') ?? '', /branch feat has 1 commit\(s\) on no remote/);
 });
+
+test('a stash git cannot read refuses retirement and says so, rather than counting an entry', async (t) => {
+  const { feat } = bareLayout(t);
+  commitAndPush(feat);
+  git(feat, 'fetch', '-q', 'origin');
+  fs.writeFileSync(path.join(feat, 'half.txt'), 'half\n');
+  git(feat, 'stash', 'push', '-q', '-u', '-m', 'half done');
+  const broken: Runner = (command, args, cwd) =>
+    command === 'git' && args.includes('--walk-reflogs') && args.includes('refs/stash') ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: bad object refs/stash\n' }) : withPrs([])(command, args, cwd);
+  const ops = realRetireOps({ run: broken });
+  const facts = await ops.inspect(feat);
+  assert.ok(!('error' in facts) && facts.branch);
+  assert.deepEqual(await ops.stashes(facts.repo, 'feat'), { error: 'fatal: bad object refs/stash' });
+
+  const unreadable = /git could not read the stash of .*x\.git, so Bellwether cannot tell whether branch feat has a stash: fatal: bad object refs\/stash/;
+  const checks = await workChecks(ops, { ...facts, branch: facts.branch });
+  assert.ok(checks.failing.some((line) => unreadable.test(line)), JSON.stringify(checks.failing));
+  assert.ok(!checks.failing.some((line) => /stash entr/.test(line)), 'no entry is counted');
+
+  const answer = await retireForRelay(relayAsk(feat), { ops, busyRetries: 0, busyDelayMs: 0 });
+  assert.equal(answer.outcome, 'refused');
+  const reason = answer.outcome === 'refused' ? answer.reason : '';
+  assert.match(reason, /^condition 2 \(stash\): /);
+  assert.match(reason, unreadable);
+  assert.doesNotMatch(reason, /stash entr/);
+  assert.equal(fs.existsSync(feat), true);
+});

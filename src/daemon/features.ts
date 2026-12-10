@@ -628,10 +628,10 @@ const BASE: readonly Feature[] = [
   // machine's relay outbox, as a secret request does.
   ...brought('request', 6, '0.1.36', {
     'relay-depth': "The daemon on a child's machine writes a depth grant from the parent on another machine, once by its request id, and never lowers the ceiling its spawns check.",
-  }),
+  }, [770]),
   ...brought('argument', 6, '0.1.36', {
     'relay-report.depthRequest': "A depth request from a child on another machine waits in that machine's relay outbox for the daemon that keeps its record, which puts it in the parent's spool.",
-  }),
+  }, [770]),
 ];
 
 /**

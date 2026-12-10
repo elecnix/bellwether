@@ -255,10 +255,24 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | exited | The pane exits or closes, or the harness ends and leaves its pane open. | none |
 | resumed | A plugin a person trusted brought the child back without this parent asking, such as for an answer on a card ([authority](authority.md#the-landing-of-a-resume-on-request)). The text gives the plugin, the card and the pane. A parent that runs nowhere then reads it once it comes back. | none |
 | schedule | A scheduled job of this session held because it cannot tell whether its agent still runs, or paused after three spawns in a row ended without a report ([scheduled spawns](design/scheduled-spawns.md)). It gives the job rather than a child. | none |
+| mute | A live child on this machine holds no connection that offers `parent_report`, a minute after the daemon started or after the child's hello was refused or its last such connection closed. See [A child that cannot report](#a-child-that-cannot-report). | 1 min |
 
 A harness can end and leave its pane open on the shell that ran it, as pi does when it can't read its brief. herdr then releases the agent, and the parent gets `exited` at once. When the harness ends before herdr ever detects it, herdr keeps it as pending. Twenty seconds after the start, Bellwether checks such a child once. If the shell is the pane's foreground process again, the parent gets `exited`. A child that ended before it reported anything gets an `exited` event that says it never started, so a dead child and a child still thinking don't look the same. Bellwether leaves its tab open on what the harness printed: `agent_read` shows that screen, and `agent_stop` closes the tab.
 
 An unread `blocked` or `stuck` event drops out once the child moves on, so a dialog someone already answered never reaches the parent's next turn.
+
+### A child that cannot report
+
+A daemon restart can leave a live child whose adapter is older than the new daemon, so the daemon refuses its hello. It can also leave a child whose Bellwether server never connects again, while the plugin's own server in that session does, without the child id. Either child keeps working, but nothing in its session offers `parent_report`, and its silence looks like a child with nothing to say ([#552](https://github.com/elecnix/bellwether/issues/552)).
+
+The daemon checks each live child on its machine a minute after it starts, a minute after it refuses a child's hello, and a minute after a child's last connection that offered `parent_report` closes. A child whose harness reports through a Bellwether adapter, with no start, restart or crossing under way, and with no such connection, is mute:
+
+- its parent gets one `mute` event for that run of the child. The event gives the child, what the daemon saw, and the tools the session no longer offers. It gives `agent_restart`, which starts the harness again in its pane with this machine's adapter, and the shell report the child can use until then.
+- `agent_list` shows `cannot report since <time>` in the child's row.
+- `bellwether doctor` prints one `mute:` line for the child.
+- the child reads, in the refusal of its hello, that its adapter predates the daemon, what restores the channel, and the `bellwether report` line that works meanwhile.
+
+The mark goes once a connection of the child offers `parent_report` again, and every new run of the child clears it. An adopted child that held no adapter from the start keeps its `no adapter` mark instead, because its parent read that at the adoption. A child on another machine is that machine's daemon's to check, and this release doesn't carry the finding across the relay.
 
 ### A turn that failed
 

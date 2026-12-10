@@ -1,6 +1,6 @@
 # Architecture
 
-Bellwether grew one feature at a time. Each feature added its own record and queue, and its own verb. This page states what Bellwether is for. It describes the design as built on 2026-12-09 and sets the target: nine concepts and the boundaries between them. The page ends with the test a new feature must pass to come in. It then lists the refactors that reach the target and the tests on real machines that prove each step.
+Bellwether grew one feature at a time. Each feature added its own record and queue, and its own verb. This page states what Bellwether is for. It describes the design as built on 2026-12-10 and sets the target: nine concepts and the boundaries between them. The page ends with the test a new feature must pass to come in. It then lists the refactors that reach the target and the tests on real machines that prove each step.
 
 Read it before you propose a feature, triage an issue or review a pull request for design fit. [AGENTS.md](../../AGENTS.md) says how each module works. This page says which modules should exist.
 
@@ -17,7 +17,7 @@ A feature that serves none of the four does not belong in Bellwether, however us
 
 ## The design as built
 
-A session runs an adapter, either the pi extension or the Claude Code channel server, and an adapter doesn't keep state. Adapters talk to the one daemon on their machine. Only that daemon reads herdr, and it alone should write the home, `~/.bellwether`. Over one SSH connection that it opens itself, a parent's daemon connects to a child on another machine. That connection is the relay.
+A session runs an adapter, either the pi extension or the Claude Code channel server, and an adapter doesn't keep state. Adapters talk to the one daemon on their machine. Only that daemon reads herdr, and it alone should write the home, `~/.bellwether`. Over one SSH connection that it opens itself, a parent's daemon connects to a child on another machine. That connection is the relay. The daemon on a child's own machine judges that child there ([#693](https://github.com/elecnix/bellwether/issues/693)). Until the last of [#762](https://github.com/elecnix/bellwether/issues/762) merges, the parent still subscribes to that machine's herdr for a dialog and for the end of the pane.
 
 That core is sound, and the target keeps it. The field families of [the design matrix](../design-matrix.md) follow the same rule. Under that matrix, each group of fields on a child record got one writer and a gate that fails on a second.
 
@@ -26,12 +26,13 @@ A table below lists what the code stores today.
 | Part | What it holds | Owner |
 | --- | --- | --- |
 | Registry | One record per parent session, with its children inside | `registry.ts`, and the family owners `incarnation.ts`, `delivery.ts`, `authority.ts`, `requests.ts`, `retire.ts`, `placement.ts`, `turn.ts` |
-| Events | herdr states turned into `idle`, `blocked`, `stuck`, `inactive` and `exited`, with each turn's activity read from the harness's own events and transcript | `watcher.ts`, `classifier.ts`, `turn-clock.ts`, `transcript-cursor.ts`, `outbox.ts` |
+| Events | herdr states turned into `idle`, `blocked`, `stuck`, `inactive` and `exited`, with each turn's activity read from the harness's own events and transcript, on the child's own machine for a far child | `watcher.ts`, `relay-judge.ts`, `classifier.ts`, `turn-clock.ts`, `transcript-cursor.ts`, `outbox.ts` |
 | Reports | A child's `parent_report`, appended to its parent's spool | `report.ts` |
 | Life cycle | Spawn, resume, restart, stop, retirement, disposition of children | `spawn.ts`, `resume.ts`, `restart.ts`, `retire.ts`, `disposition.ts` |
 | Relations | Adoption, freeing, giving, peer links, depth | `adopt.ts`, `free.ts`, `give.ts`, `peer-link.ts`, `peers.ts`, `pane-claims.ts`, `depth.ts` |
 | Other machines | The relay, relay records, move and teleport | `relay-links.ts`, `relay.ts`, `relay-records.ts`, `carry.ts`, `move.ts`, `teleport.ts`, `parent-crossing.ts` |
 | Launch | Harness entries, routes, channels, read sets, startup dialogs | `harnesses/`, `routes.ts`, `channels.ts`, `reads.ts`, `startup-dialogs.ts` |
+| Workflows | A workflow's record, its journal, its budget and each step's place | `workflow-types.ts`, `workflows.ts`, `workflow-engine.ts`, `workflow-supervisor.ts`, `workflow-tools.ts` |
 | Outside sources | Watches, plugin tools, attached plugins, schedules | `watches.ts`, `plugins.ts`, `plugin-tools.ts`, `schedules.ts` |
 | Memory | Knowledge entries, search, consultation | `knowledge.ts`, `agent-search.ts` |
 | Secrets | A request, a grant and a sealed value | `secrets.ts` |
@@ -41,17 +42,12 @@ The code under `src/` comes to about 64,000 lines, and the tests to as many agai
 
 ### Where it carries more than it needs
 
-At seven places, the code stores one idea in several forms. Most open defects trace to one of them.
+At four places, the code stores one idea in several forms. Most open defects trace to one of them.
 
 1. **A session has five names.** A child id, a peer address, a pane id, a name and the harness's own session id each identify it somewhere, and each lookup resolves them its own way. A freed session that a person resumes comes back under none of the names its peers hold ([#643](https://github.com/elecnix/bellwether/issues/643)). A spawned child resumed by hand keeps its record on a dead connection ([#562](https://github.com/elecnix/bellwether/issues/562)).
 2. **A relation has five stores.** The `children` list, the `freed` list, the peer books, the adoption claims and the relay records each say who relates to whom. A change must update each of them on two machines. Missing one store leaves a pane nobody can adopt ([#483](https://github.com/elecnix/bellwether/issues/483)).
 3. **A session has five queues.** The outbox stores events for a parent, and the spool stores reports. The child record stores messages to a child. A watch has an inbox, and the relay has an outbox on the far machine. Each has its own cursor, its own receipt and its own failure ([#485](https://github.com/elecnix/bellwether/issues/485), [#486](https://github.com/elecnix/bellwether/issues/486)).
-4. **Activity comes from the screen.** The classifier decides `stuck` and `inactive` from what a pane redraws, so a spinner counts as work and a watch that waits counts as a stall ([#512](https://github.com/elecnix/bellwether/issues/512), [#526](https://github.com/elecnix/bellwether/issues/526), [#584](https://github.com/elecnix/bellwether/issues/584)).
-
-   For a child on the parent's machine, the classifier now reads the turn's own record ([#693](https://github.com/elecnix/bellwether/issues/693)). A child on another machine still reads its screen until its own machine judges it.
-5. **A daemon takes after whoever started it.** Its herdr session, its `PATH` and its SSH agent come from the environment of the first client, so one machine behaves in two ways ([#504](https://github.com/elecnix/bellwether/issues/504), [#551](https://github.com/elecnix/bellwether/issues/551)).
-6. **The tool list grew by one verb per attribute.** Depth, watch thresholds and the knowledge paragraph each have a tool. The tool list has two verbs that move a session to another machine, and two tools that search.
-7. **The code copies a fact and never reconciles it.** A relay link follows a record that nothing removes, and a view reads files the daemon already keeps ([#446](https://github.com/elecnix/bellwether/issues/446)).
+4. **The tool list grew by one verb per attribute.** Depth, watch thresholds and the knowledge paragraph each have a tool. The tool list has two verbs that move a session to another machine, and two tools that search.
 
 ## The target
 
@@ -141,7 +137,7 @@ These stay outside:
 
 ## The refactors, in order
 
-Each step removes one of the seven duplications. The order puts safety first, then identity, then the two steps that depend on identity.
+Each step removes a duplication above or completes what the target needs. The order puts safety first, then identity, then the two steps that depend on identity.
 
 1. **The store.** Finish the change so that only the daemon writes. Put the relay verbs behind the daemon. Make the files private. A torn append can no longer join two reports. Then add the SQLite backend from [storage](../storage.md), so a change to one child costs the size of one child.
 2. **Machine configuration.** The daemon reads its herdr session and its binaries from the machine's configuration. A first start may take them from the environment of its starter, once. Doctor names both.
@@ -152,11 +148,11 @@ Each step removes one of the seven duplications. The order puts safety first, th
 7. **The tool list.** `agent_patch` replaces the three attribute verbs, as [agent metadata](agent-metadata.md) designs it. One verb carries a session to another machine. One search covers live agents and knowledge entries.
 8. **The relay's lifetime.** A link opens for live work and closes when no live work needs it. Any failed attempt discards what it inherited, and the record keeps the last success apart from the last attempt.
 
-Steps 1, 2, 3 and 8 are independent and can run side by side. Steps 4, 5 and 6 stack in that order. Step 7 can start at once with `agent_patch`, and its other two parts wait for steps 4 and 5.
+The project has finished steps 2, 3 and 8. Of step 1, only the SQLite backend remains ([#448](https://github.com/elecnix/bellwether/issues/448)). `agent_patch` completes most of step 7. Its one move verb ([#697](https://github.com/elecnix/bellwether/issues/697)) and one search ([#698](https://github.com/elecnix/bellwether/issues/698)) remain. Steps 4, 5 and 6 stack in that order, and the move verb waits for steps 4 and 5.
 
 ## Workflows, in order
 
-Workflows are new work beside the refactors. They can start on the registry as it stands, and they move to the link record and the inbox when those steps merge.
+Workflows are new work beside the refactors. They started on the registry as it stands and move to the link record and the inbox when those steps merge.
 
 1. **The design and the model.** A design page revises [#406](https://github.com/elecnix/bellwether/issues/406) to the three parts above. A TLA+ spec states what a workflow guarantees. Both merge before any code.
 2. **The engine.** A runner, the journal, steps on this machine, a resume after a crash, and the tools that start, list and stop a workflow.
@@ -164,9 +160,11 @@ Workflows are new work beside the refactors. They can start on the registry as i
 4. **Structure and accounting.** Results checked against a schema, a follow-up turn on a step, artifacts, the shared board, token use and saved scripts.
 5. **Cairn, three ways.** The same search runs as a Bellwether workflow, as a Claude Code workflow and as a pi workflow, and a page compares what each needed.
 
+The project has finished steps 1 and 2. Work on step 3 is under way ([#717](https://github.com/elecnix/bellwether/issues/717)), and steps 4 and 5 follow.
+
 ## Proof on real machines
 
-Fake herdr and fake SSH prove the logic, but they cannot prove that a real harness, a real herdr and a real network behave as the fakes say. So each refactor step ends on the lab. The lab has two machines, hawthorne and one other, and each runs its own herdr. Both machines run real pi and Claude Code sessions at the cheapest model tier.
+Fake herdr and fake SSH prove the logic, but they cannot prove that a real harness, a real herdr and a real network behave as the fakes say. So each refactor step ends on the lab. It has two machines, hawthorne and one other, and each runs its own herdr. Both machines run real pi and Claude Code sessions at the cheapest model tier. The lab needs a baseline first ([#700](https://github.com/elecnix/bellwether/issues/700)). Machine configuration has merged, so the lab has nothing to wait for.
 
 The lab covers the failures a fleet meets, each as a scenario with a written expected outcome.
 

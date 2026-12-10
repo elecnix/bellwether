@@ -31,6 +31,10 @@ export const WATCH_LIST_TOOL = 'watch_list';
 export const WATCH_READ_TOOL = 'watch_read';
 export const WATCH_REMOVE_TOOL = 'watch_remove';
 export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL] as const;
+export const WORKFLOW_START_TOOL = 'workflow_start';
+export const WORKFLOW_LIST_TOOL = 'workflow_list';
+export const WORKFLOW_STOP_TOOL = 'workflow_stop';
+export const WORKFLOW_TOOL_NAMES = [WORKFLOW_START_TOOL, WORKFLOW_LIST_TOOL, WORKFLOW_STOP_TOOL] as const;
 /** The call a child's adapter makes when its harness opens or closes a dialog. */
 export const PROMPT_NOTICE = 'child_prompt';
 /**

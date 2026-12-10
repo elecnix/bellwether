@@ -83,6 +83,8 @@ interface Live {
 export class WorkflowEngine {
   private readonly deps: EngineDeps;
   private readonly live = new Map<string, Live>();
+  /** The last phase each runner named, for workflow_list. */
+  private readonly phases = new Map<string, string>();
 
   constructor(deps: EngineDeps) {
     this.deps = deps;
@@ -91,11 +93,19 @@ export class WorkflowEngine {
   /** The handlers the runner's supervisor calls. */
   readonly handlers: RunnerHandlers = {
     onCall: (id, frame, reply) => this.onCall(id, frame, reply),
-    onPhase: (id, name) => this.deps.log(`workflow ${id}: phase ${name}`),
+    onPhase: (id, name) => {
+      this.phases.set(id, name);
+      this.deps.log(`workflow ${id}: phase ${name}`);
+    },
     onLog: (id, text) => this.deps.log(`workflow ${id}: ${text}`),
     onReturn: (id, value) => this.ending(id, { outcome: 'done', result: value }),
     onCrash: (id, cause, detail) => this.onCrash(id, cause, detail),
   };
+
+  /** The phase a workflow's script named last, while this daemon runs it. */
+  phaseOf(id: string): string | undefined {
+    return this.phases.get(id);
+  }
 
   /** Whether a workflow runs or stops on this machine, which keeps the daemon up. */
   active(): boolean {
@@ -247,6 +257,8 @@ export class WorkflowEngine {
       if (!current || current.workflowState !== 'running') throw new StepRefused(`the workflow is ${current?.workflowState ?? 'gone'}`);
       const started = [...replayOf(this.deps.store.journal(id)).values()].filter((state) => state.kind === 'agent' && state.dispatched && placeKey(state.place) !== placeKey(place)).length;
       if (started >= current.budget.maxSteps) throw new StepRefused(`the workflow has started ${started} steps, its budget of ${current.budget.maxSteps}`);
+      const wall = current.budget.wallMs;
+      if (wall !== undefined && this.deps.now() - Date.parse(current.createdAt) >= wall) throw new StepRefused(`the workflow's wall time of ${Math.round(wall / 60_000)} minutes from its start has run out`);
       const refusal = this.deps.ownerRefusal(current.ownerId);
       if (refusal) throw new StepRefused(refusal);
     };

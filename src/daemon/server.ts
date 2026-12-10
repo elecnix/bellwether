@@ -91,6 +91,8 @@ import { scheduleDeps } from './schedule-act.ts';
 import { WorkflowSupervisor } from './workflow-supervisor.ts';
 import { WorkflowEngine } from './workflow-engine.ts';
 import { workflowHost } from './workflow-host.ts';
+import { WorkflowTools } from './workflow-tools.ts';
+import { runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
 import { archivedRecord } from '../core/exited.ts';
 import { WatchSupervisor } from './watch-supervisor.ts';
@@ -1393,6 +1395,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       holderCheck,
       secretTransport,
       watches: watchService,
+      // Built after the services, so read at the call: workflow_start, workflow_list and workflow_stop.
+      workflows: { start: (...args) => workflowTools.start(...args), list: (...args) => workflowTools.list(...args), stop: (...args) => workflowTools.stop(...args), stopOwned: (...args) => workflowTools.stopOwned(...args) },
       // A child whose harness reported no session is found by its own connection, which only the daemon holds (issue #394).
       ownRecords: (child) => ownRecordIds(child.id),
       // A freeing changes this registry, and the watcher that must forget the child is this parent's, even when the child asked (issue #262).
@@ -1451,6 +1455,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     runner: workflowSupervisor,
     ...(options.workflowRestartDelay ? { restartDelay: options.workflowRestartDelay } : {}),
   });
+  const workflowTools = new WorkflowTools({ store: homeStore(), engine: workflowEngine });
 
   const close = async (): Promise<void> => {
     if (closing) return closing;
@@ -1658,6 +1663,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // to the daemon that holds the child's record (the orphan rule). That
     // daemon keeps the record, so this machine reports the outcome with the
     // request and leaves the field for it to write.
+    // The workflows it owns run here too, and stop only once every gate passed.
+    const running = runningWorkflowsOfSession(homeStore(), record.session, [childId]);
+    const workflowRefusal = workflowDepartureRefusal(record.name, running, typeof args['workflows'] === 'string' ? (args['workflows'] as string) : undefined, 'request_retirement');
+    if (workflowRefusal) throw new Error(workflowRefusal);
     const own = ownRecordsOf(record.session, [childId]).filter((each) => each.children.length > 0);
     let disposed: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } | undefined;
     if (own.length) {
@@ -1675,7 +1684,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const agent = cardAgent(record.kind, record.session);
     const cards = agent ? cardGate(record.name, agent, await openCardsOf(agent), orphanCards(args)) : {};
     if (cards.refusal) throw new Error(cards.refusal);
-    const answer = await outbox.retire(record, reason, worktree, disposed);
+    for (const workflow of running) await workflowEngine.stop(workflow.id, 'owner-retired', reason ? `its owner retired: ${reason}` : 'its owner retired');
+    const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running)].filter(Boolean).join('\n');
     return cards.note ? `${answer}\n${cards.note}` : answer;
   };
 

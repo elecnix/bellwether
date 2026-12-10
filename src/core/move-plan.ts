@@ -311,8 +311,10 @@ export function machineName(host: string): string {
  *   model       the pi pair is not offered there, and no map names another
  *   inbound     a teleport has no way to tell the child it was teleported
  *   left-behind work the carry would leave on the source
+ *   watches     watches the child owns on the source
+ *   workflows   workflows the child owns, which stay on their owner's machine
  */
-export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'watches'] as const;
+export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'watches', 'workflows'] as const;
 
 /** Which fact a refusal is about. Its place in PREFLIGHT_ORDER decides where the refusal appears. */
 export type PreflightCheck = (typeof PREFLIGHT_ORDER)[number];
@@ -333,6 +335,18 @@ export function watchesLeftBehind(childName: string, where: string, watches: rea
   if (!watches.length) return undefined;
   const named = watches.map((watch) => `"${watch.name}" (${watch.id}, plugin ${watch.plugin})`).join(', ');
   return { check: 'watches', text: `${childName} owns ${watches.length === 1 ? 'a watch' : `${watches.length} watches`} on ${where}: ${named}. A watch runs where its owner runs, and a crossing does not carry one in this release, so the watch would stay on ${where} with no session there to receive its events. Remove ${watches.length === 1 ? 'it' : 'each'} first: the child calls watch_remove, or a person runs \`bellwether watch remove <id>\` on that machine.` };
+}
+
+/**
+ * The refusal for a child that owns running workflows on the machine it leaves
+ * (docs/design/workflows.md, "Changes to the owner"). A workflow belongs to
+ * its owner's machine and does not follow it, so the carry waits for them.
+ */
+export function workflowsLeftBehind(childName: string, where: string, workflows: readonly { id: string; name?: string }[]): PreflightRefusal | undefined {
+  if (!workflows.length) return undefined;
+  const named = workflows.map((workflow) => (workflow.name ? `${workflow.name} (${workflow.id})` : workflow.id)).join(', ');
+  const one = workflows.length === 1;
+  return { check: 'workflows', text: `${childName} owns ${one ? 'a workflow that is still running' : `${workflows.length} workflows that are still running`} on ${where}: ${named}. A workflow stays on its owner's machine, so ${childName} cannot leave while ${one ? 'it runs' : 'they run'}. Wait for ${one ? 'its' : 'their'} end, or stop ${one ? 'it' : 'each'} with workflow_stop.` };
 }
 
 /** Refusals in PREFLIGHT_ORDER, each check's own order kept. */

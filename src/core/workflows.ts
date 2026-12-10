@@ -12,7 +12,7 @@ import type { Store } from './store/interface.ts';
 import type { JournalEntry, RunnerCrash, StepPlace, StepResult, WorkflowBudget, WorkflowEnd, WorkflowRecord, WorkflowStopRequest } from './workflow-types.ts';
 
 /** Every field this module alone writes, on a workflow record, a journal entry, or the parent record a workflow holds. */
-export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'stopRequest', 'runnerCrashes', 'end', 'workflowStateAt', 'place', 'result'] as const;
+export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'stopRequest', 'runnerCrashes', 'end', 'workflowState', 'workflowStateAt', 'place', 'result'] as const;
 
 /** Same-cause runner crashes in a row that end the workflow as failed. */
 export const SAME_CAUSE_CRASHES = 3;

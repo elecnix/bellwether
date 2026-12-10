@@ -68,6 +68,8 @@ export interface BriefInput {
   /** The line the harness prints on a fatal error, for the quote when it exits. */
   fatal?: RegExp;
   signal?: AbortSignal;
+  /** The start's bound, within which herdr's agent_not_found means it has not listed the harness yet (issue #735). */
+  detectWithinMs?: number;
 }
 
 export interface BriefOutcome {
@@ -170,6 +172,8 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
       ...(typed ? { typed: true, typedReason: 'its channel took no turn on two copies, which a channel notification the session never registered looks like' } : {}),
       awaitSession: true,
       ...(input.notice ? { typing: false } : {}),
+      ...(input.detectWithinMs !== undefined ? { detectWithinMs: input.detectWithinMs } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
       gone,
       // The brief is never typed at a shell: the harness must still hold the
       // pane's foreground. herdr sends no event for a program that ends while

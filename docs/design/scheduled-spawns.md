@@ -64,7 +64,7 @@ pi-schedule keeps its own role: a reminder to the session that set it. It does n
 
 ## The job record
 
-Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. The files backend is the only one today, and the job cases go in the shared conformance suite, so a later backend inherits them. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) is the same fault for parent records.
+Writes go through the store interface in `src/core/store/`, which saves each job to `~/.bellwether/schedules/<job id>.json`, one file per job. The files backend is the only one today, and the job cases go in the shared conformance suite, so a later backend inherits them. With the file backend, the directory gets mode 0700 and each file mode 0600, whatever the umask, because a brief can carry repository names and a route can point at a key file. Issue [#487](https://github.com/elecnix/bellwether/issues/487) was the same fault for parent records, outboxes and spools, and they now take the same modes.
 
 ```json
 {
@@ -150,7 +150,8 @@ For the ambiguous case, a tick asks herdr on the child's machine once, through `
 - herdr answers, and an agent of the record's kind runs in the child's pane without a reported session: alive. Deliver.
 - herdr answers, and an agent runs in the child's pane under another session: hold. A `/clear` in place and another agent in a reused pane id give herdr the same answer. The hold notice tells the owner, and a later change that carries the new session to the record through the adapter's hello lifts this hold.
 - herdr answers, no pane holds the session, and herdr no longer lists the child's pane or `pane.process_info` shows its shell in the foreground there: ended. Spawn.
-- herdr does not answer, the machine is not reachable, or `pane.process_info` puts a program other than the shell in front of a pane without an agent: hold.
+- herdr answers, herdr doesn't detect an agent in the child's pane, and `pane.process_info` puts a program other than the shell in front: send the tick through the path `agent_send` takes, so herdr's own answer decides. herdr 0.9.5 refuses such a pane with `agent_not_found` and types nothing. A run still inside its start waits for herdr to list it instead, but a tick only ever sends to a run whose start has ended. There the tick holds, and the job stops counting that message as unread. The hold counts toward the owner's notice like any other. That notice gives the remedy: a pane still starting clears at the next tick, and for a child the owner knows still works, `agent_restart` or `agent_stop` (issue [#735](https://github.com/elecnix/bellwether/issues/735)).
+- herdr does not answer, the machine is not reachable, or `pane.process_info` does not say what holds the pane: hold.
 
 A held tick waits. The daemon records it with its evidence, and the next tick asks again.
 

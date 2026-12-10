@@ -27,7 +27,8 @@ import { agentNameOf, lastAssistantMessage, openCallIn, sessionFrom, type OpenCa
 import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
-import { reportViaLine } from './report.ts';
+import { reportViaLine, unreadableSpoolLine } from './report.ts';
+import { spoolPath } from './paths.ts';
 import { closedAfterKeptRestart, sameSession } from './pane-fate.ts';
 import { resumedChildFor } from './adopted-session.ts';
 import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
@@ -1896,7 +1897,7 @@ export class Watcher {
     this.spoolBytes = read.cursor.bytes;
     this.spoolOffset = read.cursor.units;
     store().markReportsRead(this.parentId, read.cursor);
-    for (let ignored = 0; ignored < read.ignored; ignored += 1) this.log('ignored an unreadable spool line');
+    for (const line of read.unreadable) this.log(unreadableSpoolLine(spoolPath(this.parentId), line));
     for (const report of read.reports) this.acceptReport(report);
   }
 
@@ -1905,6 +1906,7 @@ export class Watcher {
     if (report.gift) return this.acceptGift(report, report.gift);
     if (report.resumed) return this.acceptResumed(report, report.resumed);
     if (report.schedule) return this.acceptSchedule(report, report.schedule);
+    if (report.mute) return this.acceptMute(report, report.mute);
     const record = readParent(this.parentId);
     // The child id decides. A name can belong to a stopped child and to the
     // live one spawned after it under the same name, so a name alone finds
@@ -1970,6 +1972,18 @@ export class Watcher {
     this.outbox.offer({ childId: `job:${schedule.job}`, name: `job ${schedule.name}`, kind: 'schedule', paneId: '', event: 'schedule', text: report.text, at: report.at });
     this.outbox.prune();
     this.outbox.save(this.parentId);
+    this.publish();
+  }
+
+  /**
+   * The daemon's finding that a live child cannot report, read from the spool
+   * line it wrote (issue #552): the parent hears once which child went mute
+   * and what it lost. A child that exited since has nothing left to say.
+   */
+  private acceptMute(report: SpoolReport, mute: NonNullable<SpoolReport['mute']>): void {
+    const child = readParent(this.parentId)?.children.find((entry) => entry.id === mute.childId);
+    if (!child || child.exitedAt) return;
+    this.offer(child, 'mute', report.text);
     this.publish();
   }
 

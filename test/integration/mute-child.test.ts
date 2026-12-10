@@ -21,6 +21,12 @@ import { fakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const GRACE_MS = 300;
+/**
+ * The grace for a case whose child connects before the daemon's first check:
+ * long enough that a loaded machine connects the parent and the child before
+ * the check, which a 300 ms grace does not promise.
+ */
+const CONNECTED_GRACE_MS = 3_000;
 const CHILD_PANE = 'w1:p5';
 const CHILD_SESSION = '7c1d2e3f-0000-4000-8000-0000000c0552';
 
@@ -39,7 +45,7 @@ interface Room {
 }
 
 /** A parent with one live Claude Code child in the registry, then a daemon that starts and finds it. */
-async function room(t: test.TestContext): Promise<Room> {
+async function room(t: test.TestContext, graceMs = GRACE_MS): Promise<Room> {
   const { root, home } = isolate(t, 'bellwether-mute-');
   const world = fakeWorld('w1');
   world.add({ pane_id: CHILD_PANE, agent: 'claude', agent_status: 'idle', name: 'quiet-reviewer', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: CHILD_SESSION } });
@@ -51,7 +57,7 @@ async function room(t: test.TestContext): Promise<Room> {
   const session = `parent-${path.basename(root)}`;
   const parentId = saveParent(emptyParent('claude-code', session, root, { paneId: 'w1:p0', workspaceId: 'w1', children: [child] })).id;
   const socketPath = path.join(home, 'daemon.sock');
-  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false, muteGraceMs: GRACE_MS });
+  const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false, muteGraceMs: graceMs });
   const parent = await DaemonClient.connect({ harness: 'claude-code', session, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fake.socketPath }, { socketPath, home, spawn: false });
   const events: OutboxEntry[] = [];
   parent.onEvents((entries) => events.push(...entries));
@@ -138,10 +144,10 @@ test("a daemon that starts and finds a live child whose Bellwether server never 
 });
 
 test('a child whose own server says hello again within the grace is never called mute', async (t) => {
-  const space = await room(t);
+  const space = await room(t, CONNECTED_GRACE_MS);
   const own = await DaemonClient.connect(space.childHello(), { socketPath: space.socketPath, home: space.home, spawn: false });
   t.after(() => own.close());
-  await sleep(GRACE_MS * 4);
+  await sleep(CONNECTED_GRACE_MS * 2);
   assert.equal(muteEvents(space).length, 0);
   assert.equal(readParent(space.parentId)?.children[0]?.mute, undefined);
   assert.doesNotMatch(await space.parent.tool('agent_list', {}), /cannot report/);
@@ -159,9 +165,9 @@ test('a mute child whose own server comes back loses the mark, and the parent is
 });
 
 test("a child whose own server leaves and never comes back is told to its parent, with the time it left", async (t) => {
-  const space = await room(t);
+  const space = await room(t, CONNECTED_GRACE_MS);
   const own = await DaemonClient.connect(space.childHello(), { socketPath: space.socketPath, home: space.home, spawn: false });
-  await sleep(GRACE_MS * 2);
+  await sleep(CONNECTED_GRACE_MS * 2);
   assert.equal(muteEvents(space).length, 0, 'a connected child is not mute');
   await own.close();
   const [event] = await until('the mute event', () => muteEvents(space).length > 0 && muteEvents(space));

@@ -4,6 +4,7 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
+import { placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
@@ -22,7 +23,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
-import { machineHerdrReport, setMachineHerdr } from './core/machine-config.ts';
+import { machineHerdrReport, machineHerdrSession, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
@@ -65,7 +66,7 @@ import { BELLWETHER_BUILD, BELLWETHER_BUILD_ID, BELLWETHER_VERSION, claudeConfig
 import { canConnect, daemonIsLive, startDaemon } from './daemon/server.ts';
 import { DaemonRunning, reportAlreadyRunning } from './daemon/already-running.ts';
 import type { ChildRecord, OutboxEntry } from './core/types.ts';
-import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from './core/machine.ts';
+import { LOCAL_HOST, hostOf, knownHosts, listMachines, machineClients, machineNames, sshFarSessionProbe, type MachineLister, type MachineProfile } from './core/machine.ts';
 import { sameMachine } from './core/machine-identity.ts';
 import { describeIntegrations, integrationOf, listIntegrations } from './core/herdr-integration.ts';
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
@@ -398,6 +399,9 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
   const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
   for (const line of machine.lines) console.log(`  ${line}`);
+  // The saved herdr machines, listed once for the move check and the placement lines below.
+  let listing: Promise<MachineProfile[]> | undefined;
+  const savedMachines: MachineLister = () => (listing ??= listMachines());
   failures += machine.failures;
   const socket = machine.socket;
   if (!fs.existsSync(socket)) {
@@ -524,7 +528,15 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
     const gone = goneSessionLines(listParents(), view, { connected, now: Date.now(), isLocal: (record) => sameMachine(record, here) });
     for (const line of gone) console.log(`  ${line}`);
   }
-  failures += await checkMoves(socket, unreachable, warned);
+  failures += await checkMoves(socket, unreachable, warned, savedMachines);
+  // Where each session's children live, when that is not where a reader would look first (issue #504). The
+  // profiles come from the listing the move check made within its bound; a listing still out leaves the far lines unsaid.
+  let profiles: MachineProfile[] = [];
+  await Promise.race([savedMachines().then((list) => (profiles = list), () => undefined), new Promise((resolve) => setImmediate(resolve))]);
+  for (const line of placementLines(listParents(), (host) => {
+    const profile = profiles.find((entry) => entry.label === host || entry.id === host);
+    return profile ? { session: profile.session, named: profile.sessionNamed === true } : undefined;
+  })) console.log(`  ${line}`);
   // One line for the whole run, so each warning above stays about its machine.
   if (warned.size && unreachable === 'warn') console.log(`  info  unreachable: a machine doctor cannot connect to is a warning, because the fleet cannot read it to find a fault; pass --unreachable fail to count it`);
   return failures;
@@ -643,13 +655,13 @@ function unreadMachine(failure: Error | undefined): string {
  * for it does, and the relay's own line carries the detail once it printed
  * one (issue #511).
  */
-async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, warned: Set<string>): Promise<number> {
+async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, warned: Set<string>, lister: MachineLister = listMachines): Promise<number> {
   let failures = 0;
   const budgetMs = MOVE_CHECK_BUDGET_MS;
   const signal = AbortSignal.timeout(budgetMs);
   let hosts: string[];
   try {
-    hosts = await within(knownHosts(), signal, budgetMs);
+    hosts = await within(knownHosts(lister), signal, budgetMs);
   } catch (error) {
     console.log(`  info  move: the saved herdr machines could not be listed (${(error as Error).message}), so only this machine is checked`);
     hosts = [LOCAL_HOST];
@@ -658,7 +670,7 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
   const endpointFor = moveEndpoints(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal });
   const probes = new Map<string, ProbeResult | Error>();
   // herdr's integrations on each machine, from the integration.list call a move makes there, beside the probe.
-  const clientFor = machineClients(new HerdrClient({ socketPath: herdrSocket }));
+  const clientFor = machineClients(new HerdrClient({ socketPath: herdrSocket }), resolveMachine, { probe: sshFarSessionProbe(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal }) });
   const integrations = new Map<string, Map<string, string> | Error>();
   const readIntegrations = async (host: string): Promise<void> => {
     try {
@@ -766,6 +778,11 @@ async function watchCommand(verb: 'list' | 'remove', target: string | undefined)
  */
 function machineCommand(verb: string | undefined, flags: Flags): number {
   if (verb !== 'herdr') throw new Error(`unknown machine command ${verb ?? '(none)'}; expected \`bellwether machine herdr --session NAME\` or \`--socket PATH\``);
+  // A parent's daemon on another machine asks which session to bridge to: the one this file records, or none.
+  if (flags['print'] === true) {
+    console.log(JSON.stringify(machineHerdrSession() ?? {}));
+    return 0;
+  }
   const session = str(flags, 'session');
   const socket = str(flags, 'socket');
   if (Boolean(session) === Boolean(socket)) throw new Error('machine herdr needs one of --session NAME or --socket PATH');
@@ -858,6 +875,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
   { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
   { verb: 'machine', text: '  machine herdr --session NAME | --socket PATH  name the herdr session this machine\'s daemon watches, in ~/.config/bellwether/machine.json' },
+  { verb: 'machine', text: '  machine herdr --print                        print that session as JSON, which a parent on another machine bridges to' },
   { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
   { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
   { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },

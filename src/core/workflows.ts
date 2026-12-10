@@ -51,8 +51,12 @@ export interface StartWorkflow {
   host: string;
   /** The depth of the owner, so the steps sit one below the workflow's record. */
   ownerDepth: number;
-  /** The herdr socket of the owner's session, which the steps start in and the workflow's watcher follows. */
-  herdrSocket?: string;
+  /**
+   * The herdr where the owner's children here go when the workflow starts,
+   * as src/core/herdr-link.ts chose it. The workflow's record keeps it as its
+   * hello, and from then on that module's rule places the steps.
+   */
+  herdr?: string;
   now?: number;
 }
 
@@ -82,12 +86,12 @@ export function startWorkflow(store: Store, start: StartWorkflow): WorkflowRecor
     runnerCrashes: [],
   };
   store.putWorkflow(record);
-  ensureHolder(store, record, start.host, start.ownerDepth, start.now, start.herdrSocket);
+  ensureHolder(store, record, start.host, start.ownerDepth, start.now, start.herdr);
   return record;
 }
 
 /** Write the workflow's parent record when it is missing, as after a crash between the two writes of a start. */
-export function ensureHolder(store: Store, record: WorkflowRecord, host: string, ownerDepth: number, now = Date.now(), herdrSocket?: string): ParentRecord {
+export function ensureHolder(store: Store, record: WorkflowRecord, host: string, ownerDepth: number, now = Date.now(), herdr?: string): ParentRecord {
   const existing = store.parent(record.holderId);
   if (existing) return existing;
   const holder: ParentRecord = {
@@ -98,7 +102,7 @@ export function ensureHolder(store: Store, record: WorkflowRecord, host: string,
     host,
     cwd: record.cwd,
     depth: ownerDepth + 1,
-    ...(herdrSocket ? { herdrSocket } : {}),
+    ...(herdr ? { herdrSocket: herdr } : {}),
     children: [],
     updatedAt: new Date(now).toISOString(),
   };

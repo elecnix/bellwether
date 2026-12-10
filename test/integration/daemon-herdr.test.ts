@@ -88,7 +88,7 @@ test('the same daemon with HERDR_BIN_PATH set runs herdr, and doctor says where 
   const daemon = await startDaemon({ socketPath: daemonSocket, home: space.home, idleMs: 60_000, pruneEveryMs: false });
   t.after(() => daemon.close());
 
-  assert.deepEqual(await listMachines(), [{ id: 'm1', label: 'far', target: 'far.example', session: 'default', enabled: false }]);
+  assert.deepEqual(await listMachines(), [{ id: 'm1', label: 'far', target: 'far.example', session: 'default', sessionNamed: true, enabled: false }]);
 
   const result = await run(['doctor'], doctorEnv);
   assert.match(result.stdout, new RegExp(`\\n  ok    daemon herdr: ${herdr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, from HERDR_BIN_PATH\\n`), result.stdout);

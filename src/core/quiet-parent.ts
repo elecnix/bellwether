@@ -5,6 +5,7 @@
 // against one `pane.list` for this machine, at the daemon's start and again
 // each time a session's last connection closes, and records the exit the
 // record would otherwise keep reading as a live child.
+import { localChildrenHerdr } from './herdr-link.ts';
 import type { HerdrClient } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { listParents } from './registry.ts';
@@ -62,12 +63,13 @@ export async function reconcileQuietParents(options: QuietReconcileOptions): Pro
   };
   const exits: MissingExit[] = [];
   for (const parent of quiet) {
-    // A record from before a hello named its herdr says nothing about where its children live, so none is judged.
-    if (!parent.herdrSocket) {
-      options.log?.(`session ${parent.id} names no herdr in its record, so the exits of its children here wait for its next hello`);
+    // The herdr that holds this parent's children here, by the one rule (src/core/herdr-link.ts).
+    const held = localChildrenHerdr(parent);
+    if ('none' in held) {
+      options.log?.(`the exits of session ${parent.id}'s children here wait: ${held.none}`);
       continue;
     }
-    const live = await panesAt(parent.herdrSocket);
+    const live = await panesAt(held.socket);
     if (!live) continue;
     // Asked and acted on with no await between them, so a session that greets
     // meanwhile either reads the entry with its hello or was connected first
@@ -75,7 +77,7 @@ export async function reconcileQuietParents(options: QuietReconcileOptions): Pro
     // started, so it subscribes to nothing.
     if (options.connected(parent.id)) continue;
     const watcher = new Watcher({
-      client: options.clientAt(parent.herdrSocket),
+      client: options.clientAt(held.socket),
       parentId: parent.id,
       onEntries: () => {},
       ...(options.log ? { log: options.log } : {}),

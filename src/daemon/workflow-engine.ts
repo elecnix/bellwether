@@ -48,7 +48,7 @@ export interface EngineDeps {
   /** What the workflow's inbox received since the last read. */
   takeHints?(workflowId: string): unknown[];
   /** The host and depth the owner's record gives, for the workflow's record. */
-  ownerPlace(ownerId: string): { host: string; depth: number; herdrSocket?: string } | undefined;
+  ownerPlace(ownerId: string): { host: string; depth: number; herdr?: string } | undefined;
   /** Wait before a restart; a test shortens it. */
   restartDelay?(crashes: number): number;
 }
@@ -118,7 +118,7 @@ export class WorkflowEngine {
     if (!place) throw new Error('This session has no record on this machine, so it cannot own a workflow here. `bellwether doctor` shows why.');
     const refusal = this.deps.ownerRefusal(request.ownerId);
     if (refusal) throw new Error(`The workflow cannot start: ${refusal}.`);
-    const record = startWorkflow(this.deps.store, { ownerId: request.ownerId, script: request.script, cwd: request.cwd, budget: request.budget, host: place.host, ownerDepth: place.depth, now: this.deps.now(), ...(place.herdrSocket ? { herdrSocket: place.herdrSocket } : {}), ...(request.args === undefined ? {} : { args: request.args }), ...(request.name ? { name: request.name } : {}) });
+    const record = startWorkflow(this.deps.store, { ownerId: request.ownerId, script: request.script, cwd: request.cwd, budget: request.budget, host: place.host, ownerDepth: place.depth, now: this.deps.now(), ...(place.herdr ? { herdr: place.herdr } : {}), ...(request.args === undefined ? {} : { args: request.args }), ...(request.name ? { name: request.name } : {}) });
     this.run(record);
     return record;
   }
@@ -132,7 +132,7 @@ export class WorkflowEngine {
     for (const record of this.deps.store.workflows()) {
       if (record.workflowState === 'running') {
         const place = this.deps.ownerPlace(record.ownerId);
-        ensureHolder(this.deps.store, record, place?.host ?? LOCAL_HOST, place?.depth ?? 0, this.deps.now(), place?.herdrSocket);
+        ensureHolder(this.deps.store, record, place?.host ?? LOCAL_HOST, place?.depth ?? 0, this.deps.now(), place?.herdr);
         this.run(record);
       } else if (record.workflowState === 'stopping') this.ending(record.id, { outcome: 'stopped', ...(record.stopRequest?.reason ? { reason: record.stopRequest.reason } : {}) });
       else if (!record.noticeAt) this.notify(record);

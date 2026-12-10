@@ -15,13 +15,15 @@ const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1
 /** The release workflow's run for the tag, as `gh run list` names it. */
 const RUN_URL = 'https://github.com/elecnix/bellwether/actions/runs/21';
 /** The marketplace document, whose bellwether entry pins the tag of the release before. */
-const MARKETPLACE = (ref: string): string => `${JSON.stringify({
+const MARKETPLACE = (ref: string, sha?: string): string => `${JSON.stringify({
   name: 'elecnix-plugins',
   plugins: [
     { name: 'gh-monitor', source: { source: 'url', ref: 'v0.1.3' } },
-    { name: 'bellwether', source: { source: 'url', url: 'https://github.com/elecnix/bellwether.git', ref } },
+    { name: 'bellwether', source: { source: 'url', url: 'https://github.com/elecnix/bellwether.git', ref, ...(sha ? { sha } : {}) } },
   ],
 }, null, 2)}\n`;
+/** The commit of plugin-v0.1.4, the plugin tree built from the release (issue #734). */
+const PLUGIN_SHA = createHash('sha256').update('plugin 0.1.4').digest('hex').slice(0, 40);
 const FORMULA = [
   'class Bellwether < Formula',
   '  url "https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.3.tgz"',
@@ -86,6 +88,8 @@ interface World {
   localTag?: string;
   /** What `git push` of the release tag answers, when it fails. */
   pushTag?: RunResult;
+  /** What `scripts/plugin-branch.ts verify` answers: the plugin tag's commit by default. */
+  pluginVerify?: RunResult;
 }
 
 /** A documentation page as the pages workflow deploys it, with the byline that names `version`. */
@@ -159,6 +163,7 @@ async function harness(overrides: Partial<World> = {}) {
       return ok(`https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-${version}.tgz\n`);
     }
     if (line === 'git rev-parse --show-toplevel') return ok(`${top}\n`);
+    if (line.includes('scripts/plugin-branch.ts verify')) return world.pluginVerify ?? ok(`${PLUGIN_SHA}\n`);
     if (line === 'git show origin/main:package.json') return ok(JSON.stringify({ type: 'module', version: world.mainVersion }));
     if (line.startsWith('git log -1')) return ok('c0ffee\n');
     // The commits on origin/main that change the count of a version string: the scripted
@@ -637,7 +642,7 @@ test('a published version whose formula already points at it changes nothing', a
 });
 
 test('a published version whose marketplace pin already points at it changes nothing there', async () => {
-  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, marketplaceOnMain: MARKETPLACE('v0.1.4') });
+  const h = await harness({ published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA, marketplaceOnMain: MARKETPLACE('plugin-v0.1.4', PLUGIN_SHA) });
   const outcome = await release({ version: '0.1.4' }, h.deps);
   assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'current', tag: 'v0.1.4', tagged: true, site: 'current' });
   assert.ok(!h.calls.some((call) => call.includes('claude-plugins') && (call.startsWith('gh pr') || call.includes('-X'))), h.calls.join('\n'));
@@ -650,6 +655,27 @@ test('a published version moves the marketplace pin to its tag and merges that p
   assert.ok(h.calls.some((call) => call.startsWith('gh pr merge 11 -R elecnix/claude-plugins')), h.calls.join('\n'));
   const put = h.calls.find((call) => call.includes('-X PUT') && call.includes('marketplace.json'));
   assert.ok(put, h.calls.join('\n'));
+  const written = put.split(' ').find((arg) => arg.startsWith('content='))!.slice('content='.length);
+  const entry = (JSON.parse(Buffer.from(written, 'base64').toString('utf8')) as { plugins: Array<{ name: string; source: Record<string, string> }> }).plugins.find((plugin) => plugin.name === 'bellwether');
+  assert.deepEqual(entry?.source, { source: 'url', url: 'https://github.com/elecnix/bellwether.git', ref: 'plugin-v0.1.4', sha: PLUGIN_SHA }, 'the pin names the plugin tag and its commit');
+  const verify = h.calls.findIndex((call) => call.includes('scripts/plugin-branch.ts verify 0.1.4'));
+  assert.ok(verify >= 0 && verify < h.calls.indexOf(put), 'the plugin tag installs and starts before the pin moves');
+  assert.equal(h.cwds[verify], h.top);
+});
+
+// Issue #734: main holds no built tree, so a pin that named a plugin tag that
+// does not start would give every marketplace install nothing to run.
+test('a plugin tag that does not install and start stops the release before the pin moves', async () => {
+  const h = await harness({
+    published: ['0.1.3', '0.1.4'], latest: '0.1.4', formulaOnMain: CURRENT_FORMULA,
+    pluginVerify: { code: 1, stdout: '', stderr: 'plugin-branch: plugin-v0.1.4 could not be cloned from https://github.com/elecnix/bellwether.git' },
+  });
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.match(error.message, /plugin-v0\.1\.4 did not install and start/);
+  assert.match(error.message, /could not be cloned/);
+  assert.match(error.message, /The marketplace pin stays where it is/);
+  assert.ok(!h.calls.some((call) => call.includes('claude-plugins')), h.calls.join('\n'));
 });
 
 test('an older published version leaves the tap alone, so the formula never moves backwards', async () => {

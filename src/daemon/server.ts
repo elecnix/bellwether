@@ -2834,20 +2834,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 /** How long a child's session has to take a parent's message, before the daemon types it into the pane instead. */
 export const MESSAGE_ACK_MS = 5_000;
 
-/** Whether something answers on the socket, used to spot a live daemon. */
-export async function canConnect(socketPath: string): Promise<boolean> {
-  if (!fs.existsSync(socketPath)) return false;
-  return new Promise((resolve) => {
-    const socket = net.createConnection(socketPath);
-    const done = (value: boolean): void => {
-      socket.destroy();
-      resolve(value);
-    };
-    socket.once('connect', () => done(true));
-    socket.once('error', () => done(false));
-    setTimeout(() => done(false), 300).unref?.();
-  });
-}
+import { canConnect } from './connect.ts';
+export { canConnect };
 
 /** Whether a lock names a daemon that still runs. */
 export function daemonIsLive(home: string): boolean {

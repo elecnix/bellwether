@@ -14,24 +14,12 @@ import type { JobDraft, JobRecord, JobSchedule, JobSpawn } from './schedule-type
 import { spawnPreflight, type SpawnHooks, type SpawnOptions } from './spawn.ts';
 import type { Store } from './store/interface.ts';
 import type { ParentRecord } from './types.ts';
+import { CRON_SPAWN_ARGS } from './tool-names.ts';
 
-/**
- * The `agent_spawn` arguments a job takes, each with the field of the job's
- * spawn that keeps it. `cron_add` takes these names with `agent_spawn`'s own
- * schema, and `test/unit/cron-preflight.test.ts` fails on a name that is not
- * one of `agent_spawn`'s or a schema that differs from it.
- */
-export const CRON_SPAWN_ARGS = [
-  { arg: 'kind', field: 'kind' },
-  { arg: 'machine', field: 'machine' },
-  { arg: 'via', field: 'via' },
-  { arg: 'model', field: 'model' },
-  { arg: 'provider', field: 'provider' },
-  { arg: 'key_file', field: 'keyFile' },
-  { arg: 'cwd', field: 'cwd' },
-  { arg: 'workspace', field: 'workspace' },
-  { arg: 'workspace_label', field: 'workspaceLabel' },
-] as const satisfies readonly { arg: string; field: keyof JobSpawn }[];
+/** The table lives in tool-names.ts, which the tool definitions load; each field is the job spawn's. */
+export { CRON_SPAWN_ARGS };
+// A field the job's spawn does not have fails the typecheck here.
+export const CRON_FIELDS_ARE_SPAWN: (typeof CRON_SPAWN_ARGS)[number]['field'] extends keyof JobSpawn ? true : never = true;
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
 

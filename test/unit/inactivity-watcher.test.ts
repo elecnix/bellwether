@@ -11,6 +11,7 @@ import test, { after } from 'node:test';
 import type { HerdrClient } from '../../src/core/herdr-client.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { activityBook } from '../../src/core/turn-clock.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry } from '../../src/core/types.ts';
 import { typedLaunchStub } from '../fixtures/typed-launch.ts';
@@ -134,7 +135,7 @@ test('a new turn with no status change is persisted as activity', async () => {
   assert.notEqual(after?.lastBusyAt, before.lastBusyAt, 'the new turn moved the persisted activity time');
 });
 
-test('output on the child screen restarts the clock, and the next quiet period notifies again', async () => {
+test('what the turn produced restarts the clock, and the next quiet period notifies again', async () => {
   const parent = saveParent(emptyParent('pi', 'watch-active', '/work'));
   const stub = stubClient();
   await spawnChild(stub as unknown as HerdrClient, parent, { kind: 'pi', name: 'chatty-worker' });
@@ -145,19 +146,43 @@ test('output on the child screen restarts the clock, and the next quiet period n
 
   const watcher = watcherFor(parent.id, stub, clock);
   clock.now = base + 1 * MINUTE;
-  await evaluate(watcher); // reads the baseline screen
-
-  // The child prints something at six minutes; the watcher sees the change.
-  clock.now = base + 6 * MINUTE;
-  stub.screen = 'output';
   await evaluate(watcher);
-  assert.equal(inactiveEntries(watcher).length, 0, 'output at six minutes is activity, so nothing is due');
 
-  // Five minutes after that output, the notice is due.
+  // The child's pi extension reports a model message at six minutes (issue #693).
+  clock.now = base + 6 * MINUTE;
+  activityBook.note(child.id, child.paneId, [{ kind: 'produced', at: clock.now }]);
+  await evaluate(watcher);
+  assert.equal(inactiveEntries(watcher).length, 0, 'a message at six minutes is activity, so nothing is due');
+
+  // Five minutes after that message, the notice is due.
   clock.now = base + 11 * MINUTE;
   await evaluate(watcher);
   const [notice] = inactiveEntries(watcher);
   assert.ok(notice, 'the second quiet period notifies at its own five minutes');
+  assert.match(notice.text, /no activity for 5 min/);
+});
+
+test('#584: a counter that only ticks on the screen restarts nothing, so the notice comes at its threshold', async () => {
+  const parent = saveParent(emptyParent('pi', 'watch-ticking', '/work'));
+  const stub = stubClient();
+  await spawnChild(stub as unknown as HerdrClient, parent, { kind: 'pi', name: 'ticking-worker' });
+  const child = readParent(parent.id)?.children[0];
+  assert.ok(child);
+  const base = Date.parse(child.lastBusyAt);
+  const clock = { now: base };
+  const watcher = watcherFor(parent.id, stub, clock);
+  // A spinner and an elapsed counter redraw every pass, and the turn produces nothing.
+  for (let minute = 1; minute < 5; minute += 1) {
+    clock.now = base + minute * MINUTE;
+    stub.screen = `▶ jobs attach b2z23ymwu (${minute}m10s)`;
+    await evaluate(watcher);
+    assert.equal(inactiveEntries(watcher).length, 0, `nothing before the threshold, at ${minute} min`);
+  }
+  clock.now = base + 5 * MINUTE;
+  stub.screen = '▶ jobs attach b2z23ymwu (5m10s)';
+  await evaluate(watcher);
+  const [notice] = inactiveEntries(watcher);
+  assert.ok(notice, 'the counter did not hold the notice back');
   assert.match(notice.text, /no activity for 5 min/);
 });
 

@@ -11,7 +11,7 @@ import { closingNow, restartFailureText } from './restart.ts';
 import { teleportTold } from './requests.ts';
 import fs from 'node:fs';
 import type { HerdrClient, HerdrEvent, Subscription } from './herdr-client.ts';
-import { DEFAULT_LIMITS, advance, callReadDue, limitsFor, markReported, seedFor, seqHere, type ClassifierState, type SettleLimits } from './classifier.ts';
+import { DEFAULT_LIMITS, advance, isReady, limitsFor, markReported, seedFor, seqHere, type ActivityCall, type ClassifierState, type SettleLimits } from './classifier.ts';
 import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { Outbox } from './outbox.ts';
 import { store } from './store/index.ts';
@@ -22,7 +22,9 @@ import { harnessFor, harnessNamed } from './harnesses/index.ts';
 import { detectModal } from './modal.ts';
 import { routedFirstTurn, routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
-import { agentNameOf, lastAssistantMessage, openCallIn, sessionFrom, type OpenCall, type TurnError } from './transcript.ts';
+import { agentNameOf, lastAssistantMessage, sessionFrom, transcriptActivity, type TurnError } from './transcript.ts';
+import { readAppended, type TranscriptCursor } from './transcript-cursor.ts';
+import { EMPTY_CLOCK, activityBook, foldActivity, foldAll, oldestCall, type ActivityBook, type TurnClock } from './turn-clock.ts';
 import { keepsBriefs } from './brief-history.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { childLabel } from './label.ts';
@@ -44,7 +46,7 @@ import { endingOf } from './link-ending.ts';
 import { harnessSeen, reportPending, runEnds, sessionSeen, statusSeen, stopAwaiting, tabClosed, viewOf } from './incarnation.ts';
 import { agentNamed } from './placement.ts';
 import { DEFAULT_INACTIVE_MS, INACTIVE_BATCH_WAIT_MS, batchedNotice, inactiveDueAfter, releasable } from './inactivity.ts';
-import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
+import { busyAt, inactiveNoticed, stateSeqSeen, statusChanged, stuckCallTold, toldAs, transcriptFound, turnFailed, turnNumbered, turnTold } from './turn.ts';
 import { cleanupDone, cleanupExpired, cleanupLeft, cleanupSuperseded } from './cleanup-pending.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 
@@ -68,6 +70,12 @@ export interface WatcherOptions {
   clientFor?: ClientFor;
   parentId: string;
   limits?: SettleLimits;
+  /**
+   * The turn clocks the daemon keeps, which an adapter's activity events and
+   * this watcher's transcript reads both fill (issue #693). The daemon's one
+   * book by default.
+   */
+  activity?: ActivityBook;
   /** Called with every unread entry once new events appear. */
   onEntries: (entries: OutboxEntry[]) => void;
   now?: () => number;
@@ -176,6 +184,7 @@ export class Watcher {
   private readonly clientFor: ClientFor;
   private readonly parentId: string;
   private readonly limits: SettleLimits;
+  private readonly activity: ActivityBook;
   private readonly onEntries: (entries: OutboxEntry[]) => void;
   private readonly now: () => number;
   private readonly tickMs: number;
@@ -258,6 +267,7 @@ export class Watcher {
     this.now = options.now ?? (() => Date.now());
     this.tickMs = options.tickMs ?? 5_000;
     this.screenPollMs = options.screenPollMs ?? 30_000;
+    this.activity = options.activity ?? activityBook;
     this.log = options.log ?? (() => {});
     this.retireOps = options.retireOps ?? realRetireOps();
     this.retireFar = options.retireFar;
@@ -380,7 +390,9 @@ export class Watcher {
     this.storeStamps.delete(childId);
     this.transcriptLookAt.delete(childId);
     this.lastScreen.delete(childId);
-    this.openCalls.delete(childId);
+    this.cursors.delete(childId);
+    this.transcriptClocks.delete(childId);
+    this.activity.forget(childId);
   }
 
   /**
@@ -455,7 +467,9 @@ export class Watcher {
     this.storeStamps.delete(childId);
     this.transcriptLookAt.delete(childId);
     this.lastScreen.delete(childId);
-    this.openCalls.delete(childId);
+    this.cursors.delete(childId);
+    this.transcriptClocks.delete(childId);
+    this.activity.forget(childId);
     if (this.outbox.drop(childId)) this.outbox.save(this.parentId);
   }
 
@@ -1271,18 +1285,22 @@ export class Watcher {
       // resume, move or teleport gave the child a new one (issue #271).
       const held = this.states.get(child.id);
       const state = held && held.paneId === child.paneId ? held : seedFor(child, now, { crossed: held !== undefined });
-      const busy = away ? false : await this.childIsBusy(child, now);
+      // The harness's own record of the turn, on this machine, when it keeps
+      // one: when the turn last produced something and which call is open
+      // (issue #693). A child with one is judged by it alone, and its screen
+      // resets nothing.
+      const turn = away ? undefined : await this.turnRecord(child, state);
+      const busy = away || turn ? false : await this.childIsBusy(child, now);
       // A spawn can set its own stuck and inactivity thresholds. The stuck one
       // is what the lab uses to reach that event in seconds rather than minutes.
       // While its machine is unreachable a child is never stuck, because its
       // quiet is the link's; the inactivity notice still comes, and says so.
       const limits = limitsFor(child, this.limits);
-      const observation = { status: child.lastStatus, completionSeq: seqHere(child), busy, prompt: child.prompt?.line };
-      // A child inside a tool call has written nothing since the call started,
-      // and the call is what it is doing, so the quiet is not a frozen turn
-      // (issue #592). The transcript is read only once the child is quiet long
-      // enough for the rule to fire, so a working child costs no read.
-      const inside = !away && callReadDue(state, observation, now, limits) ? await this.openCall(child) : undefined;
+      const observation = { status: child.lastStatus, completionSeq: seqHere(child), busy, prompt: child.prompt?.line, ...(turn?.movedAt === undefined ? {} : { movedAt: turn.movedAt }), ...(turn?.call ? { call: turn.call } : {}) };
+      // A child inside a tool call is doing that call, so its quiet is the
+      // call's (issue #592), and one open past the stuck threshold is stuck
+      // (issue #512). The parent hears which call either way.
+      const inside = turn?.call;
       const { state: next, event } = advance(state, { ...observation, inCall: inside !== undefined, unreachable: away }, now, away ? { ...limits, stuckMs: Number.POSITIVE_INFINITY } : limits);
       // A pane herdr closed with no event reaching this watcher, as a
       // subscription that went quiet on a far link does, would otherwise raise
@@ -1297,6 +1315,14 @@ export class Watcher {
         continue;
       }
       this.states.set(child.id, next);
+      // The call a stuck event names goes on the record before the offer, so
+      // a daemon that starts again does not tell it twice (issue #693).
+      const stuckOn = event === 'stuck' && next.firedStuckCall !== undefined && next.firedStuckCall !== state.firedStuckCall ? inside : undefined;
+      if (stuckOn) {
+        updateChild(this.parentId, child.id, (entry) => {
+          stuckCallTold(entry, stuckOn.id);
+        });
+      }
       // How many notices the quiet spell has sent goes on the record before
       // the offer, whether this pass raised one or a stuck event stood for it,
       // so a daemon that starts again cannot send the same one twice.
@@ -1402,7 +1428,7 @@ export class Watcher {
       const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
       // Written before the offer, so a watcher that starts again cannot send the same turn twice.
       this.remember(child);
-      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside), undefined, notice);
+      this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside, stuckOn), undefined, notice);
     }
     for (const child of record.children) this.remember(child);
     this.publish();
@@ -1632,7 +1658,7 @@ export class Watcher {
    * child's transcript shows it in, when this pass read one: the quiet is then
    * the command's, and the parent hears which command (issue #592).
    */
-  private async describe(child: ChildRecord, event: ChildEventKind, quietSince: number, now: number, inside?: OpenCall): Promise<string> {
+  private async describe(child: ChildRecord, event: ChildEventKind, quietSince: number, now: number, inside?: ActivityCall, stuckOn?: ActivityCall): Promise<string> {
     const age = this.age(Date.parse(child.startedAt));
     if (event === 'exited') return this.describeExit(child, child.exitCode, child.harnessEnded === 'before-start');
     if (event === 'blocked') {
@@ -1649,6 +1675,13 @@ export class Watcher {
     // it carries the measurements the claim rests on: the status, the
     // transcript and its growth since the last look, and the quiet time
     // (2026-12-07: a stuck event interrupted a child that was mid-turn).
+    // A stuck call is a claim the harness's own record makes: the call it
+    // started has no result yet. The event names the call and its age, and
+    // what herdr reports beside it (issue #512).
+    if (event === 'stuck' && stuckOn) {
+      const named = stuckOn.detail ? `: ${stuckOn.detail}` : '';
+      return `${childLabel(child)} has been inside one ${stuckOn.tool} call for ${this.age(stuckOn.since, now)}${named}. Its harness recorded the call starting and no result since, and herdr reports it ${child.lastStatus}. Read its screen with agent_read before acting: the call may be waiting on something that will never answer. Last screen lines:\n${trim(await this.screenTail(child))}`;
+    }
     if (event === 'stuck') return `${childLabel(child)} has been quiet for ${this.age(quietSince, now)}, and herdr reports no status for it. ${this.stuckMeasures(child)} Last screen lines:\n${trim(await this.screenTail(child))}`;
     if (event === 'inactive') {
       const call = inside ? this.insideCall(inside, now) : '';
@@ -1767,41 +1800,64 @@ export class Watcher {
    * which tool, how long it has run, and what it names, so a parent reads a
    * long command rather than a frozen screen (issue #592).
    */
-  private insideCall(call: OpenCall, now: number): string {
-    const ran = call.since === undefined || !Number.isFinite(Date.parse(call.since)) ? '' : ` that started ${this.age(Date.parse(call.since), now)} ago`;
+  private insideCall(call: ActivityCall, now: number): string {
+    const ran = Number.isFinite(call.since) ? ` that started ${this.age(call.since, now)} ago` : '';
     const named = call.detail ? `: ${call.detail}` : '';
-    return ` Its transcript shows it inside a ${call.tool} call${ran}${named}.`;
+    return ` Its harness recorded it inside a ${call.tool} call${ran}${named}, with no result yet.`;
   }
 
   /**
-   * The tool call the child's transcript shows it inside, or undefined when it
-   * is in none, keeps no transcript, runs on another machine, or its harness
-   * keeps no such record. The read is cached against the file's size and
-   * modification time, so a command that writes nothing costs one read however
-   * many passes it outlasts (issue #592).
+   * What the harness's own record says about the child's turn on this machine
+   * (issue #693): the last moment the turn produced something, and the call it
+   * has been inside longest. Undefined for a harness that keeps no such record
+   * and for a child on another machine, which are judged as before.
+   *
+   * A harness whose adapter sends its events has them in the book already.
+   * Otherwise the transcript is read from a byte cursor, never whole, so each
+   * look costs the lines the harness wrote since the last one. A harness that
+   * keeps a record this pass could not read yet gives an empty answer: nothing
+   * moves its clock, and its screen does not stand in.
    */
-  private async openCall(child: ChildRecord): Promise<OpenCall | undefined> {
+  private async turnRecord(child: ChildRecord, state: ClassifierState): Promise<{ movedAt?: number; call?: ActivityCall } | undefined> {
+    // TODO(api): a child on another machine keeps the screen diff in
+    // childIsBusy until its own machine judges it and relays the verdict
+    // (issue #693, the far half): its transcript and its adapter's events are
+    // on that machine, and no clock crosses.
     if (hostOf(child) !== LOCAL_HOST) return undefined;
-    const read = harnessFor(child.kind)?.conversation.openCall;
-    if (!read) return undefined;
-    const transcript = await this.transcriptFor(child);
-    if (!transcript) return undefined;
-    let stamp: string;
-    try {
-      const stat = fs.statSync(transcript);
-      stamp = `${transcript}:${stat.size}:${stat.mtimeMs}`;
-    } catch {
-      return undefined;
+    const source = harnessFor(child.kind)?.classify.activity;
+    if (source !== 'events' && source !== 'transcript') return undefined;
+    const run = child.paneId;
+    // The adapter's own events, once it sent any for this run, say everything.
+    let clock = this.activity.read(child.id, run);
+    if (!clock) {
+      const kept = this.transcriptClocks.get(child.id);
+      let built = kept && kept.run === run ? kept.clock : undefined;
+      const file = await this.transcriptFor(child);
+      const added = file ? readAppended(file, this.cursors.get(child.id)) : undefined;
+      if (added) {
+        this.cursors.set(child.id, added.cursor);
+        this.transcriptMoved.set(child.id, { bytes: added.size, delta: added.grew });
+        built = foldAll(built ?? EMPTY_CLOCK, transcriptActivity(added.lines, this.now()));
+      }
+      // herdr reports the child back at its prompt: the turn ended, and a call
+      // its transcript left without a result ended with it.
+      if (built && isReady(child.lastStatus) && !isReady(state.status)) built = foldActivity(built, { kind: 'turn-stop', at: this.now() });
+      if (built) this.transcriptClocks.set(child.id, { run, clock: built });
+      clock = built;
     }
-    const cached = this.openCalls.get(child.id);
-    if (cached?.stamp === stamp) return cached.call;
-    const call = read(transcript);
-    this.openCalls.set(child.id, { stamp, call });
-    return call;
+    if (!clock) return {};
+    const call = oldestCall(clock);
+    return {
+      ...(clock.movedAt === undefined ? {} : { movedAt: clock.movedAt }),
+      ...(call ? { call: { id: call.id, tool: call.tool, since: call.since, ...(call.detail ? { detail: call.detail } : {}) } } : {}),
+    };
   }
 
-  /** The last open call read for each child, with the file stamp it was read at. */
-  private readonly openCalls = new Map<string, { stamp: string; call?: OpenCall }>();
+  /** Where the watcher stands in each child's transcript. */
+  private readonly cursors = new Map<string, TranscriptCursor>();
+
+  /** The clock each child's transcript built, for the run in the pane it was read for. */
+  private readonly transcriptClocks = new Map<string, { run: string; clock: TurnClock }>();
 
   private async screenTail(child: ChildRecord, lines = 40): Promise<string> {
     // Pane feature: the last screen lines go into the parent's event text, for a

@@ -595,6 +595,13 @@ const BASE: readonly Feature[] = [
   ...brought('tool', 6, '0.1.36', {
     agent_peer: "A session links with any running agent, here or on another machine, as a peer it reaches with peer_send, and neither side's parent or children change.",
   }, [689]),
+  // A child's own adapter reports each event of its turn: a start, a call, a
+  // result and an end, so the classifier reads activity from the harness and
+  // not from the screen (issue #693). An older daemon answers unknown_tool,
+  // and the adapter ignores the refusal, so the child is judged as before.
+  ...brought('notice', 6, '0.1.36', {
+    child_activity: "A child's adapter reports when its turn starts and ends and when a tool call starts and returns, so a call that never returns raises one stuck event naming the tool, and a redraw on the screen resets nothing.",
+  }),
   ...brought('request', 6, '0.1.36', {
     'relay-peer': "The daemon on a linked agent's machine writes that agent's side of the pair, and tells it once who linked with it.",
   }, [689]),

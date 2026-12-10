@@ -515,6 +515,12 @@ export interface ChildRecord {
    * record as it is: this says what went wrong last, not what runs now.
    */
   readonly turnFailed?: TurnError;
+  /**
+   * The id of the tool call the last stuck event named, so one call that stays
+   * open is told once, across a daemon that starts again (issue #693). A call
+   * id names one call of one run, so a later run's calls never match it.
+   */
+  readonly stuckCall?: string;
   /** The herdr agent kind, which names the child's entry in the harness registry. */
   kind: string;
   /** The harness's name from its registry entry, such as `claude-code`. A record written before the registry knew its kind says `other`. */

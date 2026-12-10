@@ -183,7 +183,7 @@ Refuse ==
   /\ ~down /\ following /\ pending = NoPending /\ refusals < MaxRefusals
   /\ refusals' = refusals + 1 /\ following' = FALSE
   /\ pending' = (IF SilentStop THEN NoPending ELSE <<"released", 0>>) /\ step' = 0
-  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, down, restarts, parent, net>>
+  /\ UNCHANGED <<child, rTold, rTurn, rJudging, rEpoch, rEnd, mTold, mTurn, outbox, nextR, down, restarts, halted, hangs, parent, net>>
 
 \* The far judge decides a notice, then writes the record and appends the
 \* entry, in the order the code uses unless RecordBeforeEntry.

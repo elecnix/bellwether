@@ -80,7 +80,8 @@ import { newChildId } from '../core/outbox.ts';
 import { herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
-import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
+import { FarPredates } from '../core/pane-claims.ts';
+import { namedWorkflows, ownerIdsOfSession, type DepartureAnswer, type OwnedWorkflow, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL, WORKFLOW_TOOL_NAMES } from '../core/tool-names.ts';
 import { CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_TOOL_NAMES } from '../core/tool-names.ts';
 import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
@@ -1014,6 +1015,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const workflowRefusal = workflowDepartureRefusal(child.name, running, optionalString(args['workflows']), 'agent_stop');
     if (workflowRefusal) throw new Error(workflowRefusal);
     if (running.length && !ctx.workflows) throw new Error(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
+    // A child on another machine owns its workflows there, in that daemon's store: that daemon runs the same check and stops them, or refuses with them named.
+    const far = await farDeparture(ctx, child, optionalString(args['workflows']));
     // No workflow starts for the departing owner from here until the retirement is written, or one that started in between would outlive it.
     const releaseOwners = (ctx.workflows as WorkflowToolsPort | undefined)?.depart(ownerIdsOfSession(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []));
     let disposal: string | undefined;
@@ -1028,7 +1031,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       // The stop retires the child: the intent is written before the tab closes,
       // and the daemon removes the worktree after it, never the child. Issue #143.
       if (running.length) await (ctx.workflows as WorkflowToolsPort).stopOwned(running.map((workflow) => workflow.id), `its owner ${child.name} was stopped`);
-      workflowsStopped = stoppedLine(running);
+      workflowsStopped = stoppedLine(running.length ? running : far);
       const retireOps = ctx.retireOps ?? realRetireOps();
       leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
     } finally {
@@ -1155,6 +1158,28 @@ export interface WorkflowToolsPort {
   stopOwned(ids: readonly string[], reason: string): Promise<void>;
   /** Mark owners as departing, so no workflow starts for them until the release runs. */
   depart(ownerIds: readonly string[]): () => void;
+}
+
+/**
+ * The departure check of a child on another machine (issue #717): that
+ * machine's daemon refuses while the child owns running workflows and the
+ * caller named no disposition, and stops them when it did. A daemon there that
+ * predates the check has no workflows, so the stop goes on without it. A
+ * machine that does not answer refuses the stop, since a workflow there would
+ * outlive it, and nothing is written.
+ */
+async function farDeparture(ctx: ToolContext, child: ChildRecord, workflows: string | undefined): Promise<OwnedWorkflow[]> {
+  const host = hostOf(child);
+  if (host === LOCAL_HOST || !ctx.remote?.departure) return [];
+  let answer: DepartureAnswer;
+  try {
+    answer = await ctx.remote.departure(host, { parentId: ctx.parentId, childId: child.id, ...(workflows === undefined ? {} : { workflows }) });
+  } catch (error) {
+    if (error instanceof FarPredates) return [];
+    throw new Error(`${child.name} runs on machine ${host}, which did not answer the check for the workflows it owns there (${(error as Error).message}), so agent_stop closed nothing. Try again once the link is back.`);
+  }
+  if ('refused' in answer) throw new Error(answer.refused);
+  return answer.stopped;
 }
 
 /** The three workflow tools, for the calling session as the owner. */

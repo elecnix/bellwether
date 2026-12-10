@@ -1,0 +1,1 @@
+`agent_stop` of a child on another machine now asks that machine's daemon about the child's workflows before it closes anything. Without `workflows` the daemon refuses and names each workflow. With `workflows: "stop"` it stops them first, as a stop on this machine does. A machine older than this release has no workflows, so the stop goes on as before.

@@ -103,6 +103,7 @@ import { WorkflowSupervisor } from './workflow-supervisor.ts';
 import { WorkflowEngine } from './workflow-engine.ts';
 import { workflowHost } from './workflow-host.ts';
 import { WorkflowTools } from './workflow-tools.ts';
+import { answerDeparture } from './relay-departure.ts';
 import { ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
 import { runJobTick, type TickDeps } from '../core/schedule-tick.ts';
 import { archivedRecord } from '../core/exited.ts';
@@ -2845,6 +2846,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // A parent's daemon on another machine grants depth to a child here (issue #610): the ceiling this machine's spawns check.
         const answer = acceptFarDepth({ parentId: request.parentId, childId: request.childId, requestId: request.requestId, ceiling: request.ceiling, by: request.by, ...(request.reason ? { reason: request.reason } : {}) });
         log(`relay-depth ${request.requestId} from ${request.parentId} for child ${request.childId}: ${'refused' in answer ? `refused: ${answer.refused}` : `ceiling ${answer.ceiling}`}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
+      if (request.type === 'relay-departure') {
+        // A parent's agent_stop of a child here asks first whether the workflows it owns allow the stop (issue #717).
+        const answer = await answerDeparture({ store: homeStore(), relayRecord: readRelayRecord, stopOwned: (ids, why) => workflowTools.stopOwned(ids, why), hold: (owners, ms) => workflowTools.hold(owners, ms) }, { parentId: request.parentId, childId: request.childId, ...(request.workflows ? { workflows: request.workflows } : {}) });
+        log(`relay-departure for child ${request.childId} of ${request.parentId}: ${'refused' in answer ? 'refused' : `clear, ${answer.stopped.length} workflows stopped`}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }

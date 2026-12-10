@@ -818,6 +818,8 @@ The spec leaves out steps on another machine and a step's worktree, which [#717]
 
 `WorkflowDeparture.cfg` runs both invariants with `TypeOK`, `WorkflowDeparture-NoLateWorkflow.cfg` runs the first alone, and the calibration is `WorkflowDepartureNoHold-NoLateWorkflow.cfg`. The counts speak for `WorkflowDeparture.tla`, the commit on `feat-717-workflow-departure` that adds it.
 
+The far check of `agent_stop` is the same model with its acts on two machines. The far daemon's `relay-departure` answer is `Depart` and `Sweep`, the hold it takes at the clear answer is the hold of `Depart`, and the parent's tab close is `Record`. A stop that fails after the clear answer is `Refuse`, where the hold lapses by the clock instead of by a release, and `Refuse` covers both.
+
 ### A depth grant across machines
 
 Issue [#610](https://github.com/elecnix/bellwether/issues/610) lets a parent grant depth to a child that runs on another machine. The parent's daemon keeps the child's record, and the daemon on the child's machine keeps the ceiling the child's next spawn reads, on the child session's own record there. A grant writes both over a relay link that can lose a message either way, and the parent's daemon can stop between any two steps. `DepthRelay.tla` models two grants, the second lower than the first, so a write out of order is one that would lower the ceiling, and a hello that brings the ceiling the spawn put in the environment.

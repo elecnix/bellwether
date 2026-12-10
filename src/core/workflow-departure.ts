@@ -64,6 +64,17 @@ export function stoppedLine(stopped: readonly OwnedWorkflow[]): string {
   return `${stopped.length === 1 ? 'Its workflow' : `Its ${stopped.length} workflows`} stopped, with every step ${stopped.length === 1 ? 'it' : 'they'} started: ${namedWorkflows(stopped)}. The end of each arrives as one event.`;
 }
 
+/** What a parent's daemon asks the machine a far child runs on, before its agent_stop closes anything there (issue #717). */
+export interface DepartureAsk {
+  parentId: string;
+  childId: string;
+  /** The caller's `workflows` argument to agent_stop. */
+  workflows?: string;
+}
+
+/** What that machine answers: clear, with the workflows it stopped, or a refusal in the words a local agent_stop gives. */
+export type DepartureAnswer = { clear: true; stopped: OwnedWorkflow[] } | { refused: string };
+
 /** How a departure stops workflows: the daemon's engine, by id. */
 export type WorkflowStopper = (ids: readonly string[], reason: string) => Promise<void>;
 

@@ -204,3 +204,15 @@ test("stopping an owner's workflows holds its mark, and also stops one that star
   assert.deepEqual([...fake.stopped].sort(), [late.id, listed.id].sort(), 'the sweep stopped the workflow the list missed');
   tools.start(mine, {}, { script: 'return 4;' });
 });
+
+test("a far parent's hold refuses a start until it lapses by the clock, and a longer hold keeps the later end", () => {
+  let now = 1_000;
+  const tools = new WorkflowTools({ store: store(), engine: engine(), caps: () => DEFAULT_CAPS, now: () => now });
+  const mine = owner();
+  tools.hold([mine], 5_000);
+  tools.hold([mine], 2_000);
+  now = 5_999;
+  assert.throws(() => tools.start(mine, {}, { script: 'return 1;' }), /retiring or stopping/);
+  now = 6_000;
+  tools.start(mine, {}, { script: 'return 1;' });
+});

@@ -40,6 +40,7 @@ import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRe
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
+import type { DepartureAnswer, DepartureAsk } from '../core/workflow-departure.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
 import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
@@ -88,7 +89,7 @@ export type RelayOutcome = { refused?: string; answer?: string };
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth' | 'relay-departure';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -717,6 +718,27 @@ export class RelayLinks {
     return { ceiling: answer.ceiling };
   }
 
+  /**
+   * Ask the daemon on a far child's machine whether the child may depart: it
+   * refuses while the child owns running workflows and the caller named no
+   * disposition, and it stops them when the caller named one (issue #717). A
+   * daemon there that predates the request throws FarPredates, and the caller
+   * skips the check, because that daemon has no workflows.
+   */
+  async departure(host: string, ask: DepartureAsk): Promise<DepartureAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine departs here');
+    const text = await this.ask(host, 'relay-departure', (id) => ({ type: 'relay-departure', id, ...ask }));
+    let answer: Partial<{ clear: unknown; stopped: unknown; refused: unknown }>;
+    try {
+      answer = JSON.parse(text) as typeof answer;
+    } catch {
+      throw new Error(`machine ${host} answered the departure check with ${JSON.stringify(text.slice(0, 120))}`);
+    }
+    if (typeof answer.refused === 'string') return { refused: answer.refused };
+    if (answer.clear === true && Array.isArray(answer.stopped)) return { clear: true, stopped: answer.stopped as Extract<DepartureAnswer, { clear: true }>['stopped'] };
+    throw new Error(`machine ${host} answered the departure check with ${JSON.stringify(text.slice(0, 120))}`);
+  }
+
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
   private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string): Promise<string> {
     // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
@@ -736,7 +758,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : type === 'relay-departure' ? 'a departure check' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });

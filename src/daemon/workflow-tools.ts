@@ -75,6 +75,7 @@ export interface WorkflowToolsOptions {
   store: Store;
   engine: ToolEngine;
   caps?: () => WorkflowCaps;
+  now?: () => number;
 }
 
 /** The arguments a later issue adds, refused by name so a script never loses one quietly. */
@@ -91,13 +92,17 @@ export class WorkflowTools {
   private readonly store: Store;
   private readonly engine: ToolEngine;
   private readonly caps: () => WorkflowCaps;
+  private readonly now: () => number;
   /** Owners whose retirement or stop is under way, with the departures that hold each. A start for one is refused. */
   private readonly departing = new Map<string, number>();
+  /** Owners held until a time, which a far parent's departure check gives: nothing here sees the end of that departure, so the hold lapses. */
+  private readonly heldUntil = new Map<string, number>();
 
   constructor(options: WorkflowToolsOptions) {
     this.store = options.store;
     this.engine = options.engine;
     this.caps = options.caps ?? (() => machineCaps());
+    this.now = options.now ?? Date.now;
   }
 
   /** `workflow_start`: start a script for the calling session, under the lower of each cap. */
@@ -108,7 +113,7 @@ export class WorkflowTools {
     if (typeof script !== 'string' || !script.trim()) throw new WorkflowToolRefused('workflow_start needs a script: the body of an async function that calls agent, parallel, pipeline and phase.');
     const stepOf = this.workflowOfStep(caller);
     if (stepOf) throw new WorkflowToolRefused(`This session is a step of the workflow ${stepOf.name ?? stepOf.id}, and a step cannot start a workflow: its caps would multiply the workflow's.`);
-    if (this.departing.has(ownerId)) throw new WorkflowToolRefused('This session is retiring or stopping, and its running workflows are stopping with it, so no workflow starts until that ends.');
+    if (this.departing.has(ownerId) || (this.heldUntil.get(ownerId) ?? 0) > this.now()) throw new WorkflowToolRefused('This session is retiring or stopping, and its running workflows are stopping with it, so no workflow starts until that ends.');
     const owner = readParent(ownerId);
     if (!owner) throw new WorkflowToolRefused('This session has no record on this machine, so it cannot own a workflow here. `bellwether doctor` shows why.');
     if (owner.holder === 'workflow') throw new WorkflowToolRefused('A workflow cannot start a workflow.');
@@ -165,6 +170,17 @@ export class WorkflowTools {
         else this.departing.delete(id);
       }
     };
+  }
+
+  /**
+   * Hold owners for a bounded time, for a departure whose end this daemon does
+   * not see: a parent on another machine closes the child's tab after its
+   * check. The hold lapses by the clock, read when a start asks, so no timer
+   * runs and a stop that failed later leaves nothing held for long.
+   */
+  hold(ownerIds: readonly string[], ms: number): void {
+    const until = this.now() + ms;
+    for (const id of ownerIds) this.heldUntil.set(id, Math.max(this.heldUntil.get(id) ?? 0, until));
   }
 
   /**

@@ -8,6 +8,7 @@
 // that has exited has no pane to message, and its knowledge entry already has
 // a search of its own, `bellwether knowledge search`, whose key `agent_spawn`
 // takes as `resume`.
+import { sessionIfWhole } from './holder.ts';
 import type { HerdrPane } from './herdr-client.ts';
 import type { KnowledgeEntry } from './knowledge.ts';
 import { LOCAL_HOST, hostOf, machineNames } from './machine.ts';
@@ -291,13 +292,15 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
  * from. A freed child's book leaves out `host` for a former parent on another
  * machine, so a missing host there leaves the machine unchecked.
  */
+
 function peerIsPane(entry: PeerEntry, parents: readonly ParentRecord[], host: string, pane: HerdrPane, childIds: readonly string[]): boolean {
   if (entry.relation !== 'former-parent') return machineNames.same(entry.host ?? LOCAL_HOST, host) && childIds.includes(entry.address);
   const session = pane.agentSessionId;
   if (!session) return false;
   const registryId = entry.registryId ?? entry.address;
   const record = parents.find((parent) => parent.id === registryId);
-  if (record) return host === LOCAL_HOST && sameSession(session, record.session);
+  // A workflow's record runs no session, so no pane is its.
+  if (record) return host === LOCAL_HOST && sameSession(session, sessionIfWhole(record)?.session ?? '');
   if (entry.host && !machineNames.same(entry.host, host)) return false;
   // `parentId` in paths.ts makes a registry id as the harness, a dash and the session's slug.
   return [session, sessionIdentity(session)].some((spelling) => registryId.endsWith(`-${slug(spelling)}`));
@@ -305,7 +308,7 @@ function peerIsPane(entry: PeerEntry, parents: readonly ParentRecord[], host: st
 
 function reachOf(sources: SearchSources, host: string, pane: HerdrPane, holders: { parent: ParentRecord; child: ChildRecord }[], childIds: readonly string[]): AgentReach {
   const own = sources.caller.record;
-  if (own && host === LOCAL_HOST && (pane.agentSessionId ? sameSession(pane.agentSessionId, own.session) : own.paneId === pane.paneId)) return { via: 'self' };
+  if (own && host === LOCAL_HOST && (pane.agentSessionId ? sameSession(pane.agentSessionId, sessionIfWhole(own)?.session ?? '') : own.paneId === pane.paneId)) return { via: 'self' };
   const mine = own ? holders.find(({ parent }) => parent.id === own.id) : undefined;
   if (mine) return { via: 'child', childId: mine.child.id, name: mine.child.name };
   const peer = sources.caller.book?.peers.find((entry) => peerIsPane(entry, sources.parents, host, pane, childIds));

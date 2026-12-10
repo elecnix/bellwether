@@ -69,6 +69,14 @@ test('a live parent with a live child is kept, however long ago it last changed'
   assert.match(verdict.reason, /1 child still running/);
 });
 
+test("a workflow's record is never pruned as a quiet session, however long it has been quiet", () => {
+  const { harness: _harness, session: _session, ...rest } = record('fake-workflow-holder', [child('fake-step', NOW - 30 * DAY)], NOW - 30 * DAY);
+  const parent = { ...rest, id: 'workflow-fake-1', holder: 'workflow', workflowId: 'fake-1' } as ParentRecord;
+  const verdict = parentVerdict(facts(parent), NOW);
+  assert.equal(verdict.prune, false);
+  assert.match(verdict.reason, /a workflow holds it/);
+});
+
 test('a dead parent with an unread event is kept', () => {
   const parent = record('dead-unread', [child('fake-exited', NOW - 30 * DAY)], NOW - 30 * DAY);
   const verdict = parentVerdict(facts(parent, { unread: 1 }), NOW);

@@ -13,6 +13,7 @@
 // on the child record, and appends one line to retire.log. Each step checks the
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
+import { holderOf } from './holder.ts';
 import { refusal } from './authority.ts';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1272,9 +1273,15 @@ export function liveChildrenIn(dir: string, except: string): { parent: ParentRec
   );
 }
 
+/** Who holds a child's record, in a refusal: the session, or the workflow that started it as a step. */
+function heldBy(parent: ParentRecord): string {
+  const holder = holderOf(parent);
+  return holder.kind === 'session' ? `the ${holder.harness} session ${holder.session}` : `the workflow ${holder.workflowId}`;
+}
+
 /** The live children standing in a directory, by name, id, pane and parent session, for a refusal. */
 function describeStanding(standing: { parent: ParentRecord; child: ChildRecord }[]): string {
-  const names = standing.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of the ${parent.harness} session ${parent.session})${child.cwd ? ` at ${child.cwd}` : ''}`);
+  const names = standing.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of ${heldBy(parent)})${child.cwd ? ` at ${child.cwd}` : ''}`);
   return `live child${standing.length === 1 ? '' : 'ren'} ${names.join(', ')} still ${standing.length === 1 ? 'stands' : 'stand'}`;
 }
 
@@ -1290,7 +1297,7 @@ function standingIn(dir: string, except: string): string {
   const relayed = listRelayRecords().filter((record) => record.childId !== except && !record.retiredAt && record.cwd && inside(realpath(record.cwd), root));
   if (!here.length && !relayed.length) return '';
   const names = [
-    ...here.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of the ${parent.harness} session ${parent.session})${child.cwd ? ` at ${child.cwd}` : ''}`),
+    ...here.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of ${heldBy(parent)})${child.cwd ? ` at ${child.cwd}` : ''}`),
     ...relayed.map((record) => `${record.name} (child ${record.childId}, of parent ${record.parentId} on another machine) at ${record.cwd}`),
   ];
   const count = names.length;

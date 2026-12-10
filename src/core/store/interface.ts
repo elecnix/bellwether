@@ -14,6 +14,7 @@ import type { ForwardEntry, RelayParentList, RelayRecord } from '../relay-record
 import type { ChildRecord, OutboxEntry, ParentRecord, SpoolReport } from '../types.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../knowledge.ts';
 import type { JobRecord } from '../schedule-types.ts';
+import type { JournalEntry, WorkflowRecord } from '../workflow-types.ts';
 import type { AttachedPlugin, WatchAppend, WatchCursor, WatchEvent, WatchInboxSize, WatchRecord } from '../watch-types.ts';
 import type { ToolSpec } from '../plugin-tools.ts';
 
@@ -152,6 +153,23 @@ export interface Store {
   /** Read, change and write one job in a single step, against the record as it stands at the call. */
   updateJob(id: string, change: (record: JobRecord) => JobRecord): JobRecord | undefined;
   removeJob(id: string): boolean;
+
+  // Workflows (docs/design/workflows.md). One record per workflow and its
+  // journal, which only grows. src/core/workflows.ts is the one caller that
+  // writes them, and the workflow's own parent record goes through the
+  // registry calls.
+  workflow(id: string): WorkflowRecord | undefined;
+  /** Every workflow on this machine, oldest first. */
+  workflows(): WorkflowRecord[];
+  putWorkflow(record: WorkflowRecord): WorkflowRecord;
+  /** Read, change and write one workflow in a single step, against the record as it stands at the call. */
+  updateWorkflow(id: string, change: (record: WorkflowRecord) => WorkflowRecord): WorkflowRecord | undefined;
+  /** Append one entry to a workflow's journal. An entry a crash left half written reads as nothing, and never joins the next one. */
+  appendJournal(id: string, entry: JournalEntry): void;
+  /** A workflow's journal, oldest entry first. */
+  journal(id: string): JournalEntry[];
+  /** Remove a workflow's record and its journal. */
+  removeWorkflow(id: string): boolean;
 
   // Watches (docs/design/watch-plugins.md). One record per watch, and its
   // inbox with the cursor committed beside each event, so a crash leaves both

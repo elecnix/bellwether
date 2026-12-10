@@ -13,6 +13,7 @@ import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
+import { holderOf } from '../core/holder.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
@@ -1600,9 +1601,11 @@ function transcriptFromSession(parentId: string, child: ChildRecord): string | u
 }
 
 /** Who a message comes from, as the child reads it: the sender's own name under its parent, or its session. */
-function senderName(record: { harness: string; session: string; childId?: string }): string {
+function senderName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
-  return own ? `your parent, ${own}` : `your parent, ${record.harness} session ${record.session}`;
+  if (own) return `your parent, ${own}`;
+  const holder = holderOf(record);
+  return holder.kind === 'session' ? `your parent, ${holder.harness} session ${holder.session}` : `your parent, the workflow ${holder.workflowId}`;
 }
 
 /**

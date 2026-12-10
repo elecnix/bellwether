@@ -22,6 +22,7 @@ import { firstPlacement } from './placement.ts';
 import { firstTurn } from './turn.ts';
 import { withChildLock } from './child-lock.ts';
 import { unreadBrief } from './brief-history.ts';
+import { holderOf, sessionIfWhole } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
@@ -251,8 +252,11 @@ export function freeingRefusal(where: { childId?: string; session?: string }, ac
 /** A session's name as its freed child reads it. */
 function ownName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
-  return own ?? `${record.harness} session ${record.session}`;
+  if (own) return own;
+  const holder = holderOf(record);
+  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`;
 }
+
 
 /**
  * A freeing the daemon makes for a record that is leaving, where the child has
@@ -329,7 +333,8 @@ export interface FreeingParty {
 
 /** The party a parent record frees from: its addresses, and its harness session. */
 function partyOf(record: ParentRecord, ...named: (string | undefined)[]): FreeingParty {
-  return { by: sessionAddress(record), addresses: sessionAddresses(record, ...named), ...(record.session ? { session: record.session } : {}) };
+  const held = sessionIfWhole(record);
+  return { by: sessionAddress(record), addresses: sessionAddresses(record, ...named), ...(held ? { session: held.session } : {}) };
 }
 
 /** Whether a child record names the party that freed its owner: one of the party's addresses, or its harness session (issue #394). */
@@ -345,7 +350,7 @@ export function namesParty(child: ChildRecord, party: FreeingParty): boolean {
  * with no reported session has only its child id (issues #337, #347, #394).
  */
 export function ownRecordsOf(session: string | undefined, addresses: readonly string[], connected: readonly string[] = []): ParentRecord[] {
-  return recordsWhere((record) => (session !== undefined && record.session === session) || namesOneOf(record, addresses, connected));
+  return recordsWhere((record) => (session !== undefined && sessionIfWhole(record)?.session === session) || namesOneOf(record, addresses, connected));
 }
 
 /**
@@ -356,7 +361,13 @@ export function ownRecordsOf(session: string | undefined, addresses: readonly st
  * this, since nothing else names that record (issue #394).
  */
 function recordsOfSession(session: string | undefined, addresses: readonly string[], connected: readonly string[]): ParentRecord[] {
-  return recordsWhere((record) => (session !== undefined && sameSessionSpelling(record.session, session)) || namesOneOf(record, addresses, connected));
+  return recordsWhere((record) => (session !== undefined && sameHeld(record, session)) || namesOneOf(record, addresses, connected));
+}
+
+/** Whether a record's session is the one named, in either spelling. A workflow's record names none. */
+function sameHeld(record: ParentRecord, session: string): boolean {
+  const held = sessionIfWhole(record);
+  return !!held && sameSessionSpelling(held.session, session);
 }
 
 function recordsWhere(match: (record: ParentRecord) => boolean): ParentRecord[] {

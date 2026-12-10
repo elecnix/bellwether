@@ -24,7 +24,8 @@ import { onStoreChanged } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, openHerdrConnections, parsePane, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
+import { machineHerdrResolver, startMachineHerdr } from '../core/machine-config.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
 import { PRUNE_DELAY_MS, PRUNE_EVERY_MS, pruneState } from '../core/hygiene.ts';
@@ -32,7 +33,7 @@ import { defaultServiceFactory, parentIdOf, type ParentService, type ServiceFact
 import { reconcileQuietParents } from '../core/quiet-parent.ts';
 import { followParentPane, helloKeepsFollowed } from '../core/parent-pane.ts';
 import { pruneRelayRecords } from '../core/relay-prune.ts';
-import { acquire, isAlive, readLock, release, type DaemonStarter } from './lock.ts';
+import { acquire, isAlive, readLock, recordLockHerdr, release, type DaemonStarter } from './lock.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayOutbox, forwardWaiting } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -141,6 +142,13 @@ export interface DaemonOptions {
   foreground?: boolean;
   /** The process that started this daemon, which the lock records so doctor can name the session behind it (issue #131). */
   starter?: DaemonStarter;
+  /**
+   * Resolve this machine's herdr session once the lock is taken, seeding the
+   * machine file when it names none, and send every herdr read of this process
+   * that names no socket there (issue #504). The two entries that run a real
+   * daemon set it, and a test's in-process daemon does not.
+   */
+  machineHerdr?: boolean;
   /** The watch supervisor, which a test builds with its own plugin directories and waits. Default: one over this home's plugins. */
   watchSupervisor?: (onEvent: (event: WatchEvent) => void) => WatchSupervisor;
   /** How long the daemon waits, after it starts or a child's connection is refused or closes, before it calls a live child mute (issue #552). Default 60 s. */
@@ -289,6 +297,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const lock = acquire(home, options.socketPath, pid, undefined, { ...(options.entry ? { entry: options.entry } : {}), ...(options.foreground ? { foreground: true } : {}), ...(options.starter ? { starter: options.starter } : {}), ...(options.protocol === undefined ? {} : { protocol: ownProtocol }) });
   if (lock.kind === 'held' && lock.record.pid !== pid) throw new DaemonRunning(options.socketPath, home, lock.record);
 
+  // Only the daemon that holds the lock may seed the machine file, so a start
+  // that finds another daemon serving never writes it (issue #504).
+  /** The resolver this daemon put on the process, which its close takes away again. */
+  let machineResolver: (() => string) | undefined;
+  if (options.machineHerdr) {
+    const machine = await startMachineHerdr({ home, log });
+    machineResolver = machineHerdrResolver(machine);
+    useMachineHerdr(machineResolver);
+    recordLockHerdr(home, machine.socket ?? '', pid);
+  }
+
   // A home a release before issue #487 wrote keeps 0644 records and 0755
   // directories until something writes them again, so the daemon narrows them
   // once here, before it serves anyone.
@@ -419,7 +438,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     closeResolve = resolve;
   });
 
-  const herdrOfThisMachine = options.herdr ?? (() => new HerdrClient());
+  const herdrOfThisMachine = options.herdr ?? (() => machineHerdrClient());
   /** The quiet pass that runs now. A later call asks for one more pass after it. */
   let quietRun: Promise<void> | undefined;
   let quietAgain = false;
@@ -442,9 +461,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       try {
         do {
           quietAgain = false;
-          const client = herdrOfThisMachine();
           const exits = await reconcileQuietParents({
-            client,
+            clientAt: (socket) => (options.herdr ? options.herdr() : new HerdrClient({ socketPath: socket })),
             // Once this daemon closes, every session counts as connected, so a pass in flight writes no exit.
             connected: (parentId) => closed || services.has(parentId),
             log,
@@ -452,12 +470,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             retireOps,
             retireFar: (host, ask) => links.retire(host, ask),
           });
-          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: this machine's herdr no longer lists pane ${exit.paneId}`);
+          for (const exit of exits) log(`${exit.name} of session ${exit.parentId} exited: the herdr of that session's last hello no longer lists pane ${exit.paneId}`);
           // The relay records: a parent's daemon said what its registry holds,
           // so a record for a child that parent dropped can go (issue #428).
           let agents: Awaited<ReturnType<HerdrClient['agentList']>> | undefined;
           try {
-            agents = await client.agentList();
+            // A far parent's children live in the session the machine file records, which this daemon's own reads dial.
+            agents = await herdrOfThisMachine().agentList();
           } catch {
             // Not being able to ask is no proof that a child stopped, so the loose match keeps its record.
           }
@@ -1402,6 +1421,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const close = async (): Promise<void> => {
     if (closing) return closing;
     closed = true;
+    // A process that runs a daemon again, as a test does, must not read this one's machine file through a hook it left.
+    if (machineResolver) useMachineHerdr(undefined);
     if (drainTimer) clearInterval(drainTimer);
     for (const timer of muteTimers.values()) clearTimeout(timer);
     muteTimers.clear();
@@ -1535,6 +1556,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(entry.build ? { build: entry.build } : {}),
       protocol: entry.protocol,
       connectedAt: entry.connectedAt,
+      ...(entry.parent.herdrSocket ? { herdrSocket: entry.parent.herdrSocket } : {}),
       liveChildren: record ? record.children.filter((child) => !child.exitedAt).length : 0,
       unread: service ? service.pending().length : 0,
       ...(service?.herdrConnections ? { herdrConnections: service.herdrConnections() } : {}),
@@ -2270,7 +2292,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         inFlight += 1;
         try {
-          const answer = await takeParentCross({ clientFor: machineClients(new HerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
+          const answer = await takeParentCross({ clientFor: machineClients(machineHerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
           log(`crossing-take: ${request.parentId} taken, pane ${answer.paneId}, told ${answer.told.length}, untold ${answer.untold.length}`);
           reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         } catch (error) {

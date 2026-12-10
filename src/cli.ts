@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
+import { machineHerdrReport, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
@@ -392,7 +393,13 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   for (const line of describeState({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
   // What waits in each outbox, split by what became of it and how old it is (issue #427, face 3).
   for (const line of outboxReportLines({ connected, now: Date.now(), connectedUnknown: !listed })) console.log(`  ${line}`);
-  const socket = resolveSocketPath();
+  // The herdr session this machine's daemon watches, from the machine file (issue #504).
+  const daemonHerdr = daemonLive ? readLock(bellwetherHome())?.herdr : undefined;
+  const sessionHerdrs = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
+  const machine = await machineHerdrReport({ daemonLive, ...(daemonHerdr === undefined ? {} : { daemonHerdr }), fallback: () => resolveSocketPath(), sessions: sessionHerdrs });
+  for (const line of machine.lines) console.log(`  ${line}`);
+  failures += machine.failures;
+  const socket = machine.socket;
   if (!fs.existsSync(socket)) {
     console.log(`  fail  herdr socket: ${socket} does not exist`);
     return 1;
@@ -752,6 +759,21 @@ async function watchCommand(verb: 'list' | 'remove', target: string | undefined)
  * JSON file every session Bellwether starts or restarts reads (issues #561,
  * #572). `list` prints the file it read, so a person can edit it by hand.
  */
+/**
+ * `bellwether machine herdr`: write the herdr session this machine's daemon
+ * watches into the machine file (issue #504). A running daemon reads the file
+ * at each call, so nothing restarts.
+ */
+function machineCommand(verb: string | undefined, flags: Flags): number {
+  if (verb !== 'herdr') throw new Error(`unknown machine command ${verb ?? '(none)'}; expected \`bellwether machine herdr --session NAME\` or \`--socket PATH\``);
+  const session = str(flags, 'session');
+  const socket = str(flags, 'socket');
+  if (Boolean(session) === Boolean(socket)) throw new Error('machine herdr needs one of --session NAME or --socket PATH');
+  const file = setMachineHerdr(session ? { session } : { socket: path.resolve(socket as string) });
+  console.log(`${file} names herdr ${session ? `session ${session}` : `socket ${path.resolve(socket as string)}`}; this machine's daemon watches it from its next call`);
+  return 0;
+}
+
 async function channelsCommand(verb: string | undefined, args: string[], home: string): Promise<number> {
   if (!verb || verb === 'list') {
     const listed = listChannelConfig(args[0]);
@@ -835,6 +857,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'watch-host', text: '  watch-host MODULE                         run a watch plugin written as a JavaScript module; a plugin manifest names it as its command' },
   { verb: 'plugin', text: '  plugin grant NAME [--visibility machine|owner|sessions] [--owner ID] [--sessions A,B] [--alias X] [--feedback] [--out FILE]  grant an attached plugin a token, printed once or written to FILE with mode 0600' },
   { verb: 'plugin', text: '  plugin revoke NAME | remove NAME | list   end a grant and close its connection, or list the grants on this machine' },
+  { verb: 'machine', text: '  machine herdr --session NAME | --socket PATH  name the herdr session this machine\'s daemon watches, in ~/.config/bellwether/machine.json' },
   { verb: 'channels', text: '  channels [list [HARNESS]]                 the channels every session Bellwether starts or restarts loads, from ~/.config/bellwether/config.json or BELLWETHER_CONFIG' },
   { verb: 'channels', text: '  channels add HARNESS ENTRY | remove HARNESS ENTRY  file ENTRY under one harness, such as add claude server:<name> or add pi extension:<source>' },
   { verb: 'parents', text: '  parents                                   this machine\'s parent registries, each with its children and its folder' },
@@ -942,7 +965,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     const home = bellwetherHome();
     let daemon: Awaited<ReturnType<typeof startDaemon>>;
     try {
-      daemon = await startDaemon({ socketPath, home, entry: DAEMON_ENTRY, foreground: true, log: (message) => console.error('[bellwether-daemon]', message) });
+      daemon = await startDaemon({ socketPath, home, entry: DAEMON_ENTRY, foreground: true, machineHerdr: true, log: (message) => console.error('[bellwether-daemon]', message) });
     } catch (error) {
       // A daemon a unit runs finds the holder that serves this machine as the normal case, and says so in one line whose reader is the journal (issue #556).
       if (!(error instanceof DaemonRunning)) throw error;
@@ -1005,6 +1028,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
+  if (command === 'machine') return machineCommand(positional[0], flags);
   if (command === 'channels') return await channelsCommand(positional[0], positional.slice(1), bellwetherHome());
   if (command === 'report') return report(rest);
   if (command === 'adopt') return adoptCommand(rest);
@@ -1155,7 +1179,9 @@ async function ancestryCommand(agent: string | undefined, flags: Flags): Promise
 async function resumeCommand(target: string | undefined, flags: Flags): Promise<number> {
   if (!target) throw new Error('resume needs a session: its registry id, its session id or the pane it last ran in. `bellwether doctor` lists each session whose pane is gone.');
   try {
-    console.log(await daemonResume({ target, herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
+    // Without a flag, the daemon resumes in the session its machine file names (issue #504).
+    const herdrSocket = str(flags, 'herdr-socket') || str(flags, 'session') ? resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }) : undefined;
+    console.log(await daemonResume({ target, ...(herdrSocket ? { herdrSocket } : {}), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
     return 0;
   } catch (error) {
     console.error(`bellwether resume: ${(error as Error).message}`);

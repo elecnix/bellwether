@@ -55,7 +55,7 @@ const PR_INBOX_SPAWNER = 621;
 /** The pull request that has a far child judged on its own machine (issue #693). Set when it opens. */
 const PR_FAR_JUDGE = 768;
 /** The pull request that has the far judge tell a far child's dialogs and the end of its pane (issue #762). Set when it opens. */
-const PR_FAR_ENDS = 762;
+const PR_FAR_ENDS = 783;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;

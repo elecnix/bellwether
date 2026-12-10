@@ -104,7 +104,7 @@ function childRecord(): ChildRecord {
  * between them retried a minute apart, so a case reads the ending it caused
  * rather than the attempt that followed it.
  */
-async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], tune: { now?: () => number; initialDelayMs?: number; log?: (line: string) => void } = {}): Promise<Room> {
+async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], tune: { now?: () => number; initialDelayMs?: number; defaultDelays?: boolean; log?: (line: string) => void } = {}): Promise<Room> {
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-ending-'));
   assert.ok(!root.startsWith(LIVE_HOME));
@@ -122,8 +122,8 @@ async function room(t: test.TestContext, ending: Ending, plan: SshStep[] = [], t
   const log: string[] = [];
   const links = new RelayLinks({
     resolve,
-    initialDelayMs: tune.initialDelayMs ?? 60_000,
-    maxDelayMs: 60_000,
+    // A case about the backoff itself takes the daemon's own delays.
+    ...(tune.defaultDelays ? {} : { initialDelayMs: tune.initialDelayMs ?? 60_000, maxDelayMs: 60_000 }),
     readTimeoutMs: 5_000,
     heartbeatMs: 1_000,
     ...(tune.now ? { now: tune.now } : {}),
@@ -293,4 +293,20 @@ test('a daemon that restarts reads the last connection from hosts.json, and has 
   assert.equal(now?.lastConnectedAt, '2026-11-30T21:26:29.526Z', 'the last connection outlives the daemon');
   assert.equal(now?.lastAttemptAt, undefined, 'an attempt an earlier daemon made is not one this daemon made');
   assert.equal(attemptClause(now?.lastAttemptAt), 'not tried since this daemon started');
+});
+
+test('a dead first attempt and a working second one bring the link up inside the cap, through a connection of its own (issue #528)', async (t) => {
+  // The daemon's own delays: the case fails if the retry after one dead attempt waits longer than the cap.
+  const w = await room(t, 'stay', ['refuse'], { defaultDelays: true });
+  await until(() => state(w.links)?.status === 'connected', 'the link to come up on its second attempt', () => state(w.links));
+
+  const up = state(w.links);
+  assert.ok(up?.lastConnectedAt, 'the second attempt connected');
+  assert.ok(w.log.some((line) => /could not reach machine child-box/.test(line)), `the first attempt failed: ${w.log.join('\n')}`);
+  const calls = w.ssh.calls();
+  assert.equal(calls.length, 2, 'one dead attempt, one that held');
+  for (const argv of calls) {
+    assert.ok(argv.includes('ControlPath=none'), `every attempt opens its own connection: ${argv.join(' ')}`);
+    assert.ok(argv.includes('ControlMaster=no'), `and none leaves a master behind: ${argv.join(' ')}`);
+  }
 });

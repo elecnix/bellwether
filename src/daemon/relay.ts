@@ -6,6 +6,7 @@
 // that acknowledgement, so a dropped connection or a stopped daemon loses
 // nothing, and the receipt in each report makes a second delivery harmless.
 import { relayOutboxPath } from '../core/paths.ts';
+import { reportsWaiting } from '../core/relay-register.ts';
 import { listForwards, newReportReceipt, retireAnswerReceipt, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
 import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
@@ -517,8 +518,7 @@ export class RelayOutbox {
   /** Say on the child's relay record how many of its reports wait, and remove the record of a gone child once none does. */
   private settleRecord(childId: string, forwarded: boolean): void {
     const pending = this.waiting().filter((entry) => entry.childId === childId);
-    // A read, a restart answer or a retirement request waits like a report, but it is not one, so the count a person sees leaves it out.
-    const waiting = pending.filter((entry) => !entry.messageRead && !entry.restartAnswer && !entry.retireAnswer && !entry.retire && !entry.teleport && !entry.peer).length;
+    const waiting = reportsWaiting(childId, pending);
     if (pending.length === 0 && readRelayRecord(childId)?.retiredAt) {
       removeRelayRecord(childId);
       this.log(`relay: removed the record of child ${childId}, which is gone and has no report left to collect`);

@@ -19,7 +19,7 @@ const OWNER = path.join('src', 'core', 'retire.ts');
 
 /** Writes to a field of the same name on an object that is not a child record, each with its reason. */
 const NOT_MINE: Record<string, string> = {
-  'src/cli.ts entry': "the far machine's relay record, kept retired while reports for the parent's daemon still wait",
+  'src/core/relay-register.ts relay': "the far machine's relay record, kept retired while reports for the parent's daemon still wait",
 };
 
 const SCANNER = ownerScanner({ owner: OWNER, fields: RETIREMENT_FIELDS, notMine: NOT_MINE, literalTypes: ['ChildRecord'] });

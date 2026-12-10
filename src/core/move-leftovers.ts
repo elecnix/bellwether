@@ -12,6 +12,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { locateTranscript } from './harnesses/index.ts';
+import { bellwetherHome } from './paths.ts';
 import { realRetireOps, workChecks, type RetireOps } from './retire.ts';
 import type { MovableHarness } from './move-plan.ts';
 import type { ProcessInfo } from './start-check.ts';
@@ -258,12 +259,38 @@ function run(file: string, args: string[]): Promise<{ code: number; stdout: stri
 }
 
 /**
- * This machine's processes, each marked by whether its environment carries
- * the child's id. Linux answers from /proc, and macOS from `ps`, whose `-E`
- * adds each process's environment after its command line. Undefined when
- * neither can be read.
+ * Whether a process's environment makes it this child's: it carries the
+ * child's id, and it names no Bellwether home other than `home`. A process
+ * that names another home belongs to another Bellwether on this machine, such
+ * as a test's, whose child ids can repeat this one's (issue #583). A tab
+ * herdr starts names no home, and it counts.
  */
-export async function processTable(childId: string, proc = '/proc'): Promise<ProcessEntry[] | undefined> {
+export function carriesChildOf(environment: readonly string[], childId: string, home: string): boolean {
+  if (!environment.includes(`BELLWETHER_CHILD=${childId}`)) return false;
+  const named = environment.find((entry) => entry.startsWith('BELLWETHER_HOME='));
+  return named === undefined || realHome(named.slice('BELLWETHER_HOME='.length)) === realHome(home);
+}
+
+/**
+ * A home's path with every symbolic link resolved, or its plain resolved path
+ * once it is gone. A miss here would leave a process uncounted and let a move
+ * go ahead beside it, so one home spelled two ways must compare equal.
+ */
+function realHome(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+/**
+ * This machine's processes, each marked by whether its environment carries
+ * the child's id under this machine's Bellwether home. Linux answers from
+ * /proc, and macOS from `ps`, whose `-E` adds each process's environment
+ * after its command line. Undefined when neither can be read.
+ */
+export async function processTable(childId: string, proc = '/proc', home = bellwetherHome()): Promise<ProcessEntry[] | undefined> {
   const marker = `BELLWETHER_CHILD=${childId}`;
   if (fs.existsSync(path.join(proc, 'self', 'stat'))) {
     const table: ProcessEntry[] = [];
@@ -278,7 +305,7 @@ export async function processTable(childId: string, proc = '/proc'): Promise<Pro
         const command = fs.readFileSync(path.join(proc, name, 'cmdline'), 'utf8').split('\0').filter(Boolean).join(' ');
         let carriesChild = false;
         try {
-          carriesChild = fs.readFileSync(path.join(proc, name, 'environ'), 'utf8').split('\0').includes(marker);
+          carriesChild = carriesChildOf(fs.readFileSync(path.join(proc, name, 'environ'), 'utf8').split('\0'), childId, home);
         } catch {
           // Another user's process, which a child of this user does not start.
         }
@@ -295,7 +322,8 @@ export async function processTable(childId: string, proc = '/proc'): Promise<Pro
   const carrying = new Set<number>();
   for (const line of withEnv.stdout.split('\n')) {
     const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (match && ` ${match[2]} `.includes(` ${marker} `)) carrying.add(Number(match[1]));
+    // ps joins the environment to the command line with spaces, so a word that reads NAME=value is one entry.
+    if (match && ` ${match[2]} `.includes(` ${marker} `) && carriesChildOf((match[2] ?? '').split(' '), childId, home)) carrying.add(Number(match[1]));
   }
   const now = Date.now() / 1000;
   return plain.stdout.split('\n').flatMap((line) => {

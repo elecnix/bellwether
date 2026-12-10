@@ -77,7 +77,7 @@ const PR_ADOPT_SHELL = 578;
 const PR_CHANNELS_WHERE_CHILD_RUNS = 589;
 
 /** The pull request that made the daemon the only writer of a relay record (issue #486). */
-const PR_RELAY_RECORD_WRITER = 0;
+const PR_RELAY_RECORD_WRITER = 725;
 
 /** The pull request that brought a give, which moves a child to another session in one call (issue #600). */
 const PR_GIVE = 611;

@@ -45,8 +45,8 @@ function pane(id: string): Record<string, unknown> {
 
 /** A scratch machine whose herdr runs two sessions: an empty default, and hosttest with every pane. */
 async function machine(t: { after: (fn: () => Promise<void>) => void }): Promise<Machine> {
-  // Under /tmp, because a Unix socket path has a length limit.
-  const root = fs.mkdtempSync('/tmp/bw-mh-');
+  // Under the temporary directory the preload owns; a Unix socket path there stays within its length limit.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-mh-'));
   tree(t, root);
   const home = path.join(root, '.bellwether');
   const config = path.join(root, 'config');
@@ -245,15 +245,13 @@ test('a scheduled spawn whose owner is away opens its child in the herdr of the 
   assert.ok(!space.fakeB.requests.some((request) => request.method === 'tab.create'), 'the machine file\'s session opened a tab');
 });
 
-test('a scheduled spawn whose owner never said which herdr it runs in holds, and says it waits for the owner to connect', async (t) => {
+test('a scheduled spawn whose owner never said hello here opens in the machine file\'s session', async (t) => {
   const space = await scheduledRoom(t, () => undefined);
   const daemon = await startInProcess({ socketPath: space.socketPath, home: space.home, pruneEveryMs: false, sessionWaitMs: 300, idleMs: 60_000, machineHerdr: true });
   t.after(() => daemon.close());
   await waitFor(() => (space.store.job(space.jobId)?.history.length ?? 0) >= 1, 15_000);
-  const tick = space.store.job(space.jobId)?.history[0];
-  assert.notEqual(tick?.action, 'spawned', JSON.stringify(tick));
-  assert.match(tick?.evidence ?? '', /names no herdr .* until .* connects/, JSON.stringify(tick));
-  assert.ok(![space.fakeA, space.fakeB].some((fake) => fake.requests.some((request) => request.method === 'tab.create')), 'a tab opened');
+  assert.ok(space.fakeB.requests.some((request) => request.method === 'tab.create'), `the machine file's session opened no tab: ${JSON.stringify(space.store.job(space.jobId)?.history)}`);
+  assert.ok(!space.fakeA.requests.some((request) => request.method === 'tab.create'), 'a tab opened in a herdr the owner never named');
 });
 
 test('a daemon start judges an away parent\'s children against the herdr of its last hello, never the machine file\'s', async (t) => {

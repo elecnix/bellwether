@@ -62,11 +62,11 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
  * the herdr of the owner's last hello, which its record keeps, so a scheduled
  * child opens beside the owner's others and never in the session the machine
  * file records. An owner whose record names none has never said hello from a
- * pane here, and its job waits for that.
+ * pane here, so its children open in the machine file's session.
  */
 export async function ownerClient(options: Pick<ScheduleActOptions, 'clientFor' | 'herdrAt'>, host: string, owner: ParentRecord): Promise<HerdrClient> {
-  if (host !== LOCAL_HOST) return options.clientFor(host);
-  if (!owner.herdrSocket) throw new Error(`the owner session ${owner.id} names no herdr in its record, so its children have no session to live in on this machine. The job waits until that session connects, and its hello names the herdr it runs in`);
+  // An owner that never said hello from a pane here has no herdr of its own on this machine, so the machine file's session holds its children.
+  if (host !== LOCAL_HOST || !owner.herdrSocket) return options.clientFor(host);
   return options.herdrAt ? options.herdrAt(owner.herdrSocket) : new HerdrClient({ socketPath: owner.herdrSocket });
 }
 

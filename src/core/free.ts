@@ -27,7 +27,7 @@ import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
 import { ceilingOf } from './depth.ts';
-import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
+import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unlinkPeer, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf } from './report.ts';
 import { childById, listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord, unheldAnswer } from './relay-records.ts';
@@ -161,10 +161,16 @@ export function peerLaunchNotice(entry: FreedChild): string {
 export function readoptFreed(parentId: string, childId: string): FreedChild | undefined {
   const record = readParent(parentId);
   const entry = record?.freed?.find((each) => each.id === childId);
-  if (!entry) return undefined;
+  if (!record || !entry) return undefined;
   mutateParent(parentId, (kept) => {
     kept.freed = (kept.freed ?? []).filter((each) => each.id !== childId);
   });
+  // The pair's peer link belonged to the freeing, so taking the child back ends it on both
+  // sides. Every other link stays, and a book with no entries left stays as its owner's
+  // record of the freeing (issue #801).
+  const by = sessionAddress(record);
+  unlinkPeer(by, childId);
+  unlinkPeer(childId, by);
   return entry;
 }
 

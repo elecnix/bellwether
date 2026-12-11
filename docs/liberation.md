@@ -24,7 +24,7 @@ agent_free child=<own child id>
 - `agent_list` leaves the child out of its table and lists it under `Freed`, with who asked for the freeing and when. The roster line leaves the child out too. The registry keeps the child under `freed`, recording its id, its name, when it left, who freed it and why.
 - `agent_read`, `agent_stop`, `agent_restart`, `agent_move`, the secret tools and a resume through `agent_spawn` refuse the child by name and give the path back. `agent_send` with `text` reaches it instead, as [a message between peers](#messages-between-peers) does.
 
-A parent can take the child back. `agent_adopt` on its pane makes it this session's child again, under the same child id, with the history its knowledge entry keeps, and Bellwether writes its launch files again, so a restart after the adoption works. Freeing it once it works again is the same call as before. A parent can adopt back a child that freed itself the same way, and neither side can free the other twice.
+A parent can take the child back. `agent_adopt` on its pane makes it this session's child again, under the same child id, with the history its knowledge entry keeps, and Bellwether writes its launch files again, so a restart after the adoption works. The pane must run that freeing's harness session. Bellwether refuses another session at the same name or pane and gives both session ids. When the freeing has no session, Bellwether will not reuse its id. The adoption also ends the pair's peer link on both sides, because the relationship is a parent's again. Freeing the child once it works again is the same call as before. A parent can adopt back a child that freed itself the same way, and neither side can free the other twice.
 
 ## What changes for the freed child
 

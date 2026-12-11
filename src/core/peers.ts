@@ -274,6 +274,20 @@ export function unknownPeer(book: PeerBook | undefined, to: string): string {
   return `You hold no address "${to}". An address comes only from the party that holds it, and your contacts: ${contacts}.`;
 }
 
+/**
+ * Drop one entry from an owner's book, leaving every other link as it was. A
+ * book that holds nothing after it stays, because it still names its owner and
+ * the freeing that made it (issue #801).
+ */
+export function unlinkPeer(owner: string, peer: string): PeerBook | undefined {
+  const book = readPeerBook(owner);
+  if (!book) return undefined;
+  const kept = book.peers.filter((entry) => entry.address !== peer);
+  if (kept.length === book.peers.length) return book;
+  book.peers = kept;
+  return savePeerBook(book);
+}
+
 /** Whether two tokens match, in time that does not depend on where they differ. */
 export function tokensMatch(given: string, kept: string): boolean {
   const a = Buffer.from(given, 'utf8');

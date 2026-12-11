@@ -24,7 +24,8 @@ import { clearRetirement } from './retire.ts';
 import { herdrLink } from './spawn.ts';
 import { harnessFor } from './harnesses/index.ts';
 import { takeFromDeadHolder, type HolderCheck, type TakenFrom } from './dead-holder.ts';
-import type { ChildRecord, ParentRecord } from './types.ts';
+import type { ChildRecord, FreedChild, ParentRecord } from './types.ts';
+import { sameSession } from './pane-fate.ts';
 import { resolveInactiveMs } from './inactivity.ts';
 import type { SessionReach } from './adopted-session.ts';
 import { firstRun, runStarts, stopAwaiting } from './incarnation.ts';
@@ -77,11 +78,14 @@ export interface AdoptOptions {
   /** The handle to use for the child. Defaults to the agent's herdr name. */
   name?: string;
   /**
-   * For a pane whose session this parent freed: the child id the freeing kept,
-   * so the adoption makes the agent this session's child again under its own
-   * id, with the history its knowledge entry holds (issue #801).
+   * For a pane whose session this parent freed: the freeing, so the adoption
+   * makes the agent this session's child again under its own id, with the
+   * history its knowledge entry holds. The pane must run the session the
+   * freeing recorded; otherwise Bellwether refuses rather than give that id to
+   * another agent, and a freeing that recorded no session is refused too
+   * (issue #801).
    */
-  childId?: string;
+  readopt?: Pick<FreedChild, 'id' | 'name' | 'session'>;
   stuckMinutes?: number;
   /** The child's inactivity threshold, in minutes. Clamped by resolveInactiveMs, as a spawn's is. */
   inactiveMinutes?: number;
@@ -336,6 +340,13 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const forbidden = options.forbid?.(pane);
   if (forbidden) throw new Error(forbidden);
 
+  // The freed id belongs to one harness session. A pane that runs another agent
+  // at the same name or pane must not take it and overwrite the history.
+  const readopt = options.readopt;
+  if (readopt) {
+    if (!readopt.session) throw new Error(`${readopt.name} (child ${readopt.id}) was freed without a harness session on its record, so Bellwether cannot prove that pane ${pane.paneId} on ${place(host)} runs the same agent, and it will not give that child id to another session. Nothing was adopted.`);
+    if (!sameSession(pane.agentSessionId, readopt.session.value)) throw new Error(`${readopt.name} (child ${readopt.id}) was freed with harness session ${readopt.session.value}, and herdr reports ${pane.agentSessionId ?? 'none'} for pane ${pane.paneId} on ${place(host)}: that is another agent, so Bellwether adopted nothing and the freed child keeps its id and its history.`);
+  }
   const held = (found: { parent: ParentRecord; child: ChildRecord }): Error => new Error(`Pane ${pane.paneId} on ${place(host)} is already a child of ${found.parent.id} as ${found.child.name}, so this session cannot adopt it.`);
   let owner = registryHolderOf(host, pane.paneId);
   if (owner && owner.parent.id === parent.id) return confirmHeld(parent.id, owner.child, host, options.claim);
@@ -364,7 +375,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   // reaches this parent from the instant of the adoption, without the session learning a new one (issue #600).
   const freedAddress = earlier ? undefined : freedAddressFor(pane.agentSessionId);
   const name = options.name ?? earlier?.name ?? pane.name ?? pane.label ?? pane.paneId;
-  let id = options.childId ?? earlier?.id ?? freedAddress ?? newChildId();
+  let id = options.readopt?.id ?? earlier?.id ?? freedAddress ?? newChildId();
   let reach: SessionReach | undefined;
   let messages: boolean | undefined;
   let farNext: NextStart | undefined;

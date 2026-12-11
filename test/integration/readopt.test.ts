@@ -12,7 +12,8 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome, claudeSettingsPath, mcpConfigPath } from '../../src/core/paths.ts';
-import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { addPeer, readPeerBook } from '../../src/core/peers.ts';
 import { hostName, childStartFiles } from '../../src/core/spawn.ts';
 import { store } from '../../src/core/store/index.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
@@ -165,4 +166,56 @@ test('adopting a freed peer makes it this session\'s child again under the same 
   assert.match(String(rig.world.panes.get(PANE)?.typed), /--settings=.*child-cookie/);
   assert.equal(children(id).find((entry) => entry.id === 'child-cookie')?.session?.value, SESSION);
   assert.ok(root);
+});
+
+test('a freed id never goes to another session at the same pane or name (issue #801)', async (t) => {
+  isolate(t, 'bellwether-readopt-');
+  const rig = await herdr(t);
+  const id = parent('readopt-other-session');
+  upsertChild(id, worker());
+  liveCookie(rig.world);
+  const space = context(id, rig);
+  await freed(space);
+  const pane = rig.world.panes.get(PANE);
+  assert.ok(pane);
+  pane.agent_session = { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-other' };
+
+  await assert.rejects(space.tool('agent_adopt', { target: PANE }), /was freed with harness session sess-cookie, and herdr reports sess-other for pane w1:p3 .*another agent, so Bellwether adopted nothing/s);
+  assert.equal(children(id).length, 0, 'no child took the freed id');
+  assert.equal(readParent(id)?.freed?.[0]?.id, 'child-cookie', 'and the freed entry stays for its real session');
+});
+
+test('a freeing that recorded no session reuses no id (issue #801)', async (t) => {
+  isolate(t, 'bellwether-readopt-');
+  const rig = await herdr(t);
+  const id = parent('readopt-no-session');
+  upsertChild(id, worker());
+  liveCookie(rig.world);
+  const space = context(id, rig);
+  await freed(space);
+  mutateParent(id, (record) => { if (record.freed?.[0]) delete record.freed[0].session; });
+
+  await assert.rejects(space.tool('agent_adopt', { target: PANE }), /was freed without a harness session on its record, so Bellwether cannot prove that pane w1:p3 .*will not give that child id to another session/s);
+  assert.equal(children(id).length, 0, 'nothing was adopted');
+  assert.equal(readParent(id)?.freed?.length, 1, 'and the freeing stays recorded');
+});
+
+test('adopting back ends the pair\'s peer link on both sides and keeps every other link (issue #801)', async (t) => {
+  isolate(t, 'bellwether-readopt-');
+  const rig = await herdr(t);
+  const id = parent('readopt-peer-link');
+  upsertChild(id, worker());
+  liveCookie(rig.world);
+  addPeer({ address: id, name: 'caller' }, { address: 'child-other', name: 'other', token: 'token-other', since: AT, relation: 'peer', host: LOCAL_HOST });
+  const space = context(id, rig);
+  await freed(space);
+  assert.ok(readPeerBook(id)?.peers.some((entry) => entry.address === 'child-cookie'), 'the freeing wrote the pair into this session\'s book');
+  assert.ok(readPeerBook('child-cookie')?.peers.some((entry) => entry.address === id), 'and into the freed child\'s book');
+
+  await space.tool('agent_adopt', { target: PANE });
+
+  assert.equal(readPeerBook(id)?.peers.some((entry) => entry.address === 'child-cookie'), false, 'the former parent no longer holds the pair');
+  assert.equal(readPeerBook('child-cookie')?.peers.some((entry) => entry.address === id), false, 'and the child no longer holds it');
+  assert.ok(readPeerBook(id)?.peers.some((entry) => entry.address === 'child-other'), 'every other peer link stays');
+  await assert.rejects(space.tool('peer_send', { to: 'cookie', text: 'Still there?' }), /no address|cannot reach|does not hold|hold no/i);
 });

@@ -38,7 +38,7 @@ A freed session's own registry may still hold the session that freed it as a chi
 
 An adoption claim that such a session left on a pane of the machine that freed it goes too. One relay record stands there for each pane a parent on another machine adopted, under the adoption's child id and the session's registry id. Such a claim keeps the pane's holder a parent that no longer supervises anything until the session there runs again, and the parent that would have ended it has left, so the freeing removes it. Its own machine answers `relay-free` with the ids of the records it dropped, and each claim whose child id and parent id match one of them goes.
 
-`parent_report`, `agent_request_depth` and `request_retirement` stop working, because no parent answers them. Every tool that any session has stays, `peer_send` included. Any call that would treat the child as a child answers `freed, not your child`, with the address to use.
+`parent_report`, `agent_request_depth` and `request_retirement` stop working, because no parent answers them. A freed child keeps the depth ceiling it had, and raises it itself with the `depth` field of `agent_patch`, as [A freed agent's ceiling](tools.md#a-freed-agents-ceiling) gives. Every tool that any session has stays, `peer_send` included. Any call that would treat the child as a child answers `freed, not your child`, with the address to use.
 
 On the child's machine, the daemon writes the child's own record to `~/.bellwether/peers/<child id>.json`, with mode 0600, and it shows who freed the child and when, along with the briefs it received and whether the child asked. One entry records the former parent's address and the pair's token. The parent's daemon writes a matching entry, with the same token, to its own file.
 

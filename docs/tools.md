@@ -274,6 +274,10 @@ A child that needs more depth calls `agent_request_depth` with the number of lev
 
 The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests and grants both cross machines. From a child whose parent runs elsewhere, a request waits in its own machine's relay outbox, the way a report does, so the parent reads it as a report. Grants to a far child go over the relay link, saved on the parent's record before they leave. On the child's machine, its daemon keeps whichever is larger, the ceiling it stored or the one it gets. Only once that answer arrives does the parent's side record the grant. If it never comes back, the reply calls the grant pending, and the link sends it again each time it comes up, so the child hears of it once its machine holds it. A machine that runs a release before 0.1.36 can't take a grant, and the refusal says so by name.
 
+### A freed agent's ceiling
+
+A freed agent sets its own depth ceiling, because its former parent stops answering `agent_request_depth`. The freeing copies the ceiling from the child record onto the agent's own record, so the agent can still spawn as deep as before. To go deeper, the agent calls `agent_patch` on itself with `depth: {levels: n}`, and its ceiling becomes its depth plus `n`. The tree it left keeps its own ceiling, which the agent's raise ignores. Raises only go up, so one to a depth within the current ceiling leaves the record as it was. Bellwether refuses `levels: 0`, which answers an open request, and an agent's own record holds none. Each raise stays on the agent's own record, and `agent_patch` with no field shows the last one. Spawning past the ceiling fails with the call that raises it. Only freed agents raise their own. Bellwether refuses the raise to any session whose parent still holds it, and that session calls `agent_request_depth` instead, which puts the request in its parent's events as a `needs-input` report.
+
 ## Patching an agent
 
 `agent_patch` changes an agent's metadata in one call. Name the fields you change, and an omitted field keeps its value. A field sent as `null` loses its value, where the schema allows it. The design is [agent-metadata.md](design/agent-metadata.md).
@@ -288,7 +292,7 @@ The child record stores each grant, recording the granter, the time, the number 
 
 | Field | This session, about itself | A parent, about its child | A parent, about a child on another machine |
 | -- | -- | -- | -- |
-| `depth` | refused: ask with `agent_request_depth` | allowed | allowed, over the relay link to that machine |
+| `depth` | refused: ask with `agent_request_depth`. A freed agent raises its own ceiling, as [A freed agent's ceiling](#a-freed-agents-ceiling) gives | allowed | allowed, over the relay link to that machine |
 | `knowledge` | allowed | allowed, and the entry says the parent wrote it | refused: that machine's daemon stores the entry |
 | `watch` | refused: the thresholds are your parent's record of you | allowed | allowed, because the thresholds are on the parent's record |
 

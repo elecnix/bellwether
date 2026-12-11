@@ -1,0 +1,1 @@
+A freed agent keeps the depth ceiling it had as a child. It raises that ceiling itself with the `depth` field of `agent_patch` on itself, so it can spawn children past the ceiling of the tree it left. A session whose parent still holds it can't raise its own ceiling, and asks with `agent_request_depth` as before.

@@ -49,7 +49,7 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
 import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
@@ -78,7 +78,7 @@ import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
 import { findKnowledge } from '../core/store/rules.ts';
 import { newChildId } from '../core/outbox.ts';
-import { herdrLink, hostName } from '../core/spawn.ts';
+import { childStartFiles, herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 import { FarPredates } from '../core/pane-claims.ts';
@@ -637,7 +637,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       if (text) return sendToPeer(ctx, record, addresses, caller, peer, text);
     }
   }
-  if (named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
+  // A freed peer is adopted back with agent_adopt, which the block below runs.
+  if (name !== 'agent_adopt' && named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
 
   if (name === 'agent_spawn' && optionalString(args['resume'])) {
     const freed = freedEntry(record, optionalString(args['resume']) ?? '');
@@ -785,7 +786,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       throw new Error(`Cannot adopt ${target} on machine ${host}: ${(error as Error).message}`);
     }
     const claim = ctx.remote?.claim?.bind(ctx.remote);
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
+    // A freed peer comes back as the child it was, under the id the freeing kept (issue #801).
+    const freed = freedEntry(record, given) ?? (target === given ? undefined : freedEntry(record, target));
+    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { childId: freed.id } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -802,8 +805,26 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const outage = host === LOCAL_HOST ? '' : ` While the connection to machine ${host} is down, agent_list shows it unreachable, not exited.`;
     const reach = host === LOCAL_HOST ? ctx.sessionReach?.(child.paneId) : farReach;
     const messages = host === LOCAL_HOST ? ctx.sessionMessages?.(child.paneId) : farMessages;
+    // The agent is this session's child again, and the freeing's record leaves its peer list.
+    let filesNote = '';
+    const readopted = freed && child.id === freed.id;
+    if (readopted && freed) {
+      readoptFreed(ctx.parentId, freed.id);
+      // The freeing removed the launch files, so the adoption writes them again and a
+      // restart starts the child with its own id without anyone rebuilding them by hand.
+      if (host === LOCAL_HOST) {
+        try {
+          await childStartFiles(record, child, undefined);
+          filesNote = " Its settings and MCP configuration are in this machine's Bellwether home again, so a restart starts it with its own child id.";
+        } catch (error) {
+          filesNote = ` Bellwether could not write its launch files here: ${(error as Error).message} agent_restart writes them before it starts the child.`;
+        }
+      }
+    }
     // Issue #191: a harness that resumed the session of a child adopted before is that child, under its id.
-    const first = revived
+    const first = readopted && freed
+      ? `Adopted ${child.name} back, as the same child ${child.id}: this session freed it at ${freed.freedAt}, and it is its child again${where}.${filesNote} Its history stays its own, since the knowledge entry keeps its id, its names and its stages.`
+      : revived
       ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
       : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}.${takenFrom ? ` It was held by session ${takenFrom.parentId}, which no longer runs: ${takenFrom.why}. Its record moved to this session under the same child id, so the reports its adapter already sends reach this one, and Bellwether watches it from now on.` : ' Bellwether watches it from now on.'}${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
     // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.

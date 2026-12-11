@@ -131,19 +131,41 @@ export function alreadyFree(book: { name: string; address: string; freed?: { byN
   return `freed: no parent holds ${book.name} (child ${book.address}), so there is no supervision left to end.${former ? ` Reach ${former.name} with peer_send to ${former.address}.` : ''}`;
 }
 
-/** What a parent hears when it names a child it freed as though it were still one. */
+/**
+ * What a parent hears when it names a child it freed as though it were still
+ * one: the rule, and the path back. A parent that needs to fix something in a
+ * peer adopts it back, owns its problems while it is unhealthy, and frees it
+ * again once it is healthy (issue #801). `peer_send` still reaches it without
+ * adopting.
+ */
 export function freedNotice(entry: FreedChild): string {
-  const how = entry.freedBy === entry.id ? 'at its own request' : 'by this session';
-  return `${entry.name} was freed at ${entry.freedAt} (${how}): it is no longer this session's child but a peer at address ${entry.id}. Reach it with peer_send to ${entry.id}.`;
+  const how = entry.freedBy === entry.id ? 'it freed itself at its own request' : 'this session freed it';
+  return `${entry.name} is your peer, not your child, because ${how} at ${entry.freedAt}. Adopt it back with agent_adopt to restart it, then free it again once it is healthy. Its address is ${entry.id}, and peer_send reaches it without adopting.`;
 }
 
 /**
  * What a caller hears when it asks to change the launch of a peer it freed:
- * the account a session runs on is its own to change, and the caller asks it
- * to with the peer address the freeing gave it (issue #799).
+ * the launch is the caller's to change only while the peer is its child
+ * again, and the freeing gave it the address to ask with (issues #799, #801).
  */
 export function peerLaunchNotice(entry: FreedChild): string {
-  return `${freedNotice(entry)} A launch is its own to change: it runs agent_restart with via none to leave its route, or via a route to take one, and you ask it with peer_send to ${entry.id}.`;
+  return `${freedNotice(entry)} A launch is yours to change while it is your child again: adopt it, restart it with the via and model you want, then free it once it is healthy.`;
+}
+
+/**
+ * Take a freed entry off a registry, for the adoption that makes the agent a
+ * child again under the same id. The caller returns the entry so its reply can
+ * say when the freeing was, and nothing else changes: the peer books stay as
+ * the freeing wrote them (issue #801).
+ */
+export function readoptFreed(parentId: string, childId: string): FreedChild | undefined {
+  const record = readParent(parentId);
+  const entry = record?.freed?.find((each) => each.id === childId);
+  if (!entry) return undefined;
+  mutateParent(parentId, (kept) => {
+    kept.freed = (kept.freed ?? []).filter((each) => each.id !== childId);
+  });
+  return entry;
 }
 
 /**

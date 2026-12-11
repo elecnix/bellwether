@@ -76,6 +76,12 @@ export interface AdoptOptions {
   sessionReach?: (paneId: string) => SessionReach;
   /** The handle to use for the child. Defaults to the agent's herdr name. */
   name?: string;
+  /**
+   * For a pane whose session this parent freed: the child id the freeing kept,
+   * so the adoption makes the agent this session's child again under its own
+   * id, with the history its knowledge entry holds (issue #801).
+   */
+  childId?: string;
   stuckMinutes?: number;
   /** The child's inactivity threshold, in minutes. Clamped by resolveInactiveMs, as a spawn's is. */
   inactiveMinutes?: number;
@@ -358,7 +364,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   // reaches this parent from the instant of the adoption, without the session learning a new one (issue #600).
   const freedAddress = earlier ? undefined : freedAddressFor(pane.agentSessionId);
   const name = options.name ?? earlier?.name ?? pane.name ?? pane.label ?? pane.paneId;
-  let id = earlier?.id ?? freedAddress ?? newChildId();
+  let id = options.childId ?? earlier?.id ?? freedAddress ?? newChildId();
   let reach: SessionReach | undefined;
   let messages: boolean | undefined;
   let farNext: NextStart | undefined;

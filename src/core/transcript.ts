@@ -119,6 +119,52 @@ export function locatePiTranscript(sessionId: string | undefined): TranscriptLoo
   return found ? { path: found } : { missing: `no file under ${root} ends in ${sessionId}.jsonl` };
 }
 
+/** The most of a transcript's start a handle lookup reads, so a long session costs no whole-file read (issue #798). */
+const HANDLE_SCAN_BYTES = 1024 * 1024;
+
+/** The injected identity appears among the transcript's first entries, never after a conversation has started. */
+const HANDLE_SCAN_LINES = 64;
+
+/** The line a session's identity injection writes: `Your agent handle is cc-…`, or pi's name form. */
+const INJECTED_HANDLE = /\bYour agent (?:handle|name) is ([a-z][a-z0-9_-]{0,31})(?![a-z0-9_-])/;
+
+/** Claude Code's SessionStart context marker, which no ordinary user message carries. */
+const SESSION_START_CONTEXT = 'SessionStart hook additional context';
+
+/** A line whose message role is the system prompt pi writes. */
+const SYSTEM_ROLE = /"role"\s*:\s*"system"/;
+
+/**
+ * The signing handle a Claude Code or pi transcript carries at its start, or
+ * undefined when the file is missing, unreadable or holds no injected line
+ * (issue #798). It reads only a bounded prefix and returns only the captured
+ * handle, never any other transcript text. A name, tab label or environment
+ * value is no substitute: only Claude Code's SessionStart context or a system
+ * role line counts.
+ */
+export function transcriptHandle(file: string): string | undefined {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch {
+    return undefined;
+  }
+  try {
+    const buffer = Buffer.alloc(HANDLE_SCAN_BYTES);
+    const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    for (const line of buffer.subarray(0, read).toString('utf8').split('\n').slice(0, HANDLE_SCAN_LINES)) {
+      if (!line.includes(SESSION_START_CONTEXT) && !SYSTEM_ROLE.test(line)) continue;
+      const handle = INJECTED_HANDLE.exec(line)?.[1];
+      if (handle) return handle;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** herdr's agent_session for a pane, as a kind and a value. */
 export function sessionFrom(agentSession: unknown): ChildSession | undefined {
   const value = sessionValueFrom(agentSession);

@@ -602,6 +602,13 @@ export interface ChildRecord {
   /** The child's transcript file, when its harness keeps one. Kept after exit. */
   readonly transcript?: string;
   /**
+   * The handle the session signs with, read only from the identity line its
+   * harness injects at the start of its transcript (issue #798). Absent when
+   * the transcript is missing, unreadable or carries no such line. Written
+   * only by `src/core/turn.ts`.
+   */
+  readonly handle?: string;
+  /**
    * Why a child on this machine has no transcript yet, such as a Claude Code
    * session that has not had its first turn. Cleared once the file is found.
    */

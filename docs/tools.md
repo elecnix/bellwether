@@ -92,15 +92,17 @@ A session that retires or stops can't start a workflow meanwhile. Its daemon hol
 
 Give `search_agent` keywords in `query`, and it returns the live agents that match, best first. It asks the herdr server on this machine and on every saved herdr machine for their agents, tabs and workspaces, so a caller never reads herdr's JSON. `machine` limits the search to one machine. `limit` sets how many results appear: 5 by default, at most 50.
 
-For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The caller's peer book records whether the caller has the agent's address.
+For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
+
+Only Claude Code and pi inject that line. A missing or unreadable transcript, or one without the line, leaves the handle out; Bellwether never infers one from a name, a tab label or the environment.
 
 The ranking is BM25 over these fields, with a weight for each:
 
 | Field | Weight | What it holds |
 | -- | -- | -- |
 | tab | 3 | the herdr tab label |
-| name | 3 | the name that herdr reports for the agent, and each name a child record or the knowledge entry gives it |
-| id | 3 | each child id, the harness session, the pane, the tab and the knowledge entry key |
+| name | 3 | the name that herdr reports for the agent, each name a child record or the knowledge entry gives it, and the signing handle |
+| id | 3 | each child id, the signing handle, the harness session, the pane, the tab and the knowledge entry key |
 | place | 1.5 | the folder, the repository, the branch and the workspace label |
 | knowledge | 1 | the paragraph from the `knowledge` field of `agent_patch` |
 | machine | 1 | `local`, or the saved machine's label |
@@ -108,7 +110,7 @@ The ranking is BM25 over these fields, with a weight for each:
 
 A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id or a session id, only that agent matches, and its parts do not also match other agents that share them. Equal scores sort this machine first, then by machine and pane.
 
-Each result lists the agent's name, harness, status, machine, pane, tab label, score and the fields that matched. Each result then states how the caller can contact the agent:
+Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Each result then states how the caller can contact the agent:
 
 - `this is you`, for the calling session;
 - `your child`, with its child id, which `agent_send` and `agent_read` take;

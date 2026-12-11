@@ -70,6 +70,31 @@ test('a Claude session with no file gives no path and says which file it expecte
   assert.match(found.missing ?? '', /first turn/);
 });
 
+test('a transcript gives its injected Claude Code or pi signing handle, and never an inferred one', async (t) => {
+  const root = scratch(t);
+  const file = path.join(root, 'session.jsonl');
+  const { transcriptHandle } = await import('../../src/core/transcript.ts') as { transcriptHandle?: (file: string) => string | undefined };
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'SessionStart hook additional context: Your agent handle is cc-example-newt-15.' } })}\n`);
+  assert.equal(transcriptHandle?.(file), 'cc-example-newt-15');
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'message', message: { role: 'system', content: 'Your agent name is pi-example-newt-16.' } })}\n`);
+  assert.equal(transcriptHandle?.(file), 'pi-example-newt-16');
+  fs.writeFileSync(file, `${JSON.stringify({ name: 'cc-inferred-name', message: { role: 'user', content: 'A commit signed cc-inferred-name is not an injection.' } })}\n`);
+  assert.equal(transcriptHandle?.(file), undefined);
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Your agent handle is cc-typed-by-hand-17.' } })}\n`);
+  assert.equal(transcriptHandle?.(file), undefined, 'a user line with no SessionStart marker is not an injection');
+  assert.equal(transcriptHandle?.(path.join(root, 'missing.jsonl')), undefined);
+});
+
+test('an injected handle beyond the bounded prefix is not recorded', async (t) => {
+  const root = scratch(t);
+  const file = path.join(root, 'beyond-prefix.jsonl');
+  const { transcriptHandle } = await import('../../src/core/transcript.ts') as { transcriptHandle?: (file: string) => string | undefined };
+  const first = JSON.stringify({ type: 'user', message: { role: 'user', content: 'x'.repeat(1024 * 1024) } });
+  const identity = JSON.stringify({ type: 'user', message: { role: 'user', content: 'SessionStart hook additional context: Your agent handle is cc-example-prefix-20.' } });
+  fs.writeFileSync(file, `${first}\n${identity}\n`);
+  assert.equal(transcriptHandle?.(file), undefined, 'only the first 64 lines and 1 MiB are read');
+});
+
 test('a lookup with no session, or for a harness with no transcript, says so', () => {
   assert.deepEqual(locateTranscript('claude-code', undefined, '/tmp'), { missing: 'herdr has not reported the session yet' });
   assert.match(locateTranscript('other', 'abc', '/tmp').missing ?? '', /no transcript for the other harness/);

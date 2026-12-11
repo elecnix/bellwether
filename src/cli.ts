@@ -78,6 +78,7 @@ import { resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
+import { backfillKnowledgeHandles } from './core/knowledge-lineage.ts';
 import { checkKnowledgeShape, knowledgeFindings } from './core/knowledge-shape.ts';
 import { knowledgeName, type KnowledgeEntry } from './core/knowledge.ts';
 import { knowledgeResumable, knowledgeUnresumable, searchKnowledge } from './core/store/rules.ts';
@@ -1279,6 +1280,7 @@ function knowledgeResultLines(entry: KnowledgeEntry): string[] {
   lines.push(`  ${entry.description ? entry.description.text : '(no description: a search finds it by its name, its repository, its folder, its machine and its lineage)'}`);
   const facts = [
     entry.knownAsOf ? `last working turn ${entry.knownAsOf}` : 'no working turn recorded',
+    ...(entry.handle ? [`handle ${entry.handle}`] : []),
     ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : 'the agent'}`] : []),
     ...(entry.contextTokens === undefined ? [] : [`a resume loads about ${Math.round(entry.contextTokens / 1000)}k tokens`]),
   ];
@@ -1332,6 +1334,7 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     const limitFlag = flags['limit'];
     const limit = limitFlag === undefined ? 10 : Number(limitFlag);
     if (!Number.isInteger(limit) || limit < 1) throw new Error(`knowledge search --limit needs a whole number of results, and ${String(limitFlag)} is not one`);
+    backfillKnowledgeHandles();
     const found = searchKnowledge(store().knowledgeEntries(), positional);
     const shown = found.slice(0, limit);
     if (flags['json'] === true) {

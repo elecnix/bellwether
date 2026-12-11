@@ -44,7 +44,7 @@ The code under `src/` comes to about 64,000 lines, and the tests to as many agai
 
 At four places, the code stores one idea in several forms. Most open defects trace to one of them.
 
-1. **A session has five names.** A child id, a peer address, a pane id, a name and the harness's own session id each identify it somewhere, and each lookup resolves them its own way. A freed session that a person resumes comes back under none of the names its peers hold ([#643](https://github.com/elecnix/bellwether/issues/643)). A spawned child resumed by hand keeps its record on a dead connection ([#562](https://github.com/elecnix/bellwether/issues/562)).
+1. **A session has six names.** A child id, a peer address, a pane id, a name, the harness's own session id and the signing handle each identify it somewhere, and each lookup resolves them its own way. A freed session that a person resumes comes back under none of the names its peers hold ([#643](https://github.com/elecnix/bellwether/issues/643)). A spawned child resumed by hand keeps its record on a dead connection ([#562](https://github.com/elecnix/bellwether/issues/562)).
 2. **A relation has five stores.** The `children` list, the `freed` list, the peer books, the adoption claims and the relay records each say who relates to whom. A change must update each of them on two machines. Missing one store leaves a pane nobody can adopt ([#483](https://github.com/elecnix/bellwether/issues/483)).
 3. **A session has five queues.** The outbox stores events for a parent, and the spool stores reports. The child record stores messages to a child. A watch has an inbox, and the relay has an outbox on the far machine. Each has its own cursor, its own receipt and its own failure ([#485](https://github.com/elecnix/bellwether/issues/485), [#486](https://github.com/elecnix/bellwether/issues/486)).
 4. **The tool list grew by one verb per attribute.** Depth, watch thresholds and the knowledge paragraph each have a tool. The tool list has two verbs that move a session to another machine, and two tools that search.
@@ -59,7 +59,7 @@ A machine runs one daemon, with one home and one herdr session. The daemon is th
 
 ### 2. Session
 
-A session is one harness conversation, identified by its harness kind and its session id. That pair is its identity for as long as its transcript exists. Any other name is an alias. A child id, a peer address, a pane and a label each resolve to a session through one resolver. A hello from an adapter binds by session before anything else.
+A session is one harness conversation, identified by its harness kind and its session id. That pair is its identity for as long as its transcript exists. Any other name is an alias. A child id, a peer address, a pane, a label and the signing handle each resolve to a session through one resolver. A hello from an adapter binds by session before anything else.
 
 ### 3. Run
 

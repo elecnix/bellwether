@@ -41,6 +41,14 @@ test('a whole id finds its agent alone: a child id, a session, a pane with its m
   assert.deepEqual(order('vandenberg'), ['vandenberg/w1:p1']);
 });
 
+test('a signing handle matches as both a name and an exact id', () => {
+  const signed = facts({ paneId: 'w1:p6', handle: 'cc-example-newt-18' } as Partial<AgentFacts> & Pick<AgentFacts, 'paneId'>);
+  const other = facts({ paneId: 'w1:p7', name: 'cc-example' });
+  const hits = rankAgents([other, signed], 'cc-example-newt-18');
+  assert.equal(hits[0]?.agent.paneId, 'w1:p6');
+  assert.deepEqual(hits[0]?.matched, ['name', 'id']);
+});
+
 test('the knowledge entry\'s repository and branch, and the workspace label, are searched', () => {
   assert.deepEqual(order('your-attention staging'), ['local/w2:p3']);
   assert.deepEqual(order('lab printer'), ['vandenberg/w1:p1']);

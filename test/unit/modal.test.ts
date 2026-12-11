@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MODAL_LINE_LIMIT, detectModal } from '../../src/core/modal.ts';
 import { parseScreen } from '../../src/core/screen.ts';
-import { CHANNEL_ACCEPT_SELECTED, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED } from '../fixtures/claude-screens.ts';
+import { ACCOUNT_MISMATCH, CHANNEL_ACCEPT_SELECTED, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED } from '../fixtures/claude-screens.ts';
 import { CLAUDE_NUMBERED_DRAFT, CODEX_TWO_LINE_DRAFT, TRUST_DIMMED_HINT } from '../fixtures/ghost-screens.ts';
 
 const PI_PROMPT = `
@@ -51,6 +51,17 @@ test('the folder-trust question is a modal, and its line tells it apart from a p
 
 test('the development-channel question is a modal, named by its first line', () => {
   assert.equal(detectModal(CHANNEL_ACCEPT_SELECTED), 'WARNING: Loading development channels');
+});
+
+test('the account-mismatch dialog is a modal, with either option selected (issue #795)', () => {
+  assert.equal(detectModal(ACCOUNT_MISMATCH), 'This session belongs to another account');
+  const second = ACCOUNT_MISMATCH.replace(' ❯ Exit Claude Code', '   Exit Claude Code').replace('   Copy to API key (apiKeyHelper) and continue', ' ❯ Copy to API key (apiKeyHelper) and continue');
+  assert.equal(detectModal(second), 'This session belongs to another account');
+});
+
+test('the account-mismatch title in a finished answer is not a modal (issue #795)', () => {
+  const answer = `⏺ This session belongs to another account\n\nExit Claude Code\nCopy to API key (apiKeyHelper) and continue\n${CLAUDE_PROMPT}`;
+  assert.equal(detectModal(answer), undefined);
 });
 
 test('a pi select list is a modal, named by its question', () => {

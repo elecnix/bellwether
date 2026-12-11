@@ -343,7 +343,7 @@ function writePiRoutes(root: string): () => void {
         'example-router': {
           launcher: ['example-router', '--yes'],
           tierArgs: ['--model', '{tier}'],
-          tiers: ['example-front'],
+          tiers: ['example-front', 'example-fast'],
           defaultTier: 'example-front',
           harnesses: ['pi'],
         },
@@ -367,6 +367,18 @@ test('a consultation resumed with via none leaves the route its card names, and 
   assert.equal(child.route, undefined, 'the switch took the consultation off its route, so it runs on the account its session started with');
   assert.doesNotMatch(String(space.world.panes.get(child.paneId)?.typed), /example-router/, 'no launcher went on the launch line');
   assert.equal(store().knowledge(written.key)?.card.route, undefined, 'the card follows, so a resume after a daemon restart does not replay the route');
+});
+
+test('a consultation resumes on the tier its card records, not the route\'s default (issue #802)', async (t) => {
+  const space = await room(t);
+  t.after(writePiRoutes(space.root));
+  const written = entry(space, {}, { route: 'example-router', routeTier: 'example-fast' });
+  await spawn(space, { resume: written.key, name: 'consult-tier' });
+
+  const child = children(space)[0];
+  assert.ok(child);
+  assert.deepEqual(child.route, { name: 'example-router', tier: 'example-fast' }, 'the consultation keeps the tier the session last ran on');
+  assert.match(String(space.world.panes.get(child.paneId)?.typed), /--model example-fast/);
 });
 
 test('a consultation resumed with a route takes it, even when its card names none (issue #799)', async (t) => {

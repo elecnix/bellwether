@@ -418,7 +418,9 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
   const launch: { via?: string; model?: string; provider?: string } = via === undefined
     ? {
         ...(entry.card.route ? { via: entry.card.route } : {}),
-        ...(entry.card.model ? { model: entry.card.model.model, provider: entry.card.model.provider } : {}),
+        // A route's tier belongs to the session's launch, so a resume on the card's
+        // route starts on that tier rather than on the route's default (issue #802).
+        ...(entry.card.model ? { model: entry.card.model.model, provider: entry.card.model.provider } : entry.card.routeTier ? { model: entry.card.routeTier } : {}),
       }
     : {
         via,
@@ -593,7 +595,7 @@ export async function knowledgeResumeForRelay(deps: RelayConsultDeps, ask: Relay
         depth: ask.depth,
         ...(cwd ? { cwd } : {}),
         session,
-        ...(entry.card.route ? { route: { name: entry.card.route } } : {}),
+        ...(entry.card.route ? { route: { name: entry.card.route, ...(entry.card.routeTier ? { tier: entry.card.routeTier } : {}) } } : {}),
         ...(entry.card.model ? { model: { provider: entry.card.model.provider, id: entry.card.model.model } } : {}),
       },
       { ...(deps.herdrSession ? { herdrSession: deps.herdrSession } : {}), ...(deps.hooks ? { hooks: deps.hooks } : {}), ...(deps.connect ? { connect: deps.connect } : {}), machine: 'this machine' },

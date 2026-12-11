@@ -233,3 +233,17 @@ test('a launch that a restart or resume chose reaches its entry card', (t) => {
   assert.deepEqual(store().knowledge('pi:ses-1')?.card.model, { provider: 'example-provider', model: 'example-model' });
   assert.equal(learnLaunch('pi:unknown', {}), undefined, 'a launch learns nothing for a session no entry describes');
 });
+
+test('a card keeps the tier its route started on, so a resume keeps it too (issue #802)', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('claude-code', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child({ kind: 'claude', harness: 'claude-code', route: { name: 'example-router', tier: 'example-fast' } }));
+  assert.equal(store().knowledge('claude:ses-1')?.card.routeTier, 'example-fast');
+  learnChild(parent, child({ kind: 'claude', harness: 'claude-code', route: { name: 'example-router' } }));
+  assert.equal(store().knowledge('claude:ses-1')?.card.routeTier, undefined, 'a route with no tier leaves the card none');
+  learnLaunch('claude:ses-1', { route: { name: 'example-router', tier: 'example-deep' } });
+  assert.equal(store().knowledge('claude:ses-1')?.card.routeTier, 'example-deep', 'a launch writes the tier it started on');
+  learnLaunch('claude:ses-1', {});
+  assert.equal(store().knowledge('claude:ses-1')?.card.route, undefined);
+  assert.equal(store().knowledge('claude:ses-1')?.card.routeTier, undefined, 'a bare launch clears the tier with the route');
+});

@@ -65,6 +65,7 @@ export function cardOfChild(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' 
     cwd: child.cwd ?? '',
     ...place,
     ...(child.route ? { route: child.route.name } : {}),
+    ...(child.route?.tier ? { routeTier: child.route.tier } : {}),
     ...(child.model ? { model: { provider: child.model.provider, model: child.model.id } } : {}),
   };
 }
@@ -314,8 +315,14 @@ function addStage(entry: KnowledgeEntry, relation: KnowledgeRelation): void {
 export function learnLaunch(key: string, launch: Pick<ChildRecord, 'route' | 'model'>): KnowledgeEntry | undefined {
   if (!store().knowledge(key)) return undefined;
   return store().updateKnowledge(key, (kept) => {
-    if (launch.route) kept.card.route = launch.route.name;
-    else delete kept.card.route;
+    if (launch.route) {
+      kept.card.route = launch.route.name;
+      if (launch.route.tier) kept.card.routeTier = launch.route.tier;
+      else delete kept.card.routeTier;
+    } else {
+      delete kept.card.route;
+      delete kept.card.routeTier;
+    }
     if (launch.route || !launch.model) delete kept.card.model;
     else kept.card.model = { provider: launch.model.provider, model: launch.model.id };
   });
@@ -340,10 +347,12 @@ function keepCard(entry: KnowledgeEntry, card: KnowledgeCard, launch: 'record' |
     ...(card.repo ? { repo: card.repo } : {}),
     ...(card.branch ? { branch: card.branch } : {}),
     ...(card.route ? { route: card.route } : {}),
+    ...(card.routeTier ? { routeTier: card.routeTier } : {}),
     ...(card.model ? { model: card.model } : {}),
   };
   if (launch === 'record') {
     if (!card.route) delete entry.card.route;
+    if (!card.routeTier) delete entry.card.routeTier;
     if (!card.model) delete entry.card.model;
   }
 }

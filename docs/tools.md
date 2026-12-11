@@ -304,7 +304,7 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | -- | -- | -- |
 | report | The child calls `parent_report`. | none |
 | idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the last message of the turn, or the error that ended it (see [A turn that failed](#a-turn-that-failed)). | 5 s |
-| blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
+| blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle` or `done`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
 | stuck | The child's harness shows one tool call open past the threshold, whatever herdr reports, and the event gives the tool, the call's command and how long it has run. Or herdr has no status for the child and its turn has been quiet past the threshold, and the event gives herdr's status, the transcript's size and growth since the last look, and how long the child has been quiet. A working child outside any call is mid-turn and never stuck. The `inactive` event carries that news. | 10 min |
 | inactive | No status change, output, new turn or report for the child's inactivity threshold, which the `watch` field of `agent_patch` changes on a live child. | none |
 | exited | The pane exits or closes, or the harness ends and leaves its pane open. | none |
@@ -393,11 +393,11 @@ herdr reports `idle` for a harness that waits on a dialog it never reported, so 
 
 - A pi child's own Bellwether extension tells the daemon when pi opens and closes a dialog, from pi's `ui_prompt_start` and `ui_prompt_end` events, which pi 0.84.4 added. That covers any dialog an extension raises through `ctx.ui`.
 - A Claude Code child starts with settings of its own, passed with `--settings`, that add one `Notification` hook. Claude Code runs it for a permission dialog (`permission_prompt`) and for an MCP server's form or link (`elicitation_dialog`, `elicitation_url_dialog`), about 6 s after the dialog opens if nobody answered it first. The hook tells the daemon, and the `blocked` event carries Claude Code's own line, such as `Claude needs your permission to use Bash`. The record keeps the dialog open until herdr reports the child working again, or leaving `blocked`. The settings add to the operator's `~/.claude/settings.json` without editing it, and since the hook doesn't print a decision, the dialog waits for the operator. A route that supplies a settings document of its own merges that document into this file, so the child still gets one `--settings` ([settings for a harness on a route](routes.md#settings-for-a-harness-on-a-route)).
-- When neither source has named a dialog, the watcher reads the screen once before it sends `idle`. It recognizes a selection list with a marked option, or a y/n question, near the bottom of the screen.
+- When neither source has named a dialog, the watcher reads the screen once before it sends `idle`. It recognizes a selection list with a marked option, or a y/n question, near the bottom of the screen. It also recognizes Claude Code's account-mismatch question, whose two unnumbered choices have no confirm or cancel hint, and reports it as blocked when herdr says the child is idle or done. Bellwether never answers it: which account a session uses is the operator's choice.
 
 The screen check has four limits:
 
-- It misses a dialog with no marked option, such as a free-text box.
+- It misses a dialog with no marked option, such as a free-text box, apart from the account-mismatch question above.
 - It reads the screen once per turn, so it misses a dialog that opens after `idle` went out. The Claude Code hook reports that one.
 - A dialog it found counts as open until herdr reports a new status, even after someone answers it.
 - A finished answer that ends in a y/n question reads as a dialog.

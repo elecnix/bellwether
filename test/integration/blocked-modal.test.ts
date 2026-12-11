@@ -17,7 +17,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { startDaemon, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { CLAUDE_PROMPT, PERMISSION_QUESTION } from '../fixtures/claude-screens.ts';
+import { ACCOUNT_MISMATCH, CLAUDE_PROMPT, PERMISSION_QUESTION } from '../fixtures/claude-screens.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { CODEX_TWO_LINE_DRAFT, paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
@@ -214,11 +214,29 @@ test('a Claude Code permission question that herdr calls idle reads blocked, nam
   }
 });
 
-test('a child at its prompt after a finished turn reads idle', async () => {
+test('a Claude Code account-mismatch dialog that herdr calls done reads blocked once, with its title, and nothing is typed (issue #795)', async () => {
   const r = await rig(new Pane('working', CLAUDE_PROMPT), { kind: 'claude', harness: 'claude-code', lastStatus: 'working' });
   try {
     await sleep(50);
-    r.pane.set('idle');
+    r.pane.set('done', ACCOUNT_MISMATCH);
+    await until('the blocked event', () => r.published.length > 0);
+    await sleep(200);
+    assert.deepEqual(r.published.map((entry) => entry.event), ['blocked'], 'a dialog is blocked even when herdr says done');
+    assert.match(r.published[0]?.text ?? '', /blocked on a dialog after \d+s: This session belongs to another account\n/);
+    assert.equal(r.record()?.lastStatus, 'done');
+    assert.equal(r.record()?.prompt?.source, 'screen');
+    assertNoInput(r);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a finished answer that mentions the account-mismatch title reads idle, not blocked (issue #795)', async () => {
+  const answer = `⏺ This session belongs to another account, so I stopped.\n\n${CLAUDE_PROMPT}`;
+  const r = await rig(new Pane('working', CLAUDE_PROMPT), { kind: 'claude', harness: 'claude-code', lastStatus: 'working' });
+  try {
+    await sleep(50);
+    r.pane.set('done', answer);
     await until('the idle event', () => r.published.length > 0);
     await sleep(200);
     assert.deepEqual(r.published.map((entry) => entry.event), ['idle']);
@@ -228,6 +246,23 @@ test('a child at its prompt after a finished turn reads idle', async () => {
     await r.stop();
   }
 });
+
+for (const status of ['idle', 'done'] as const) {
+  test(`a child at its prompt after a finished turn reads idle when herdr says ${status}`, async () => {
+    const r = await rig(new Pane('working', CLAUDE_PROMPT), { kind: 'claude', harness: 'claude-code', lastStatus: 'working' });
+    try {
+      await sleep(50);
+      r.pane.set(status);
+      await until('the idle event', () => r.published.length > 0);
+      await sleep(200);
+      assert.deepEqual(r.published.map((entry) => entry.event), ['idle']);
+      assert.equal(r.record()?.prompt, undefined);
+      assertNoInput(r);
+    } finally {
+      await r.stop();
+    }
+  });
+}
 
 test('a child idle with two lines typed into its box reads idle, not blocked (issue #164)', async () => {
   const r = await rig(new Pane('working', CLAUDE_PROMPT), { kind: 'claude', harness: 'claude-code', lastStatus: 'working' });

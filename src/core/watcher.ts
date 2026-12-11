@@ -1403,8 +1403,9 @@ export class Watcher {
         continue;
       }
       if (event === 'idle') {
-        // herdr reports a harness that waits on a dialog as idle when the
-        // harness never told it otherwise, as pi does for an extension's dialog.
+        // herdr reports a harness that waits on a dialog as idle or done when
+        // the harness never told it otherwise, as pi does for an extension's
+        // dialog and Claude Code does for its account-mismatch question.
         // TODO(api): the screen tells a finished turn from a dialog for a harness
         // that does not report its prompts. A child whose harness reported one
         // never gets here: the open prompt holds idle back. pi's ui_prompt_start

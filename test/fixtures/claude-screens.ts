@@ -71,6 +71,22 @@ export const PERMISSION_QUESTION = ` Bash command
    2. No, and tell Claude what to do differently (esc)
 `;
 
+/**
+ * Claude Code's account-mismatch dialog, with a placeholder instead of an
+ * account name. It has two unnumbered options and no confirm or cancel hint.
+ * Only the operator may answer it (issue #795).
+ */
+export const ACCOUNT_MISMATCH = ` This session belongs to another account
+
+ Started as    <account>
+ Using         API key (apiKeyHelper)
+
+ To go back, exit, turn the API key on or off (shell, settings, or /config in a new session), then resume.
+
+ ❯ Exit Claude Code
+   Copy to API key (apiKeyHelper) and continue
+`;
+
 // The two questions below are built from the dialog strings in Claude Code
 // 2.1.332's build (its title, question and option labels), laid out as its
 // permission dialogs draw: a tool header, the call, the reason, the question

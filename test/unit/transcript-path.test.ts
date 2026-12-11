@@ -85,6 +85,16 @@ test('a transcript gives its injected Claude Code or pi signing handle, and neve
   assert.equal(transcriptHandle?.(path.join(root, 'missing.jsonl')), undefined);
 });
 
+test('an injected handle beyond the bounded prefix is not recorded', async (t) => {
+  const root = scratch(t);
+  const file = path.join(root, 'beyond-prefix.jsonl');
+  const { transcriptHandle } = await import('../../src/core/transcript.ts') as { transcriptHandle?: (file: string) => string | undefined };
+  const first = JSON.stringify({ type: 'user', message: { role: 'user', content: 'x'.repeat(1024 * 1024) } });
+  const identity = JSON.stringify({ type: 'user', message: { role: 'user', content: 'SessionStart hook additional context: Your agent handle is cc-example-prefix-20.' } });
+  fs.writeFileSync(file, `${first}\n${identity}\n`);
+  assert.equal(transcriptHandle?.(file), undefined, 'only the first 64 lines and 1 MiB are read');
+});
+
 test('a lookup with no session, or for a harness with no transcript, says so', () => {
   assert.deepEqual(locateTranscript('claude-code', undefined, '/tmp'), { missing: 'herdr has not reported the session yet' });
   assert.match(locateTranscript('other', 'abc', '/tmp').missing ?? '', /no transcript for the other harness/);

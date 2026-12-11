@@ -16,15 +16,9 @@ A resume as a new child, an adoption and a teleport each give the agent another 
 
 An entry records a resume card, which gives the harness, the session, the machine, that machine's id, the working directory, the repository, the branch, the launcher route and the model pair.
 
-A description keeps the four parts joined into one paragraph, with the writer and the time written.
+A description keeps the four parts joined into one paragraph, with the writer and the time written. Recency is `knownAsOf`, the end of the last working turn, plus the token count of the context at that turn. The transcript fields give its path and whether the last check found the file, and the lineage keeps the last ten stages of the agent's life, newest first.
 
-Recency is `knownAsOf`, the end of the last working turn, plus the token count of the context at that turn.
-
-The transcript fields give its path and whether the last check found the file.
-
-The signing handle is the name a session signs with on a commit, a pull request or a card. Bellwether reads it only from the identity line Claude Code or pi injects at the start of the transcript. A missing or unreadable transcript, or one without the line, leaves the field out, and no name or label replaces it.
-
-The lineage keeps the last ten stages of the agent's life, newest first.
+The handle is a session's signature. A session signs with it on a commit, a pull request or a card. Bellwether reads it only from the identity line Claude Code or pi injects at the start of the transcript. A missing or unreadable transcript, or one without the line, leaves the field out, and no name or label replaces it.
 
 ## The description
 
@@ -91,19 +85,21 @@ The entry keeps the ten newest, and a hello that repeats a stage fills no slot.
 
 ## Search
 
-`bellwether knowledge search` answers with the entries that contain every term it receives. Matching ignores case.
+Case does not matter.
 
-The command looks for a term in the four parts of the description, every name the agent went by, its child ids, its signing handle, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
+`bellwether knowledge search` answers with the entries that contain every term it receives.
 
-A daemon that starts reads the handle into entries written before this field existed, when the entry's recorded transcript is still on disk. `bellwether knowledge search` does the same before its own search when no daemon writes the entry.
+Matching covers the four parts of the description, every name the agent went by, its child ids, its signing handle, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
 
-With no term it lists every entry. `--json` prints the entries themselves, and `--limit` caps how many the text form shows.
+At its next start, the daemon backfills entries written before this field existed when their transcript remains on disk. The command does the same with no daemon.
 
-A result leads with the paragraph. It then gives the date of the last working turn, the date and writer of the description, the context a resume would load, the harness with its route and model pair, the repository and branch, the machine, the newest stage of the lineage, and the command that resumes the agent.
+No term lists every entry. `--json` prints the entries themselves, and `--limit` caps how many the text form shows.
 
-The store keeps the ranking, not a backend, so every reader of a home's entries answers alike.
+Each result leads with the paragraph. It then gives the date of the last working turn, the date and writer of the description, the context a resume would load, the harness with its route and model pair, the repository and branch, the machine, the newest stage of the lineage, and the command that resumes the agent.
 
-A described entry whose transcript a check found comes first. Next comes a described entry whose transcript has gone. An entry nothing describes comes last, whatever its date: a paragraph that says when to skip an agent helps a reader more than a recent session that states nothing. Inside a group, the newest working turn comes first, then the newest description, then the key.
+Ranking comes from the store, not a backend, so every reader of a home's entries answers alike.
+
+Described entries whose transcript a check found come first. Next come described entries whose transcript has gone. An entry nothing describes comes last, whatever its date: a paragraph that says when to skip an agent helps a reader more than a recent session that states nothing. Inside a group, the newest working turn comes first, then the newest description, then the key.
 
 Search prints an entry whose transcript has gone as not resumable, and it leaves out the command that would resume it. A search promises only what a check found.
 

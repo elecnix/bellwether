@@ -122,6 +122,20 @@ test('a search finds a retired agent by its description after the record, the ar
   assert.match(text.stdout, /consult: bellwether knowledge consult pi:/);
 });
 
+test('a search backfills an existing entry from the signing handle in its transcript', async (t) => {
+  const space = await room(t);
+  const written = entry(space);
+  const handle = 'pi-example-newt-21';
+  fs.writeFileSync(space.file, `${JSON.stringify({ type: 'message', message: { role: 'system', content: `Your agent name is ${handle}.` } })}\n`);
+  assert.equal(written.handle, undefined, 'the entry predates handle capture');
+
+  const found = await cli(space.home, ['search', handle, '--json']);
+  assert.equal(found.code, 0, found.stderr);
+  const answer = JSON.parse(found.stdout) as SearchAnswer;
+  assert.deepEqual(answer.entries.map((each) => each.key), [written.key]);
+  assert.equal(store().knowledge(written.key)?.handle, handle, 'the backfill persists on the entry');
+});
+
 test('an entry with no description is found by its repository and ranked below one that wrote a paragraph', async (t) => {
   const space = await room(t);
   const described = entry(space);

@@ -8,8 +8,8 @@ import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
-import { AGENT_PATCH_TOOL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
+import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
@@ -1295,7 +1295,7 @@ function describeMetadata(target: { self: true; record: ParentRecord; own?: Chil
   const card = own?.session?.value && hostOf(own) === LOCAL_HOST ? { kind: own.kind, session: own.session.value } : cardOfSession(record);
   return [
     `This session${own ? `, ${own.name} (child ${own.id}),` : ` (${record.id})`} has:`,
-    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants),
+    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants ?? record.depthGrants),
     knowledgeLine(store().knowledge(knowledgeKey(card.kind, card.session))),
     own ? `${watchReadLine(own)}, as your parent set them` : 'watch: no parent watches this session',
   ].join('\n');
@@ -1313,7 +1313,10 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}, so there is no session to patch.`);
   // A target that gives the caller's own name, id or pane patches the caller itself.
   const own = childOfCaller(caller);
-  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent));
+  // A freed session has no parent to grant it depth, so it raises its own ceiling (issue #796). Its peer book keeps the name and address it answers to.
+  const freedBook = own ? undefined : freedSelf(record, caller);
+  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent)) || (freedBook !== undefined && (patch.agent === freedBook.name || patch.agent === freedBook.address));
+  const freed = self ? freedBook : undefined;
   let child: ChildRecord | undefined;
   if (!self) {
     child = resolve(record, patch.agent as string);
@@ -1327,7 +1330,8 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   // Every field is checked before any is written, and the refusals arrive together.
   const refusals: string[] = [];
   if (self) {
-    if (patch.depth) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && !freed) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && freed && patch.depth.levels < 1) refusals.push(FREED_DEPTH_ZERO_REFUSAL);
     if (patch.watch !== undefined) refusals.push(SELF_WATCH_REFUSAL);
   } else if (child) {
     if (patch.depth) {
@@ -1360,7 +1364,7 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
     return describeMetadata(self ? { self: true, record, ...(own ? { own: own.child } : {}), caller } : { self: false, child: child as ChildRecord });
   }
 
-  const label = self ? (own ? own.child.name : 'This session') : (child as ChildRecord).name;
+  const label = self ? (own ? own.child.name : (freed?.name ?? 'This session')) : (child as ChildRecord).name;
   const outcomes: string[] = [];
   const lines: string[] = [];
   const step = async (field: string, act: () => Promise<{ outcome: string; text: string }>): Promise<void> => {
@@ -1385,6 +1389,13 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
       const waiting = after?.depthFarGrants?.[after.depthFarGrants.length - 1];
       if (waiting && ceiling <= before) return { outcome: `depth ${waiting.ceiling} pending on machine ${waiting.host}`, text };
       return { outcome: ceiling > before ? `depth ceiling raised to ${ceiling}` : `depth answered, ceiling still ${ceiling}`, text };
+    });
+  }
+  if (patch.depth && freed) {
+    const depth = patch.depth;
+    await step('depth', async () => {
+      const raised = raiseOwnDepth(ctx.parentId, label, depth.levels, depth.reason);
+      return { outcome: raised.after > raised.before ? `depth ceiling raised to ${raised.after}` : `depth ceiling still ${raised.after}`, text: raised.text };
     });
   }
   if (patch.knowledge !== undefined) {

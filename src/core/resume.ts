@@ -22,6 +22,7 @@ import { keepCrossing } from './requests.ts';
 import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
+import { learnTranscript } from './knowledge-lineage.ts';
 import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, tabStart, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
@@ -484,6 +485,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   });
 
   const saved = readParent(parent.id)?.children.find((entry) => entry.id === child.id) ?? child;
+  if (saved.session?.value && saved.transcript) learnTranscript(saved, { path: saved.transcript });
   const routed = routeSource(saved.route, launch.from);
   return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(launched?.note ? { channelNote: launched.note } : {}), ...(notice ? { notice } : {}) };
 }

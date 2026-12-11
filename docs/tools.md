@@ -92,15 +92,17 @@ A session that retires or stops can't start a workflow meanwhile. Its daemon hol
 
 Give `search_agent` keywords in `query`, and it returns the live agents that match, best first. It asks the herdr server on this machine and on every saved herdr machine for their agents, tabs and workspaces, so a caller never reads herdr's JSON. `machine` limits the search to one machine. `limit` sets how many results appear: 5 by default, at most 50.
 
-For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The caller's peer book records whether the caller has the agent's address.
+For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
+
+Only Claude Code and pi inject that line. A missing or unreadable transcript, or one without the line, leaves the handle out; Bellwether never infers one from a name, a tab label or the environment.
 
 The ranking is BM25 over these fields, with a weight for each:
 
 | Field | Weight | What it holds |
 | -- | -- | -- |
 | tab | 3 | the herdr tab label |
-| name | 3 | the name that herdr reports for the agent, and each name a child record or the knowledge entry gives it |
-| id | 3 | each child id, the harness session, the pane, the tab and the knowledge entry key |
+| name | 3 | the name that herdr reports for the agent, each name a child record or the knowledge entry gives it, and the signing handle |
+| id | 3 | each child id, the signing handle, the harness session, the pane, the tab and the knowledge entry key |
 | place | 1.5 | the folder, the repository, the branch and the workspace label |
 | knowledge | 1 | the paragraph from the `knowledge` field of `agent_patch` |
 | machine | 1 | `local`, or the saved machine's label |
@@ -108,7 +110,7 @@ The ranking is BM25 over these fields, with a weight for each:
 
 A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id or a session id, only that agent matches, and its parts do not also match other agents that share them. Equal scores sort this machine first, then by machine and pane.
 
-Each result lists the agent's name, harness, status, machine, pane, tab label, score and the fields that matched. Each result then states how the caller can contact the agent:
+Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Each result then states how the caller can contact the agent:
 
 - `this is you`, for the calling session;
 - `your child`, with its child id, which `agent_send` and `agent_read` take;
@@ -274,6 +276,10 @@ A child that needs more depth calls `agent_request_depth` with the number of lev
 
 The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests and grants both cross machines. From a child whose parent runs elsewhere, a request waits in its own machine's relay outbox, the way a report does, so the parent reads it as a report. Grants to a far child go over the relay link, saved on the parent's record before they leave. On the child's machine, its daemon keeps whichever is larger, the ceiling it stored or the one it gets. Only once that answer arrives does the parent's side record the grant. If it never comes back, the reply calls the grant pending, and the link sends it again each time it comes up, so the child hears of it once its machine holds it. A machine that runs a release before 0.1.36 can't take a grant, and the refusal says so by name.
 
+### A freed agent's ceiling
+
+A freed agent sets its own depth ceiling, because its former parent stops answering `agent_request_depth`. The freeing copies the ceiling from the child record onto the agent's own record, so the agent can still spawn as deep as before. To go deeper, the agent calls `agent_patch` on itself with `depth: {levels: n}`, and its ceiling becomes its depth plus `n`. The tree it left keeps its own ceiling, which the agent's raise ignores. Raises only go up, so one to a depth within the current ceiling leaves the record as it was. Bellwether refuses `levels: 0`, which answers an open request, and an agent's own record holds none. Each raise stays on the agent's own record, and `agent_patch` with no field shows the last one. Spawning past the ceiling fails with the call that raises it. Only freed agents raise their own. Bellwether refuses the raise to any session whose parent still holds it, and that session calls `agent_request_depth` instead, which puts the request in its parent's events as a `needs-input` report.
+
 ## Patching an agent
 
 `agent_patch` changes an agent's metadata in one call. Name the fields you change, and an omitted field keeps its value. A field sent as `null` loses its value, where the schema allows it. The design is [agent-metadata.md](design/agent-metadata.md).
@@ -288,7 +294,7 @@ The child record stores each grant, recording the granter, the time, the number 
 
 | Field | This session, about itself | A parent, about its child | A parent, about a child on another machine |
 | -- | -- | -- | -- |
-| `depth` | refused: ask with `agent_request_depth` | allowed | allowed, over the relay link to that machine |
+| `depth` | refused: ask with `agent_request_depth`. A freed agent raises its own ceiling, as [A freed agent's ceiling](#a-freed-agents-ceiling) gives | allowed | allowed, over the relay link to that machine |
 | `knowledge` | allowed | allowed, and the entry says the parent wrote it | refused: that machine's daemon stores the entry |
 | `watch` | refused: the thresholds are your parent's record of you | allowed | allowed, because the thresholds are on the parent's record |
 

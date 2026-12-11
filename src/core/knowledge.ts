@@ -167,6 +167,12 @@ export interface KnowledgeEntry {
   names: string[];
   /** Every child id it answered to, newest first. */
   childIds: string[];
+  /**
+   * The handle the session signs with, read only from its transcript's
+   * injected identity line (issue #798). A search matches it as a name and as
+   * an exact id.
+   */
+  handle?: string;
   description?: KnowledgeDescription;
   /** The end of the last working turn, which is the recency a search sorts by. */
   knownAsOf?: string;
@@ -237,6 +243,11 @@ export function rememberName(entry: KnowledgeEntry, name: string): void {
 /** Record that the agent answered to this child id. */
 export function rememberChildId(entry: KnowledgeEntry, childId: string): void {
   rememberInto(entry.childIds, childId);
+}
+
+/** Record the handle the session signs with, when its transcript injected one. */
+export function rememberHandle(entry: KnowledgeEntry, handle: string | undefined): void {
+  if (handle) entry.handle = handle;
 }
 
 /**

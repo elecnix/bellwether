@@ -26,6 +26,7 @@ import { holderOf, sessionIfWhole } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
+import { ceilingOf } from './depth.ts';
 import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf } from './report.ts';
 import { childById, listParents, mutateParent, readParent } from './registry.ts';
@@ -496,7 +497,14 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   });
   // An adopted session said hello without a child id, so its own record takes the one it now has: that is how its daemon finds its peer address after the registry lets it go.
   const connected = hooks.ownRecords?.(child) ?? [];
-  for (const record of ownRecordsOf(child.session?.value, [child.id], connected)) mutateParent(record.id, (kept) => { kept.childId = child.id; kept.peerAddress = child.id; });
+  // Its ceiling was on the child record that just left, so its own record keeps it, and never a lower one (issue #796).
+  for (const record of ownRecordsOf(child.session?.value, [child.id], connected)) {
+    mutateParent(record.id, (kept) => {
+      kept.childId = child.id;
+      kept.peerAddress = child.id;
+      kept.maxDepth = Math.max(kept.maxDepth ?? 0, ceilingOf(child));
+    });
+  }
   // Its own record may hold the party as a child of its own, and that mirror would keep delivering the party's turns as a child's (issue #394). A far child's own record is on its machine, which the request above asks to drop it there.
   const dropped = host === LOCAL_HOST ? dropMirrors(child.session?.value, [child.id], party, hooks.forget, hooks.log, connected) : farDropped;
   // The claims that session left on panes here go with the mirrors it dropped there, since no parent of it stays here to end them (issue #397).

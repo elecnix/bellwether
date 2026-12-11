@@ -64,6 +64,16 @@ Bellwether types the launch line at the shell prompt of the tab it has just crea
 
 When the first turn of a routed child fails on its provider, the `idle` event names the route and says that `agent_restart` on the same route starts the child again on the same session. That restart has fixed such a child before. `bellwether doctor` prints a `warn` line for each such child until a turn finishes.
 
+## A relaunch keeps the account
+
+A resume or a restart starts a session on the route its record names, and on no other, unless the caller names one. Bellwether never picks a route because the saved model happens to be one of its tiers, and it never leaves one on its own. The operator decides the account a session runs on. A launch nobody asked for can stop the harness on a question nobody asked.
+
+When a restart would otherwise have taken a route, it refuses before it closes a pane. The refusal gives the route and the `via` that runs the child through it, or another model that keeps the child bare.
+
+Every switch is explicit. `agent_restart` takes `via none` to leave a route and `via <route>` to take one, on the same session. `agent_spawn` with `resume` does the same, and so does a knowledge entry resumed as a consultation. That entry's card records the route its session last ran on, and a resume without `via` replays it. Each restart or resume writes the card again, so a route a session left never comes back.
+
+A peer on another machine is not this daemon's to restart. It changes its own launch with `agent_restart` there, and the caller asks it to with `peer_send`. The refusal gives the peer, its machine and its address (issue [#799](https://github.com/elecnix/bellwether/issues/799)).
+
 ## A bare pi child inherits its parent's route
 
 A spawn that leaves `provider`, `model` and `via` unset starts the pi child on the provider and model of the session that spawned it. It also runs on that session's route, so the launcher supplies the key. The line looks like this:

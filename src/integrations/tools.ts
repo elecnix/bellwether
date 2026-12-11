@@ -49,7 +49,7 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
 import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
@@ -641,7 +641,11 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
 
   if (name === 'agent_spawn' && optionalString(args['resume'])) {
     const freed = freedEntry(record, optionalString(args['resume']) ?? '');
-    if (freed && !record.children.some((entry) => entry.id === freed.id)) throw new Error(freedNotice(freed));
+    if (freed && !record.children.some((entry) => entry.id === freed.id)) {
+      // A route the caller names is a launch change, and a peer changes its own (issue #799).
+      const changing = args['via'] !== undefined || args['model'] !== undefined || args['provider'] !== undefined;
+      throw new Error(changing ? peerLaunchNotice(freed) : freedNotice(freed));
+    }
     const target = optionalString(args['resume']) ?? '';
     const held = record.children.find((entry) => entry.id === target || entry.name === target || entry.session?.value === target);
     if (held && args['owns_worktree'] !== undefined) {
@@ -1544,6 +1548,9 @@ async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: C
     ...(optionalString(args['cwd']) ? { cwd: optionalString(args['cwd']) } : {}),
     ...(args['accept_undescribed'] === true ? { acceptUndescribed: true } : {}),
     ...(optionalString(args['prompt']) ? { prompt: optionalString(args['prompt']) } : {}),
+    ...(optionalString(args['via']) ? { via: optionalString(args['via']) } : {}),
+    ...(optionalString(args['model']) ? { model: optionalString(args['model']) } : {}),
+    ...(optionalString(args['provider']) ? { provider: optionalString(args['provider']) } : {}),
   };
   const lines: string[] = [];
   if (onThisMachine) {
@@ -1557,6 +1564,12 @@ async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: C
     if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model: ${answer.undelivered}`);
     lines.push(`herdr link: ${herdrLink('pane', answer.child.paneId)}`);
     return lines.join('\n');
+  }
+  // A route change is decided by the daemon on the machine that runs the child,
+  // and the consult request carries none: the refusal names the calls that
+  // change a launch there (issue #799).
+  if (request.via !== undefined || request.model !== undefined || request.provider !== undefined) {
+    throw new Error(`${target} ran on machine ${host}, and a route change needs a restart there: nothing was started. The session there runs agent_restart with via none to leave its route, or via a route to take one, and its parent or a peer asks it to.`);
   }
   if (!ctx.remote?.knowledgeResume) throw new Error(`${target} ran on machine ${host}, and this session holds no relay connection to it, so nothing was started.`);
   const answer = await resumeKnowledgeThere({ ask: (machine, ask) => (ctx.remote as NonNullable<ToolContext['remote']>).knowledgeResume!(machine, ask) }, record, request, host as string, { kind, harness: harness.harness });

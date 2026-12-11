@@ -330,3 +330,54 @@ test('a folder that has gone with cwd copies the session, reads the copy back, a
   assert.equal(store().knowledge(second.key)?.consulting, undefined, 'no marker was set for the failed copy');
   assert.equal(harnessStarts(space.fake).length, 1, 'and no second harness started');
 });
+
+/** This case's routes file: one launcher for pi, whose tier its line carries. */
+function writePiRoutes(root: string): () => void {
+  const before = process.env['BELLWETHER_ROUTES'];
+  const file = path.join(root, 'routes.json');
+  process.env['BELLWETHER_ROUTES'] = file;
+  fs.writeFileSync(
+    file,
+    `${JSON.stringify({
+      routes: {
+        'example-router': {
+          launcher: ['example-router', '--yes'],
+          tierArgs: ['--model', '{tier}'],
+          tiers: ['example-front'],
+          defaultTier: 'example-front',
+          harnesses: ['pi'],
+        },
+      },
+    }, null, 2)}\n`,
+  );
+  return () => {
+    if (before === undefined) delete process.env['BELLWETHER_ROUTES'];
+    else process.env['BELLWETHER_ROUTES'] = before;
+  };
+}
+
+test('a consultation resumed with via none leaves the route its card names, and the card follows (issue #799)', async (t) => {
+  const space = await room(t);
+  t.after(writePiRoutes(space.root));
+  const written = entry(space, {}, { route: 'example-router' });
+  await spawn(space, { resume: written.key, name: 'consult-bare', via: 'none' });
+
+  const child = children(space)[0];
+  assert.ok(child);
+  assert.equal(child.route, undefined, 'the switch took the consultation off its route, so it runs on the account its session started with');
+  assert.doesNotMatch(String(space.world.panes.get(child.paneId)?.typed), /example-router/, 'no launcher went on the launch line');
+  assert.equal(store().knowledge(written.key)?.card.route, undefined, 'the card follows, so a resume after a daemon restart does not replay the route');
+});
+
+test('a consultation resumed with a route takes it, even when its card names none (issue #799)', async (t) => {
+  const space = await room(t);
+  t.after(writePiRoutes(space.root));
+  const written = entry(space);
+  await spawn(space, { resume: written.key, name: 'consult-routed', via: 'example-router' });
+
+  const child = children(space)[0];
+  assert.ok(child);
+  assert.deepEqual(child.route, { name: 'example-router', tier: 'example-front' }, 'the switch put the consultation on the route the caller named');
+  assert.match(String(space.world.panes.get(child.paneId)?.typed), /example-router/, 'the launcher went on the launch line');
+  assert.equal(store().knowledge(written.key)?.card.route, 'example-router', 'the card follows, so the next resume replays the route the caller chose');
+});

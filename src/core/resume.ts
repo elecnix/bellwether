@@ -33,6 +33,8 @@ import { briefHoldMs, deliverBrief } from './brief-delivery.ts';
 import type { Inbox } from './send.ts';
 import type { BriefDelivery, ChildRecord, ParentRecord } from './types.ts';
 import { resolveInactiveMs } from './inactivity.ts';
+import { knowledgeKey } from './knowledge.ts';
+import { learnLaunch } from './knowledge-lineage.ts';
 
 export type { HarnessSession } from './harnesses/index.ts';
 
@@ -252,6 +254,10 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The record says how this run starts, so a later resume or restart replays
   // it, including the model a bare start named.
   recordLaunch(child, launch, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider });
+  // The card a later resume replays follows the launch this resume chose, so a
+  // route the caller left is not replayed onto the session (issue #799). A
+  // child on another machine has its card written there, by its own daemon.
+  if (hostOf(child) === LOCAL_HOST && child.session?.value) learnLaunch(knowledgeKey(kind, child.session.value), child);
 
   // 1. The record lands first, with no pane, so a crash still says what was
   // asked. Until the new tab names a pane, the run before stays ended, with

@@ -9,7 +9,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { KNOWLEDGE_LINEAGE_MAX, knowledgeKey } from '../../src/core/knowledge.ts';
 import { addRelation } from '../../src/core/knowledge.ts';
-import { cardOfChild, gitPlace, learnChild, learnFreed, learnOwn, learnTranscript, learnWorkedTurn, parentRelater, type Relater } from '../../src/core/knowledge-lineage.ts';
+import { cardOfChild, gitPlace, learnCard, learnChild, learnFreed, learnLaunch, learnOwn, learnTranscript, learnWorkedTurn, parentRelater, type Relater } from '../../src/core/knowledge-lineage.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
 import { emptyParent, saveParent } from '../../src/core/registry.ts';
 import { store } from '../../src/core/store/index.ts';
@@ -180,4 +180,56 @@ test('a resume on request and the watcher write one resumed stage between them, 
     assert.equal(lineage.length, 1, order);
     assert.deepEqual({ kind: lineage[0]?.kind, address: lineage[0]?.address, by: lineage[0]?.by, card: lineage[0]?.card }, { kind: 'resumed', address: holder.id, by: 'inbox', card: 'card-1' }, order);
   }
+});
+
+test('a card follows its child off a route, so a later resume never replays the route it left (issue #799)', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('claude-code', 'parent-session', '/work', { host: 'local' }));
+  const onRoute = child({ kind: 'claude', harness: 'claude-code', route: { name: 'example-router', tier: 'example-front' } });
+  learnChild(parent, onRoute);
+  assert.equal(store().knowledge('claude:ses-1')?.card.route, 'example-router', 'the card names the route the child runs on');
+
+  const { route: _left, ...bare } = onRoute;
+  learnChild(parent, bare as ChildRecord);
+  assert.equal(store().knowledge('claude:ses-1')?.card.route, undefined, 'a child that started bare leaves no route on its card, so a resume starts it on the account it has');
+});
+
+test('a card follows its child off a model pair the same way', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('pi', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child({ model: { provider: 'example-provider', id: 'example-model', source: 'caller' } }));
+  assert.deepEqual(store().knowledge('pi:ses-1')?.card.model, { provider: 'example-provider', model: 'example-model' });
+  learnChild(parent, child());
+  assert.equal(store().knowledge('pi:ses-1')?.card.model, undefined);
+});
+
+test('a card written from a freed child follows that child\'s launch', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('claude-code', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child({ kind: 'claude', harness: 'claude-code', route: { name: 'example-router' } }));
+  learnFreed(cardOfChild(child({ kind: 'claude', harness: 'claude-code' })), { peer: { address: 'c-1', name: 'writer' }, by: PARENT, at: AT }, { launch: true });
+  assert.equal(store().knowledge('claude:ses-1')?.card.route, undefined, 'the child was bare when it was freed');
+});
+
+test('a card that comes from no record of the launch keeps the route it has', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('claude-code', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child({ kind: 'claude', harness: 'claude-code', route: { name: 'example-router' } }));
+  learnCard({ kind: 'claude', session: 'ses-1', host: 'local', cwd: '/elsewhere' });
+  const card = store().knowledge('claude:ses-1')?.card;
+  assert.equal(card?.cwd, '/elsewhere', 'the folder moves');
+  assert.equal(card?.route, 'example-router', 'and a card that says nothing about the launch leaves the route alone');
+});
+
+test('a launch that a restart or resume chose reaches its entry card', (t) => {
+  isolate(t);
+  const parent = saveParent(emptyParent('pi', 'parent-session', '/work', { host: 'local' }));
+  learnChild(parent, child({ route: { name: 'example-router' } }));
+  learnLaunch('pi:ses-1', {});
+  assert.equal(store().knowledge('pi:ses-1')?.card.route, undefined, 'a bare launch clears the route the card named');
+  learnLaunch('pi:ses-1', { route: { name: 'example-router' } });
+  assert.equal(store().knowledge('pi:ses-1')?.card.route, 'example-router', 'a routed launch writes it');
+  learnLaunch('pi:ses-1', { model: { provider: 'example-provider', id: 'example-model', source: 'caller' } });
+  assert.deepEqual(store().knowledge('pi:ses-1')?.card.model, { provider: 'example-provider', model: 'example-model' });
+  assert.equal(learnLaunch('pi:unknown', {}), undefined, 'a launch learns nothing for a session no entry describes');
 });

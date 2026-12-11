@@ -73,7 +73,7 @@ import { muteEnded, muteFound } from '../core/incarnation.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
 import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
-import { endStaleConsultations } from '../core/knowledge-lineage.ts';
+import { backfillKnowledgeHandles, endStaleConsultations } from '../core/knowledge-lineage.ts';
 import { knowledgeResumeForRelay } from '../core/knowledge-resume.ts';
 import { learnFreed } from '../core/knowledge-lineage.ts';
 import { localMachineId } from '../core/machine-identity.ts';
@@ -366,6 +366,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // holds, so the session's next ordinary turn counts as work again.
   const consultationHolds = (childId: string): boolean => listParents().some((parent) => parent.children.some((child) => child.id === childId && !child.retireOutcome)) || readRelayRecord(childId) !== undefined;
   for (const key of endStaleConsultations(consultationHolds)) log(`knowledge: cleared a consultation marker on ${key}, whose child no record holds`);
+  const handleBackfill = backfillKnowledgeHandles();
+  if (handleBackfill.length) log(`knowledge: read the signing handle for ${handleBackfill.length} existing entr${handleBackfill.length === 1 ? 'y' : 'ies'} from a transcript still on disk`);
 
   fs.mkdirSync(path.dirname(options.socketPath), { recursive: true });
   fs.rmSync(options.socketPath, { force: true });

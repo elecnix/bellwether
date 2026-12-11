@@ -447,7 +447,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     ...acquired('adopt', doubt),
     // The turns the pane finished before this parent adopted it are not news.
     // The first event is the end of the next turn, as for a spawned child.
-    ...firstTurn({ at: now, transcript: found, done: { paneId: pane.paneId, seq: pane.completionSeq } }),
+    ...firstTurn({ at: now, transcript: found, done: { paneId: pane.paneId, seq: pane.completionSeq }, ...(entry.conversation.signingHandle ? { signingHandle: entry.conversation.signingHandle } : {}) }),
     depth: parent.depth + 1,
     stuckMs: options.stuckMinutes === undefined ? undefined : Math.max(1_000, Math.round(options.stuckMinutes * 60_000)),
     inactiveMs: resolveInactiveMs(options.inactiveMinutes),

@@ -422,7 +422,7 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
       // so the next reader finds it there rather than in the folder the copy left.
       const place = resumed.child.cwd ?? cwd ?? '';
       learnCard(cardOfChild({ kind: entry.card.kind, session: { kind: session.kind, value: session.value }, cwd: place, host: LOCAL_HOST }));
-      if (resumed.child.transcript) learnTranscript({ kind: entry.card.kind, session: { kind: 'path', value: resumed.child.transcript }, cwd: place, host: LOCAL_HOST }, { path: resumed.child.transcript }, at);
+      if (resumed.child.transcript) learnTranscript({ kind: entry.card.kind, harness: resumed.child.harness, session: { kind: 'path', value: resumed.child.transcript }, cwd: place, host: LOCAL_HOST }, { path: resumed.child.transcript }, at);
       await localEndpoint().commit({ childId: request.childId, files: copied.files.map((file) => ({ path: file.path, created: file.created })) }).catch((error: unknown) => deps.log?.(`knowledge resume: the copy's backups stayed: ${(error as Error).message}`));
     }
     const latest = store().knowledge(entry.key) ?? entry;

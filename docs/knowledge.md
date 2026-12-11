@@ -22,6 +22,8 @@ Recency is `knownAsOf`, the end of the last working turn, plus the token count o
 
 The transcript fields give its path and whether the last check found the file.
 
+The signing handle is the name a session signs with on a commit, a pull request or a card. Bellwether reads it only from the identity line Claude Code or pi injects at the start of the transcript. A missing or unreadable transcript, or one without the line, leaves the field out, and no name or label replaces it.
+
 The lineage keeps the last ten stages of the agent's life, newest first.
 
 ## The description
@@ -91,7 +93,9 @@ The entry keeps the ten newest, and a hello that repeats a stage fills no slot.
 
 `bellwether knowledge search` answers with the entries that contain every term it receives. Matching ignores case.
 
-The command looks for a term in the four parts of the description, every name the agent went by, its child ids, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
+The command looks for a term in the four parts of the description, every name the agent went by, its child ids, its signing handle, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
+
+A daemon that starts reads the handle into entries written before this field existed, when the entry's recorded transcript is still on disk. `bellwether knowledge search` does the same before its own search when no daemon writes the entry.
 
 With no term it lists every entry. `--json` prints the entries themselves, and `--limit` caps how many the text form shows.
 

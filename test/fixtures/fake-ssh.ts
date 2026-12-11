@@ -139,7 +139,8 @@ for (let at = 0; at < plan.steps.length; at++) {
   step = plan.steps[at];
   break;
 }
-const options = new Set(['-o', '-p', '-i', '-l', '-F']);
+// Every flag ssh takes a value for, so the first bare word is the host: herdr adds -S (its control socket) to its calls.
+const options = new Set(['-o', '-p', '-i', '-l', '-F', '-S', '-E', '-b', '-c', '-D', '-I', '-J', '-L', '-m', '-O', '-Q', '-R', '-W', '-w']);
 let index = 0;
 while (index < argv.length && argv[index].startsWith('-')) index += options.has(argv[index]) ? 2 : 1;
 const target = argv[index];
@@ -160,7 +161,8 @@ const liveDir = path.join(dir, 'live');
 fs.mkdirSync(liveDir, { recursive: true });
 const liveFile = path.join(liveDir, String(process.pid));
 // Its own process group, so a dropped link takes the whole remote command down with it.
-const remote = spawn('sh', ['-c', command], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+// A call that carries no command sends a script on standard input, as ssh does for -s.
+const remote = command === undefined ? spawn('sh', [], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }) : spawn('sh', ['-c', command], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
 fs.writeFileSync(liveFile, target + ' ' + remote.pid);
 note('remote', { target });
 process.stdin.on('data', (chunk) => note('in', { types: typesOf(chunk) }));
@@ -202,16 +204,28 @@ remote.on('close', (code) => {
 `;
 
 /**
- * The herdr a far machine's bridge script runs: `--check` prints the bridge
- * capability, and otherwise it pipes the connection to the socket of the
- * session it was given, from that machine's `$HOME/herdr-sessions.json`.
+ * The herdr a far machine runs. The bridge script's form, `--session NAME
+ * remote-api-bridge`, pipes to the socket of the session the machine's
+ * `$HOME/herdr-sessions.json` names, and `--check` prints the capability. Any
+ * other invocation, such as `herdr machine add` running session or server
+ * checks, is a real herdr command and goes to the real binary under this
+ * machine's environment.
  */
 const FAKE_HERDR_BRIDGE = `#!${process.execPath}
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 const session = args[args.indexOf('--session') + 1];
+if (!args.includes('remote-api-bridge')) {
+  // The real herdr, as a person's shell runs it: HERDR_BIN_PATH when the runner set it, else the first herdr on PATH that is not this shim.
+  const candidates = [process.env.HERDR_BIN_PATH, ...String(process.env.PATH || '').split(':').map((dir) => dir && path.join(dir, 'herdr'))].filter(Boolean);
+  const real = candidates.find((candidate) => candidate !== __filename && fs.existsSync(candidate));
+  if (!real) { process.stderr.write('no herdr on this machine but the bridge shim\\n'); process.exit(78); }
+  const result = spawnSync(real, args, { stdio: 'inherit', env: process.env });
+  process.exit(result.status === null ? 1 : result.status);
+}
 if (args.includes('--check')) { process.stdout.write('herdr-api-bridge-v1\\n'); process.exit(0); }
 let map = {};
 try { map = JSON.parse(fs.readFileSync(path.join(process.env.HOME, 'herdr-sessions.json'), 'utf8')); } catch {}
@@ -241,7 +255,8 @@ function readLines<T>(file: string): T[] {
 }
 
 function targetOf(argv: string[]): string {
-  const options = new Set(['-o', '-p', '-i', '-l', '-F']);
+  // Every flag ssh takes a value for, so the first bare word is the host: herdr adds -S (its control socket) to its calls.
+const options = new Set(['-o', '-p', '-i', '-l', '-F', '-S', '-E', '-b', '-c', '-D', '-I', '-J', '-L', '-m', '-O', '-Q', '-R', '-W', '-w']);
   let index = 0;
   while (index < argv.length && (argv[index] as string).startsWith('-')) index += options.has(argv[index] as string) ? 2 : 1;
   return argv[index] ?? '';

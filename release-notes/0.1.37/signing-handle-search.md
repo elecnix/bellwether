@@ -1,0 +1,1 @@
+`search_agent` and `bellwether knowledge search` now find a Claude Code or pi session by its signing handle. Bellwether reads that handle only from the identity line injected at the transcript's start by the session's harness. A session with no such line stays exactly as it was.

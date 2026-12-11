@@ -20,7 +20,7 @@ import { LOCAL_HOST } from './machine.ts';
 import { harnessNamed } from './harnesses/index.ts';
 import { holderOf, requireSession } from './holder.ts';
 import { localMachineId } from './machine-identity.ts';
-import { addRelation, knowledgeKey, newKnowledgeEntry, rememberChildId, rememberName, type KnowledgeCard, type KnowledgeEntry, type KnowledgeRelation, type KnowledgeRelationKind } from './knowledge.ts';
+import { addRelation, knowledgeKey, newKnowledgeEntry, rememberChildId, rememberHandle, rememberName, type KnowledgeCard, type KnowledgeEntry, type KnowledgeRelation, type KnowledgeRelationKind } from './knowledge.ts';
 import { store } from './store/index.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 
@@ -172,7 +172,7 @@ export function ensureEntry(card: KnowledgeCard): KnowledgeEntry {
  * stage adds nothing, so a watcher that sees the session again does not fill
  * the ten slots, and one with another stage adds that one.
  */
-export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName'>, child: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>): KnowledgeEntry | undefined {
+export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName'>, child: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'handle' | 'startedAt' | 'origin' | 'route' | 'model'>): KnowledgeEntry | undefined {
   // A far child's entry is its own machine's to write: only that machine knows its id.
   if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
   const entry = ensureEntry(cardOfChild(child));
@@ -181,6 +181,7 @@ export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName
   return store().updateKnowledge(entry.key, (kept) => {
     rememberName(kept, child.name);
     if (child.agentName) rememberName(kept, child.agentName);
+    rememberHandle(kept, child.handle);
     rememberChildId(kept, child.id);
     keepCard(kept, cardOfChild(child));
     // A consultation is already the newest stage, and it says who asked for it.
@@ -194,7 +195,7 @@ export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName
  * case of a write from a session the daemon registered without one, such as a
  * top-level session, or a child whose session herdr reported after its start.
  */
-export function learnOwn(parent: Held & Pick<ParentRecord, 'cwd' | 'host' | 'machineId' | 'agentName'>, child?: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'startedAt' | 'origin' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry {
+export function learnOwn(parent: Held & Pick<ParentRecord, 'cwd' | 'host' | 'machineId' | 'agentName'>, child?: Pick<ChildRecord, 'id' | 'kind' | 'session' | 'cwd' | 'host' | 'name' | 'agentName' | 'handle' | 'startedAt' | 'origin' | 'route' | 'model'>, at = new Date().toISOString()): KnowledgeEntry {
   const entry = ensureEntry(child && child.session?.value && (child.host ?? LOCAL_HOST) === LOCAL_HOST ? cardOfChild(child) : cardOfSession(parent));
   if (!child) return entry;
   const who = parentRelater(parent);
@@ -202,6 +203,7 @@ export function learnOwn(parent: Held & Pick<ParentRecord, 'cwd' | 'host' | 'mac
   return store().updateKnowledge(entry.key, (kept) => {
     rememberName(kept, child.name);
     if (child.agentName) rememberName(kept, child.agentName);
+    rememberHandle(kept, child.handle);
     rememberChildId(kept, child.id);
     addStage(kept, relationOf(kind, who, child.startedAt || at));
   }) ?? entry;
@@ -260,13 +262,34 @@ export function learnResumed(card: KnowledgeCard, holder: Relater, at: string, w
  * for an entry whose last check found the file, so without this every
  * described entry reads as no longer resumable.
  */
-export function learnTranscript(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model'>, found: { path?: string; missing?: string }, at = new Date().toISOString()): KnowledgeEntry | undefined {
+export function learnTranscript(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' | 'host' | 'route' | 'model' | 'harness'>, found: { path?: string; missing?: string }, at = new Date().toISOString()): KnowledgeEntry | undefined {
   if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST || !child.session?.value) return undefined;
   const entry = ensureEntry(cardOfChild(child));
   const present = found.path ? fs.existsSync(found.path) : false;
+  const handle = found.path ? harnessNamed(child.harness ?? child.kind)?.conversation.signingHandle?.(found.path) : undefined;
   return store().updateKnowledge(entry.key, (kept) => {
     kept.transcript = { ...(found.path ? { path: found.path } : {}), checkedAt: at, present };
+    rememberHandle(kept, handle);
   });
+}
+
+/**
+ * Add the signing handle to each existing entry whose recorded transcript is
+ * still on disk and carries the injected line (issue #798). A missing,
+ * unreadable or unsigned file leaves its entry exactly as it was, and this
+ * returns the keys it changed.
+ */
+export function backfillKnowledgeHandles(): string[] {
+  const changed: string[] = [];
+  for (const entry of store().knowledgeEntries()) {
+    const path = entry.transcript?.path;
+    if (entry.handle || !path) continue;
+    const handle = harnessNamed(entry.card.kind)?.conversation.signingHandle?.(path);
+    if (!handle) continue;
+    store().updateKnowledge(entry.key, (kept) => rememberHandle(kept, handle));
+    changed.push(entry.key);
+  }
+  return changed;
 }
 
 /**

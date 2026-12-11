@@ -223,6 +223,27 @@ test('an adopted pane produces events for its parent and is refused to a second 
   assert.match(await runBellwetherTool(context(first, local), 'agent_adopt', { target: 'w1:p11' }), /already a child of this session/);
 });
 
+test('an unnamed adopted session ranks first for the signing handle in its transcript', async (t) => {
+  scratch(t);
+  const local = await herdr();
+  t.after(() => local.fake.stop());
+  const file = path.join(process.env['PI_CODING_AGENT_DIR'] ?? '', 'sessions', 'handle-session.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const handle = 'pi-example-newt-19';
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'message', message: { role: 'system', content: `Your agent name is ${handle}.` } })}\n`);
+  local.world.add({ pane_id: 'w1:pH', agent: 'pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file } });
+  local.world.add({ pane_id: 'w1:pI', agent: 'pi', name: 'pi-example' });
+  const id = parent('adopt-handle');
+
+  await runBellwetherTool(context(id, local), 'agent_adopt', { target: 'w1:pH' });
+  const adopted = readParent(id)?.children.find((child) => child.paneId === 'w1:pH');
+  assert.equal(adopted?.name, 'w1:pH', 'the pane has no herdr name or label to inherit');
+  assert.equal(adopted?.handle, handle);
+  const found = await runBellwetherTool(context(id, local), 'search_agent', { query: handle });
+  assert.match(found, /^1 of 2 live agents match/);
+  assert.match(found, /\n1\. w1:pH .*matched name, id/);
+});
+
 test('an adoption takes a pane whose recorded holder no longer runs, and the reply names the session that held it', async (t) => {
   scratch(t);
   const local = await herdr();

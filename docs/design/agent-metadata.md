@@ -62,7 +62,7 @@ Each refusal gives the field and the actor:
 
 **(A)**
 ```text
-Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session raises its own. Ask with agent_request_depth, naming the work that needs the levels, and your parent answers with agent_patch on you. Nothing changed.
+Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session with a parent raises its own. Ask with agent_request_depth, naming the work that needs the levels, and your parent answers with agent_patch on you. Nothing changed.
 ```
 
 **(B)** Issue [#610](https://github.com/elecnix/bellwether/issues/610) sends a grant of depth to a child on another machine over the relay, so this case refuses only a machine whose release predates the `relay-depth` request:

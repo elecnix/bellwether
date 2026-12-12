@@ -165,7 +165,9 @@ const liveFile = path.join(liveDir, String(process.pid));
 const remote = command === undefined ? spawn('sh', [], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true }) : spawn('sh', ['-c', command], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
 fs.writeFileSync(liveFile, target + ' ' + remote.pid);
 note('remote', { target });
-process.stdin.on('data', (chunk) => note('in', { types: typesOf(chunk) }));
+// A call that carries a script on standard input keeps it, so a reader can see what the remote shell ran.
+const scriptLog = path.join(dir, 'sh-stdin-' + process.pid + '.txt');
+process.stdin.on('data', (chunk) => { note('in', { types: typesOf(chunk) }); try { fs.appendFileSync(scriptLog, chunk); } catch {} });
 process.stdin.pipe(remote.stdin);
 remote.stdin.on('error', () => {});
 // The test holds the far side's output by creating this file, and hands it over by removing it.
@@ -223,7 +225,10 @@ if (!args.includes('remote-api-bridge')) {
   const candidates = [process.env.HERDR_BIN_PATH, ...String(process.env.PATH || '').split(':').map((dir) => dir && path.join(dir, 'herdr'))].filter(Boolean);
   const real = candidates.find((candidate) => candidate !== __filename && fs.existsSync(candidate));
   if (!real) { process.stderr.write('no herdr on this machine but the bridge shim\\n'); process.exit(78); }
-  const result = spawnSync(real, args, { stdio: 'inherit', env: process.env });
+  const result = spawnSync(real, args, { stdio: 'pipe', env: process.env });
+  try { fs.appendFileSync(path.join(process.env.HOME || '.', 'herdr-delegated.jsonl'), JSON.stringify({ argv: args, status: result.status, stdout: String(result.stdout || ''), stderr: String(result.stderr || '') }) + '\n'); } catch {}
+  process.stdout.write(result.stdout || '');
+  process.stderr.write(result.stderr || '');
   process.exit(result.status === null ? 1 : result.status);
 }
 if (args.includes('--check')) { process.stdout.write('herdr-api-bridge-v1\\n'); process.exit(0); }

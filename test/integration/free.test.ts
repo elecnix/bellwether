@@ -235,7 +235,7 @@ test('freeing moves the child out of its parent\'s registry, and both sides keep
   assert.ok(lines.some((line) => line.includes(`freed writer (${WRITER.id})`) && line.includes(space.parentId)), lines.join('\n'));
   assert.ok(lines.some((line) => line.includes(`writer (${WRITER.id}) is a freed agent`)), lines.join('\n'));
 
-  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`writer is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*Its address is ${WRITER.id}, and peer_send reaches it without adopting`, 's'));
 });
 
 test('a freed child\'s events no longer wake its former parent, and its parent_report has nowhere to go', async (t) => {
@@ -273,7 +273,7 @@ test('a freed child\'s briefs leave its former parent\'s record, and a brief sti
   assert.equal(readPeerBook(WRITER.id)?.freed?.briefs?.[0]?.file, promptPath(WRITER.id), 'the brief goes with the child');
   assert.match(await space.parent.tool('agent_list', {}), new RegExp(`${WRITER.name} \\(${WRITER.id}\\) freed by this session at`), 'the list names the freeing rather than a child');
   assert.doesNotMatch(await space.parent.tool('agent_list', {}), /^writer\t/m, 'the freed child is not a row');
-  await assert.rejects(space.parent.tool('agent_spawn', { resume: 'writer', prompt: 'One more thing.' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
+  await assert.rejects(space.parent.tool('agent_spawn', { resume: 'writer', prompt: 'One more thing.' }), new RegExp(`writer is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*Its address is ${WRITER.id}, and peer_send reaches it without adopting`, 's'));
   // A message is not an act of a parent: it reaches the freed child as a peer message, and the reply says what it is now.
   assert.match(await space.parent.tool('agent_send', { child: 'writer', text: 'Hello?' }), new RegExp(`writer is a peer, not your child: it was freed at .*its address is ${WRITER.id}\. Sent as a peer message: .*writer's session took it`, 's'));
   await assert.rejects(space.parent.tool('agent_stop', { child: WRITER.id }), /freed/);
@@ -452,12 +452,12 @@ test('a child frees itself from its parent, and its former parent hears of it on
 
   // Nothing treats it as a child any more, and the freeing cannot be undone.
   for (const [tool, args] of [['agent_read', { child: 'writer' }], ['agent_stop', { child: 'writer' }], ['agent_spawn', { resume: 'writer', prompt: 'More.' }]] as const) {
-    await assert.rejects(space.parent.tool(tool, args as Record<string, unknown>), new RegExp(`${WRITER.name} was freed at .*peer_send.*${WRITER.id}`, 's'), tool);
+    await assert.rejects(space.parent.tool(tool, args as Record<string, unknown>), new RegExp(`${WRITER.name} is your peer, not your child, because (?:this session freed it|it freed itself at its own request) at .*Adopt it back with agent_adopt`, 's'), tool);
   }
   // Keys go into a pane, and a peer's pane is not this session's.
   await assert.rejects(space.parent.tool('agent_send', { child: 'writer', keys: ['enter'] }), new RegExp(`${WRITER.name} is a peer, not your child: .*Keys go into a pane, and a peer's pane is not this session's, so nothing was sent`, 's'));
   await assert.rejects(writer.tool('agent_free', { child: space.parentId }), /freed: no parent holds/);
-  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`${WRITER.name} was freed at`, 's'));
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`${WRITER.name} is your peer, not your child`, 's'));
 
   // The record says who freed whom and when, in the parent's list and in doctor.
   const list = await space.parent.tool('agent_list', {});
@@ -598,7 +598,7 @@ test('a child that was not freed still cannot raise its own ceiling, beside a si
 test('a freed child is refused by name by each call that would act as its parent here', async (t) => {
   const space = await room(t, [WRITER, SIBLING]);
   await space.parent.tool('agent_free', { child: 'writer' });
-  const refusal = new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's');
+  const refusal = new RegExp(`writer is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*Its address is ${WRITER.id}, and peer_send reaches it without adopting`, 's');
   // The ways a parent acts on a child, against this machine's registry, which keeps the freeing.
   await assert.rejects(space.parent.tool('agent_read', { child: 'writer' }), refusal);
   await assert.rejects(space.parent.tool('agent_restart', { target: 'writer' }), refusal);

@@ -1768,7 +1768,7 @@ test('a restart that would move a child onto a route nobody asked for refuses an
   assert.equal(children(id)[0]?.route, undefined, 'the record keeps no route, since none was asked for');
 });
 
-test('a restart of a freed peer names the peer\'s own way to change its launch (issue #799)', async (t) => {
+test('a restart that changes a freed peer\'s launch names the adopt-then-free path (issue #801)', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
   const id = parent('restart-freed-peer');
@@ -1780,7 +1780,7 @@ test('a restart of a freed peer names the peer\'s own way to change its launch (
     record.children = [];
   });
 
-  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker', via: 'none' }), /peer at address child-worker.*agent_restart.*via none.*peer_send to child-worker/s);
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker', via: 'none' }), /worker is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*A launch is yours to change while it is your child again/s);
 });
 
 test('a restart of a peer on another machine names the peer, its machine and its own restart (issue #799)', async (t) => {

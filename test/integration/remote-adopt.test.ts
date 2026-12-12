@@ -1240,3 +1240,16 @@ test('a started child still running when the relay comes back stays as it is', a
   assert.equal(record.farRecordLost, undefined);
   assert.deepEqual(claimUnconfirmedLines([readParent(PARENT_ID)!]), []);
 });
+
+test('the list reads a child on another machine from the daemon there, and counts that machine on its own line (issue #813)', async (t) => {
+  const w = await world(t);
+  const far = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/far/work', host: 'child-box', paneId: PANE, depth: 0, herdrSocket: path.join(w.root, 'far-herdr.sock'), accepts: ['tools'], gateway: { kind: 'host', host: 'api.example.test' } }, { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock') });
+  t.after(() => far.close());
+  await adopt(w);
+  assert.deepEqual(child(w)?.gateway, { kind: 'host', host: 'api.example.test' }, 'recorded at adoption');
+  far.setGateway({ kind: 'subscription', vendor: 'Anthropic' });
+  await delay(100);
+  const listed = await runBellwetherTool(w.ctx, 'agent_list', {});
+  assert.equal(listRow(listed).split('\t')[3], 'Anthropic subscription');
+  assert.match(listed, /^child-box: Anthropic subscription 1$/m);
+});

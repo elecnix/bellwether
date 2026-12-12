@@ -1,3 +1,4 @@
+import type { GatewayReport } from './gateway.ts';
 import type { ToolSource } from './tool-source.ts';
 import type { SecretLedger } from './secrets.ts';
 import type { ModelSubstitution, TeleportEntry } from './teleport-plan.ts';
@@ -459,6 +460,8 @@ export interface ChildRoute {
   tier?: string;
   /** The absolute path of the key file the launcher ran under. */
   keyFile?: string;
+  /** The launcher's program name, kept when a gateway plugin claims it (issue #813). */
+  launcher?: string;
 }
 
 /**
@@ -488,6 +491,8 @@ export interface ChildRecord {
   model?: ModelPair & { source: 'caller' | 'parent' | 'session' | 'saved'; setting?: string; over?: string };
   /** The route the child was launched through, or absent for a bare start. A restart or resume that changes route rewrites it. */
   route?: ChildRoute;
+  /** The gateway its adapter reported when this session adopted it (issue #813). Written only by `src/core/incarnation.ts`. */
+  readonly gateway?: GatewayReport;
   /**
    * The model this child's last bare start named, because a harness resumes a
    * session on the model its own file saved unless its launch says otherwise.

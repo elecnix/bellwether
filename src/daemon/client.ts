@@ -1,6 +1,7 @@
 // The daemon client: one connection per session, started on demand. A tool
 // call, a receipt and an event all cross the same socket, and a reconnect
 // replays the events the session missed while it was away.
+import type { GatewayReport } from '../core/gateway.ts';
 import fs from 'node:fs';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -606,6 +607,14 @@ export class DaemonClient {
       return;
     }
     this.write(line);
+  }
+
+  /** Tell the daemon where this session's model requests go now (issue #813). A later hello says the same. */
+  setGateway(gateway: GatewayReport | undefined): void {
+    if (JSON.stringify(gateway) === JSON.stringify(this.parent.gateway)) return;
+    (this.parent as { gateway?: GatewayReport }).gateway = gateway;
+    const feature = featureNamed('gateway');
+    if (this.connection && this.offer && feature && serves(this.offer, feature)) this.write(formatRequest({ type: 'gateway', ...(gateway ? { gateway } : {}) }));
   }
 
   receipts(receipts: string[]): void {

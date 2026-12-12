@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import type { GatewayReport } from '../core/gateway.ts';
 import { localChildrenHerdr, ownPaneHerdr, splitNotice } from '../core/herdr-link.ts';
 import { requireSession, sessionIfWhole, sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
@@ -865,6 +866,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return found;
   };
 
+  /** The gateway the adapters connected from a pane, or for a child, report, newest first (issue #813). */
+  const paneGateway = (paneId: string): GatewayReport | undefined =>
+    [...attached].filter(([socket, entry]) => socket.writable && entry.parent.paneId === paneId).map(([, entry]) => entry.parent.gateway).filter((report) => report !== undefined).at(-1);
+  const childGateway = (childId: string): GatewayReport | undefined =>
+    childSockets(childId).map(([, entry]) => entry.parent.gateway).filter((report) => report !== undefined).at(-1);
+
   /** Whether the session in an adopted pane holds a Bellwether adapter connected here, and whether it takes a new tool list. */
   const sessionReach = (paneId: string): SessionReach => {
     let older = false;
@@ -1518,6 +1525,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      sessionGateway: paneGateway,
+      childGateway,
       holderCheck,
       secretTransport,
       watches: watchService,
@@ -2593,6 +2602,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const text = await adoptFromShell(new HerdrClient({ socketPath: request.adopt.herdrSocket }), request.adopt, {
             sessionReach,
+            sessionGateway: paneGateway,
             watched: (registryId) => services.has(registryId),
             claim: (host, claim) => links.adopt(host, claim),
             adopted: (registryId, childId) => services.get(registryId)?.adopted?.(childId),
@@ -2670,6 +2680,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'gateway') {
+        const entry = attached.get(socket);
+        if (entry) entry.parent = { ...entry.parent, gateway: request.gateway };
+        return;
+      }
+      if (request.type === 'relay-gateways') {
+        // A parent on another machine lists its children here; only the sessions connected now can say (issue #813).
+        const gateways = Object.fromEntries(request.childIds.flatMap((childId) => {
+          const report = childGateway(childId);
+          return report ? [[childId, report]] : [];
+        }));
+        reply({ type: 'result', id: request.id, text: JSON.stringify(gateways) });
+        return;
+      }
       if (request.type === 'relay-adopt') {
         // A parent on another machine adopts a pane here. This machine holds both its own parents and the claims of parents elsewhere, so it answers who watches the pane.
         try {
@@ -2701,8 +2725,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const messages = sessionMessages(request.paneId);
           // A session with no adapter gains one at its next start, and the line that gives it one names this machine's files (issue #149).
           const reach = sessionReach(request.paneId);
+          const gateway = paneGateway(request.paneId);
           const next = reach === 'none' ? nextStart(request.kind, request.session ? { kind: request.session.includes('/') ? 'path' : 'id', value: request.session } : undefined, request.paneId) : undefined;
-          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}), ...(takenFrom ? { takenFrom } : {}) }) });
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}), ...(takenFrom ? { takenFrom } : {}), ...(gateway ? { gateway } : {}) }) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message, code: 'pane_watched' });
         }

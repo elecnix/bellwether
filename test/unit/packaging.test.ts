@@ -113,12 +113,15 @@ test('the packed tarball carries the compiled entry points and no TypeScript', (
   assert.ok(packed.has('dist/build.json'), 'the tarball is missing dist/build.json, so the install cannot name its build');
   // Each packaged plugin ships its manifest and the file its command runs, from the package's plugins/.
   for (const name of fs.readdirSync(path.join(root, 'plugins')).filter((entry) => /^[a-z0-9]/.test(entry))) {
+    // A gateway plugin is data alone, a gateway.json with no command (issue #813).
+    if (fs.existsSync(path.join(root, 'plugins', name, 'gateway.json'))) assert.ok(packed.has(`plugins/${name}/gateway.json`), `the tarball is missing plugins/${name}/gateway.json`);
+    if (!fs.existsSync(path.join(root, 'plugins', name, 'plugin.json'))) continue;
     const manifest = readJson<{ command: string[] }>(`plugins/${name}/plugin.json`);
     assert.ok(packed.has(`plugins/${name}/plugin.json`), `the tarball is missing plugins/${name}/plugin.json, so watch_add cannot find the plugin`);
     for (const part of manifest.command.filter((arg) => arg.endsWith('.js'))) assert.ok(packed.has(`plugins/${name}/${part}`), `the tarball is missing plugins/${name}/${part}, which the plugin's command runs`);
   }
   // Node will not strip types under node_modules, so a .ts file in the tarball cannot run: a packaged plugin is JavaScript.
-  const allowed = /^(package\.json|README\.md|LICENSE|dist\/.+\.js|dist\/build\.json|plugins\/[a-z0-9_-]+\/(plugin\.json|[a-z0-9_-]+\.js))$/;
+  const allowed = /^(package\.json|README\.md|LICENSE|dist\/.+\.js|dist\/build\.json|plugins\/[a-z0-9_-]+\/(plugin\.json|gateway\.json|[a-z0-9_-]+\.js))$/;
   const stray = [...packed].filter((file) => !allowed.test(file));
   assert.deepEqual(stray, [], 'the tarball carries files other than the compiled code and build file in dist/, the packaged plugins, and the three top-level files');
 });

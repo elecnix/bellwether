@@ -2,6 +2,7 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
+import type { GatewayReport } from '../core/gateway.ts';
 import { childrenClient } from '../core/herdr-link.ts';
 import type { ActivityBook } from '../core/turn-clock.ts';
 import { HerdrClient } from '../core/herdr-client.ts';
@@ -92,6 +93,9 @@ export interface ServiceDeps {
   inbox?: Inbox;
   /** Whether a Bellwether adapter from a pane on this machine is connected, so an adoption can say whether the session can report. */
   sessionReach?: (paneId: string) => SessionReach;
+  /** The gateway the adapters connected from a pane report, and a child's (issue #813). */
+  sessionGateway?: (paneId: string) => GatewayReport | undefined;
+  childGateway?: (childId: string) => GatewayReport | undefined;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
   /** The way to a child's adapter for a secret, on this machine or through the relay. */
@@ -211,7 +215,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
+  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionGateway ? { sessionGateway: deps.sessionGateway } : {}), ...(deps.childGateway ? { childGateway: deps.childGateway } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by

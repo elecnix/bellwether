@@ -1252,4 +1252,6 @@ test('the list reads a child on another machine from the daemon there, and count
   const listed = await runBellwetherTool(w.ctx, 'agent_list', {});
   assert.equal(listRow(listed).split('\t')[3], 'Anthropic subscription');
   assert.match(listed, /^child-box: Anthropic subscription 1$/m);
+  // Closed here, before the world's cleanup stops the far daemon, so no reconnect starts another.
+  await far.close();
 });

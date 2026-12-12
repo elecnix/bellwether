@@ -52,7 +52,7 @@ const PR_SLACK_BOT = 604;
 const PR_INBOX_SPAWNER = 621;
 /** The pull request that has a far child judged on its own machine (issue #693). Set when it opens. */
 const PR_FAR_JUDGE = 768;
-/** The pull request that has the far judge tell a far child's dialogs and the end of its pane (issue #762). Set when it opens. */
+/** The pull request that has the far judge tell a far child's dialogs and the end of its pane, and say when a far daemon stops answering (issue #762). */
 const PR_FAR_ENDS = 783;
 
 /** The pull request that let a session report the name its own harness gave it. */
@@ -627,13 +627,13 @@ const BASE: readonly Feature[] = [
   // reads `covers` in the machine's `judging` entry holds no herdr
   // subscription there, and types an answer through `relay-answer`. An older
   // daemon there says nothing of it, and the parent keeps its subscription.
-  ...brought('argument', 6, '0.1.36', {
+  ...brought('argument', 6, '0.1.38', {
     'relay-report.ends': "The machine a child runs on reads the child's dialogs and the end of its pane, and the parent on another machine hears each as a blocked or exited event from that machine, with no herdr subscription of its own there.",
   }, [PR_FAR_ENDS]),
-  ...brought('request', 6, '0.1.36', {
+  ...brought('request', 6, '0.1.38', {
     'relay-ping': "The daemon on a far child's machine answers a ping, so the parent's daemon can tell a daemon that halted from a machine that is merely quiet.",
   }, [PR_FAR_ENDS]),
-  ...brought('request', 6, '0.1.36', {
+  ...brought('request', 6, '0.1.38', {
     'relay-answer': "The daemon on a far child's machine types the answer to a startup question into its own pane, when the parent's daemon asks.",
   }, [PR_FAR_ENDS]),
   ...brought('request', 6, '0.1.36', {

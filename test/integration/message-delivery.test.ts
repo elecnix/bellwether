@@ -25,6 +25,7 @@ import { DaemonClient, daemonSessions } from '../../src/daemon/client.ts';
 import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -61,7 +62,8 @@ async function room(t: test.TestContext, kids: Kid[], options: { messageAckMs?: 
   const { messageAckMs, prompt } = options;
   const { root, home } = isolate(t, 'bellwether-message-');
   const world = fakeWorld('w1');
-  for (const kid of kids) world.add({ pane_id: kid.pane, agent: kid.kind, agent_status: kid.status ?? 'idle', name: kid.name });
+  // A detected harness at rest draws its prompt, so the pane fallback has a box to read (issue #821).
+  for (const kid of kids) world.add({ pane_id: kid.pane, agent: kid.kind, agent_status: kid.status ?? 'idle', name: kid.name, screen: CLAUDE_EMPTY });
   // herdr refuses a prompt to an agent on a dialog, as the live server does.
   const fake = await startFakeHerdr({
     respond: (request) => {

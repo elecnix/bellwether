@@ -322,13 +322,6 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
     throw new PaneRefused(text);
   };
   try {
-    // The record's status names the turn a watcher last heard about, and
-    // herdr's own answer may be newer, so a pane herdr does not list falls
-    // back to the record rather than to "idle".
-    const status = input.expectIdle ? ((await statusOf(herdr, child.paneId, input.signal).catch(() => undefined)) ?? child.lastStatus) : undefined;
-    if (status === 'working') {
-      refuse(`herdr reports the child working, so nothing was typed`, `${child.name} is working in pane ${child.paneId}, so nothing was typed: a running turn is not one to cut into, and it has been quiet for ${quietAge(child.lastBusyAt, Date.now())}. Message ${id} is on the record as undelivered. Send it again once the turn ends.`);
-    }
     // TODO(api): herdr reports a pane's status and the agent in it, but not
     // whether a dialog is up or what its input box holds. A `pane.screen`
     // field carrying the dialog and the box state would retire this read, as
@@ -338,6 +331,9 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
     const screen = await herdr.paneRead({ paneId: child.paneId, source: 'visible', lines: 40 }, input.signal).catch(
       (error: Error): Screen => refuse(`Bellwether could not read the pane, so nothing was typed: ${error.message}`, `Bellwether could not read ${child.name}'s screen in pane ${child.paneId}, so it cannot tell whether a dialog or a draft is on it, and nothing was typed: ${error.message}. Message ${id} is on the record as undelivered.`),
     );
+    // The screen decides before the status: herdr can report a child working
+    // while a dialog waits in its pane, and the tool description promises the
+    // dialog and its keys in that case (issue #821).
     const dialog = detectModal({ plain: screen.plain, content: screen.content });
     if (dialog) {
       const why = `the child is on a dialog, and nothing was typed: ${dialog}`;
@@ -350,13 +346,32 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
       }
       refuse(why, `${child.name} is on a dialog in pane ${child.paneId}, so its brief was not typed. The dialog:\n${shownScreen(screen)}\n\nA start never answers a dialog, so nothing was typed.`);
     }
-    // A child herdr reports `blocked`, or reports nothing about, has no pane
-    // this path may type into: the dialog itself was the case above.
-    if (status !== undefined && status !== 'idle' && status !== 'done') {
-      refuse(`herdr reports the child ${status}, so nothing was typed`, `${child.name} is ${status}, so Bellwether cannot tell that its input box waits at the end of a turn, and nothing was typed. Read the pane with agent_read, and send once it reads idle. Message ${id} is on the record as undelivered.`);
-    }
+    // A draft is refused on either path: a message or a brief beside it would
+    // join a person's text.
     if (screen.box?.state === 'DRAFT') {
       refuse('its input box holds a draft nobody sent, so nothing was typed', `${child.name}'s input box in pane ${child.paneId} holds text nobody sent, so nothing was typed: a message beside a draft would join it. Read the pane with agent_read, and send once its box is empty. Message ${id} is on the record as undelivered.`);
+    }
+    if (input.expectIdle) {
+      // The record's status names the turn a watcher last heard about, and
+      // herdr's own answer may be newer, so a pane herdr does not list falls
+      // back to the record rather than to "idle".
+      const status = (await statusOf(herdr, child.paneId, input.signal).catch(() => undefined)) ?? child.lastStatus;
+      if (status === 'working') {
+        refuse(`herdr reports the child working, so nothing was typed`, `${child.name} is working in pane ${child.paneId}, so nothing was typed: a running turn is not one to cut into, and it has been quiet for ${quietAge(child.lastBusyAt, Date.now())}. Message ${id} is on the record as undelivered. Send it again once the turn ends.`);
+      }
+      // A child herdr reports `blocked`, or reports nothing about, has no pane
+      // this path may type into: the dialog itself was the case above.
+      if (status !== 'idle' && status !== 'done') {
+        refuse(`herdr reports the child ${status}, so nothing was typed`, `${child.name} is ${status}, so Bellwether cannot tell that its input box waits at the end of a turn, and nothing was typed. Read the pane with agent_read, and send once it reads idle. Message ${id} is on the record as undelivered.`);
+      }
+      // The rule is an idle child with an empty input box: a suggestion the
+      // harness drew faint (GHOST) is nobody's text, and a box Bellwether
+      // cannot read is no proof that the pane waits at a prompt. A start's
+      // brief leaves `expectIdle` out, because a pane it just opened may not
+      // show its box yet (issue #821).
+      if (screen.box?.state !== 'EMPTY' && screen.box?.state !== 'GHOST') {
+        refuse(`its screen shows no empty input box, so nothing was typed`, `${child.name}'s screen in pane ${child.paneId} shows no input box Bellwether can read as empty, and herdr reports it ${status}, so nothing was typed: only a child at rest with an empty input box takes a message. Read the pane with agent_read, and send once its box reads empty. Message ${id} is on the record as undelivered.`);
+      }
     }
     return await typeAfterGate(input, id, at, reason, typed);
   } catch (error) {

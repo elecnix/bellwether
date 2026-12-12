@@ -195,15 +195,15 @@ Even a `claude`, `pi` or `omp` child can receive a message in its pane. That hap
 
 The reply gives the reason for the pane fallback. Each message takes exactly one of the two paths.
 
-Before it types anything into a pane, Bellwether reads the pane through herdr. herdr reports the child `idle` or `done`, the screen shows no dialog, the input box holds nothing a person typed, and the screen can be read at all.
+Before it types a message into a pane, Bellwether reads the pane through herdr. herdr reports the child `idle` or `done`, a dialog doesn't sit on the screen, and the input box reads EMPTY or GHOST. A suggestion the harness drew faint reads GHOST, so it doesn't block a message, and a pane where herdr cannot read the screen or the box refuses the message.
 
-A dialog on screen comes back in the reply with the keys that answer it, as the tool description promises, and nothing is typed, so the answer stays the operator's choice (issue #821). A message is refused, and recorded as undelivered, when the child is not `idle` or `done`, when the input box holds a draft, or when herdr cannot read the pane. A message beside a draft would join that person's text, and a pane whose state Bellwether cannot read is never typed into. The gate applies to an adopted session with no adapter, whose fallback is the only path it has.
+When a dialog is up, the reply gives the dialog and the keys that answer it, as the tool description promises, and Bellwether types nothing, so the choice stays the operator's. Bellwether refuses a message and records it undelivered when the child isn't `idle` or `done`, when the input box holds a draft, or when herdr cannot read the screen or the box. A message beside a draft would join that person's text, and Bellwether never types into a pane it cannot read. The gate applies to an adopted session with no adapter, whose fallback is the only path it has. A dialog decides before the child's status does, because herdr can report a child working while a dialog waits in its pane.
 
 A session that holds the message but doesn't answer within 5 seconds keeps it, and herdr types nothing, because a late answer would leave the child a second copy. The reply says so, and a session that reconnects receives the message again.
 
 A closed connection works the same way: herdr types nothing when the session's connection to the daemon closes between the push and its answer.
 
-A busy child takes a session message after the tool calls in flight and before its next model call. Claude Code queues a channel message the way it queues a typed prompt. The pi extension steers it with `deliverAs: 'steer'`. An idle child starts a turn on the message. Typed input waits for the turn instead: a `working` child takes no typed message, and the reply asks the parent to send it once the turn ends.
+A busy child takes a session message after the tool calls in flight and before its next model call. Claude Code queues a channel message the way it queues a typed prompt. The pi extension steers it with `deliverAs: 'steer'`. An idle child starts a turn on the message. Typed input waits for the turn instead: a `working` child takes no typed message, so send it once the turn ends.
 
 The child record keeps the newest 20 messages. Each entry records its id, its path and, for a typed message, the reason. `agent_list` prints the newest three per child.
 

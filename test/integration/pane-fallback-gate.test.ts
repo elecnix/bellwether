@@ -16,7 +16,7 @@ import { startDaemon } from '../../src/daemon/server.ts';
 import { ACCOUNT_MISMATCH } from '../fixtures/claude-screens.ts';
 import { prompted, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
-import { CLAUDE_DRAFT } from '../fixtures/ghost-screens.ts';
+import { CLAUDE_DRAFT, CLAUDE_EMPTY, CLAUDE_GHOST } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 interface Room {
@@ -117,13 +117,36 @@ test('a pane whose screen cannot be read refuses the message rather than typing 
 });
 
 test('a child herdr reports working takes no typed message, and the reply says why', async (t) => {
-  const space = await room(t, { status: 'working' });
+  const space = await room(t, { status: 'working', screen: CLAUDE_EMPTY });
   await assert.rejects(space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' }), /working/i);
   assert.deepEqual(prompted(space.fake, CODER.pane), [], 'nothing was typed into a child mid-turn');
 });
 
+test('a dialog wins over the working status herdr reports, so the parent still gets the dialog and its keys', async (t) => {
+  const space = await room(t, { status: 'working', screen: ACCOUNT_MISMATCH });
+  const reply = await space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' });
+  assert.match(reply, /This session belongs to another account/, reply);
+  assert.match(reply, /agent_send keys/);
+  assert.deepEqual(prompted(space.fake, CODER.pane), [], 'a dialog is never typed into, whatever herdr reports');
+});
+
+test('an idle child whose screen shows no input box refuses the message, and names the pane state', async (t) => {
+  // The fake world's default screen draws no box, like a harness that has not
+  // painted its prompt yet: an empty box is the only proof the pane is at rest.
+  const space = await room(t, { status: 'idle' });
+  await assert.rejects(space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' }), /no input box/i);
+  assert.deepEqual(prompted(space.fake, CODER.pane), [], 'nothing was typed into a pane whose box is unknown');
+});
+
+test('a suggestion the harness drew faint is not a draft, so the message goes', async (t) => {
+  const space = await room(t, { status: 'idle', screen: CLAUDE_GHOST });
+  const reply = await space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' });
+  assert.match(reply, /herdr typed message/, reply);
+  assert.deepEqual(prompted(space.fake, CODER.pane), ['Rebase on main before you push.']);
+});
+
 test('a child whose status herdr cannot report refuses the message, because its rest is unproven', async (t) => {
-  const space = await room(t, { status: 'unknown' });
+  const space = await room(t, { status: 'unknown', screen: CLAUDE_EMPTY });
   // herdr lists the pane but names no agent in it, as for a pane it has not detected.
   const pane = space.world.panes.get(CODER.pane);
   assert.ok(pane);
@@ -133,7 +156,7 @@ test('a child whose status herdr cannot report refuses the message, because its 
 });
 
 test('an idle child with an empty box still takes the typed message, as before', async (t) => {
-  const space = await room(t, { status: 'idle' });
+  const space = await room(t, { status: 'idle', screen: CLAUDE_EMPTY });
   const reply = await space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' });
   assert.match(reply, /herdr typed message m-[0-9a-f]{8} into its pane/, reply);
   assert.deepEqual(prompted(space.fake, CODER.pane), ['Rebase on main before you push.']);

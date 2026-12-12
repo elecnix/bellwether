@@ -34,7 +34,7 @@ import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
-import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
+import { CLAUDE_EMPTY, paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { tree } from '../fixtures/tree.ts';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -56,7 +56,7 @@ class FarPane {
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [...(this.gone ? [] : [this.info()]), this.info('w1:p6', 'watched', 'sess-other')] } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: this.gone ? [] : [this.info()] } } };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [this.bare(PANE), this.bare('w1:p4'), this.bare('w1:p6')] } };
-    if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, 'far screen', PANE) };
+    if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, CLAUDE_EMPTY, PANE) };
     return undefined;
   };
   private bare(paneId: string): Record<string, unknown> {

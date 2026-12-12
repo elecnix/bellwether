@@ -18,6 +18,7 @@ import { remoteOps } from '../../src/core/remote.ts';
 import type { Inbox } from '../../src/core/send.ts';
 import { TeleportRefusedError, teleportChild, type TeleportDeps } from '../../src/core/teleport.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { childRecord, claudeHere, dir, harness, inHome, twoMachines, type TwoMachines } from '../fixtures/two-machines.ts';
 
@@ -51,9 +52,9 @@ function crew(w: TwoMachines): string {
   claudeHere(w, dir(w.here.user, 'src', 'repo'));
   const cwd = dir(w.here.user, 'src', 'repo');
   const tree = saveParent({ ...emptyParent('claude-code', 'sess-1', cwd), childId: 'child-worker' }).id;
-  w.here.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'mate', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-mate' } });
+  w.here.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'mate', agent_status: 'idle', screen: CLAUDE_EMPTY, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-mate' } });
   upsertChild(tree, childRecord({ id: 'child-mate', name: 'mate', paneId: 'w1:p7', tabId: 'w1:t7', cwd, depth: 2, session: { kind: 'id', value: 'sess-mate' } }));
-  w.box.world.add({ pane_id: 'w9:p7', tab_id: 'w9:t7', agent: 'claude', name: 'scout', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-scout' } });
+  w.box.world.add({ pane_id: 'w9:p7', tab_id: 'w9:t7', agent: 'claude', name: 'scout', agent_status: 'idle', screen: CLAUDE_EMPTY, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-scout' } });
   upsertChild(tree, childRecord({ id: 'child-scout', name: 'scout', paneId: 'w9:p7', tabId: 'w9:t7', host: 'box', cwd: w.box.user, depth: 2, session: { kind: 'id', value: 'sess-scout' } }));
   inHome(w.box.home, () => saveRelayRecord({ schema: 1, childId: 'child-scout', name: 'scout', kind: 'claude', parentId: tree, registeredAt: new Date().toISOString(), paneId: 'w9:p7' }));
   return tree;

@@ -17,6 +17,7 @@ import { runBellwetherTool, type ToolContext } from '../../src/integrations/tool
 import { holderLife, type HolderCheck } from '../../src/core/dead-holder.ts';
 import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { runEnds } from '../../src/core/incarnation.ts';
 
@@ -149,6 +150,7 @@ test('a resumed child comes back with the same session and id, and takes a promp
   // its brief, herdr reports the pane working, and a typed message waits for
   // that turn (issue #821).
   const resumedPane = local.world.panes.get(child?.paneId ?? '');
+  if (resumedPane) resumedPane.screen = CLAUDE_EMPTY;
   const idleBy = Date.now() + 5_000;
   while (resumedPane?.agent_status !== 'idle' && Date.now() < idleBy) await new Promise((resolve) => setTimeout(resolve, 20));
   await runBellwetherTool(context(id, local), 'agent_send', { child: 'worker', text: 'and now?' });

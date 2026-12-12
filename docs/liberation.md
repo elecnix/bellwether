@@ -22,9 +22,9 @@ agent_free child=<own child id>
 - The child's briefs leave the parent's record and go to the child's own record.
 - A report from the child, whether from its tool or its shell, goes nowhere, and the daemon tells the child why.
 - `agent_list` leaves the child out of its table and lists it under `Freed`, with who asked for the freeing and when. The roster line leaves the child out too. The registry keeps the child under `freed`, recording its id, its name, when it left, who freed it and why.
-- `agent_read`, `agent_stop`, `agent_restart`, `agent_move`, the secret tools and a resume through `agent_spawn` refuse the child by name and give its address. `agent_send` with `text` reaches it instead, as [a message between peers](#messages-between-peers) does.
+- `agent_read`, `agent_stop`, `agent_restart`, `agent_move`, the secret tools and a resume through `agent_spawn` refuse the child by name and give the path back. `agent_send` with `text` reaches it instead, as [a message between peers](#messages-between-peers) does.
 
-Freeing is permanent. No call takes a freed child back, and neither side can free the other twice.
+A parent can take the child back. `agent_adopt` on its pane makes it this session's child again, under the same child id, with the history its knowledge entry keeps, and Bellwether writes its launch files again, so a restart after the adoption works. The pane must run that freeing's harness session. Bellwether refuses another session at the same name or pane and gives both session ids. When the freeing has no session, Bellwether will not reuse its id. The adoption also ends the pair's peer link on both sides, because the relationship is a parent's again. Freeing the child once it works again is the same call as before. A parent can adopt back a child that freed itself the same way, and neither side can free the other twice.
 
 ## What changes for the freed child
 
@@ -38,7 +38,7 @@ A freed session's own registry may still hold the session that freed it as a chi
 
 An adoption claim that such a session left on a pane of the machine that freed it goes too. One relay record stands there for each pane a parent on another machine adopted, under the adoption's child id and the session's registry id. Such a claim keeps the pane's holder a parent that no longer supervises anything until the session there runs again, and the parent that would have ended it has left, so the freeing removes it. Its own machine answers `relay-free` with the ids of the records it dropped, and each claim whose child id and parent id match one of them goes.
 
-`parent_report`, `agent_request_depth` and `request_retirement` stop working, because no parent answers them. Every tool that any session has stays, `peer_send` included. Any call that would treat the child as a child answers `freed, not your child`, with the address to use.
+`parent_report`, `agent_request_depth` and `request_retirement` stop working, because no parent answers them. A freed child keeps the depth ceiling it had, and raises it itself with the `depth` field of `agent_patch`, as [A freed agent's ceiling](tools.md#a-freed-agents-ceiling) gives. Every tool that any session has stays, `peer_send` included. Any call that would treat the child as a child answers `freed, not your child`, with the address to use.
 
 On the child's machine, the daemon writes the child's own record to `~/.bellwether/peers/<child id>.json`, with mode 0600, and it shows who freed the child and when, along with the briefs it received and whether the child asked. One entry records the former parent's address and the pair's token. The parent's daemon writes a matching entry, with the same token, to its own file.
 
@@ -149,7 +149,7 @@ The request rides in a field of a relay entry, and an older daemon would read th
 
 Once the record shows the freeing, the link serves the pair's messages only. On the child's machine, the daemon refuses a transcript read, a restart, a retirement, a key request, a sealed grant, a revoke and a question about the child's pane for a freed child. Each refusal says when the freeing happened, and gives the child's peer address. That answer comes from the machine that stores the record, so a session that kept the link open hears it too. From its own registry, the former parent's tools refuse the same acts.
 
-Adoption is the exception. `agent_adopt` still takes a freed child's pane, under a new child id, because that starts a new relationship rather than taking the old one back, and it leaves a freed session a way back. Once a machine records the freeing, that record serves the pair's messages alone, so another session can adopt the pane without a cleanup by hand (issue [#564](https://github.com/elecnix/bellwether/issues/564)). The freed child's adapter may go on saying hello from that pane, and nothing there depends on that hello.
+Adoption is the path back. `agent_adopt` on a freed child's pane makes it this session's child again under the same child id, not under a new one, because the freeing kept that id as its peer address and the knowledge entry kept its history. Bellwether writes the child's launch files again, because the freeing removed them. Once a machine records the freeing, that record serves the pair's messages alone, so another session can adopt the pane without a cleanup by hand (issue [#564](https://github.com/elecnix/bellwether/issues/564)). The freed child's adapter may go on saying hello from that pane, and nothing there depends on that hello.
 
 Messages cross the link both ways. A message from the parent includes the token, and the daemon there checks it. The child's message waits in its machine's relay outbox, as a report did, and the parent's daemon checks its token on collection.
 

@@ -22,6 +22,7 @@ import { keepCrossing } from './requests.ts';
 import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
+import { learnTranscript } from './knowledge-lineage.ts';
 import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, tabStart, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
@@ -33,6 +34,8 @@ import { briefHoldMs, deliverBrief } from './brief-delivery.ts';
 import type { Inbox } from './send.ts';
 import type { BriefDelivery, ChildRecord, ParentRecord } from './types.ts';
 import { resolveInactiveMs } from './inactivity.ts';
+import { knowledgeKey } from './knowledge.ts';
+import { learnLaunch } from './knowledge-lineage.ts';
 
 export type { HarnessSession } from './harnesses/index.ts';
 
@@ -252,6 +255,10 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The record says how this run starts, so a later resume or restart replays
   // it, including the model a bare start named.
   recordLaunch(child, launch, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider });
+  // The card a later resume replays follows the launch this resume chose, so a
+  // route the caller left is not replayed onto the session (issue #799). A
+  // child on another machine has its card written there, by its own daemon.
+  if (hostOf(child) === LOCAL_HOST && child.session?.value) learnLaunch(knowledgeKey(kind, child.session.value), child);
 
   // 1. The record lands first, with no pane, so a crash still says what was
   // asked. Until the new tab names a pane, the run before stays ended, with
@@ -478,6 +485,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   });
 
   const saved = readParent(parent.id)?.children.find((entry) => entry.id === child.id) ?? child;
+  if (saved.session?.value && saved.transcript) learnTranscript(saved, { path: saved.transcript });
   const routed = routeSource(saved.route, launch.from);
   return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(launched?.note ? { channelNote: launched.note } : {}), ...(notice ? { notice } : {}) };
 }

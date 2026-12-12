@@ -5,7 +5,7 @@ Every session with Bellwether gets these tools, in Pi and in Claude Code alike.
 | Tool | Who gets it | What it does |
 | -- | -- | -- |
 | `agent_spawn` | any session | starts a child in a new tab, on this machine or on a saved herdr machine named by `machine`, in your workspace or the one `workspace` names. `owns_worktree` says the directory it starts in is the child's worktree, which retirement may remove. With `resume`, it messages an earlier child instead, and reopens its session when herdr no longer has it, in the workspace `workspace` names when the caller names one. A `resume` set to a knowledge entry key brings that session back as a consulting child, on the machine where the session ran, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. |
-| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one, and refuses a pane a session that still runs watches, or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine . It takes `stuck_minutes` and `inactive_minutes`, which the `watch` field of [`agent_patch`](#watching-a-child-closely) can change later |
+| `agent_adopt` | any session | makes a running agent this session didn't start into its child, on this machine or another one. A peer this session freed comes back under its own id, with its history and its launch files, when the pane runs that freeing's harness session, and the adoption ends the pair's peer link. It refuses a pane a session that still runs watches, or a harness whose session cannot hold a Bellwether adapter. [remote-machines.md](remote-machines.md#adopting-an-agent-on-another-machine) covers another machine. It takes `stuck_minutes` and `inactive_minutes`, which the `watch` field of [`agent_patch`](#watching-a-child-closely) can change later |
 | `agent_list` | any session | lists this session's children with status, age, workspace and unread events, how an exited child's last pane ended, and each child this session freed, with who asked and when |
 | `search_agent` | any session | finds a live agent by keywords on this machine and every saved herdr machine, and says whether it is a child or a peer this session can contact. [Finding an agent](#finding-an-agent) gives the fields it ranks and what each result says |
 | `agent_patch` | any session | patches an agent's metadata in one call. It sets a child's depth ceiling and watch thresholds, and writes the knowledge paragraph of a child or of the caller itself. An omitted field keeps its value, and `null` clears `knowledge`, `watch` or one threshold. [Patching an agent](#patching-an-agent) gives the fields and who may write each |
@@ -52,7 +52,7 @@ A child that doesn't show a status within 20 s is slow, not dead. The spawn succ
 
 With `via`, a spawn starts the child behind a route. A route is a launcher wrapper from the routes file of the machine that runs the child, so a spawn with `machine` sends only the route's name to that machine. `model` then names one of the route's tiers. `key_file` runs that launcher under the key in a file, and the record keeps only the path that machine resolved.
 
-`agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. A child on another machine resolves the route there, against its own file. A parent session takes the same `via` and `model` when it restarts itself, or when another session restarts it by id, and its record keeps both. A Claude Code session also comes back with every channel entry its command line loaded, so a restart never drops a channel the session had. `agent_list` shows each child's route in its `route` column, or `bare`, and lists under `Channels` what the last launch added, removed or took from the list, as the machine that ran each child resolved it.
+`agent_restart` and `agent_spawn` with `resume` also take `via`, which moves a child onto a route or off it on the same session. A child on another machine resolves the route there, against its own file. A parent session takes the same `via` and `model` when it restarts itself, or when another session restarts it by id, and its record keeps both. Without `via`, a relaunch starts the session on the route its record names, and a saved model that is one of a route's tiers never selects that route ([routes.md](routes.md#a-relaunch-keeps-the-account)). A knowledge entry resumed as a consultation follows the route its card records, and `via` overrides it. A peer on another machine changes its own launch there with `agent_restart`, and the caller asks it to with `peer_send`. A Claude Code session also comes back with every channel entry its command line loaded, so a restart never drops a channel the session had. `agent_list` shows each child's route in its `route` column, or `bare`, and lists under `Channels` what the last launch added, removed or took from the list, as the machine that ran each child resolved it.
 
 `agent_spawn` and `agent_restart` take `add_channels`, and `agent_restart` takes `remove_channels` too. `bellwether restart TARGET --add-channel E` or `--remove-channel E` reaches the same act from a shell. The record keeps the result, so every later restart loads the same entries, and the reply prints the launch line it built. `bellwether channels add`, `list` and `remove` edit the machine's channel config in `~/.config/bellwether/config.json`, one list per harness. A channel resolves on the machine that runs the child, so a child on another machine loads the list of the machine it runs on, and that machine resolves the names a caller adds (issues [#561](https://github.com/elecnix/bellwether/issues/561), [#572](https://github.com/elecnix/bellwether/issues/572), [#574](https://github.com/elecnix/bellwether/issues/574)). [channels.md](channels.md) gives the entry forms for both harnesses, and what pi cannot do.
 
@@ -92,15 +92,17 @@ A session that retires or stops can't start a workflow meanwhile. Its daemon hol
 
 Give `search_agent` keywords in `query`, and it returns the live agents that match, best first. It asks the herdr server on this machine and on every saved herdr machine for their agents, tabs and workspaces, so a caller never reads herdr's JSON. `machine` limits the search to one machine. `limit` sets how many results appear: 5 by default, at most 50.
 
-For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The caller's peer book records whether the caller has the agent's address.
+For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
+
+Only Claude Code and pi inject that line. A missing or unreadable transcript, or one without the line, leaves the handle out; Bellwether never infers one from a name, a tab label or the environment.
 
 The ranking is BM25 over these fields, with a weight for each:
 
 | Field | Weight | What it holds |
 | -- | -- | -- |
 | tab | 3 | the herdr tab label |
-| name | 3 | the name that herdr reports for the agent, and each name a child record or the knowledge entry gives it |
-| id | 3 | each child id, the harness session, the pane, the tab and the knowledge entry key |
+| name | 3 | the name that herdr reports for the agent, each name a child record or the knowledge entry gives it, and the signing handle |
+| id | 3 | each child id, the signing handle, the harness session, the pane, the tab and the knowledge entry key |
 | place | 1.5 | the folder, the repository, the branch and the workspace label |
 | knowledge | 1 | the paragraph from the `knowledge` field of `agent_patch` |
 | machine | 1 | `local`, or the saved machine's label |
@@ -108,7 +110,7 @@ The ranking is BM25 over these fields, with a weight for each:
 
 A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id or a session id, only that agent matches, and its parts do not also match other agents that share them. Equal scores sort this machine first, then by machine and pane.
 
-Each result lists the agent's name, harness, status, machine, pane, tab label, score and the fields that matched. Each result then states how the caller can contact the agent:
+Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Each result then states how the caller can contact the agent:
 
 - `this is you`, for the calling session;
 - `your child`, with its child id, which `agent_send` and `agent_read` take;
@@ -274,6 +276,10 @@ A child that needs more depth calls `agent_request_depth` with the number of lev
 
 The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests and grants both cross machines. From a child whose parent runs elsewhere, a request waits in its own machine's relay outbox, the way a report does, so the parent reads it as a report. Grants to a far child go over the relay link, saved on the parent's record before they leave. On the child's machine, its daemon keeps whichever is larger, the ceiling it stored or the one it gets. Only once that answer arrives does the parent's side record the grant. If it never comes back, the reply calls the grant pending, and the link sends it again each time it comes up, so the child hears of it once its machine holds it. A machine that runs a release before 0.1.36 can't take a grant, and the refusal says so by name.
 
+### A freed agent's ceiling
+
+A freed agent sets its own depth ceiling, because its former parent stops answering `agent_request_depth`. The freeing copies the ceiling from the child record onto the agent's own record, so the agent can still spawn as deep as before. To go deeper, the agent calls `agent_patch` on itself with `depth: {levels: n}`, and its ceiling becomes its depth plus `n`. The tree it left keeps its own ceiling, which the agent's raise ignores. Raises only go up, so one to a depth within the current ceiling leaves the record as it was. Bellwether refuses `levels: 0`, which answers an open request, and an agent's own record holds none. Each raise stays on the agent's own record, and `agent_patch` with no field shows the last one. Spawning past the ceiling fails with the call that raises it. Only freed agents raise their own. Bellwether refuses the raise to any session whose parent still holds it, and that session calls `agent_request_depth` instead, which puts the request in its parent's events as a `needs-input` report.
+
 ## Patching an agent
 
 `agent_patch` changes an agent's metadata in one call. Name the fields you change, and an omitted field keeps its value. A field sent as `null` loses its value, where the schema allows it. The design is [agent-metadata.md](design/agent-metadata.md).
@@ -288,7 +294,7 @@ The child record stores each grant, recording the granter, the time, the number 
 
 | Field | This session, about itself | A parent, about its child | A parent, about a child on another machine |
 | -- | -- | -- | -- |
-| `depth` | refused: ask with `agent_request_depth` | allowed | allowed, over the relay link to that machine |
+| `depth` | refused: ask with `agent_request_depth`. A freed agent raises its own ceiling, as [A freed agent's ceiling](#a-freed-agents-ceiling) gives | allowed | allowed, over the relay link to that machine |
 | `knowledge` | allowed | allowed, and the entry says the parent wrote it | refused: that machine's daemon stores the entry |
 | `watch` | refused: the thresholds are your parent's record of you | allowed | allowed, because the thresholds are on the parent's record |
 
@@ -304,7 +310,7 @@ Each event below starts a new turn for the parent. herdr reports the state, and 
 | -- | -- | -- |
 | report | The child calls `parent_report`. | none |
 | idle | herdr reports `idle` or `done` for a new turn, no `done` or `needs-input` report covered that turn, and no dialog is open. The text is the last message of the turn, or the error that ended it (see [A turn that failed](#a-turn-that-failed)). | 5 s |
-| blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
+| blocked | The child waits on a dialog. herdr reports `blocked`, or a pi child says a dialog is open. When herdr reports `idle` or `done`, the screen can also show one. Claude Code's startup questions don't count, nor its read and dangerous-rm questions in a child Bellwether started, because Bellwether answers them. | 3 s |
 | stuck | The child's harness shows one tool call open past the threshold, whatever herdr reports, and the event gives the tool, the call's command and how long it has run. Or herdr has no status for the child and its turn has been quiet past the threshold, and the event gives herdr's status, the transcript's size and growth since the last look, and how long the child has been quiet. A working child outside any call is mid-turn and never stuck. The `inactive` event carries that news. | 10 min |
 | inactive | No status change, output, new turn or report for the child's inactivity threshold, which the `watch` field of `agent_patch` changes on a live child. | none |
 | exited | The pane exits or closes, or the harness ends and leaves its pane open. | none |
@@ -393,11 +399,11 @@ herdr reports `idle` for a harness that waits on a dialog it never reported, so 
 
 - A pi child's own Bellwether extension tells the daemon when pi opens and closes a dialog, from pi's `ui_prompt_start` and `ui_prompt_end` events, which pi 0.84.4 added. That covers any dialog an extension raises through `ctx.ui`.
 - A Claude Code child starts with settings of its own, passed with `--settings`, that add one `Notification` hook. Claude Code runs it for a permission dialog (`permission_prompt`) and for an MCP server's form or link (`elicitation_dialog`, `elicitation_url_dialog`), about 6 s after the dialog opens if nobody answered it first. The hook tells the daemon, and the `blocked` event carries Claude Code's own line, such as `Claude needs your permission to use Bash`. The record keeps the dialog open until herdr reports the child working again, or leaving `blocked`. The settings add to the operator's `~/.claude/settings.json` without editing it, and since the hook doesn't print a decision, the dialog waits for the operator. A route that supplies a settings document of its own merges that document into this file, so the child still gets one `--settings` ([settings for a harness on a route](routes.md#settings-for-a-harness-on-a-route)).
-- When neither source has named a dialog, the watcher reads the screen once before it sends `idle`. It recognizes a selection list with a marked option, or a y/n question, near the bottom of the screen.
+- When neither source has named a dialog, the watcher reads the screen once before it sends `idle`. It recognizes a selection list with a marked option, or a y/n question, near the bottom of the screen. It also recognizes Claude Code's account-mismatch question, whose two unnumbered choices have no confirm or cancel hint, and reports it as blocked when herdr says the child is idle or done. Bellwether never answers it: which account a session uses is the operator's choice.
 
 The screen check has four limits:
 
-- It misses a dialog with no marked option, such as a free-text box.
+- It misses a dialog with no marked option, such as a free-text box, apart from the account-mismatch question above.
 - It reads the screen once per turn, so it misses a dialog that opens after `idle` went out. The Claude Code hook reports that one.
 - A dialog it found counts as open until herdr reports a new status, even after someone answers it.
 - A finished answer that ends in a y/n question reads as a dialog.

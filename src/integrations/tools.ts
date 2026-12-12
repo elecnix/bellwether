@@ -8,8 +8,8 @@ import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
-import { AGENT_PATCH_TOOL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
+import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
@@ -49,7 +49,7 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
 import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
@@ -78,7 +78,7 @@ import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
 import { findKnowledge } from '../core/store/rules.ts';
 import { newChildId } from '../core/outbox.ts';
-import { herdrLink, hostName } from '../core/spawn.ts';
+import { childStartFiles, herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
 import { FarPredates } from '../core/pane-claims.ts';
@@ -637,11 +637,16 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       if (text) return sendToPeer(ctx, record, addresses, caller, peer, text);
     }
   }
-  if (named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
+  // A freed peer is adopted back with agent_adopt, which the block below runs.
+  if (name !== 'agent_adopt' && named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
 
   if (name === 'agent_spawn' && optionalString(args['resume'])) {
     const freed = freedEntry(record, optionalString(args['resume']) ?? '');
-    if (freed && !record.children.some((entry) => entry.id === freed.id)) throw new Error(freedNotice(freed));
+    if (freed && !record.children.some((entry) => entry.id === freed.id)) {
+      // A route the caller names is a launch change, and a peer changes its own (issue #799).
+      const changing = args['via'] !== undefined || args['model'] !== undefined || args['provider'] !== undefined;
+      throw new Error(changing ? peerLaunchNotice(freed) : freedNotice(freed));
+    }
     const target = optionalString(args['resume']) ?? '';
     const held = record.children.find((entry) => entry.id === target || entry.name === target || entry.session?.value === target);
     if (held && args['owns_worktree'] !== undefined) {
@@ -781,7 +786,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       throw new Error(`Cannot adopt ${target} on machine ${host}: ${(error as Error).message}`);
     }
     const claim = ctx.remote?.claim?.bind(ctx.remote);
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
+    // A freed peer comes back as the child it was, under the id the freeing kept (issue #801).
+    const freed = freedEntry(record, given) ?? (target === given ? undefined : freedEntry(record, target));
+    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { readopt: { id: freed.id, name: freed.name, ...(freed.session ? { session: freed.session } : {}) } } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -798,8 +805,26 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const outage = host === LOCAL_HOST ? '' : ` While the connection to machine ${host} is down, agent_list shows it unreachable, not exited.`;
     const reach = host === LOCAL_HOST ? ctx.sessionReach?.(child.paneId) : farReach;
     const messages = host === LOCAL_HOST ? ctx.sessionMessages?.(child.paneId) : farMessages;
+    // The agent is this session's child again, and the freeing's record leaves its peer list.
+    let filesNote = '';
+    const readopted = freed && child.id === freed.id;
+    if (readopted && freed) {
+      readoptFreed(ctx.parentId, freed.id);
+      // The freeing removed the launch files, so the adoption writes them again and a
+      // restart starts the child with its own id without anyone rebuilding them by hand.
+      if (host === LOCAL_HOST) {
+        try {
+          await childStartFiles(record, child, undefined);
+          filesNote = " Its settings and MCP configuration are in this machine's Bellwether home again, so a restart starts it with its own child id.";
+        } catch (error) {
+          filesNote = ` Bellwether could not write its launch files here: ${(error as Error).message} agent_restart writes them before it starts the child.`;
+        }
+      }
+    }
     // Issue #191: a harness that resumed the session of a child adopted before is that child, under its id.
-    const first = revived
+    const first = readopted && freed
+      ? `Adopted ${child.name} back, as the same child ${child.id}: this session freed it at ${freed.freedAt}, and it is its child again${where}.${filesNote} Its history stays its own, since the knowledge entry keeps its id, its names and its stages.`
+      : revived
       ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
       : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}.${takenFrom ? ` It was held by session ${takenFrom.parentId}, which no longer runs: ${takenFrom.why}. Its record moved to this session under the same child id, so the reports its adapter already sends reach this one, and Bellwether watches it from now on.` : ' Bellwether watches it from now on.'}${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
     // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.
@@ -1291,7 +1316,7 @@ function describeMetadata(target: { self: true; record: ParentRecord; own?: Chil
   const card = own?.session?.value && hostOf(own) === LOCAL_HOST ? { kind: own.kind, session: own.session.value } : cardOfSession(record);
   return [
     `This session${own ? `, ${own.name} (child ${own.id}),` : ` (${record.id})`} has:`,
-    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants),
+    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants ?? record.depthGrants),
     knowledgeLine(store().knowledge(knowledgeKey(card.kind, card.session))),
     own ? `${watchReadLine(own)}, as your parent set them` : 'watch: no parent watches this session',
   ].join('\n');
@@ -1309,7 +1334,10 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}, so there is no session to patch.`);
   // A target that gives the caller's own name, id or pane patches the caller itself.
   const own = childOfCaller(caller);
-  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent));
+  // A freed session has no parent to grant it depth, so it raises its own ceiling (issue #796). Its peer book keeps the name and address it answers to.
+  const freedBook = own ? undefined : freedSelf(record, caller);
+  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent)) || (freedBook !== undefined && (patch.agent === freedBook.name || patch.agent === freedBook.address));
+  const freed = self ? freedBook : undefined;
   let child: ChildRecord | undefined;
   if (!self) {
     child = resolve(record, patch.agent as string);
@@ -1323,7 +1351,8 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   // Every field is checked before any is written, and the refusals arrive together.
   const refusals: string[] = [];
   if (self) {
-    if (patch.depth) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && !freed) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && freed && patch.depth.levels < 1) refusals.push(FREED_DEPTH_ZERO_REFUSAL);
     if (patch.watch !== undefined) refusals.push(SELF_WATCH_REFUSAL);
   } else if (child) {
     if (patch.depth) {
@@ -1356,7 +1385,7 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
     return describeMetadata(self ? { self: true, record, ...(own ? { own: own.child } : {}), caller } : { self: false, child: child as ChildRecord });
   }
 
-  const label = self ? (own ? own.child.name : 'This session') : (child as ChildRecord).name;
+  const label = self ? (own ? own.child.name : (freed?.name ?? 'This session')) : (child as ChildRecord).name;
   const outcomes: string[] = [];
   const lines: string[] = [];
   const step = async (field: string, act: () => Promise<{ outcome: string; text: string }>): Promise<void> => {
@@ -1381,6 +1410,13 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
       const waiting = after?.depthFarGrants?.[after.depthFarGrants.length - 1];
       if (waiting && ceiling <= before) return { outcome: `depth ${waiting.ceiling} pending on machine ${waiting.host}`, text };
       return { outcome: ceiling > before ? `depth ceiling raised to ${ceiling}` : `depth answered, ceiling still ${ceiling}`, text };
+    });
+  }
+  if (patch.depth && freed) {
+    const depth = patch.depth;
+    await step('depth', async () => {
+      const raised = raiseOwnDepth(ctx.parentId, label, depth.levels, depth.reason);
+      return { outcome: raised.after > raised.before ? `depth ceiling raised to ${raised.after}` : `depth ceiling still ${raised.after}`, text: raised.text };
     });
   }
   if (patch.knowledge !== undefined) {
@@ -1544,6 +1580,9 @@ async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: C
     ...(optionalString(args['cwd']) ? { cwd: optionalString(args['cwd']) } : {}),
     ...(args['accept_undescribed'] === true ? { acceptUndescribed: true } : {}),
     ...(optionalString(args['prompt']) ? { prompt: optionalString(args['prompt']) } : {}),
+    ...(optionalString(args['via']) ? { via: optionalString(args['via']) } : {}),
+    ...(optionalString(args['model']) ? { model: optionalString(args['model']) } : {}),
+    ...(optionalString(args['provider']) ? { provider: optionalString(args['provider']) } : {}),
   };
   const lines: string[] = [];
   if (onThisMachine) {
@@ -1557,6 +1596,12 @@ async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: C
     if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model: ${answer.undelivered}`);
     lines.push(`herdr link: ${herdrLink('pane', answer.child.paneId)}`);
     return lines.join('\n');
+  }
+  // A route change is decided by the daemon on the machine that runs the child,
+  // and the consult request carries none: the refusal names the calls that
+  // change a launch there (issue #799).
+  if (request.via !== undefined || request.model !== undefined || request.provider !== undefined) {
+    throw new Error(`${target} ran on machine ${host}, and a route change needs a restart there: nothing was started. The session there runs agent_restart with via none to leave its route, or via a route to take one, and its parent or a peer asks it to.`);
   }
   if (!ctx.remote?.knowledgeResume) throw new Error(`${target} ran on machine ${host}, and this session holds no relay connection to it, so nothing was started.`);
   const answer = await resumeKnowledgeThere({ ask: (machine, ask) => (ctx.remote as NonNullable<ToolContext['remote']>).knowledgeResume!(machine, ask) }, record, request, host as string, { kind, harness: harness.harness });

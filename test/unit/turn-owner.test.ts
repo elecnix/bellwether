@@ -30,6 +30,7 @@ const NOT_MINE: Record<string, string> = {
   'src/daemon/relay-judge.ts judged': "the far judge's own memory of a child it follows, never a child record (issue #693)",
   'src/daemon/relay-judge.ts entry': 'a relay record, which keeps the call the far judge told so its daemon never tells it twice (issue #693)',
   'src/core/knowledge-lineage.ts kept': 'a knowledge entry, which keeps the transcript path its card names and whether the last check found that file (issue #501)',
+  'src/core/knowledge.ts entry': 'a knowledge entry, which keeps the signing handle its transcript injected (issue #798)',
 };
 
 const SCANNER = ownerScanner({ owner: OWNER, fields: TURN_FIELDS, notMine: NOT_MINE, literalTypes: ['ChildRecord'] });
@@ -79,7 +80,7 @@ test('ChildRecord declares every turn field readonly, so the typecheck sees ever
 
 test('the family covers the fields the design matrix names, and no other family owns them', () => {
   // docs/design-matrix.md, step 6. completionPane, stateChangeSeq, turnBaseline and inactiveNotifiedFor answer the same question.
-  for (const field of ['statusChangedAt', 'lastBusyAt', 'turnNotified', 'completionSeq', 'transcript', 'transcriptMissing', 'toolSource', 'completionPane', 'turnBaseline']) assert.ok(TURN_FIELDS.includes(field as never), `${field} left the family`);
+  for (const field of ['statusChangedAt', 'lastBusyAt', 'turnNotified', 'completionSeq', 'transcript', 'handle', 'transcriptMissing', 'toolSource', 'completionPane', 'turnBaseline']) assert.ok(TURN_FIELDS.includes(field as never), `${field} left the family`);
   const others = new Set<string>([...INCARNATION_FIELDS, ...DELIVERY_FIELDS, ...AUTHORITY_FIELD_NAMES, ...REQUEST_FIELDS]);
   for (const field of TURN_FIELDS) {
     assert.ok(!others.has(field), `${field} has two owners`);

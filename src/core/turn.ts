@@ -40,6 +40,8 @@
 //   inactiveKind        the clock those notices count from     inactiveNoticed                never
 //   transcript           the conversation file on this          firstTurn, transcriptFound     transcriptLeft
 //                        machine
+//   handle               the signing handle injected at the      firstTurn, transcriptFound     never
+//                        transcript's start (issue #798)
 //   transcriptMissing    why there is none yet                  firstTurn, transcriptFound     transcriptFound with a path,
 //                                                                                              transcriptLeft
 //   toolSource           which Bellwether tools the child's     toolsChosen                    never
@@ -68,12 +70,13 @@
 //                       transcriptFound, stuckCallTold, judgedFarFrom, judgedFarEnded
 //   tools.ts            transcriptFound
 //   free.ts             firstTurn
+import { harnessNamed } from './harnesses/index.ts';
 import type { ToolSource } from './tool-source.ts';
 import type { TurnError } from './transcript.ts';
 import type { ChildRecord } from './types.ts';
 
 /** The fields this module owns, which the ownership gate reads. */
-export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'transcriptMissing', 'toolSource', 'turnFailed', 'stuckCall', 'judgedFar', 'farReleased'] as const;
+export const TURN_FIELDS = ['statusChangedAt', 'lastBusyAt', 'completionSeq', 'completionPane', 'stateChangeSeq', 'turnNotified', 'turnBaseline', 'inactiveNotifiedFor', 'inactiveNotices', 'inactiveKind', 'transcript', 'handle', 'transcriptMissing', 'toolSource', 'turnFailed', 'stuckCall', 'judgedFar', 'farReleased'] as const;
 export type TurnField = (typeof TURN_FIELDS)[number];
 
 type Writable = { -readonly [K in TurnField]: ChildRecord[K] };
@@ -92,13 +95,15 @@ export interface Found {
  * news, so `done` marks the last of them told, and the first event is the
  * end of the next turn, as for a spawned child.
  */
-export function firstTurn(start: { at: string; transcript?: Found | undefined; done?: { paneId: string; seq: number | undefined } }): Pick<ChildRecord, TurnField> {
+export function firstTurn(start: { at: string; transcript?: Found | undefined; done?: { paneId: string; seq: number | undefined }; signingHandle?: (file: string) => string | undefined }): Pick<ChildRecord, TurnField> {
   const seq = start.done?.seq;
+  const handle = start.transcript?.path && start.signingHandle ? start.signingHandle(start.transcript.path) : undefined;
   return {
     statusChangedAt: start.at,
     lastBusyAt: start.at,
     ...(seq === undefined ? {} : { completionSeq: seq, turnNotified: { paneId: start.done?.paneId ?? '', seq } }),
     ...(start.transcript?.path ? { transcript: start.transcript.path } : start.transcript?.missing ? { transcriptMissing: start.transcript.missing } : {}),
+    ...(handle ? { handle } : {}),
   };
 }
 
@@ -191,8 +196,11 @@ export function inactiveNoticed(record: ChildRecord, since: string, notices: num
  */
 export function transcriptFound(record: ChildRecord, found: Found, newSession = false): void {
   const entry = writable(record);
+  if (newSession) delete entry.handle;
   if (found.path) {
     entry.transcript = found.path;
+    const handle = (!newSession && record.handle) || harnessNamed(record.harness)?.conversation.signingHandle?.(found.path);
+    if (handle) entry.handle = handle;
     delete entry.transcriptMissing;
   } else if (record.transcript && !newSession) delete entry.transcriptMissing;
   else if (found.missing) entry.transcriptMissing = found.missing;

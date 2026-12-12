@@ -602,6 +602,13 @@ export interface ChildRecord {
   /** The child's transcript file, when its harness keeps one. Kept after exit. */
   readonly transcript?: string;
   /**
+   * The handle the session signs with, read only from the identity line its
+   * harness injects at the start of its transcript (issue #798). Absent when
+   * the transcript is missing, unreadable or carries no such line. Written
+   * only by `src/core/turn.ts`.
+   */
+  readonly handle?: string;
+  /**
    * Why a child on this machine has no transcript yet, such as a Claude Code
    * session that has not had its first turn. Cleared once the file is found.
    */
@@ -1302,9 +1309,12 @@ export interface ParentRecord {
    * For the depth-0 session, the tree's ceiling, raised by max_depth on its
    * spawns. For any other session, the ceiling its spawn put in its
    * environment, which counts only when its parent's registry is on another
-   * machine.
+   * machine. A freed session's ceiling sits here too: the freeing copies the
+   * one its child record had, and the session raises it itself (issue #796).
    */
   maxDepth?: number;
+  /** The raises a freed session gave its own ceiling, for the audit line agent_patch shows (issue #796). */
+  depthGrants?: DepthGrant[];
   /** The child id this session has in its parent's registry, from its hello. */
   childId?: string;
   /**

@@ -109,7 +109,7 @@ function teleportPolicyPrimed(deps: TeleportDeps): CarryPolicy {
       const gap = await inboundGap(deps, target, child.kind);
       return gap ? { inbound: gap } : {};
     },
-    notice: (places) => teleportNotice({ from: { machine: machineLabel(places.source), cwd: places.sourceCwd }, to: { machine: machineLabel(places.target), cwd: places.targetCwd }, at: places.at, requester: deps.requester ?? 'parent', ...(places.reason ? { reason: places.reason } : {}), state: places.state, ...(places.model ? { model: places.model } : {}) }),
+    notice: (places) => teleportNotice({ from: { machine: machineLabel(places.source), cwd: places.sourceCwd }, to: { machine: machineLabel(places.target), cwd: places.targetCwd }, at: places.at, requester: deps.requester ?? 'parent', ...(places.reason ? { reason: places.reason } : {}), state: places.state, ...(places.model ? { model: places.model } : {}), ...(places.route ? { route: places.route } : {}) }),
     refused: (name, target, reasons) => new TeleportRefusedError(name, target, reasons),
     failed: (message, stage, restoredPane) => new TeleportFailedError(message, stage, restoredPane),
     logPath: teleportLogPath,
@@ -132,6 +132,7 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     sessionFile: result.sessionFile,
     bytes: result.bytes,
     ...(result.model ? { model: result.model } : {}),
+    ...(result.child.route ? { route: result.child.route } : {}),
     notice: told,
     alive: { at: told.takenAt ?? doneAt, proof: told.takenAt ? 'took-notice' : 'detected' },
   };

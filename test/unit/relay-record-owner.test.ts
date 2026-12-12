@@ -28,6 +28,7 @@ const DAEMON_WRITERS: Record<string, string> = {
   'src/daemon/server.ts': 'request handlers: messages, pushes, secret grants and relay requests',
   'src/core/pane-claims.ts': "the relay-adopt request and the freeing's claim release, both in the daemon",
   'src/core/relay-prune.ts': "the daemon's hourly relay prune",
+  'src/core/child-tree.ts': "the crossing-tree request, and a child's teleport, which the daemon runs",
   'src/core/parent-crossing.ts': "a parent's crossing, run by the daemon's teleport of a parent session",
   'src/core/knowledge-resume.ts': 'the relay-knowledge-resume request',
   'src/core/adopt.ts': 'agent_adopt, a tool call the daemon runs, and the adopt request from a shell',

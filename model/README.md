@@ -31,6 +31,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `JobStop.tla` | The stop an hour after a scheduled job's until (issue #631), which takes the job's lock and checks the agent's work before `agent_stop`, with a turn that starts after the check, a replace that brings the job back, and a daemon that stops between any two writes |
 | `Watch.tla` | One watch of a `watch/1` plugin ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md), issue #536): emitting, one store call for an event with its cursor, acking within a window, the push, the model's read and its receipt, the replay at a hello, a daemon crash that leaves its plugin running, a hand-over, a plugin crash or stall, the health events, a source that ends, and the removal |
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
+| `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -314,6 +315,15 @@ Inside the spec are one parent, a child on its own machine and a child on anothe
 | `ParentUnmoved` | Breaks in 6 states, on `CStart, HRelease`, with `ReleaseOnAsk = TRUE` | **Holds**, 48 states | **The release rests on a verified copy.** Without one, a destination that stops after the ask leaves a parent that nothing serves, and children whose records refer to a tree that died with that ask. |
 
 The model does not state the spool or the outbox. It judges the parent record's ownership and each child's standing, which is where the two hazards above live, and the code that moves the spool's entries and the outbox's read flags will keep the order this spec states for the record. A child spawned during a crossing is out of scope, and so is the parent's own session, which follows the record rather than deciding it.
+
+### A crossing child's own list, at f2d64dfb and this change
+
+A child that has children of its own keeps their list in the registry of the machine it runs on. The list follows the session, so the machine that runs the child serves it, and only one machine does.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoTwoOwners` | Breaks on `Launch, Take` with `TakeFirst = TRUE` | **Holds**, 16 distinct states | **The release comes before the take.** The released record stays on the source's disk, so a daemon that stops between the two reads the same list again. |
+| `ServedWhereItRuns` | Breaks with `RecoverForgets = TRUE`, when the next daemon finishes a crossing without the list. Breaks with `UndoKeepsReleased = TRUE`, when it undoes a crossing and leaves the source's record released | **Holds**, 16 states | **Recovery carries the list both ways.** A finished crossing hands it on again, and an undone one gives it back. |
 
 ### The observer connection, at e30b9c7 and this change
 

@@ -314,7 +314,7 @@ export function machineName(host: string): string {
  *   watches     watches the child owns on the source
  *   workflows   workflows the child owns, which stay on their owner's machine
  */
-export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'watches', 'workflows'] as const;
+export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'children', 'watches', 'workflows'] as const;
 
 /** Which fact a refusal is about. Its place in PREFLIGHT_ORDER decides where the refusal appears. */
 export type PreflightCheck = (typeof PREFLIGHT_ORDER)[number];

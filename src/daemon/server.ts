@@ -62,6 +62,7 @@ import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, ChildRecord, DialogDecision, OutboxEntry, ParentRecord } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
+import { serveTreeOp } from '../core/child-tree.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
 import { cardAgent, cardGate, openCardsOf } from '../core/open-cards.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
@@ -2539,6 +2540,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         } catch (error) {
           log(`crossing-take of ${request.parentId} failed: ${(error as Error).message}`);
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
+      if (request.type === 'crossing-tree') {
+        // A child that crosses machines brings its own child list (issue #817).
+        inFlight += 1;
+        try {
+          const answer = await serveTreeOp({ far: crossingFar(), log }, request.request);
+          if (request.request.op === 'join' && answer.parentId) {
+            // The session may be connected already, so its watcher takes up the children that run here now.
+            for (const childId of answer.local ?? []) services.get(answer.parentId)?.adopted?.(childId);
+          }
+          if (request.request.op !== 'inspect') links.sync();
+          log(`crossing-tree ${request.request.op}${answer.parentId ? ` for parent ${answer.parentId}` : ''}`);
+          reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        } catch (error) {
+          log(`crossing-tree ${request.request.op} failed: ${(error as Error).message}`);
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         } finally {
           inFlight -= 1;

@@ -37,7 +37,7 @@ import { sessionOf } from '../core/machine-config.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
-import { RESTART_DEFER_MS, RESTART_TOOL, runAgentRestart, type RestartHooks } from '../core/restart.ts';
+import { RESTART_DEFER_MS, RESTART_TOOL, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
 import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -607,9 +607,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // Routed by the caller's identity and the records this daemon holds.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
     const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}) };
+    const named = restartNamed(args);
     const remote = ctx.remote;
     const relay = remote?.restart ? (host: string, ask: Parameters<NonNullable<typeof remote.restart>>[1]) => (remote.restart as NonNullable<typeof remote.restart>)(host, ask) : undefined;
-    return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, optionalString(args['target']), typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change);
+    return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, named.target, typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change, named.childOnly);
+  }
+
+  // Without child the call moves the caller, so an argument that fails to name a child never means that (issue #816).
+  if (name === 'agent_teleport' && !optionalString(args['child']) && (args['child'] !== undefined || args['target'] !== undefined)) {
+    throw new Error(`agent_teleport takes the child to carry in child, and this call named none, so nothing was teleported. Pass child, or omit child and target to teleport this session itself.`);
   }
 
   if (name === 'agent_teleport' && !optionalString(args['child']) && args['model_map'] !== undefined) {
@@ -642,6 +648,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         knownHosts: ctx.knownHosts ?? (() => knownHosts()),
         ...(remote ? { registerFor: (parentId: string) => (child, brief, settings, channels) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child) => remote.cleanup(child), resolveRemoteRoute: (host, request) => remote.route(host, request) } : {}),
         log: ctx.log,
+        tree: { far: crossingFar(), log: ctx.log },
         ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
         inbound: async (host) => farInboundGap(host, ctx.relayState?.(host)),
         from: 'Bellwether, at your own request',
@@ -969,6 +976,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
           resolveRemoteRoute: routeThere(ctx),
           cleanupRemote: remoteCleanup(ctx),
           log: ctx.log,
+          tree: { far: crossingFar(), log: ctx.log },
         },
         ctx.parentId,
         { child: target, machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true },
@@ -1000,6 +1008,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       knownHosts: ctx.knownHosts ?? (() => knownHosts()),
       ...(remote ? { registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), resolveRemoteRoute: (host: string, ask: Parameters<typeof remote.route>[1]) => remote.route(host, ask) } : {}),
       log: ctx.log,
+      tree: { far: crossingFar(), log: ctx.log },
       ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
       inbound: async (host: string) => farInboundGap(host, ctx.relayState?.(host)),
       from: senderName(record),

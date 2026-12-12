@@ -4,6 +4,7 @@
 // one: a stopped agent crosses too. It adds three of its own, each a
 // different repair: a destination directory Bellwether will not create, a
 // destination with no inbound path for the notice, and an adopted child.
+import type { ChildRoute } from './types.ts';
 import type { ChildRecord } from './types.ts';
 import { movePreflight, refusalText, withTeleportRefusals, type PreflightRefusal, type RefusalInput } from './move-plan.ts';
 import type { ModelChange } from './model-map.ts';
@@ -61,6 +62,8 @@ export interface TeleportEntry {
   bytes: number;
   /** The pair the session ran on there, in place of the one it ran on before, when they differ. */
   model?: ModelChange;
+  /** The route the child runs on at the destination, as it ran on the source (issue #814). */
+  route?: ChildRoute;
   notice: TeleportNoticeRecord;
   alive: { at: string; proof: 'took-notice' | 'detected' };
 }

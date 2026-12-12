@@ -1,6 +1,7 @@
 // The daemon protocol: one request per line, JSON, on a local socket. The
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
+import type { TreeRequest } from '../core/child-tree.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import type { HerdrLocation } from '../core/herdr-bin.ts';
 import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, OutboxEntry, RelayHostState, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
@@ -1234,6 +1235,17 @@ export interface CrossingTellRequest {
 }
 
 /**
+ * One step of moving the child list of a child that crosses machines (issue
+ * #817, child-tree.ts). Added without a protocol bump: a daemon that predates
+ * it answers unknown_type, and the carry is refused.
+ */
+export interface CrossingTreeRequest {
+  type: 'crossing-tree';
+  id: string;
+  request: TreeRequest;
+}
+
+/**
  * From a parent's daemon on another machine: make (or find) a secret request
  * for a child here, and answer with the recipient key its adapter made. Added
  * without a protocol bump: a daemon that predates it answers unknown_type, and
@@ -1311,7 +1323,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1361,6 +1373,7 @@ export const REQUEST_TYPES = [
   'crossing-copy',
   'crossing-take',
   'crossing-tell',
+  'crossing-tree',
   'watch-ack',
   'relay-watch',
   'relay-depth',
@@ -2295,6 +2308,12 @@ export function parseRequest(line: string): DaemonRequest {
       const parentId = text(value['parentId']);
       if (!id || !parentId) throw new ProtocolError('invalid_crossing', 'a crossing-take request needs an id and a parentId');
       return { type: 'crossing-take', id, parentId };
+    }
+    case 'crossing-tree': {
+      const id = text(value['id']);
+      const request = value['request'] as TreeRequest | undefined;
+      if (!id || !request || typeof request !== 'object' || !['inspect', 'hand', 'restore', 'join', 'drop'].includes(request.op)) throw new ProtocolError('invalid_crossing', 'a crossing-tree request needs an id and a step');
+      return { type: 'crossing-tree', id, request };
     }
     case 'crossing-tell': {
       const id = text(value['id']);

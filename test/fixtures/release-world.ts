@@ -70,6 +70,12 @@ export interface ReleaseWorld {
   publish(version: string): void;
   /** Give a merged pull request a label, as `gh pr edit --add-label` does. */
   label(pr: number, name: string): void;
+  /** Replace the draft GitHub release body the next run reads. */
+  setDraft(version: string, body: string): void;
+  /** Replace the body of the release pull request, as its author edits it. */
+  setReleaseBody(version: string, body: string): void;
+  /** Remove the draft GitHub release, as when nobody wrote its notes. */
+  removeDraft(version: string): void;
 }
 
 export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cleanup(): Promise<void> }> {
@@ -86,7 +92,17 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
   let nextPr = 900;
   // GitHub keeps a merged release pull request, so a later run of the same version finds it by its head.
   const releasePrs = new Map<string, { number: number; state: 'OPEN' | 'MERGED'; url: string; branch: string; body: string }>();
+  const drafts = new Map<string, { tagName: string; name: string; isDraft: boolean; body: string }>();
+  const missingDrafts = new Set<string>();
   let releasePr: { number: number; state: 'OPEN' | 'MERGED'; url: string; branch: string; body: string } | undefined;
+
+  /** The draft a person would have written from the pull requests merged so far. */
+  function defaultDraft(version: string): { tagName: string; name: string; isDraft: boolean; body: string } {
+    const lines = [...titles.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([number, title]) => `- ${title} ([#${number}](https://github.com/elecnix/bellwether/pull/${number}))`);
+    return { tagName: `v${version}`, name: `v${version}`, isDraft: true, body: `${lines.join('\n') || 'This release changes nothing a person reads about.'}\n` };
+  }
 
   async function write(dir: string, files: Record<string, string>): Promise<void> {
     for (const [file, text] of Object.entries(files)) {
@@ -162,7 +178,17 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
       }
       if (line.startsWith('npm pack')) throw new Error(PASSED);
       if (line.startsWith('gh run list')) return ok(JSON.stringify([{ databaseId: 1, status: 'completed', conclusion: 'success' }]));
-      if (line.startsWith('gh pr list')) return ok(JSON.stringify(releasePr ? [{ number: releasePr.number, state: releasePr.state, url: releasePr.url }] : []));
+      if (line.startsWith('gh release view')) {
+        const tag = args[2]!;
+        const version = tag.replace(/^v/, '');
+        if (missingDrafts.has(version)) return { code: 1, stdout: '', stderr: 'release not found' };
+        if (!drafts.has(version)) drafts.set(version, defaultDraft(version));
+        return ok(JSON.stringify(drafts.get(version)));
+      }
+      if (line.startsWith('gh pr list')) {
+        if (args.includes('headRefName')) return ok('[]');
+        return ok(JSON.stringify(releasePr ? [{ number: releasePr.number, state: releasePr.state, url: releasePr.url, body: releasePr.body }] : []));
+      }
       if (line.startsWith('gh pr create')) {
         const branch = args[args.indexOf('--head') + 1]!;
         const number = nextPr++;
@@ -220,6 +246,19 @@ export async function releaseWorld(first = '0.1.0'): Promise<ReleaseWorld & { cl
     release: runRelease,
     publish: (version) => void published.push(version),
     label: (pr, name) => void labels.set(pr, [...(labels.get(pr) ?? []), name]),
+    setDraft: (version, body) => {
+      missingDrafts.delete(version);
+      drafts.set(version, { tagName: `v${version}`, name: `v${version}`, isDraft: true, body });
+    },
+    setReleaseBody: (version, body) => {
+      const pr = releasePrs.get(`release/${version}`);
+      if (!pr) throw new Error(`no release pull request for ${version}`);
+      pr.body = body;
+    },
+    removeDraft: (version) => {
+      drafts.delete(version);
+      missingDrafts.add(version);
+    },
     cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }

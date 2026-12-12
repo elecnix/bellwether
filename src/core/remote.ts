@@ -7,6 +7,7 @@
 // The child gets no address to call back on, because the parent's daemon
 // connects to it. Reading the child's last message goes over that same
 // connection, which the daemon's relay links hold.
+import type { GatewayReport } from './gateway.ts';
 import { DEFAULT_INACTIVE_MS } from './inactivity.ts';
 import { heldByAdoption, reclaimsFarRecord } from './authority.ts';
 import { harnessFor } from './harnesses/index.ts';
@@ -23,6 +24,8 @@ import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from './knowledge-resume.ts';
 import type { DroppedMirror, RelayFreeAsk } from './free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from './depth.ts';
+import type { DepartureAnswer, DepartureAsk } from './workflow-departure.ts';
+import type { EnsuredWorktree } from './repo-base.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from './peer-link.ts';
 import type { InboxMessage, RelayMessageAnswer } from '../daemon/protocol.ts';
 import type { RouteSettings } from './harnesses/types.ts';
@@ -87,8 +90,10 @@ export interface RemoteOps {
   cleanup(child: ChildRecord): Promise<void>;
   /** The child's last assistant message, read on its own machine, or undefined when it has none. */
   lastMessage(child: ChildRecord): Promise<string | undefined>;
+  /** The gateway each of these children's sessions on a machine reports (issue #813). */
+  gateways?(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>>;
   /** Ask the pane's machine to record an adoption, or say who already watches the pane there. Absent when the session holds no relay. */
-  claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string } }>;
+  claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string }; gateway?: GatewayReport }>;
   /** Ask the child's machine to restart the child there. Absent when the session holds no relay. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
   /** Ask the machine that holds a knowledge entry to resume it as a consultation there (issue #501). Absent when the session holds no relay. */
@@ -107,6 +112,15 @@ export interface RemoteOps {
   thresholds?(host: string, ask: FarThresholds): Promise<void>;
   /** Send a depth grant to the machine a child runs on (issue #610). Absent when the session holds no relay. */
   depth?(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer>;
+  /** Ask the machine a child runs on whether it may depart, before agent_stop closes it (issue #717). Absent when the session holds no relay. */
+  departure?(host: string, ask: DepartureAsk): Promise<DepartureAnswer>;
+  /** Build a workflow step's worktree on its machine, or return the one made for that place (issue #717). */
+  worktree?(host: string, ask: { cwd: string; base: string; workflow: string; place: string }): Promise<EnsuredWorktree>;
+}
+
+/** The arguments `bellwether worktree ensure` takes on a step's machine (issue #717). */
+export function worktreeFlags(ask: { cwd: string; base: string; workflow: string; place: string }): string[] {
+  return ['worktree', 'ensure', '--cwd', ask.cwd, '--base', ask.base, '--workflow', ask.workflow, '--place', ask.place];
 }
 
 /** The arguments `bellwether relay-register` takes on the child's machine. */
@@ -180,8 +194,10 @@ export function installedThere(registration: Pick<RemoteRegistration, 'version' 
 /** Reads a remote child's transcript over the connection its machine already has open. */
 export interface RemoteReader {
   lastMessage(child: ChildRecord): Promise<string | undefined>;
+  /** Ask a machine which gateways its children's sessions report, over the same connection. */
+  gateways?(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>>;
   /** Record an adoption on the pane's machine, over the same connection. */
-  adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string } }>;
+  adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string }; gateway?: GatewayReport }>;
   /** Restart a child on its own machine, over the same connection. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
   /** Resume a knowledge entry as a consultation on the machine that holds it (issue #501). */
@@ -198,6 +214,10 @@ export interface RemoteReader {
   peerLink?(host: string, ask: RelayPeerAsk): Promise<RelayPeerAnswer>;
   /** Write a depth grant on a child's machine, over the same connection (issue #610). */
   depth?(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer>;
+  /** The departure check on a child's machine, over the same connection (issue #717). */
+  departure?(host: string, ask: DepartureAsk): Promise<DepartureAnswer>;
+  /** The `worktree ensure` verb on a child's machine (issue #717). */
+  worktree?(host: string, ask: { cwd: string; base: string; workflow: string; place: string }): Promise<EnsuredWorktree>;
   /** Hand a child's thresholds to its machine, which judges it there (issue #693). */
   thresholds?(host: string, ask: FarThresholds): Promise<void>;
 }
@@ -257,6 +277,14 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
       const result = await runRemoteBellwether(profile.target, routeFlags(host, request), options);
       return routeFromAnswer(profile.target, host, readRouteAnswer(result.stdout), result.code, describeFailure(profile.target, result));
     },
+    async worktree(host, ask) {
+      const profile = await resolve(host);
+      const result = await runRemoteBellwether(profile.target, worktreeFlags(ask), options);
+      if (result.code !== 0) throw new Error(`machine ${host} refused the worktree: ${(result.stderr || result.stdout).trim().split('\n').filter((line) => line.trim())[0] ?? `exit ${result.code}`}`);
+      const line = result.stdout.trim().split('\n').filter((text) => text.trim().startsWith('{')).at(-1);
+      if (!line) throw new Error(`machine ${host} answered the worktree with ${JSON.stringify(result.stdout.slice(0, 120))}`);
+      return JSON.parse(line) as EnsuredWorktree;
+    },
     async register(parent, child, brief, settings, channels) {
       const profile = await resolve(child.host);
       const withBrief = brief !== undefined;
@@ -299,6 +327,10 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
       if (!reader) throw new Error(`this session holds no connection to machine ${child.host}`);
       return reader.lastMessage(child);
     },
+    async gateways(host, childIds, timeoutMs) {
+      if (!reader?.gateways) throw new Error(`this session holds no connection to machine ${host}`);
+      return reader.gateways(host, childIds, timeoutMs);
+    },
     async claim(host, claim) {
       if (!reader?.adopt) throw new Error(`this session holds no connection to machine ${host}`);
       return reader.adopt(host, claim);
@@ -311,6 +343,8 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     ...(reader?.connectedHosts ? { peerHosts: () => (reader.connectedHosts as NonNullable<RemoteReader['connectedHosts']>).call(reader) } : {}),
     ...(reader?.peerLink ? { peerLink: (host: string, ask: RelayPeerAsk) => (reader.peerLink as NonNullable<RemoteReader['peerLink']>).call(reader, host, ask) } : {}),
     ...(reader?.thresholds ? { thresholds: (host: string, ask: FarThresholds) => (reader.thresholds as NonNullable<RemoteReader['thresholds']>).call(reader, host, ask) } : {}),
+    ...(reader?.worktree ? { worktree: (host: string, ask: { cwd: string; base: string; workflow: string; place: string }) => (reader.worktree as NonNullable<RemoteReader['worktree']>).call(reader, host, ask) } : {}),
+    ...(reader?.departure ? { departure: (host: string, ask: DepartureAsk) => (reader.departure as NonNullable<RemoteReader['departure']>).call(reader, host, ask) } : {}),
     ...(reader?.depth ? { depth: (host: string, ask: FarDepthAsk) => (reader.depth as NonNullable<RemoteReader['depth']>).call(reader, host, ask) } : {}),
   };
 }

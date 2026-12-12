@@ -17,7 +17,8 @@ import { promptPath, spoolPath } from '../../src/core/paths.ts';
 import { peerBookPath, peerDoctorLines, readPeerBook } from '../../src/core/peers.ts';
 import { addRequest, recordGrant, revokeGrant } from '../../src/core/secrets.ts';
 import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
-import { emptyParent, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, mutateParent, parentId, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
+import { tooDeep } from '../../src/core/depth.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
@@ -234,7 +235,7 @@ test('freeing moves the child out of its parent\'s registry, and both sides keep
   assert.ok(lines.some((line) => line.includes(`freed writer (${WRITER.id})`) && line.includes(space.parentId)), lines.join('\n'));
   assert.ok(lines.some((line) => line.includes(`writer (${WRITER.id}) is a freed agent`)), lines.join('\n'));
 
-  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`writer is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*Its address is ${WRITER.id}, and peer_send reaches it without adopting`, 's'));
 });
 
 test('a freed child\'s events no longer wake its former parent, and its parent_report has nowhere to go', async (t) => {
@@ -272,7 +273,7 @@ test('a freed child\'s briefs leave its former parent\'s record, and a brief sti
   assert.equal(readPeerBook(WRITER.id)?.freed?.briefs?.[0]?.file, promptPath(WRITER.id), 'the brief goes with the child');
   assert.match(await space.parent.tool('agent_list', {}), new RegExp(`${WRITER.name} \\(${WRITER.id}\\) freed by this session at`), 'the list names the freeing rather than a child');
   assert.doesNotMatch(await space.parent.tool('agent_list', {}), /^writer\t/m, 'the freed child is not a row');
-  await assert.rejects(space.parent.tool('agent_spawn', { resume: 'writer', prompt: 'One more thing.' }), new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's'));
+  await assert.rejects(space.parent.tool('agent_spawn', { resume: 'writer', prompt: 'One more thing.' }), new RegExp(`writer is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*Its address is ${WRITER.id}, and peer_send reaches it without adopting`, 's'));
   // A message is not an act of a parent: it reaches the freed child as a peer message, and the reply says what it is now.
   assert.match(await space.parent.tool('agent_send', { child: 'writer', text: 'Hello?' }), new RegExp(`writer is a peer, not your child: it was freed at .*its address is ${WRITER.id}\. Sent as a peer message: .*writer's session took it`, 's'));
   await assert.rejects(space.parent.tool('agent_stop', { child: WRITER.id }), /freed/);
@@ -451,12 +452,12 @@ test('a child frees itself from its parent, and its former parent hears of it on
 
   // Nothing treats it as a child any more, and the freeing cannot be undone.
   for (const [tool, args] of [['agent_read', { child: 'writer' }], ['agent_stop', { child: 'writer' }], ['agent_spawn', { resume: 'writer', prompt: 'More.' }]] as const) {
-    await assert.rejects(space.parent.tool(tool, args as Record<string, unknown>), new RegExp(`${WRITER.name} was freed at .*peer_send.*${WRITER.id}`, 's'), tool);
+    await assert.rejects(space.parent.tool(tool, args as Record<string, unknown>), new RegExp(`${WRITER.name} is your peer, not your child, because (?:this session freed it|it freed itself at its own request) at .*Adopt it back with agent_adopt`, 's'), tool);
   }
   // Keys go into a pane, and a peer's pane is not this session's.
   await assert.rejects(space.parent.tool('agent_send', { child: 'writer', keys: ['enter'] }), new RegExp(`${WRITER.name} is a peer, not your child: .*Keys go into a pane, and a peer's pane is not this session's, so nothing was sent`, 's'));
   await assert.rejects(writer.tool('agent_free', { child: space.parentId }), /freed: no parent holds/);
-  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`${WRITER.name} was freed at`, 's'));
+  await assert.rejects(space.parent.tool('agent_free', { child: 'writer' }), new RegExp(`${WRITER.name} is your peer, not your child`, 's'));
 
   // The record says who freed whom and when, in the parent's list and in doctor.
   const list = await space.parent.tool('agent_list', {});
@@ -561,10 +562,43 @@ test('a child cannot free its sibling by naming it, and nothing changes', async 
   assert.equal(readPeerBook(WRITER.id), undefined);
 });
 
+test('a freed child keeps the ceiling it had, and raises its own with the depth field of agent_patch (issue #796)', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  // Its parent had granted it one level past the default.
+  updateChild(space.parentId, WRITER.id, (entry) => {
+    entry.maxDepth = 3;
+  });
+  const writer = kid(space, WRITER.id).client;
+  assert.match(await writer.tool('agent_patch', {}), /depth: ceiling 3, at depth 1/);
+  await space.parent.tool('agent_free', { child: 'writer' });
+  assert.match(await writer.tool('agent_patch', {}), /depth: ceiling 3, at depth 1/, 'the freeing keeps the ceiling the child had');
+
+  const raised = await writer.tool('agent_patch', { depth: { levels: 4, reason: 'the chat bot delegates a fix to a child' } });
+  assert.match(raised, /^writer: depth ceiling raised to 5\./);
+  assert.match(await writer.tool('agent_patch', {}), /depth: ceiling 5, at depth 1, last raised by writer at .*: the chat bot delegates a fix to a child/);
+  // A ceiling never comes down, and a raise it already covers changes nothing.
+  assert.match(await writer.tool('agent_patch', { depth: { levels: 2 } }), /ceiling still 5/);
+  await assert.rejects(writer.tool('agent_patch', { depth: { levels: 0 } }), /Levels 0 refuses an open request, and nobody asks a freed session for depth/);
+  // Its own name, which its peer book keeps, patches the session itself.
+  assert.match(await writer.tool('agent_patch', { agent: 'writer', depth: { levels: 5 } }), /^writer: depth ceiling raised to 6\./);
+  // A spawn past the ceiling points the freed session at its own raise, not at a parent it no longer has.
+  const own = listParents().find((entry) => entry.childId === WRITER.id);
+  assert.ok(own);
+  assert.match(tooDeep(own, 6, 'helper'), /This session was freed, so no parent grants it depth: raise your own ceiling with agent_patch/);
+  assert.equal(readParent(space.parentId)?.children.some((entry) => entry.id === WRITER.id), false, 'the raise wrote nothing to the former parent');
+});
+
+test('a child that was not freed still cannot raise its own ceiling, beside a sibling that was (issue #796)', async (t) => {
+  const space = await room(t, [WRITER, SIBLING]);
+  await space.parent.tool('agent_free', { child: 'writer' });
+  await assert.rejects(kid(space, SIBLING.id).client.tool('agent_patch', { depth: { levels: 3 } }), /Field depth, from this session about itself: refused\. A ceiling is a parent's grant to a child/);
+  assert.equal(readParent(space.parentId)?.children.find((entry) => entry.id === SIBLING.id)?.maxDepth, undefined);
+});
+
 test('a freed child is refused by name by each call that would act as its parent here', async (t) => {
   const space = await room(t, [WRITER, SIBLING]);
   await space.parent.tool('agent_free', { child: 'writer' });
-  const refusal = new RegExp(`writer was freed at .*peer_send.*${WRITER.id}`, 's');
+  const refusal = new RegExp(`writer is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*Its address is ${WRITER.id}, and peer_send reaches it without adopting`, 's');
   // The ways a parent acts on a child, against this machine's registry, which keeps the freeing.
   await assert.rejects(space.parent.tool('agent_read', { child: 'writer' }), refusal);
   await assert.rejects(space.parent.tool('agent_restart', { target: 'writer' }), refusal);

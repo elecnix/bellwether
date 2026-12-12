@@ -53,5 +53,5 @@ test('a secret tool names the freeing when it is given a child this session free
   mutateParent(record.id, (kept) => {
     kept.freed = [{ id: 'child-a', name: 'writer', kind: 'claude', harness: 'claude-code', host: 'local', startedAt: '2026-11-28T00:00:00.000Z', paneId: 'w1:p2', freedAt: AT, freedBy: record.id }];
   });
-  assert.throws(() => namedChild(readParent(record.id) as ParentRecord, 'writer'), new RegExp(`writer was freed at ${AT}.*peer_send to child-a`));
+  assert.throws(() => namedChild(readParent(record.id) as ParentRecord, 'writer'), new RegExp(`writer is your peer, not your child, because this session freed it at ${AT}.*Adopt it back with agent_adopt.*Its address is child-a, and peer_send reaches it without adopting`));
 });

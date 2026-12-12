@@ -377,6 +377,20 @@ test('freeing a child on another machine writes its record there, and the relay 
   assert.ok(space.events.filter((entry) => entry.childId === CHILD_ID).every((entry) => entry.event === 'peer-message'), 'no event but the peer\'s message reached the parent');
 });
 
+test('a child freed on another machine raises its own ceiling there, where its spawns are checked (issue #796)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await assert.rejects(child.client.tool('agent_patch', { depth: { levels: 3 } }), /Field depth, from this session about itself: refused/, 'a child with a parent asks its parent');
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing on the far machine', () => inHome(space.childHome, () => readRelayRecord(CHILD_ID))?.freed);
+  assert.match(await child.client.tool('agent_patch', {}), /depth: ceiling 2, at depth 1/, 'the freed child keeps the ceiling it had');
+
+  assert.match(await child.client.tool('agent_patch', { depth: { levels: 3, reason: 'the far build needs a child' } }), /depth ceiling raised to 4/);
+  const own = inHome(space.childHome, () => listParents().find((record) => record.childId === CHILD_ID));
+  assert.equal(own?.maxDepth, 4, 'the ceiling a spawn there checks');
+  assert.equal(own?.depthGrants?.[0]?.reason, 'the far build needs a child');
+});
+
 test('a pair freed across machines, with an adoption claim on the parent\'s pane, still exchanges a peer message', async (t) => {
   const space = await room(t);
   // The live failure had this shape: the child ran on the other machine, and the parent's own pane carried an adoption claim from a parent elsewhere.

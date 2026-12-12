@@ -163,7 +163,7 @@ export function topologyOf(input: TopologyInput): Topology {
     const holder = holderOf(parent);
     sessions.push({
       id: parent.id,
-      harness: holder.kind === 'session' ? holder.harness : 'workflow',
+      harness: holder.kind === 'session' ? holder.harness : holder.kind,
       host: hostOf(parent.host),
       cwd: parent.cwd,
       depth: parent.depth,
@@ -180,7 +180,7 @@ export function topologyOf(input: TopologyInput): Topology {
       children.push({
         id: child.id,
         parentId: parent.id,
-        parentSession: holder.kind === 'session' ? `${holder.harness}:${holder.session}` : `workflow:${holder.workflowId}`,
+        parentSession: holder.kind === 'session' ? `${holder.harness}:${holder.session}` : holder.kind === 'workflow' ? `workflow:${holder.workflowId}` : `schedule:${holder.scheduleId}`,
         name: child.name,
         kind: child.kind,
         harness: child.harness,

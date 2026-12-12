@@ -12,6 +12,7 @@
 // The registry goes where the session runs, so this verb serves a session that
 // runs on this machine, with a record in this machine's registry. One that runs
 // on another machine keeps its registry there, and this machine cannot write it.
+import type { GatewayReport } from './gateway.ts';
 import type { HerdrClient } from './herdr-client.ts';
 import { adoptPane, adoptTarget, adoptedReach, type AdoptResult } from './adopt.ts';
 import { emptyParent, parentId, readParent, saveParent } from './registry.ts';
@@ -124,6 +125,8 @@ export function adoptRefusal(pane: { paneId: string; agentSessionId?: string }, 
 export interface AdoptShellHooks {
   /** Whether a Bellwether adapter from a pane of this machine is connected, and how new it is. */
   sessionReach?: (paneId: string) => SessionReach;
+  /** The gateway the adapter connected from a pane reports. */
+  sessionGateway?: (paneId: string) => GatewayReport | undefined;
   /** Whether this session's own adapter is connected, so its watcher covers the child at once. */
   watched?: (registryId: string) => boolean;
   /** Ask the daemon on a pane's machine to record the adoption, over the relay connection. */
@@ -148,6 +151,7 @@ export async function adoptFromShell(client: HerdrClient, shell: AdoptingShell &
     host: parsed.host,
     ...(shell.name ? { name: shell.name } : {}),
     ...(hooks.sessionReach ? { sessionReach: hooks.sessionReach } : {}),
+    ...(hooks.sessionGateway ? { sessionGateway: hooks.sessionGateway } : {}),
     ...(hooks.claim ? { claim: hooks.claim } : {}),
     forbid: (pane) => adoptRefusal(pane, adopting),
   });

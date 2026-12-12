@@ -26,6 +26,7 @@ import path from 'node:path';
 import { HerdrClient, resolveSocketPath } from './core/herdr-client.ts';
 import { machineHerdrReport, machineHerdrSession, setMachineBinary, setMachineHerdr } from './core/machine-config.ts';
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
+import { ensureWorktree } from './core/repo-base.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
@@ -77,6 +78,7 @@ import { resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
+import { backfillKnowledgeHandles } from './core/knowledge-lineage.ts';
 import { checkKnowledgeShape, knowledgeFindings } from './core/knowledge-shape.ts';
 import { knowledgeName, type KnowledgeEntry } from './core/knowledge.ts';
 import { knowledgeResumable, knowledgeUnresumable, searchKnowledge } from './core/store/rules.ts';
@@ -796,6 +798,23 @@ async function cronCommand(verb: string | undefined, named: string | undefined, 
  * watches into the machine file (issue #504). A running daemon reads the file
  * at each call, so nothing restarts.
  */
+/**
+ * A workflow step's worktree on this machine (issue #717): `worktree ensure`
+ * builds it from the workflow's base, or returns the one an earlier call made
+ * for the same place. The caller prints the JSON, which a parent on another
+ * machine reads over SSH.
+ */
+function worktreeCommand(verb: string | undefined, flags: Flags): number {
+  if (verb !== 'ensure') throw new Error('worktree takes one verb, ensure: --cwd DIR --base COMMIT --workflow ID --place PLACE');
+  const cwd = str(flags, 'cwd');
+  const base = str(flags, 'base');
+  const workflow = str(flags, 'workflow');
+  const place = str(flags, 'place');
+  if (!cwd || !base || !workflow || !place) throw new Error('worktree ensure needs --cwd, --base, --workflow and --place');
+  console.log(JSON.stringify(ensureWorktree({ cwd, base, workflow, place })));
+  return 0;
+}
+
 function machineCommand(verb: string | undefined, flags: Flags, name?: string): number {
   if (verb === 'binary') {
     // Where this machine's daemon runs gh, git or ssh, for a daemon whose service PATH lacks one (issue #551).
@@ -1079,6 +1098,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'plugin') return pluginCommand(positional[0], positional[1], flags);
   if (command === 'ancestry') return ancestryCommand(positional[0], flags);
   if (command === 'resume') return resumeCommand(positional[0], flags);
+  if (command === 'worktree') return worktreeCommand(positional[0], flags);
   if (command === 'machine') return machineCommand(positional[0], flags, positional[1]);
   if (command === 'channels') return await channelsCommand(positional[0], positional.slice(1), bellwetherHome());
   if (command === 'report') return report(rest);
@@ -1260,11 +1280,12 @@ function knowledgeResultLines(entry: KnowledgeEntry): string[] {
   lines.push(`  ${entry.description ? entry.description.text : '(no description: a search finds it by its name, its repository, its folder, its machine and its lineage)'}`);
   const facts = [
     entry.knownAsOf ? `last working turn ${entry.knownAsOf}` : 'no working turn recorded',
+    ...(entry.handle ? [`handle ${entry.handle}`] : []),
     ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : 'the agent'}`] : []),
     ...(entry.contextTokens === undefined ? [] : [`a resume loads about ${Math.round(entry.contextTokens / 1000)}k tokens`]),
   ];
   lines.push(`  ${facts.join('; ')}`);
-  const harness = `${entry.card.kind}${entry.card.route ? ` on route ${entry.card.route}` : ''}${entry.card.model ? `, ${entry.card.model.provider}/${entry.card.model.model}` : ''}`;
+  const harness = `${entry.card.kind}${entry.card.route ? ` on route ${entry.card.route}${entry.card.routeTier ? ` at tier ${entry.card.routeTier}` : ''}` : ''}${entry.card.model ? `, ${entry.card.model.provider}/${entry.card.model.model}` : ''}`;
   const place = [harness, ...(entry.card.repo ? [`${entry.card.repo}${entry.card.branch ? ` on ${entry.card.branch}` : ''}`] : []), ...(entry.card.host ? [`machine ${entry.card.host}`] : []), entry.card.cwd].filter(Boolean);
   lines.push(`  ${place.join('; ')}`);
   const newest = entry.lineage[0];
@@ -1313,6 +1334,7 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     const limitFlag = flags['limit'];
     const limit = limitFlag === undefined ? 10 : Number(limitFlag);
     if (!Number.isInteger(limit) || limit < 1) throw new Error(`knowledge search --limit needs a whole number of results, and ${String(limitFlag)} is not one`);
+    backfillKnowledgeHandles();
     const found = searchKnowledge(store().knowledgeEntries(), positional);
     const shown = found.slice(0, limit);
     if (flags['json'] === true) {

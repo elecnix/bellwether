@@ -64,6 +64,18 @@ Bellwether types the launch line at the shell prompt of the tab it has just crea
 
 When the first turn of a routed child fails on its provider, the `idle` event names the route and says that `agent_restart` on the same route starts the child again on the same session. That restart has fixed such a child before. `bellwether doctor` prints a `warn` line for each such child until a turn finishes.
 
+## A relaunch keeps the account
+
+A resume or a restart starts a session on the route its record names, and on no other, unless the caller names one. Bellwether never picks a route because the saved model happens to be one of its tiers, and it never leaves one on its own. The operator decides the account a session runs on. A launch nobody asked for can stop the harness on a question nobody asked.
+
+A restart never invents a route from a model. When the record names none and the pane already runs under a launcher, the restart keeps the pane's own route: `keptRoute` reads the foreground process group of that pane, so the route is the session's own, not one chosen for a model.
+
+When a restart would otherwise have taken a route, it refuses before it closes a pane. The refusal gives the route and the `via` that runs the child through it, or another model that keeps the child bare.
+
+Every switch is explicit. `agent_restart` takes `via none` to leave a route and `via <route>` to take one, on the same session. `agent_spawn` with `resume` does the same, and so does a knowledge entry resumed as a consultation. That entry's card records the route its session last ran on and the tier it started there, and a resume without `via` replays both. Each restart or resume writes the card again, so a route a session left never comes back.
+
+A peer on another machine is not this daemon's to restart. It changes its own launch with `agent_restart` there, and the caller asks it to with `peer_send`. The refusal gives the peer, its machine and its address (issue [#799](https://github.com/elecnix/bellwether/issues/799)).
+
 ## A bare pi child inherits its parent's route
 
 A spawn that leaves `provider`, `model` and `via` unset starts the pi child on the provider and model of the session that spawned it. It also runs on that session's route, so the launcher supplies the key. The line looks like this:
@@ -176,6 +188,49 @@ A harness resumes a session on the model its own file saved, so a session that l
 Bellwether refuses a resume with `via` for a child that is still alive, because a resume only messages a live child and cannot change its route. Call `agent_restart` with `via` instead.
 
 `agent_move` and `agent_teleport` ask the destination whether its own routes file defines the child's route. A destination that defines it resumes the child behind that launcher. Otherwise Bellwether refuses the carry and gives the routes that machine has. The child stays where it runs.
+
+## Which gateway a session uses
+
+A launcher route says how Bellwether started a session. The gateway says where the session's model requests go now. `agent_list` shows the first in its `via` column and the second in its `route` column. A list ends with one count for each machine that runs a live child, such as `local: Anthropic subscription 2, unknown 1`.
+
+| `route` reads | When |
+| --- | --- |
+| `Anthropic subscription` | the adapter confirms a subscription login, and the endpoint is Anthropic's own |
+| a gateway's name, such as `Example Gateway` | a gateway plugin claims the endpoint's host or the launcher |
+| a host, with its port | the adapter reports a host that every plugin passes on |
+| `unknown` | nothing confirms where the requests go |
+
+### Reports from Claude Code and pi
+
+Claude Code reads the `ANTHROPIC_BASE_URL` host from the environment of its process. Without another host, it reports a subscription only when the account in `.claude.json` is a Pro, Max, Team or Enterprise one.
+
+Credentials of your own, such as an API key, a key helper or an auth token, leave the session unconfirmed, and so does a cloud provider switch. Watch your settings files too. An endpoint set in one of them, and missing from the environment, reads `unknown`.
+
+For pi, the extension reads the endpoint that pi's provider settings give the model in use. To read as a subscription, pi needs an OAuth login on the `anthropic` provider at Anthropic's host. A `/model` switch makes it report again.
+
+Codex, OpenCode and the rest have no adapter to ask, so their sessions read `unknown` unless they started behind a launcher that a plugin claims.
+
+### Spawned and adopted children
+
+Starting, resuming or restarting a child through a claimed launcher records that gateway with the route. Adoption keeps the adapter's report on the child record. You see a connected adapter's live report instead of either one.
+
+Is the child on another machine? Listing asks the daemon there. A machine that is down, or on a release before 0.1.38, leaves the row with its record.
+
+### Gateway plugins
+
+Adding a gateway takes one data file, `gateway.json`, in a directory under `~/.config/bellwether/plugins/`. Since the package comes without any, start from the sample below and change its names to your gateway's.
+
+```json
+{
+  "name": "Example Gateway",
+  "hosts": ["api.example.test", "*.example.test"],
+  "launchers": ["example-router"]
+}
+```
+
+Under `hosts`, a plain name matches exactly, and `*.` matches the names below a domain. `launchers` lists launcher programs by their file name. If a file doesn't parse, or its `name` holds a tab or a line break, Bellwether skips it. Precedence follows watch plugins. A packaged directory keeps its name from a local one. When two plugins claim one host, Bellwether takes the first directory by name.
+
+An adapter guards your credentials. It sends a host name, or the word subscription, so Bellwether never receives a URL, a path, a query or a key, and the daemon treats whatever else arrives as `unknown`.
 
 ## Doctor
 

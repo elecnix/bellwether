@@ -14,6 +14,8 @@ export interface WorkflowBudget {
   readonly maxSteps: number;
   /** Steps that may run at once. */
   readonly maxConcurrent: number;
+  /** How long after its start the workflow may start a step, in milliseconds. */
+  readonly wallMs?: number;
 }
 
 /** A request to stop the workflow, from its owner, a stop of the owner, or the daemon. */
@@ -58,6 +60,8 @@ export interface WorkflowRecord {
   /** The working directory each step starts in unless the script names another. */
   readonly cwd: string;
   readonly budget: WorkflowBudget;
+  /** The repository and commit the workflow records at its start, which a step's worktree builds from (issue #717). */
+  readonly base?: { repo: string; commit: string };
   readonly createdAt: string;
   readonly workflowState: WorkflowState;
   readonly workflowStateAt: string;

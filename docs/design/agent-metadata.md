@@ -239,7 +239,7 @@ This is one bounded change, and it reuses the actions behind the three tools:
 - `src/core/watch.ts`: `changeWatch` gains a clear, because the record already drops a threshold when the value is undefined.
 - `src/core/knowledge-write.ts`: a `null` paragraph clears the description and keeps the entry.
 - `src/daemon/features.ts`: one entry.
-- `release-notes/0.1.36/agent-patch.md`: one note, which gives the `null` change and the three names that left.
+- The 0.1.36 GitHub release body: one note, which gives the `null` change and the three names that left.
 - `docs/tools.md` for the tool table and the sections, and `docs/knowledge.md` for the paragraph.
 - `src/core/knowledge.ts`: the brief line.
 - Tests. The tool-name list in `test/integration/claude-channel.test.ts` changes. The feature list in `test/unit/features.test.ts` and the handover strings in `test/unit/handover.test.ts` change with it. `test/integration/agent-patch.test.ts` covers the table of actors against fields, the clear rules, the refusal of an old name and its translation for an older adapter. `test/integration/knowledge-write.test.ts` sends an old `knowledge_write` through a real daemon from an adapter that reports 0.1.24.

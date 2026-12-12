@@ -2,7 +2,7 @@
 
 A TLA+ model of what the daemon holds and what the acts do to it: machines, sessions, panes, workspaces, children, claims, relay links, briefs, messages, reports, restarts, resumes, moves and retirements.
 
-It exists to answer one kind of question before code is written: **which sequences of steps can leave a child watched by two parents, a session with no pane and no trace, a brief recorded as taken but never read, or a release shipping a change no note mentions.** Each of those happened once, on a real fleet, before the model existed.
+It exists to answer one kind of question before code is written: **which sequences of steps can leave a child watched by two parents, a session with no pane and no trace, a brief recorded as taken but never read, or a release shipping a change its body never links.** Each of those happened once, on a real fleet, before the model existed.
 
 `everystate` checks it. It is a TLA+ model checker in Rust, so no Java is needed:
 
@@ -25,7 +25,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Ownership.tla` | Whose worktree a retirement removes, and which requests it records while keeping the worktree: the spawn's claim, a worktree the child makes and names, the shared main checkout, the request that used to be refused with nothing written, and the inference each replaced (issues #341, #328) |
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy, the hello replay, a copy held for a session that connects late, and the turn a typed copy needs |
 | `ParentEvent.tla` | A child's event to its parent (issue #77): the daemon's outbox, the adapter's own view of what the parent has not seen, a publish the daemon wrote before it read a receipt, the resend at idle, and the hello replay |
-| `Release.tla` | A release: both checks, merging pull requests between them, the tag, the workflow's publish, and the note each merged change needs |
+| `Release.tla` | A release: the draft GitHub release as the notes source, both coverage checks, merging pull requests between them, the tag, and the workflow's publish only when the draft and the reviewed release body agree |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, the next daemon's recovery, and the child's watch plugins that cross with it |
 | `Schedule.tla` | The daemon's clock over a scheduled job (docs/design/scheduled-spawns.md, issues #628 and #629): the due time, the lock, the pending mark a spawn writes before the child starts, the three writes of a spawn, the adoption of the child a stopped tick started, the id a tick keeps before its message exists, the coalescing of an unread tick, the hold notice with its receipt, the pause a crash loop earns, the record with its next due time, a daemon that stops at any step, and the pass a starting daemon makes |
 | `JobStop.tla` | The stop an hour after a scheduled job's until (issue #631), which takes the job's lock and checks the agent's work before `agent_stop`, with a turn that starts after the check, a replace that brings the job back, and a daemon that stops between any two writes |
@@ -88,9 +88,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `SuccessMeansEntered` | A start reports success only if the brief entered the model's conversation | Breaks in 30 states on `Push`, `Stray`, `TypedEnd`, and in 10 on `Push`, `TypedEnd` without the turn a typed copy needs; **holds** without a stray status, 3,130 states, at this change |
 | `EntersOnce` | A brief enters a session once | Breaks: `Push`, `AdapterQueue`, `Replay`, `Enter`, `Enter`; **holds** with one copy and one adapter process |
 | `EventEnteredOnce` | A child event enters its parent's conversation once | **Holds** at this change, 21 states; breaks on the replay of a settled entry with `SettleIgnored` on, and on a publish that crossed the receipt with `SettleIgnored` on and `ReplayAllowed` off |
-| `ShippedHasNote` | A merged pull request has a note in the release that includes it | **Holds**, 2,757 states |
-| `NoNoteUnderPublished` | A note never goes under an already published version | Breaks: `Open`, `StartRelease`, `MergeRelease`, `Merge`, `Tag`, `Publish` |
-| `NoReleaseOverStaleNote` | No published release carries a note under an earlier published version from a later pull request | **Holds**, 2,757 states |
+| `ShippedHasLink` | A merged pull request the release carries has a link in its body or the `release-note: none` label | **Holds**, 7,071 states |
+| `PublishedMatchesDraft` | A published release had equal draft and release pull request bodies | **Holds**, 7,071 states |
+| `NoEmptyReleasePublished` | A published release had a nonempty body | **Holds**, 7,071 states |
 | `SessionOnePlace` | A session runs on one machine at a time, counting a harness herdr has not reported yet | Breaks when `OtherResume` starts the session on the source after a crossing up to `CLaunch`, and it **holds** in `CrossingAlone`, 72 states |
 | `RecordNeverStranded` | A record that no act is working on always has a pane, an exit, a mark or `crossingFailed` | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
 | `CopyAccounted` | A crossing either keeps each file it writes on the destination or lists it before writing it | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
@@ -186,7 +186,7 @@ One hundred six configurations hold, and three more run past the 4G ceiling with
 - `DeliveryTypedUnchecked-SuccessMeansEntered.cfg` turns off the turn a typed copy needs, which is the code before this change, and `SuccessMeansEntered` breaks there on `Push`, `TypedEnd`.
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Watch-NoLoss.cfg`, `Watch-CursorBehind.cfg`, `Watch-OneRunner.cfg` and `Watch-NeverSilent.cfg` hold on the spec as written, at three source items, a window of two and a failing count of two. `Watch-OnceRead.cfg` passes only with `RestartWhileQueued` off, as the watch verdicts below explain. `Crossing-WatchOnePlace.cfg` holds on the spec as written.
-- `Release-ShippedHasNote.cfg` and `Release-NoReleaseOverStaleNote.cfg` hold on the spec as written, and so do `Crossing-RecordNeverStranded.cfg`, `Crossing-CopyAccounted.cfg` and `Crossing-LeftPlaceRecorded.cfg`. `CrossingAlone-SessionOnePlace.cfg` turns off the two other starters, and what it holds says the crossing itself no longer runs one session twice.
+- `Release-ShippedHasLink.cfg`, `Release-PublishedMatchesDraft.cfg` and `Release-NoEmptyReleasePublished.cfg` hold on the spec as written, and so do `Crossing-RecordNeverStranded.cfg`, `Crossing-CopyAccounted.cfg` and `Crossing-LeftPlaceRecorded.cfg`. Their calibrations are `ReleaseSkipCoverage-ShippedHasLink.cfg`, `ReleaseAllowMismatch-PublishedMatchesDraft.cfg` and `ReleaseAllowEmpty-NoEmptyReleasePublished.cfg`. `CrossingAlone-SessionOnePlace.cfg` turns off the two other starters, and what it holds says the crossing itself no longer runs one session twice.
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
 - `Observer-NoActingObserver.cfg`, `Observer-SeenOnce.cfg`, `Observer-SeenAll.cfg` and `Observer-RevokeEndsStream.cfg` hold on the spec as written, at one connection, one observer name, three changes and three record generations. Each one's calibration turns off the condition the code keeps: `Observer-NoActingObserverUngated.cfg` reads the role after the act, `Observer-SeenOnceUnflushed.cfg` attaches ahead of the pending read, and `Observer-RevokeEndsStreamUnchecked.cfg` trusts the record it read at attach.
@@ -201,6 +201,20 @@ One hundred six configurations hold, and three more run past the 4G ceiling with
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
 ## Verdicts from the model
+
+### Release notes in the GitHub release, at this change
+
+A release used to read its notes from `release-notes/<version>/` in the checkout. The notes now live in the draft GitHub release, and the reviewed release pull request body is what publishes. The draft can change after review, and a pull request can merge after the release pull request opens, so the model checks coverage before the gates, before the tag, and again when the workflow publishes.
+
+The spec has two pull requests, two releases and the draft and pull request bodies. `DraftEdit` changes only the draft after the pull request copied it. `LinkBoth` is the person fixing a late pull request in both bodies. Each calibration turns one guard off.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `ShippedHasLink` | Breaks in 852 states with `SkipCoverage` on | **Holds**, 7,071 distinct states | **The body link is checked before the tag and again at publish.** A pull request that merges during the gates stops the tag. A body edited after the tag is checked again before the workflow publishes it. |
+| `PublishedMatchesDraft` | Breaks in 531 states with `AllowMismatch` on | **Holds**, 7,071 states | **The workflow compares both bodies.** A draft edit after review leaves the release unpublished, and the refusal names the draft and the pull request. |
+| `NoEmptyReleasePublished` | Breaks in 316 states with `AllowEmpty` on | **Holds**, 7,071 states | **A missing or empty draft stops the release before the gates.** The script has no fallback to commit subjects or pull request titles. |
+
+`Release.cfg` runs the three invariants together. Each `Release-<Invariant>.cfg` runs one, and the calibrations are `ReleaseSkipCoverage-ShippedHasLink.cfg`, `ReleaseAllowMismatch-PublishedMatchesDraft.cfg` and `ReleaseAllowEmpty-NoEmptyReleasePublished.cfg`. The model leaves out the FEATURES table, as the earlier one did, so its coverage means a body link or the label. `scripts/release.ts` and `scripts/release-publish.ts` also accept a FEATURES entry under the version.
 
 ### The parent's teleport of a working child, at this change
 
@@ -471,8 +485,6 @@ Two tables, because the four specs do not answer the same question. The first gi
 | `LiveWorkspaceKept` | **Holds within one daemon.** The workspace turn closes the old trace. Some openers stand outside the turn. A far daemon's `restartForRelay` opens a tab there. A second daemon on one home does too. A person can, as well. Real herdr 0.9.5 removes an empty workspace, as `EMPIRICAL.md` shows, so the premise fails there too. |
 | `TakenMeansTurn` | **Code permissive, needs a stray status.** The turn signal does not identify a message, and a read can come without a turn. A `working` that the brief did not cause, plus a read, writes `takenAt`. Without a stray status, it holds. In 80 s of idle harnesses, the runs in `EMPIRICAL.md` saw only `idle`. |
 | `EntersOnce` | **Code wrong, narrowly, and a resend by design.** A new adapter process says hello while a copy still waits in the harness's queue. It checks the transcript, and it pushes the copy again because the transcript lacks it. Separately, `DeliveryOneAdapterSessionUp` shows the resend that #248 keeps. A copy that entered, but whose read took longer than 20 s, gets a second copy. #248 accepts that trade against `BriefNotTaken`. |
-| `ShippedHasNote` | **Holds.** Check 2 reads the pull requests the release commit contains, so a merge between the checks cannot get into a release unnoted. |
-| `NoNoteUnderPublished` | **Model stricter.** The release script checks notes only during a release, so a note can land under a version published between its opening and its merge. `NoReleaseOverStaleNote` holds: the next release refuses it. #355 changed how a CI conclusion is read, and no release check moved with it. |
 
 The second table covers the crossing, and its three changes are the verdicts #365 reported. Each breach it used to report at f3fe3a7 now has a trace that needs another starter.
 

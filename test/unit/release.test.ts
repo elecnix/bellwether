@@ -6,9 +6,9 @@ import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { FEATURES, type Feature } from '../../src/daemon/features.ts';
-import { readNotes, type Behavior } from '../../scripts/release-notes.ts';
-import { behaviorLine, bumpFormula, compareVersions, featureLine, installNotice, listedTag, NO_ENTRY_LABEL, prBody, publishNotice, RELEASE_WORKFLOW, STAGED_PACKAGES_URL, unrecorded, type MergedPr, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
+import { type Feature } from '../../src/daemon/features.ts';
+import { linkedPullRequests, NO_ENTRY_LABEL, unrecorded, type MergedPr } from '../../scripts/release-draft.ts';
+import { bumpFormula, compareVersions, installNotice, listedTag, publishNotice, RELEASE_WORKFLOW, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, STAGED_PACKAGES_URL, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
@@ -47,7 +47,11 @@ interface World {
   /** Whether a release run that ends green leaves npm serving the version; true by default. */
   publishOnGreen?: boolean;
   mainVersion: string;
-  prs: Array<{ number: number; state: string; url: string }>;
+  prs: Array<{ number: number; state: string; url: string; body?: string }>;
+  /** The draft GitHub release `gh release view` answers, or null for a missing release. */
+  draft: { tagName: string; name: string; isDraft: boolean; body: string } | null;
+  /** Another open release pull request, which the next release must refuse. */
+  openReleasePr?: { number: number; url: string; headRefName: string };
   monitor: string;
   /** What `gh monitor --once` answers, the state read before any watch; the watch's answer by default. */
   once?: string;
@@ -70,8 +74,6 @@ interface World {
   site: string[];
   /** The feature table in the release tree's `src/daemon/features.ts`. */
   treeFeatures: Feature[];
-  /** The release notes in the release tree, each with the pull request whose squash commit added it. */
-  treeNotes: Array<{ file: string; text: string; addedBy?: number }>;
   /**
    * The pull requests merged on main since the previous release, oldest first.
    * `subjectNumber` is the number the squash subject ends with when a person
@@ -106,6 +108,7 @@ async function harness(overrides: Partial<World> = {}) {
     releaseRuns: [[{ status: 'completed', conclusion: 'success' }]],
     mainVersion: '0.1.3',
     prs: [],
+    draft: { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: true, body: '- A release note.\n' },
     monitor: '{"type":"ci-all-green"}',
     // A freshly opened pull request's CI is still running when the script starts,
     // so the default world reads no verdict until the watch sees one.
@@ -117,7 +120,6 @@ async function harness(overrides: Partial<World> = {}) {
     marketplaceOnMain: MARKETPLACE('v0.1.3'),
     site: ['0.1.4'],
     treeFeatures: [],
-    treeNotes: [],
     merged: [],
     remoteTag: '',
     ...overrides,
@@ -140,10 +142,6 @@ async function harness(overrides: Partial<World> = {}) {
     await mkdir(path.join(tree, 'src/daemon'), { recursive: true });
     await writeFile(path.join(tree, 'src/daemon/protocol.ts'), 'export const DAEMON_PROTOCOL = 3;\n');
     await writeFile(path.join(tree, 'src/daemon/features.ts'), `export const FEATURES = ${JSON.stringify(world.treeFeatures)};\n`);
-    for (const note of world.treeNotes) {
-      await mkdir(path.dirname(path.join(tree, note.file)), { recursive: true });
-      await writeFile(path.join(tree, note.file), note.text);
-    }
     await writeFile(path.join(tree, 'package.json'), JSON.stringify({ type: 'module', version: world.mainVersion }));
     await mkdir(path.join(tree, '.claude-plugin'), { recursive: true });
     await writeFile(path.join(tree, '.claude-plugin/plugin.json'), `${JSON.stringify({ name: 'bellwether', version: world.mainVersion }, null, 2)}\n`);
@@ -180,12 +178,6 @@ async function harness(overrides: Partial<World> = {}) {
     if (line.startsWith('git rev-parse --verify --quiet refs/tags/v')) return world.localTag ? ok(`${world.localTag}\n`) : { code: 1, stdout: '', stderr: '' };
     if (line.startsWith('git push origin refs/tags/')) return world.pushTag ?? ok();
     if (line.startsWith('git log --format=%H -S')) return ok('b0a5e00\n');
-    // The notes added since the previous release commit: the scripted notes sit under that
-    // window's versions, and test/unit/release-window.test.ts covers a stale one with real git.
-    if (line.startsWith('git log --first-parent --diff-filter=A --format= ')) return ok('');
-    if (line.startsWith('git log --first-parent --diff-filter=A')) {
-      return ok(world.treeNotes.filter((note) => note.addedBy).reverse().map((note) => `\0Add a note (#${note.addedBy})\n\n${note.file}\n`).join(''));
-    }
     if (line.startsWith('git log --first-parent')) return ok(world.merged.map((pr) => `sha-${pr.number}\t${pr.title} (#${pr.subjectNumber ?? pr.number})\n`).reverse().join(''));
     if (line.startsWith('gh pr view') && args.some((arg) => arg.includes('statusCheckRollup'))) return ok(`${JSON.stringify({ count: world.checks ?? 2, state: world.mergeState ?? 'CLEAN' })}\n`);
     if (line.startsWith('gh pr view')) {
@@ -236,14 +228,25 @@ async function harness(overrides: Partial<World> = {}) {
       const next = world.ciRuns.length > 1 ? world.ciRuns.shift()! : world.ciRuns[0]!;
       return ok(JSON.stringify([{ databaseId: 7, status: next.status, conclusion: next.conclusion }]));
     }
+    if (line.startsWith('gh release view')) {
+      return world.draft ? ok(JSON.stringify(world.draft)) : { code: 1, stdout: '', stderr: 'release not found' };
+    }
     if (line.startsWith('gh pr list')) {
+      if (args.includes('headRefName') || args.includes('number,url,headRefName')) {
+        return ok(JSON.stringify(world.openReleasePr ? [world.openReleasePr] : []));
+      }
       const head = args[args.indexOf('--head') + 1]!;
       const repo = args[args.indexOf('-R') + 1]!;
-      return ok(JSON.stringify(world.prs.filter((pr) => pr.url.includes(head.startsWith('release/') ? 'bellwether/' : `${repo.split('/')[1]}/`))));
+      const found = world.prs.filter((pr) => pr.url.includes(head.startsWith('release/') ? 'bellwether/' : `${repo.split('/')[1]}/`));
+      if (found.length === 0 && repo === 'elecnix/bellwether' && head === 'release/0.1.4' && world.mainVersion === '0.1.4' && world.draft) {
+        return ok(JSON.stringify([{ number: 41, state: 'MERGED', url: 'https://github.com/elecnix/bellwether/pull/41', body: world.draft.body }]));
+      }
+      return ok(JSON.stringify(found.map((pr) => ({ ...pr, body: pr.body ?? world.draft?.body ?? '' }))));
     }
     if (line.startsWith('gh pr create -R elecnix/bellwether')) {
-      bodies.push(await readFile(args[args.indexOf('--body-file') + 1]!, 'utf8'));
-      world.prs.push({ number: 40, state: 'OPEN', url: 'https://github.com/elecnix/bellwether/pull/40' });
+      const body = await readFile(args[args.indexOf('--body-file') + 1]!, 'utf8');
+      bodies.push(body);
+      world.prs.push({ number: 40, state: 'OPEN', url: 'https://github.com/elecnix/bellwether/pull/40', body });
       return ok('https://github.com/elecnix/bellwether/pull/40\n');
     }
     if (line.startsWith('gh pr create -R elecnix/homebrew-tap')) {
@@ -844,7 +847,7 @@ test('the real ls-remote peels an annotated tag only when it lists every tag', a
 
 test('a run that stops on a check pushes no tag', async () => {
   const h = await harness({ merged: [MERGED] });
-  await assert.rejects(release({ version: '0.1.4' }, h.deps), /no note/);
+  await assert.rejects(release({ version: '0.1.4' }, h.deps), /not linked in the draft GitHub release/);
   assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push origin refs/tags/')), h.calls.join('\n'));
 });
 
@@ -876,51 +879,51 @@ test('versions compare by number, and the protocol is read from either source fo
   assert.equal(protocolOf('nothing here'), undefined);
 });
 
-test('the pull request body says whether the protocol moves', () => {
-  assert.match(prBody('0.1.4', '0.1.3', { from: 2, to: 3 }, FEATURES), /moves from 2 to 3/);
-  assert.match(prBody('0.1.4', '0.1.3', undefined, FEATURES), /stays the same/);
-});
-
-test('the pull request body lists every feature that features.ts records under the released version', () => {
-  const versions = [...new Set(FEATURES.map((feature) => feature.version))];
-  assert.ok(versions.includes('0.1.6'), 'features.ts records the ancestry request under 0.1.6');
-  for (const version of versions) {
-    const body = prBody(version, undefined, undefined, FEATURES);
-    for (const feature of FEATURES) {
-      const line = featureLine(feature);
-      assert.match(line, new RegExp(`\`${feature.name.split(/[.=]/).pop()!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\``), `the line for ${feature.name} names it`);
-      assert.ok(line.includes(feature.summary), `the line for ${feature.name} carries its summary`);
-      if (feature.version === version) assert.ok(body.includes(line), `the ${version} body omits ${feature.name}:\n${body}`);
-      else assert.ok(!body.includes(line), `the ${version} body lists ${feature.name}, which ${feature.version} brought:\n${body}`);
-    }
-  }
-  assert.match(prBody('0.1.6', '0.1.5', undefined, FEATURES), /^- The `ancestry` request\. /m);
-});
-
-test('a feature added for a release appears in its body, and a release without one says so', () => {
-  const base: Feature[] = [{ name: 'hello', kind: 'request', protocol: 2, version: '0.1.3', summary: 'A session opens its connection.' }];
-  const added: Feature = { name: 'example_tool', kind: 'tool', protocol: 4, version: '0.1.4', summary: 'A parent asks for an example.' };
-  const kind: Feature = { name: 'agent_spawn.kind=example', kind: 'argument', protocol: 4, version: '0.1.4', summary: 'Starts an Example child.' };
-  const without = prBody('0.1.4', '0.1.3', undefined, base);
-  assert.doesNotMatch(without, /example/);
-  assert.match(without, /doesn't record a new tool, request, notice or argument under 0\.1\.4/);
-  const body = prBody('0.1.4', '0.1.3', undefined, [...base, added, kind]);
-  assert.match(body, /^- The `example_tool` tool\. A parent asks for an example\.$/m);
-  assert.match(body, /^- The `example` kind of `agent_spawn`\. Starts an Example child\.$/m);
-  assert.doesNotMatch(body, /`hello`/, 'a feature from an earlier release stays out');
-  assert.doesNotMatch(body, /doesn't record a new tool/);
-});
-
-test('the release pull request lists the features recorded in the tree it releases', async () => {
-  const h = await harness({ treeFeatures: [{ name: 'example_tool', kind: 'tool', protocol: 3, version: '0.1.4', summary: 'A parent asks for an example.' }] });
+test('the release pull request carries the draft body verbatim', async () => {
+  const body = '## What changes\n\nA session can now do a thing.\n';
+  const h = await harness({ draft: { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: true, body } });
   await release({ version: '0.1.4' }, h.deps);
-  assert.match(h.bodies[0]!, /^- The `example_tool` tool\. A parent asks for an example\.$/m, h.bodies[0]);
+  assert.equal(h.bodies[0], body);
+});
+
+test('a missing, published, misnamed or empty draft release fails by name before the gates', async () => {
+  const cases: Array<[string, Partial<World>, RegExp]> = [
+    ['missing', { draft: null }, /draft GitHub release v0\.1\.4 is not ready: release not found/],
+    ['published', { draft: { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: false, body: 'Notes.\n' } }, /already published/],
+    ['misnamed', { draft: { tagName: 'v0.1.4', name: 'Release 0.1.4', isDraft: true, body: 'Notes.\n' } }, /titled Release 0\.1\.4, not v0\.1\.4/],
+    ['empty', { draft: { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: true, body: '  \n' } }, /has no body/],
+  ];
+  for (const [name, override, expected] of cases) {
+    const h = await harness(override);
+    await assert.rejects(release({ version: '0.1.4' }, h.deps), expected, name);
+    assert.ok(!h.calls.some((call) => call === 'npm test' || call.startsWith('git push') || call.startsWith('gh pr create')), `${name}: nothing past the draft was read`);
+  }
+});
+
+test('a second open release pull request stops the new release by name', async () => {
+  const h = await harness({ openReleasePr: { number: 39, url: 'https://github.com/elecnix/bellwether/pull/39', headRefName: 'release/0.1.3' } });
+  await assert.rejects(release({ version: '0.1.4' }, h.deps), /pull\/39 is already an open release pull request/);
+  assert.ok(!h.calls.some((call) => call === 'npm test' || call.startsWith('git push')));
+});
+
+test('only pull request links count toward release coverage, never issue links', () => {
+  const body = 'Fixed in [#10](https://github.com/elecnix/bellwether/issues/10) and [#11](https://github.com/elecnix/bellwether/pull/11).\n';
+  assert.deepEqual([...linkedPullRequests(body)], [11]);
+});
+
+test('a release body link, a FEATURES entry under its version, or the label records a merged pull request', () => {
+  const pr: MergedPr = { number: 170, title: 'retire: the daemon removes a worktree', labels: [] };
+  const feature: Feature = { name: 'example_tool', kind: 'tool', protocol: 4, version: '0.1.4', summary: 'A parent asks for an example.', prs: [170] };
+  const linked = 'Retire removes a worktree. ([#170](https://github.com/elecnix/bellwether/pull/170))\n';
+  assert.deepEqual(unrecorded('0.1.4', [pr], [], linked), []);
+  assert.deepEqual(unrecorded('0.1.4', [pr], [feature], 'No link.\n'), []);
+  assert.deepEqual(unrecorded('0.1.4', [pr], [{ ...feature, version: '0.1.5' }], 'No link.\n'), [pr]);
+  assert.deepEqual(unrecorded('0.1.4', [{ ...pr, labels: [NO_ENTRY_LABEL] }], [], 'No link.\n'), []);
 });
 
 test('each release message points at a docs file that exists, never at the README', async () => {
   const { readFile } = await import('node:fs/promises');
   const messages = [
-    prBody('0.1.4', '0.1.3', { from: 2, to: 3 }, FEATURES),
     publishNotice({ from: 2, to: 3 }),
     installNotice('0.1.4', 'the tap formula already points at 0.1.4'),
   ];
@@ -1016,45 +1019,38 @@ test('a site that cannot be read counts as stale, and the error says what the re
 // 0.1.7 shipped three behaviour changes its body never mentioned, because
 // features.ts recorded only wire changes and nothing noticed the gap (#157).
 const MERGED: MergedPr = { number: 170, title: 'retire: the daemon removes a worktree', labels: [] };
+const LINKED = '- Retirement removes a child worktree. ([#170](https://github.com/elecnix/bellwether/pull/170))\n';
 
-test('a release whose merged pull request added a note under its version opens the pull request with that line', async () => {
-  const h = await harness({ merged: [MERGED], treeNotes: [{ file: 'release-notes/0.1.4/retire-worktree.md', text: 'Retirement removes a child worktree.\n', addedBy: 170 }] });
+test('a merged pull request linked in the draft body opens the release pull request with that body', async () => {
+  const h = await harness({ merged: [MERGED], draft: { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: true, body: LINKED } });
   await release({ version: '0.1.4' }, h.deps);
   assert.ok(h.calls.some((call) => call === 'gh pr view 170 -R elecnix/bellwether --json number,title,labels'), h.calls.join('\n'));
-  assert.ok(h.bodies[0]!.includes('- Retirement removes a child worktree. (#170)'), h.bodies[0]);
+  assert.equal(h.bodies[0], LINKED);
 });
 
 test('a run that stopped before pushing brings its leftover worktree up to origin/main', async () => {
-  // The first attempt stopped on the note it was missing, and left the worktree
-  // at the commit it started from. The second attempt must gate the current
-  // main, not that older tree (the 0.1.15 release met this on 2026-11-29).
+  // The first run stopped on the pull request its draft did not link, and left
+  // the worktree at the commit it started from. The second run must gate the
+  // current main, not that older tree (the 0.1.15 release met this in 2026).
   const h = await harness({ merged: [MERGED] });
   await release({ version: '0.1.4' }, h.deps).then(() => undefined, () => undefined);
-  h.world.treeNotes = [{ file: 'release-notes/0.1.4/retire-worktree.md', text: 'Retirement removes a child worktree.\n', addedBy: 170 }];
+  h.world.draft = { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: true, body: LINKED };
   h.calls.length = 0;
   await release({ version: '0.1.4' }, h.deps);
   assert.ok(h.calls.includes('git reset --quiet --hard origin/main'), h.calls.join('\n'));
   const reset = h.calls.indexOf('git reset --quiet --hard origin/main');
   const gate = h.calls.findIndex((call) => call === 'npm run typecheck');
   assert.ok(reset > -1 && reset < gate, 'the tree is brought up before its gates run');
-  assert.ok(h.bodies[0]!.includes('- Retirement removes a child worktree. (#170)'), h.bodies[0]);
+  assert.equal(h.bodies[0], LINKED);
 });
 
-test('a note added later by another pull request covers the one its front matter names', async () => {
-  const h = await harness({ merged: [MERGED, { number: 171, title: 'notes: the line #170 forgot', labels: [NO_ENTRY_LABEL] }], treeNotes: [{ file: 'release-notes/0.1.4/retire-worktree.md', text: '---\nprs: [170]\n---\nRetirement removes a child worktree.\n', addedBy: 171 }] });
-  await release({ version: '0.1.4' }, h.deps);
-  assert.ok(h.bodies[0]!.includes('- Retirement removes a child worktree. (#170)'), h.bodies[0]);
-});
-
-test('a release whose merged pull request added no note stops before the gates, naming the pull request', async () => {
-  const h = await harness({ merged: [MERGED], treeNotes: [
-    { file: 'release-notes/0.1.3/retire-worktree.md', text: 'A note under the release before.\n', addedBy: 170 },
-    { file: 'release-notes/0.1.4/other.md', text: 'A note another pull request added.\n', addedBy: 171 },
-  ] });
+test('a release whose merged pull request the draft does not link stops before the gates, naming it', async () => {
+  const h = await harness({ merged: [MERGED] });
   const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
   assert.ok(error instanceof ReleaseError, String(error));
   assert.match(error.message, /#170 retire: the daemon removes a worktree/);
-  assert.ok(error.message.includes('release-notes/0.1.4/<name>.md'), 'the error says where the note goes');
+  assert.ok(error.message.includes('draft GitHub release v0.1.4'), 'the error says where the link goes');
+  assert.ok(error.message.includes('pull/170'), 'the error shows the URL form');
   assert.ok(error.message.includes(NO_ENTRY_LABEL), 'the error says how to mark a pull request that needs no entry');
   for (const step of ['npm test', 'npm run typecheck', 'npm version', 'git push', 'gh pr create', 'git tag']) {
     assert.ok(!h.calls.some((call) => call.startsWith(step)), `${step} ran before the check stopped the release:\n${h.calls.join('\n')}`);
@@ -1067,15 +1063,16 @@ test('a merged subject that ends with the issue number still finds the pull requ
   // Commit 0091af5 ends with "(#318)", the issue it fixed, and GitHub records
   // pull request #364 for it. The check must not stop on a number that is no
   // pull request when the commit itself names the right one.
+  const linked = '- A refusal no longer ends the link between two machines. ([#364](https://github.com/elecnix/bellwether/pull/364))\n';
   const h = await harness({
     merged: [{ number: 364, title: 'A request type a far daemon does not serve is refused, named, and survivable', labels: [], subjectNumber: 318 }],
-    treeNotes: [{ file: 'release-notes/0.1.4/unknown-request-type.md', text: 'A refusal no longer ends the link between two machines.\n', addedBy: 364 }],
+    draft: { tagName: 'v0.1.4', name: 'v0.1.4', isDraft: true, body: linked },
   });
   await release({ version: '0.1.4' }, h.deps);
   assert.ok(h.calls.includes('gh pr view 318 -R elecnix/bellwether --json number,title,labels'), h.calls.join('\n'));
   assert.ok(h.calls.some((call) => call === 'gh api repos/elecnix/bellwether/commits/sha-364/pulls --jq map({number: .number, title: .title, labels: [.labels[].name]})'), h.calls.join('\n'));
   assert.ok(h.logs.some((line) => line.includes('the commit\'s own record names #364')), h.logs.join('\n'));
-  assert.ok(h.bodies[0]!.includes('A refusal no longer ends the link between two machines. (#364)'), h.bodies[0]);
+  assert.equal(h.bodies[0], linked);
 });
 
 test('a merged pull request labelled as needing no entry passes the check', async () => {
@@ -1084,48 +1081,11 @@ test('a merged pull request labelled as needing no entry passes the check', asyn
   assert.equal(outcome.state, 'published');
 });
 
-test('a wire feature that names its pull request covers it', () => {
+test('a wire feature that names its pull request covers the release body', () => {
   const feature: Feature = { name: 'example_tool', kind: 'tool', protocol: 4, version: '0.1.4', summary: 'A parent asks for an example.', prs: [170] };
-  assert.deepEqual(unrecorded('0.1.4', [MERGED], [feature], []), []);
-  assert.deepEqual(unrecorded('0.1.5', [MERGED], [{ ...feature, version: '0.1.5' }], []), []);
-  assert.deepEqual(unrecorded('0.1.4', [MERGED], [{ ...feature, prs: undefined }], []), [MERGED]);
-});
-
-test('the body for a mixed version lists what it does before what it adds to the protocol', () => {
-  const feature: Feature = { name: 'example_tool', kind: 'tool', protocol: 4, version: '0.1.4', summary: 'A parent asks for an example.' };
-  const behavior: Behavior = { version: '0.1.4', prs: [170, 171], summary: 'Retirement removes a child worktree.' };
-  const body = prBody('0.1.4', '0.1.3', undefined, [feature], [behavior]);
-  const does = body.indexOf('## What 0.1.4 changes');
-  const speaks = body.indexOf('## What 0.1.4 adds to the protocol');
-  assert.ok(does >= 0 && speaks > does, body);
-  assert.match(body, /^- Retirement removes a child worktree\. \(#170, #171\)$/m);
-  assert.ok(body.indexOf(featureLine(feature)) > speaks, body);
-  const wireOnly = prBody('0.1.4', '0.1.3', undefined, [feature], []);
-  assert.match(wireOnly, /`release-notes\/0\.1\.4\/` is empty/);
-});
-
-/** The pull requests merged between the 0.1.6 and 0.1.7 release commits, with the label each would carry. */
-const MERGED_0_1_7: MergedPr[] = [
-  [136, 'send: a parent\'s message enters the child\'s session, and typing stays the fallback'],
-  [137, 'fix: a resume keeps a brief the child never read'],
-  [141, 'vale: ignore the signature line, not every line with a signature link', NO_ENTRY_LABEL],
-  [144, 'send: a message to a child on another machine enters its session through that machine\'s daemon'],
-  [145, 'release: sync the Vale style packs in the release worktree', NO_ENTRY_LABEL],
-  [147, 'spawn: start a bare child behind `command`, and answer the channel question by its digit'],
-  [148, 'spawn: a pi child that exits or stops on a fatal error at startup fails its spawn'],
-  [152, 'An adopted session that runs a Bellwether adapter gains parent_report over its open daemon connection'],
-  [153, 'Each alert ends with one line about the parent\'s other children'],
-  [151, 'retire: the daemon removes a child\'s worktree after its tab closes, and agent_stop retires the child'],
-  [154, 'The roster line counts states, and rides an alert only when it changed, at most once in 10 minutes'],
-  [155, 'upgrading: a daemon\'s own children never hand it over; say so, and say what to run', NO_ENTRY_LABEL],
-  [150, 'dialogs: settle a child\'s reads at launch, and decline the questions it still asks'],
-].map(([number, title, label]) => ({ number: number as number, title: title as string, labels: label ? [label as string] : [] }));
-
-test('the 0.1.7 table as it shipped would have stopped the release on its three unrecorded behaviors', () => {
-  const asShipped = FEATURES.map(({ prs: _prs, ...feature }) => feature as Feature);
-  const missing = unrecorded('0.1.7', MERGED_0_1_7, asShipped, []).map((pr) => pr.number);
-  for (const number of [151, 152, 154]) assert.ok(missing.includes(number), `#${number} passes without an entry: ${missing.join(', ')}`);
-  assert.deepEqual(unrecorded('0.1.7', MERGED_0_1_7, FEATURES, readNotes(path.resolve(import.meta.dirname, '../..'))), [], 'the notes now record every 0.1.7 change');
+  assert.deepEqual(unrecorded('0.1.4', [MERGED], [feature], 'No link.\n'), []);
+  assert.deepEqual(unrecorded('0.1.5', [MERGED], [{ ...feature, version: '0.1.5' }], 'No link.\n'), []);
+  assert.deepEqual(unrecorded('0.1.4', [MERGED], [{ ...feature, prs: undefined }], 'No link.\n'), [MERGED]);
 });
 
 // --- the release entry ---------------------------------------------------

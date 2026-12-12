@@ -57,22 +57,32 @@ test('the job runs where npm accepts an OIDC token, in the environment the trust
   assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN:/, 'the publish needs no token');
 });
 
-// Issue #734: the plugin job is the one that writes, to the plugin branch and
-// its tag. It runs after the npm job, and its token reaches the push alone.
-test('only the plugin job writes to the repository, and its token reaches only the step that pushes', () => {
+// Issue #734: the plugin job writes to the plugin branch and its tag. The
+// GitHub release job writes the reviewed release body. Each runs after work it
+// depends on, and each token reaches only its one step.
+test('the plugin and GitHub release jobs write, and each token reaches only its step', () => {
   const plugin = job(workflow, 'plugin');
   assert.match(plugin, /^ {4}needs: publish$/m);
   assert.match(plugin, /^ {6}contents: write$/m);
   assert.doesNotMatch(plugin, /id-token|environment:/, 'the plugin job holds no npm trust');
-  assert.equal([...workflow.matchAll(/contents: write/g)].length, 1, 'one job writes');
-  assert.match(plugin, /npm ci --ignore-scripts/, 'no package script runs in the job that writes');
-  assert.equal([...plugin.matchAll(/github\.token|secrets\./g)].length, 1, 'the token appears once');
+  assert.match(plugin, /npm ci --ignore-scripts/, 'no package script runs in the plugin job');
+  assert.equal([...plugin.matchAll(/github\.token|secrets\./g)].length, 1, 'the plugin token appears once');
   const steps = plugin.split(/\n {6}- /);
   const holder = steps.filter((step) => step.includes('github.token'));
   assert.equal(holder.length, 1);
   assert.match(holder[0]!, /plugin-branch\.ts publish "\$version" \\\n\s+--tree /, 'the push step builds nothing');
   assert.match(plugin, /scripts\/plugin-build\.ts --out/, 'an earlier step builds the tree');
   assert.match(plugin, /plugin-branch\.ts verify "\$version"/, 'the job installs from the tag it pushed');
+
+  const release = job(workflow, 'github-release');
+  assert.match(release, /^ {4}needs: \[publish, plugin\]$/m, 'the release publishes only after npm and the plugin');
+  assert.match(release, /^ {6}contents: write$/m);
+  assert.doesNotMatch(release, /id-token|environment:/, 'the release job holds no npm trust');
+  assert.match(release, /scripts\/release-publish\.ts/);
+  assert.match(release, /--commit "\$GITHUB_SHA"/);
+  assert.equal([...workflow.matchAll(/contents: write/g)].length, 2, 'two jobs write');
+  assert.equal([...release.matchAll(/github\.token|secrets\./g)].length, 1, 'the release token appears once');
+  assert.match(release, /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m);
 });
 
 // A token on a command line sits in the process arguments, and git echoes a

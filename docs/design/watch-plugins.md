@@ -367,7 +367,7 @@ An attached plugin keeps its own secrets the way it does today, and its Bellweth
 - **The store.** `src/core/store/` defines the watch group (`watches`, `putWatch`, `updateWatch`, `removeWatch`, `appendWatchEvent(watchId, event, cursor)` as one atomic call, `watchEvents`, `markWatchEventRead`, `pruneWatchEvents`) and the plugin group (`plugins`, `putPlugin`, `updatePlugin`, `removePlugin`, `pluginTools`). The conformance suite runs them on every backend.
 - **The model.** `model/Plugin.tla` checks the invariants in the verdict table, across the event path, the tools, the messages and the resume requests. Each invariant has a configuration that passes it and one that breaks it. The trace that breaks a real invariant changes this design before any code. A crossing step joins `model/Crossing.tla`.
 - **The wire.** The tools `watch_add`, `watch_list`, `watch_read`, `watch_remove`, and the `watch-event` push, the `watch-ack` request, `relay-watch`, `plugin-hello`, `plugin-tools`, `tool-call`, `tool-result`, `message`, `message-result`, `resume-request` and `resume-result` each get an entry in `FEATURES`. A session on a newer daemon gains the tools without a restart.
-- **Docs.** A user topic, `docs/plugins.md`, with an entry in `PAGES`, and a release note per pull request.
+- **Docs.** A user topic, `docs/plugins.md`, with an entry in `PAGES`, and a link to each pull request in the draft GitHub release.
 
 ## The model and its verdicts
 

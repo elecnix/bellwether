@@ -151,9 +151,9 @@ const machine = machines[target];
 if (!machine) { process.stderr.write('ssh: Could not resolve hostname ' + target + '\\n'); process.exit(255); }
 if (machine.down) { process.stderr.write('ssh: connect to host ' + target + ' port 22: ' + machine.down + '\\n'); process.exit(255); }
 if (machine.denyKey) { process.stderr.write('someone@' + target + ': Permission denied (publickey,password,keyboard-interactive).\\n'); process.exit(255); }
-// A real ssh carries none of the parent's harness directories to the other machine.
+// A real ssh carries none of the parent's harness or configuration directories to the other machine.
 const inherited = { ...process.env };
-for (const key of ['CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR']) delete inherited[key];
+for (const key of ['CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR', 'XDG_CONFIG_HOME']) delete inherited[key];
 // Each machine keeps its own configuration directory, which holds the herdr session its daemon watches (issue #504).
 const env = { ...inherited, BELLWETHER_CONFIG: path.join(machine.userHome, '.config', 'bellwether', 'config.json'), ...(machine.env || {}), HOME: machine.userHome, BELLWETHER_HOME: machine.home, BELLWETHER_DAEMON_SOCKET: path.join(machine.home, 'daemon.sock'), FAKE_SSH_TARGET: target, PATH: dir + path.delimiter + process.env.PATH };
 const liveDir = path.join(dir, 'live');

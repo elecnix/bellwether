@@ -237,7 +237,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // Finish a restart a daemon stopped part of the way through.
   armPendingRestarts(client, record, restart);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
-  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
+  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
   // Every teleport this parent asked for on a child that works waits here, wherever the child runs (issue #398).
   // And one a child on another machine asked for itself over the relay: its own session is on that machine's daemon (issue #226).
   for (const child of readParent(record.id)?.children ?? []) {
@@ -266,7 +266,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     }
   }
   // Finish or undo a move or a teleport a stopped daemon left half done (issue #226).
-  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), log: deps.log }, record.id).then((done) => {
+  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log }, record.id).then((done) => {
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);
   });
   // A session whose restart failed is connected again, so it came back by hand.

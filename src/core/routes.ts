@@ -793,6 +793,15 @@ export function routeOfArgv(argv: readonly string[], routes: RoutesFile): ChildR
   return undefined;
 }
 
+/** The first of a pane's foreground command lines that a route of this file starts, or undefined. */
+export function routeOfAnyArgv(argvs: readonly (readonly string[])[], routes: RoutesFile): ChildRoute | undefined {
+  for (const argv of argvs) {
+    const route = routeOfArgv(argv, routes);
+    if (route) return route;
+  }
+  return undefined;
+}
+
 /** This machine's definition of a route, or undefined when the file does not define it. */
 export function routeHere(name: string): RouteConfig | undefined {
   try {

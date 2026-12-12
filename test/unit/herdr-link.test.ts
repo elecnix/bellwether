@@ -22,6 +22,7 @@ const SRC = path.join(import.meta.dirname, '..', '..', 'src');
 const ALLOWED: Record<string, string> = {
   'core/herdr-link.ts': 'the one rule',
   'core/types.ts': 'the field itself',
+  'core/child-tree.ts': 'a child list that crosses keeps the herdr its own session\'s hello wrote on the destination',
   'core/registry.ts': 'emptyParent writes the hello it was given',
   'core/workflows.ts': 'ensureHolder writes, as the workflow record\'s hello, the herdr herdr-link.ts chose for its owner\'s children at the start',
   'core/schedule-holder.ts': 'ensureScheduleHolder writes, as a job record\'s hello, the herdr herdr-link.ts chose for the predecessor\'s holder',

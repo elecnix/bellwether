@@ -10,9 +10,8 @@
 // from 0.1.5 on lists what it serves in its hello, which this table only
 // stands in for when a daemon is older than that.
 //
-// A change in behavior that adds nothing to the wire has no entry here: its
-// release note is a file of its own under release-notes/<version>/, which no
-// daemon reads (scripts/release-notes.ts, issue #182).
+// A change in behavior that adds nothing to the wire has no entry here: it is
+// written in the draft GitHub release for its version, which no daemon reads.
 
 import { descriptors, type HarnessDescriptor } from '../core/harnesses/kinds.ts';
 
@@ -30,16 +29,15 @@ export interface Feature {
   /** The first release that served it. */
   version: string;
   /**
-   * One sentence for a person reading the release notes: what the feature
-   * lets someone do. The release pull request lists it under its version,
-   * so it passes the same Vale rules as the docs.
+   * One sentence for a person reading the release: what the feature lets
+   * someone do.
    */
   summary: string;
   /**
    * The pull requests that brought it. The release script stops on a pull
-   * request merged since the last release that no entry and no note under
-   * release-notes/ names, so a feature from 0.1.8 on names its own, or its
-   * pull request adds a note.
+   * request merged since the last release that neither the draft release body
+   * links nor an entry under that version names, so a wire change records its
+   * own pull requests here.
    */
   prs?: readonly number[];
 }

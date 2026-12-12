@@ -238,7 +238,7 @@ Jobs fire on the owner's daemon, that is, the machine where `cron_add` ran. The 
 - `src/core/schedules.ts` writes every job record, and `test/unit/schedule-owner.test.ts` fails on a write anywhere else, on the shared scan in `test/fixtures/field-owner.ts`.
 - A job's states and the tick's steps are mutations, so `model/Schedule.tla` lands with the first pull request that writes a job. The model checks that a job has at most one live agent, and that a tick spawns only after it clears `pending`. It also checks that a job in state `ended` never starts a child, and that a tick on hold leaves `current` unchanged.
 - The clock adds a daemon timer beside the classifier's settle times and the stuck threshold. The timer wakes on a due time and doesn't poll herdr. A tick asks herdr once, in the ambiguous case. The daemon skips its idle exit while a job is active, as it does for a watch.
-- Each wire change goes in `FEATURES` in `src/daemon/features.ts`. A pull request that changes behaviour adds its release note.
+- Each wire change goes in `FEATURES` in `src/daemon/features.ts`. A pull request that changes behaviour gets its link in the draft GitHub release.
 
 ## Out of scope
 

@@ -13,7 +13,7 @@ import { holderOf, otherHolder, requireSession } from '../core/holder.ts';
 import { underJobLock } from '../core/schedule-lock.ts';
 import { childOfCaller } from '../core/report.ts';
 import { agentKinds, harnessFor } from '../core/harnesses/index.ts';
-import { addJob, allJobs, endJob, groupCurrent, groupJobs, isCurrentAgent, jobById, jobsVisibleTo, NEVER, replaceJob, resumeJob, ScheduleRefused, SPAWN_PAUSE_LIMIT, type JobViewer } from '../core/schedules.ts';
+import { findJob, addJob, allJobs, endJob, groupCurrent, groupJobs, isCurrentAgent, jobById, jobsVisibleTo, NEVER, replaceJob, resumeJob, ScheduleRefused, SPAWN_PAUSE_LIMIT, type JobViewer } from '../core/schedules.ts';
 import type { JobCurrent, JobDraft, JobRecord, JobSelf, JobSpawn } from '../core/schedule-types.ts';
 import type { SpawnHooks } from '../core/spawn.ts';
 import type { CallerIdentity, ParentRecord } from '../core/types.ts';
@@ -90,9 +90,14 @@ function selfTarget(call: CronCall, deps: TickDeps, owner: ParentRecord, now: nu
   return { target: 'self', current: same ? held : current, holder: asked?.parent ?? owner, kind: self.kind, cwd: self.cwd, owner: joined?.owner ?? owner.id, group, self };
 }
 
-/** A target that is one of the caller's own children. Another session's child stays out. */
-function childTarget(owner: ParentRecord, name: string): Target {
+/**
+ * A target that is one of the caller's own children. Another session's child
+ * stays out. `replaced` is the job a replace takes over: its target's id keeps
+ * naming it once that child's record has gone.
+ */
+function childTarget(owner: ParentRecord, name: string, replaced?: JobRecord): Target {
   const child = owner.children.find((entry) => entry.id === name) ?? owner.children.find((entry) => entry.name === name && !entry.exitedAt);
+  if (!child && replaced?.target === name && replaced.current) return { target: name, current: replaced.current, holder: owner, kind: replaced.spawn.kind, cwd: replaced.spawn.cwd, owner: owner.id };
   if (!child) throw new ScheduleRefused(`this session has no child ${JSON.stringify(name)}, and a job targets "self" or one of this session's own children. agent_list names them.`);
   return { target: child.id, current: { childId: child.id, ...(child.session ? { session: child.session.value } : {}), spawnedAt: child.startedAt, tick: 0 }, holder: owner, kind: child.kind, cwd: child.cwd ?? owner.cwd, owner: owner.id };
 }
@@ -108,7 +113,7 @@ export async function cronAdd(call: CronCall, args: Record<string, unknown>): Pr
   const asked = text(args['target']);
   const respawn = args['respawn'] === true;
   if (!asked && respawn) throw new ScheduleRefused('respawn applies to a job with a target. A job without one already starts a new agent once the last has ended.');
-  const target = asked === 'self' ? selfTarget(call, deps, owner, now) : asked ? childTarget(owner, asked) : undefined;
+  const target = asked === 'self' ? selfTarget(call, deps, owner, now) : asked ? childTarget(owner, asked, args['replace'] === true ? findJob(deps.store, name, owner.id) : undefined) : undefined;
   const starts = !target || respawn;
   const given = (key: string, what: string): string => (starts ? required(args, key, what) : (text(args[key]) ?? ''));
   const spawn: JobSpawn = !starts && target ? { kind: target.kind, cwd: target.cwd } : jobSpawnFrom(args);

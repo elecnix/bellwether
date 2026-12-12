@@ -159,3 +159,46 @@ test('a job targets one of the caller\'s own children, and the reply to a stop n
   assert.match(await parent.tool('agent_stop', { child: 'keeper', force: true }), /The scheduled job keep .* has respawn/);
   assert.deepEqual(store().jobs().map((entry) => entry.name), ['keep']);
 });
+
+test('a replace cannot change a job\'s target, and one that keeps it keeps the agent', async (t) => {
+  const { parent, job, root } = await session(t);
+  const ownerId = `claude-code-parent-${path.basename(root)}`;
+  const owner = readParent(ownerId) ?? readParent(parentId('claude-code', `parent-${path.basename(root)}`));
+  assert.ok(owner);
+  const now = new Date().toISOString();
+  const child = (id: string, name: string, paneId: string): ChildRecord => ({ id, name, kind: 'claude', harness: 'claude', paneId, host: 'local', origin: 'spawn', startedAt: now, lastStatus: 'idle', statusChangedAt: now, lastBusyAt: now, depth: 1, cwd: root }) as unknown as ChildRecord;
+  upsertChild(owner.id, child('c-2', 'keeper', 'w1:p7'));
+  upsertChild(owner.id, child('c-3', 'other', 'w1:p8'));
+  const self = { target: 'self', tick_text: 'Look.', retire_when: 'never needed' };
+
+  await parent.tool('cron_add', job);
+  await parent.tool('cron_add', { ...job, name: 'keep', target: 'keeper' });
+  await parent.tool('cron_add', { ...job, name: 'mine', ...self });
+  const before = store().jobs();
+  for (const [name, args] of [['nightly-triage', self], ['nightly-triage', { target: 'keeper' }], ['keep', { target: 'other' }], ['keep', self], ['mine', { target: 'keeper' }], ['keep', {}]] as const) {
+    await assert.rejects(parent.tool('cron_add', { ...job, ...args, name, replace: true }), /a replace cannot change that\. Remove the job with cron_remove/, `${name} to ${JSON.stringify(args)}`);
+  }
+  assert.deepEqual(store().jobs(), before, 'a refused replace writes nothing');
+
+  // A replacement has taken the target's place since the job was added.
+  for (const name of ['keep', 'mine']) {
+    const record = before.find((entry) => entry.name === name);
+    store().updateJob(record?.id ?? '', (entry) => ({ ...entry, current: { ...entry.current!, childId: `after-${name}`, tick: 4 } }));
+  }
+  await parent.tool('cron_add', { ...job, name: 'keep', target: 'keeper', every: '2h', replace: true });
+  await parent.tool('cron_add', { ...job, name: 'mine', ...self, every: '2h', replace: true });
+  for (const name of ['keep', 'mine']) {
+    const record = store().jobs().find((entry) => entry.name === name);
+    assert.deepEqual(record?.schedule, { every: '2h' });
+    assert.equal(record?.current?.childId, `after-${name}`, `${name} keeps its agent`);
+    assert.equal(record?.current?.tick, 4);
+  }
+
+  // The target's own record is gone by now, and its id still names the job's target.
+  upsertChild(owner.id, child('c-4', 'short-lived', 'w1:p9'));
+  await parent.tool('cron_add', { ...job, name: 'gone', target: 'c-4' });
+  saveParent({ ...readParent(owner.id)!, children: readParent(owner.id)!.children.filter((entry) => entry.id !== 'c-4') });
+  assert.match(await parent.tool('cron_add', { ...job, name: 'gone', target: 'c-4', every: '3h', replace: true }), /^Replaced job gone/);
+  assert.equal(store().jobs().find((entry) => entry.name === 'gone')?.current?.childId, 'c-4');
+  await assert.rejects(parent.tool('cron_add', { ...job, name: 'fresh', target: 'c-4' }), /has no child "c-4"/);
+});

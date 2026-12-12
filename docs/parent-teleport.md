@@ -58,9 +58,11 @@ A stopped daemon leaves its records and the mark on disk, and each step above be
 
 A child on a third machine gives its report to the daemon of its own machine, and that daemon keeps the entry until a daemon of the parent answers it. Before the release, the daemon on the old machine answers. After it, only the daemon on the destination answers.
 
-A report that arrives after the release waits for the destination. The answer tells the child that the report waits in the outbox and that no daemon acknowledged it, so the child never reads a refusal as lost work. The same rule covers a retirement request and a message to a peer. A tombstone is what the release leaves, and the old daemon stops collecting for that id at once.
+A report that arrives after the release waits for the destination. The answer tells the child that the report waits in the outbox and that no daemon acknowledged it, so the child never reads a refusal as lost work. The same rule covers a retirement request, a teleport request, a freeing and a depth request, because each crosses as an entry of the same outbox.
 
-A refusal from a stale record, left by a release that kept its record live, also waits while a daemon that serves the parent collects for it. The destination's answer is the one the child reads.
+- The release leaves a tombstone, and the old daemon stops collecting for that id at once.
+- Only the daemon that serves the parent can refuse a report. A stale live record's refusal never reaches the child: the entry waits for the destination, with or without that daemon there.
+- A machine running a release older than this rule cannot say whether it holds the record, so its refusals count as they did before.
 
 ## Reading a crossing afterwards
 

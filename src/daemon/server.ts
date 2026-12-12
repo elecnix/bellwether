@@ -2153,9 +2153,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * a session this machine only keeps as a tombstone gets no answer at all:
    * the machine that serves the session now answers it (issue #819).
    */
-  const acceptRelayed = (host: string, report: RelayReport): { refused?: string; answer?: string; ignored?: string } | Promise<{ answer: string }> => {
+  const acceptRelayed = (host: string, report: RelayReport): { refused?: string; answer?: string; ignored?: string; owner?: boolean } | Promise<{ answer: string }> => {
+    // Whether this machine serves the parent: a live record here, which is what lets its refusal end the child's call (issue #819).
+    const serves = ((): boolean => {
+      const record = readParent(report.parentId);
+      return record !== undefined && record.releasedAt === undefined;
+    })();
     // Not a report: a freed child's message to its former parent.
-    if (report.peer) return acceptPeer(host, report, report.peer);
+    if (report.peer) {
+      const peerAnswer = acceptPeer(host, report, report.peer);
+      return peerAnswer.refused ? { ...peerAnswer, owner: serves } : peerAnswer;
+    }
     let route: ReportRoute;
     try {
       route = routeReport({ parentId: report.parentId, childId: report.childId });
@@ -2168,12 +2176,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // A relay record here for the parent's tombstone sends nothing either: the machine that serves the session takes it (issue #819).
       const named = readParent(report.parentId);
       if (named?.releasedAt) return { ignored: `the session ${report.parentId} moved to machine ${named.releasedTo ?? 'another machine'}, and this machine keeps only the record it left` };
-      return { refused: `this machine holds no parent ${report.parentId} with child ${report.childId}` };
+      return { refused: `this machine holds no parent ${report.parentId} with child ${report.childId}`, owner: serves };
     }
     // A report the child left on any machine it moved away from still counts (issue #241).
     const current = hostOf(route.child);
     const away = departuresOf(route.child).find((left) => links.sameMachine(left.host, host));
-    if (!links.sameMachine(current, host) && !away) return { refused: `child ${report.childId} runs on ${links.nameConflict(current, host)}` };
+    if (!links.sameMachine(current, host) && !away) return { refused: `child ${report.childId} runs on ${links.nameConflict(current, host)}`, owner: serves };
     // The spelling the record keeps, so that what this daemon writes back names the machine as the rest of the record does.
     const place = links.sameMachine(current, host) ? current : (away?.host ?? host);
     // Not a report: the child asks from that machine to be freed, at its own request.
@@ -2205,7 +2213,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (report.secretRequest) {
       // Not a report: a child on that machine asks for a value, and this daemon holds its record (issue #209).
       const outcome = acceptSecretRequestFromAfar(route.parent.id, route.child.id, place, report.secretRequest);
-      if (outcome.refused) return { refused: outcome.refused };
+      if (outcome.refused) return { refused: outcome.refused, owner: serves };
       log(`secret request ${report.secretRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return { answer: outcome.answer };
     }
@@ -2715,7 +2723,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // The feature list answers what this daemon serves once, at the connect, so a peer a build apart asks only
         // for what is here (issue #318).
         reply({ type: 'relay-hello', protocol: ownProtocol, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
-        const subscribed = outbox.subscribe({ parentIds, protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
+        const subscribed = outbox.subscribe({ parentIds, ...(request.owner ? { owns: new Set(request.owner) } : {}), protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = subscribed.stop;
         relaySubscribers.set(socket, subscribed.subscriber);
         reply({ type: 'relay-drained', sent: subscribed.sent });
@@ -2732,7 +2740,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-ack') {
-        outbox.ack(request.receipt, request.refused, request.answer, relaySubscribers.get(socket));
+        outbox.ack(request.receipt, request.refused, request.answer, relaySubscribers.get(socket), request.owner);
         return;
       }
       if (request.type === 'relay-read') {

@@ -428,6 +428,15 @@ export interface RelaySubscribeRequest {
    */
   drain?: boolean;
   /**
+   * The parents this daemon serves here: the ids whose registry on this
+   * machine is live, not the tombstone a crossing leaves. A refusal from a
+   * daemon that serves no parent leaves a report waiting for the daemon that
+   * does (issue #819). A daemon from before the field leaves it out, and the
+   * machine takes its refusals as it always did, which is the one pairing the
+   * owner rule cannot settle.
+   */
+  owner?: string[];
+  /**
    * What this parent's daemon takes from the machine beyond reports, by
    * feature name. `relay-report.verdict` says it takes the verdicts that
    * machine reaches about its children (issue #693). A daemon from before
@@ -469,6 +478,13 @@ export interface RelayAckRequest {
   refused?: string;
   /** What the parent's daemon answered a request it took, such as a retirement (issue #227), for the child that asked. */
   answer?: string;
+  /**
+   * Whether the daemon giving this answer holds the parent's live registry
+   * now, so its refusal counts (issue #819). A daemon that answers without the
+   * field serves a release from before the rule, and its refusal counts as it
+   * always did.
+   */
+  owner?: boolean;
 }
 
 /** Read a harness session's last assistant message from this machine's transcript. */
@@ -2030,16 +2046,18 @@ export function parseRequest(line: string): DaemonRequest {
         throw new ProtocolError('protocol_mismatch', `the relay subscribe spoke protocol ${String(protocol)}, and the relay begins at protocol ${MIN_RELAY_PROTOCOL}`);
       }
       const parentIds = Array.isArray(value['parentIds']) ? value['parentIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+      const owner = Array.isArray(value['owner']) ? value['owner'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : undefined;
       const children = relayChildren(value['children']);
       const takes = Array.isArray(value['takes']) ? value['takes'].filter((entry): entry is string => typeof entry === 'string') : undefined;
-      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}), ...(takes ? { takes } : {}) };
+      return { type: 'relay-subscribe', protocol, parentIds, ...(owner ? { owner } : {}), ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}), ...(takes ? { takes } : {}) };
     }
     case 'relay-ack': {
       const receipt = text(value['receipt']);
       if (!receipt) throw new ProtocolError('invalid_ack', 'a relay acknowledgement needs a receipt');
       const refused = text(value['refused']);
       const answer = text(value['answer']);
-      return { type: 'relay-ack', receipt, ...(refused ? { refused } : {}), ...(answer ? { answer } : {}) };
+      const owner = typeof value['owner'] === 'boolean' ? value['owner'] : undefined;
+      return { type: 'relay-ack', receipt, ...(refused ? { refused } : {}), ...(answer ? { answer } : {}), ...(owner !== undefined ? { owner } : {}) };
     }
     case 'relay-forward': {
       const id = text(value['id']);

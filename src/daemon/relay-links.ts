@@ -21,7 +21,7 @@ import os from 'node:os';
 import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, MachineNames, hostOf, resolveMachine, type MachineResolver } from '../core/machine.ts';
 import { store } from '../core/store/index.ts';
-import { listParents, updateChild } from '../core/registry.ts';
+import { listParents, readParent, updateChild } from '../core/registry.ts';
 import { adoptionClaim } from '../core/adopt.ts';
 import { EXIT_255_NOTE, ONLY_A_WARNING, farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
@@ -95,6 +95,12 @@ export type RelayOutcome = {
    * connected through a relay record of its own, answers it (issue #819).
    */
   ignored?: string;
+  /**
+   * Whether this machine holds the parent's live registry, so its refusal
+   * counts for the child. The far daemon holds a refusal from any other
+   * machine until one that serves the parent answers (issue #819).
+   */
+  owner?: boolean;
 };
 
 interface PendingRead {
@@ -1109,7 +1115,12 @@ export class RelayLinks {
     if (drain) link.drainAskedAt = this.now();
     // A subscribe that an older daemon refuses is sent again at the lower protocol on the same connection (issue #414), so the next one repeats what this one asked for.
     link.drain = drain;
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS] }));
+    // The parents this machine serves, whose records here are live: only their refusals may end a child's call (issue #819).
+    const owner = link.parentIds.filter((parentId) => {
+      const record = readParent(parentId);
+      return record !== undefined && record.releasedAt === undefined;
+    });
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];
@@ -1214,7 +1225,7 @@ export class RelayLinks {
           this.log(`relay: left report ${report.receipt} from child ${report.childId} unanswered: ${outcome.ignored}`);
           return;
         }
-        this.write(link, formatRequest({ type: 'relay-ack', receipt: report.receipt, ...(outcome.refused ? { refused: outcome.refused } : {}), ...(outcome.answer ? { answer: outcome.answer } : {}) }));
+        this.write(link, formatRequest({ type: 'relay-ack', receipt: report.receipt, ...(outcome.refused ? { refused: outcome.refused } : {}), ...(outcome.answer ? { answer: outcome.answer } : {}), ...(outcome.owner !== undefined ? { owner: outcome.owner } : {}) }));
       });
       acking.add(ack);
       void ack.finally(() => acking.delete(ack));

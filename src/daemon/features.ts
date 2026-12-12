@@ -680,6 +680,13 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.38', {
     'crossing-tree': "A teleport or a move of a child that has children of its own hands their list and relay records to the destination.",
   }, [818]),
+  // Only the daemon that serves a parent may refuse a far child's report for
+  // good (issue #819). A daemon that predates the fields answers as it always
+  // did, which is the one pairing the owner rule cannot settle.
+  ...brought('argument', 6, '0.1.38', {
+    'relay-subscribe.owner': "A parent's daemon names the parents whose registry it serves, so the machine that keeps the child learns which daemon may refuse its report.",
+    'relay-ack.owner': 'A daemon answering a relayed report says whether it serves the parent, so a refusal from the machine the parent left leaves the entry waiting for the daemon that serves it.',
+  }, [820]),
   // A parent's agent_stop of a child on another machine asks that machine's
   // daemon for the departure check before it closes anything (issue #717). A
   // far daemon that predates it has no workflows to stop, so the parent skips it.

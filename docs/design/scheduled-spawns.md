@@ -205,7 +205,7 @@ On 2026-12-04, three agents of one burst could not retire, because their spawner
 
 The first six decisions describe an owner that schedules work for a child. The operator's second case turns that round: someone asks an agent to repeat a task it has done once. Because it knows how, the agent sets up the job itself, and the ticks come to it.
 
-`cron_add` takes `target`, which is `self` or one of the caller's own children. A job never targets another session's child. A live target gets each tick as a message, and no spawn happens.
+`cron_add` takes `target`, which is `self` or one of the caller's own children. Another session's child is never a target. While the target runs, each tick goes to it as a message and no spawn happens.
 
 `cron_add` with `target: "self"` writes a job whose `current` is the calling session, and its first tick doesn't spawn. Each tick reaches that session as a `schedule` event in its own spool, which is the path a job's notice to its owner takes today. The liveness table above says whether the session still runs.
 

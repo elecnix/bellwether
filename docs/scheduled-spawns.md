@@ -18,11 +18,11 @@ A job can also tick an agent that already runs. `target: "self"` ticks the sessi
 cron_add name=hourly-check every=1h until=never target=self respawn=true kind=claude cwd=/work/repo brief="Check the build queue on each tick." tick_text="Check the queue." retire_when="the queue stays empty for a week"
 ```
 
-While the target runs, each tick reaches it and nothing starts. A session reads a tick for itself as a `schedule` event, and a child reads it as a message. Without `respawn`, the job ends once its target has ended.
+While the target runs, the daemon sends it each tick and starts nothing. A session reads a tick for itself as a `schedule` event, and a child reads it as a message. Without `respawn`, the job ends once its target has ended.
 
-With `respawn`, the next tick starts one replacement. All the jobs a session sets for itself share one agent, so three jobs due together start one. A job for `self` resumes that session when its transcript is on the machine, and otherwise starts from the brief. A job on a child starts from the brief. The session that held the old agent holds the new one. When that session has retired or has no parent, the job holds it, and `cron_list` shows it while no session's `agent_list` does.
+With `respawn`, the next tick starts one replacement. All the jobs a session sets for itself share one agent. When several fall due together, only one agent starts. A job for `self` resumes that session when its transcript is on the machine. Otherwise it starts from the brief, as a job on a child always does. The session that held the old agent holds the new one. A job keeps the agent itself when that session has retired, and also when it never had a parent, so you find such an agent with `cron_list` because it is absent from every session's `agent_list`.
 
-A retirement or a stop of such an agent goes through, and the reply names each job that will bring it back. Run `cron_remove` first when nothing should come back.
+A retirement or a stop of such an agent goes through, and the reply lists every job that will bring it back. Run `cron_remove` first when nothing should come back.
 
 ## The tools
 
@@ -32,7 +32,7 @@ A retirement or a stop of such an agent goes through, and the reply names each j
 | `cron_list` | Lists the session's jobs: schedule, state, next due time, current agent, last tick, and why a paused job paused. |
 | `cron_remove` | Ends a job at once. Its running agent gets one last message, and `stop_agent: true` stops it as `agent_stop` without force does, so an agent in a turn keeps running. |
 
-`cron_add` takes the name, the schedule, the end, the brief, the tick text and the retire condition. The schedule is `cron`, a five-field expression read in `zone` (UTC when absent), or `every`, an interval such as `15m` or `2h`. `target` and `respawn` are the two optional arguments for a running agent. Without `respawn`, a target job needs no brief, kind or `cwd`. The job's agents start with the arguments `agent_spawn` takes: `kind`, `cwd`, `machine`, `via`, `model`, `provider`, `key_file`, `workspace` and `workspace_label`, under the same descriptions.
+`cron_add` takes the name, the schedule, the end, the brief, the tick text and the retire condition. The schedule is `cron`, a five-field expression read in `zone` (UTC when absent), or `every`, an interval such as `15m` or `2h`. For a running agent, add `target`. A job without `respawn` ends when its target does, so you can leave out its brief, kind and `cwd`. The job's agents start with the arguments `agent_spawn` takes: `kind`, `cwd`, `machine`, `via`, `model`, `provider`, `key_file`, `workspace` and `workspace_label`, under the same descriptions.
 
 ## What `cron_add` refuses
 

@@ -2740,7 +2740,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-ack') {
-        outbox.ack(request.receipt, request.refused, request.answer, relaySubscribers.get(socket), request.owner);
+        outbox.ack(request.receipt, request.refused, request.answer, request.owner, relaySubscribers.get(socket));
         return;
       }
       if (request.type === 'relay-read') {

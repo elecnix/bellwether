@@ -186,18 +186,17 @@ test('a released record stops the old machine collecting for it', async (t) => {
   assert.ok(w.logs.some((line) => /closed the connection to machine child-box/.test(line)), w.logs.join('\n'));
 });
 
-test('a refusal from a daemon that no longer serves the parent does not answer the child while the serving daemon accepts', async (t) => {
-  const w = world(t);
-  holds(w.newHome, ['c-new']);
-  childHolds(w, 'c-new');
-  const now = await parentDaemon(w, w.newHome);
-  await until(() => connected(now.links), 'the new machine to connect to child-box');
-
-  // The machine the parent left, from a release that kept its registry live: it still collects for the parent, serves none of it, and refuses a child it never held.
+/**
+ * A daemon collecting for the parent from the machine it left, which refuses
+ * every entry. `owner: { list: [], ack: false }` is one from this build that
+ * says it serves no parent; no options at all is one from before the owner
+ * field, which says nothing in either frame.
+ */
+function staleRefuser(w: World, t: test.TestContext, owner: { list?: string[]; ack?: boolean } = {}): { refused: string[]; drained: () => boolean } {
   const stale = net.connect(path.join(w.childHome, 'daemon.sock'));
   t.after(() => stale.destroy());
   stale.setEncoding('utf8');
-  const refusedFor: string[] = [];
+  const refused: string[] = [];
   let drained = false;
   let buffer = '';
   stale.on('data', (chunk: string) => {
@@ -209,18 +208,30 @@ test('a refusal from a daemon that no longer serves the parent does not answer t
       index = buffer.indexOf('\n');
       if (frame.type === 'relay-drained') drained = true;
       if (frame.type !== 'relay-report' || !frame.report) continue;
-      refusedFor.push(frame.report.receipt);
-      stale.write(formatRequest({ type: 'relay-ack', receipt: frame.report.receipt, refused: `The parent registry ${PARENT_ID}.json holds no child ${frame.report.childId} and no record of giving one away, so the report was refused.`, owner: false }));
+      refused.push(frame.report.receipt);
+      stale.write(formatRequest({ type: 'relay-ack', receipt: frame.report.receipt, refused: `The parent registry ${PARENT_ID}.json holds no child ${frame.report.childId} and no record of giving one away, so the report was refused.`, ...(owner.ack !== undefined ? { owner: owner.ack } : {}) }));
     }
   });
-  stale.write(formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: [PARENT_ID], owner: [] }));
-  await until(() => drained, 'the stale subscription to settle');
+  stale.write(formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: [PARENT_ID], ...(owner.list ? { owner: owner.list } : {}) }));
+  return { refused, drained: () => drained };
+}
+
+test('a refusal from a daemon that no longer serves the parent does not answer the child while the serving daemon accepts', async (t) => {
+  const w = world(t);
+  holds(w.newHome, ['c-new']);
+  childHolds(w, 'c-new');
+  const now = await parentDaemon(w, w.newHome);
+  await until(() => connected(now.links), 'the new machine to connect to child-box');
+
+  // The machine the parent left, from a release that kept its registry live: it still collects for the parent, serves none of it, and refuses a child it never held.
+  const stale = staleRefuser(w, t, { list: [], ack: false });
+  await until(stale.drained, 'the stale subscription to settle');
 
   // The serving daemon answers after the stale one, as it did in the run behind issue #819.
   const release = w.ssh.holdReplies();
   t.after(() => release());
   const report = childReports(w, 'c-new', 'the survey is done');
-  await until(() => refusedFor.length === 1, 'the stale daemon to refuse the report');
+  await until(() => stale.refused.length === 1, 'the stale daemon to refuse the report');
   await delay(300);
   release();
   const posted = await report;
@@ -237,35 +248,16 @@ test('a refusal from a daemon that serves no parent leaves the child waiting for
   const starter = await DaemonClient.connect({ harness: 'claude-code', session: 'child-starter', cwd: '/work', host: 'child-box', depth: 1, herdrSocket: path.join(w.root, 'no-herdr.sock') }, { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock'), spawn: true });
   t.after(() => starter.close());
 
-  // The only daemon collecting for the parent is the machine it left, from a release that kept its registry live.
-  const stale = net.connect(path.join(w.childHome, 'daemon.sock'));
-  t.after(() => stale.destroy());
-  stale.setEncoding('utf8');
-  let drained = false;
-  const refused: string[] = [];
-  let buffer = '';
-  stale.on('data', (chunk: string) => {
-    buffer += chunk;
-    let index = buffer.indexOf('\n');
-    while (index >= 0) {
-      const frame = JSON.parse(buffer.slice(0, index)) as { type: string; report?: { receipt: string } };
-      buffer = buffer.slice(index + 1);
-      index = buffer.indexOf('\n');
-      if (frame.type === 'relay-drained') drained = true;
-      if (frame.type !== 'relay-report' || !frame.report) continue;
-      refused.push(frame.report.receipt);
-      stale.write(formatRequest({ type: 'relay-ack', receipt: frame.report.receipt, refused: `The parent registry ${PARENT_ID}.json holds no child c-new and no record of giving one away, so the report was refused.`, owner: false }));
-    }
-  });
-  stale.write(formatRequest({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: [PARENT_ID], owner: [] }));
-  await until(() => drained, 'the stale subscription to settle');
+  // The only daemon collecting for the parent is the machine it left, and it serves none of it.
+  const stale = staleRefuser(w, t, { list: [], ack: false });
+  await until(stale.drained, 'the stale subscription to settle');
 
   // The child hears that its report waits, never that it was refused.
   const posted = await childReports(w, 'c-new', 'the survey is done');
   assert.equal(posted.code, 0, posted.stderr);
   assert.doesNotMatch(posted.stdout, /refused/, posted.stdout);
   assert.match(posted.stdout, /has not acknowledged it yet|saved as rp-/, posted.stdout);
-  assert.equal(refused.length, 1, 'the stale daemon did refuse it');
+  assert.equal(stale.refused.length, 1, 'the stale daemon did refuse it');
   assert.equal(waiting(w).length, 1, 'the entry waits on the child machine');
 
   // The daemon that serves the parent connects, takes the entry, and the child's call has its answer.
@@ -274,4 +266,22 @@ test('a refusal from a daemon that serves no parent leaves the child waiting for
   await until(() => spoolOf(w.newHome).length === 1, 'the report in the serving daemon\'s spool', 20_000, () => ({ link: now.links.state('child-box'), waiting: waiting(w).length }));
   assert.equal(spoolOf(w.newHome)[0]?.text, 'the survey is done');
   await until(() => waiting(w).length === 0, 'the child outbox to empty');
+});
+
+test('a refusal from a daemon that predates the owner field leaves the child waiting too', async (t) => {
+  const w = world(t);
+  childHolds(w, 'c-new');
+  const starter = await DaemonClient.connect({ harness: 'claude-code', session: 'child-starter', cwd: '/work', host: 'child-box', depth: 1, herdrSocket: path.join(w.root, 'no-herdr.sock') }, { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock'), spawn: true });
+  t.after(() => starter.close());
+
+  // A daemon from before the owner field: neither its subscribe nor its refusal says which parents it serves.
+  const stale = staleRefuser(w, t);
+  await until(stale.drained, 'the stale subscription to settle');
+
+  const posted = await childReports(w, 'c-new', 'the survey is done');
+  assert.equal(posted.code, 0, posted.stderr);
+  assert.doesNotMatch(posted.stdout, /refused/, posted.stdout);
+  assert.match(posted.stdout, /has not acknowledged it yet|saved as rp-/, posted.stdout);
+  assert.equal(stale.refused.length, 1, 'the old daemon did refuse it');
+  assert.equal(waiting(w).length, 1, 'its refusal leaves the entry waiting for the daemon that serves the parent');
 });

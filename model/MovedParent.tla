@@ -12,9 +12,11 @@
 \* daemon that serves the parent may refuse for good. A daemon says at its
 \* subscribe which parents it serves, and says again in each answer, so a
 \* refusal from any other machine leaves the entry waiting for the daemon that
-\* serves the parent, connected or not. The daemon that serves the parent also
-\* takes the entry without having been handed it, because a subscribe that only
-\* updates its child list (`drain: false`) sends nothing.
+\* serves the parent, connected or not. A daemon too old to say which parents
+\* it serves counts as one that serves none, and its refusal waits too. The
+\* daemon that serves the parent also takes the entry without a drain, because
+\* a subscribe that only updates its child list hands over the plain reports
+\* that wait and no one-shot request.
 \*
 \* Two ways to get it wrong are constants, so a configuration turns each on
 \* alone:

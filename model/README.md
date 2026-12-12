@@ -330,7 +330,7 @@ A child that has children of its own keeps their list in the registry of the mac
 
 ### A moved parent's far child, at 20b266be and this change
 
-A parent session that teleports leaves a record on the machine it left, and the daemon there kept collecting relay reports for its id (issue [#819](https://github.com/elecnix/bellwether/issues/819)). A child on a third machine then heard two answers to one call, and the stale one came first. `MovedParent.tla` states what keeps one daemon from answering for another: only the daemon that serves the parent may refuse for good. A daemon names the parents it serves at its subscribe, and says whether it serves the parent in each answer, so a refusal from any other machine leaves the entry waiting for the daemon that serves the parent, connected or not. That daemon takes the entry handed to it or not, because a subscribe that only updates its child list sends nothing.
+A parent session that teleports leaves a record on the machine it left, and the daemon there kept collecting relay reports for its id (issue [#819](https://github.com/elecnix/bellwether/issues/819)). A child on a third machine then heard two answers to one call, and the stale one came first. `MovedParent.tla` states what keeps one daemon from answering for another: only the daemon that serves the parent may refuse for good. A daemon names the parents it serves at its subscribe, and says whether it serves the parent in each answer, so a refusal from any other machine leaves the entry waiting for the daemon that serves the parent, connected or not. That daemon takes an entry whether or not a drain handed it one, because a subscribe that only updates its child list hands over the plain reports that wait and no one-shot request; `test/unit/relay-outbox.test.ts` proves the quiet subscribe delivers a plain report.
 
 The steps are the release, the old machine connecting or dropping, the child's report, the serving daemon's take, the stale record's refusal and its take, and either daemon leaving. Each constant turns one way of getting it wrong on, alone:
 
@@ -342,7 +342,7 @@ The steps are the release, the old machine connecting or dropping, the child's r
 | `OnlyOwnerRefuses` | Breaks in 18 states, on `StaleMove, Report, RefuseOld`, with `FirstAnswerWins = TRUE` | **Holds**, 28 distinct states | **A refusal counts only from the owner.** The outbox applies a refusal only from a daemon that says it serves the parent, and otherwise leaves the entry waiting, so the child hears that its report waits until the daemon that serves the parent answers. |
 | `TakenByOwner` | Breaks in 18 states, on `StaleMove, Report, TakeOld`, with `StaleTakes = TRUE` | **Holds**, 28 states | **A tombstone takes nothing.** `routeReport` answers a report for a released record with `ParentMovedAway`, and the daemon that receives it writes no acknowledgement, so the entry stays for the machine that serves the session. |
 
-A daemon that serves a release from before the owner fields answers without them, and its refusal counts as it did before. That pairing is the one case the rule cannot settle, and the code states it where the fields are read.
+A daemon that serves a release from before the owner fields says nothing about which parents it serves, and the rule counts it as serving none: its refusal leaves the entry waiting rather than refusing the child, which is the cost of the rule on those machines. The code states it where the fields are read.
 
 ### The observer connection, at e30b9c7 and this change
 

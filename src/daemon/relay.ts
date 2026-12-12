@@ -92,9 +92,6 @@ export class RelayOutbox {
     const stop = (): void => {
       this.subscribers.delete(subscriber);
     };
-    // A subscribe that only updates the child list registers and sends nothing:
-    // a report already handed over is idempotent, but a freeing is not (issue #428).
-    if (subscriber.drain === false) return { sent: 0, stop, subscriber };
     const waiting = this.waiting(subscriber.parentIds).filter((entry) => {
       // One already on disk, from an older Bellwether or a hand, would cut this connection and every one after it.
       const tooLong = overLong(entry);
@@ -123,9 +120,13 @@ export class RelayOutbox {
       }
       return true;
     });
-    for (const entry of waiting) subscriber.send(toReport(entry));
-    if (waiting.length) this.log(`relay: sent ${waiting.length} waiting report(s) to a parent's daemon for ${[...subscriber.parentIds].join(', ')}`);
-    return { sent: waiting.length, stop, subscriber };
+    // A subscribe that only updates the child list still hands over a plain
+    // report, which its receipt makes harmless, and no one-shot request, which
+    // a second delivery would repeat (issues #428, #819).
+    const handed = subscriber.drain === false ? waiting.filter(isPlainReport) : waiting;
+    for (const entry of handed) subscriber.send(toReport(entry));
+    if (handed.length) this.log(`relay: sent ${handed.length} waiting report(s) to a parent's daemon for ${[...subscriber.parentIds].join(', ')}${subscriber.drain === false ? ' on a child-list update' : ''}`);
+    return { sent: handed.length, stop, subscriber };
   }
 
   /** Whether a parent's daemon collects for this parent right now. */
@@ -136,17 +137,18 @@ export class RelayOutbox {
 
   /**
    * The parent's daemon took a report, or refused it. A refusal counts only
-   * from the daemon that serves the parent: one from any other daemon leaves
-   * the entry waiting for that daemon, connected or not, so the child hears
-   * that its report waits rather than a refusal the owner never gave (issue
-   * #819). A daemon from before the owner field answers for a release that
-   * predates the rule, and its refusal counts as it always did.
+   * from a daemon that says it serves the parent: one from any other daemon,
+   * or from a daemon too old to say, leaves the entry waiting for that daemon,
+   * connected or not, so the child hears that its report waits rather than a
+   * refusal the owner never gave (issue #819). A daemon from before the owner
+   * field therefore cannot refuse for good: its answer leaves the child
+   * waiting, which is the cost of the rule on those machines.
    */
-  ack(receipt: string, refused?: string, answer?: string, from?: RelaySubscriber, owner?: boolean): void {
+  ack(receipt: string, refused?: string, answer?: string, owner?: boolean, from?: RelaySubscriber): void {
     if (refused) {
       const entry = listForwards().find((candidate) => candidate.receipt === receipt);
-      const serves = owner ?? (from?.owns && entry ? from.owns.has(entry.parentId) : undefined);
-      if (serves === false) {
+      const serves = owner ?? (from?.owns && entry ? from.owns.has(entry.parentId) : false);
+      if (serves !== true) {
         this.log(`relay: a daemon that serves no parent refused report ${receipt}: the entry waits for the daemon that does`);
         return;
       }
@@ -599,6 +601,14 @@ export class RelayOutbox {
   }
 }
 
+/** The fields that make an entry a one-shot request or an answer, whose second delivery would repeat it (issues #428, #819). */
+const ONE_SHOT = ['free', 'retire', 'teleport', 'peer', 'secretRequest', 'restartAnswer', 'retireAnswer', 'messageRead', 'secretTaken', 'secretDropped', 'secretEnded', 'depthRequest', 'verdict'] as const;
+
+/** A report with nothing but its text and status, which a receipt makes safe to deliver twice. */
+function isPlainReport(entry: ForwardEntry): boolean {
+  return ONE_SHOT.every((field) => entry[field] === undefined);
+}
+
 /**
  * Why a report cannot cross to the parent's machine, or undefined when it can.
  * It crosses as one protocol line, and the parent's daemon cuts a connection
@@ -626,7 +636,8 @@ export interface ForwardQueue {
   waiting(): ForwardEntry[];
   /** Whether a daemon of that parent's machine collects this machine's outbox now. */
   connected(parentId: string): boolean;
-  ack(receipt: string, refused?: string, answer?: string): void;
+  /** The fourth argument says the daemon that answered serves the parent, which its taking of the forward proved. */
+  ack(receipt: string, refused?: string, answer?: string, owner?: boolean): void;
 }
 
 /**
@@ -657,7 +668,7 @@ export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, lo
         const answer = await links.forward(host, toReport(entry));
         if (answer.unknown) continue;
         if (answer.refused) {
-          queue.ack(entry.receipt, answer.refused);
+          queue.ack(entry.receipt, answer.refused, undefined, true);
           log(`relay: machine ${host} refused report ${entry.receipt} from child ${entry.childId}: ${answer.refused}`);
         } else {
           queue.ack(entry.receipt, undefined, answer.answer);

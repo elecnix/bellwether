@@ -62,7 +62,7 @@ A report that arrives after the release waits for the destination. The answer te
 
 - The release leaves a tombstone, and the old daemon stops collecting for that id at once.
 - Only the daemon that serves the parent can refuse a report. A stale live record's refusal never reaches the child: the entry waits for the destination, with or without that daemon there.
-- A machine running a release older than this rule cannot say whether it holds the record, so its refusals count as they did before.
+- A machine running a release older than this rule cannot say whether it holds the record, so a refusal from it leaves the report waiting instead of refusing the child.
 
 ## Reading a crossing afterwards
 

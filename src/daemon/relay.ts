@@ -136,22 +136,21 @@ export class RelayOutbox {
   }
 
   /**
-   * The parent's daemon took a report, or refused it. A refusal counts only
-   * from a daemon that says it serves the parent: one from any other daemon,
-   * or from a daemon too old to say, leaves the entry waiting for that daemon,
-   * connected or not, so the child hears that its report waits rather than a
-   * refusal the owner never gave (issue #819). A daemon from before the owner
-   * field therefore cannot refuse for good: its answer leaves the child
-   * waiting, which is the cost of the rule on those machines.
+   * The parent's daemon took a report, or refused it. Only a daemon that says
+   * it serves the parent settles either answer: one from any other daemon, or
+   * from a daemon too old to say, leaves the entry waiting for the daemon that
+   * serves the parent, connected or not, so the child hears that its report
+   * waits rather than an answer no owner gave (issue #819). A daemon from
+   * before the owner field therefore cannot settle a call in either direction:
+   * its answer leaves the child waiting, which is the cost of the rule on
+   * those machines.
    */
   ack(receipt: string, refused?: string, answer?: string, owner?: boolean, from?: RelaySubscriber): void {
-    if (refused) {
-      const entry = listForwards().find((candidate) => candidate.receipt === receipt);
-      const serves = owner ?? (from?.owns && entry ? from.owns.has(entry.parentId) : false);
-      if (serves !== true) {
-        this.log(`relay: a daemon that serves no parent refused report ${receipt}: the entry waits for the daemon that does`);
-        return;
-      }
+    const entry = listForwards().find((candidate) => candidate.receipt === receipt);
+    const serves = owner ?? (from?.owns && entry ? from.owns.has(entry.parentId) : false);
+    if (serves !== true) {
+      this.log(`relay: a daemon that serves no parent ${refused ? 'refused' : 'took'} report ${receipt}: the entry waits for the daemon that serves it`);
+      return;
     }
     this.settle(receipt, refused, answer);
   }
@@ -671,7 +670,7 @@ export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, lo
           queue.ack(entry.receipt, answer.refused, undefined, true);
           log(`relay: machine ${host} refused report ${entry.receipt} from child ${entry.childId}: ${answer.refused}`);
         } else {
-          queue.ack(entry.receipt, undefined, answer.answer);
+          queue.ack(entry.receipt, undefined, answer.answer, true);
           sent += 1;
           log(`relay: machine ${host} took report ${entry.receipt} from child ${entry.childId} for parent ${entry.parentId}, over the link this machine holds there`);
         }

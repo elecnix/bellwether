@@ -82,7 +82,8 @@ function runVerb(m: Machine, argv: string[], stdin?: string): Promise<{ status: 
 /** The parent's daemon acknowledges a report, as it does over the relay link. */
 async function acknowledge(m: Machine, receipt: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const socket = net.createConnection(m.socket, () => socket.end(formatRequest({ type: 'relay-ack', receipt }), () => resolve()));
+    // The frame stands for the daemon that serves the parent, which says so now that an ownerless answer waits (issue #819).
+    const socket = net.createConnection(m.socket, () => socket.end(formatRequest({ type: 'relay-ack', receipt, owner: true }), () => resolve()));
     socket.once('error', reject);
   });
   // The ack has no reply: the daemon has taken it once the report has left its outbox.

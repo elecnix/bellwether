@@ -21,8 +21,8 @@
 \* Two ways to get it wrong are constants, so a configuration turns each on
 \* alone:
 \*   FirstAnswerWins  the first answer settles the child's call, whoever gave it
-\*   StaleTakes       the daemon the parent left takes the entry into a record
-\*                    that no longer serves the parent
+\*   StaleTakes       the answer of the daemon the parent left settles the
+\*                    child's call, and that daemon keeps the entry
 
 CONSTANTS FirstAnswerWins, StaleTakes
 

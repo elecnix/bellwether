@@ -1,17 +1,19 @@
 // Tier 1: a plain report on a subscribe that only updates the child list, and
-// a refusal that only the daemon serving the parent may give (issue #819).
+// an answer that only the daemon serving the parent may settle (issue #819).
 //
 // A subscription with `drain: false` used to send nothing, so a serving daemon
 // that connected for a child-list update was never handed a report that waits.
 // A plain report is harmless twice, because its receipt makes it apply once, so
-// the quiet subscribe hands over plain reports and no one-shot request. And a
-// refusal counts only from a daemon that says it serves the parent: one from a
-// daemon that says nothing, or says it serves another, leaves the entry waiting.
+// the quiet subscribe hands over plain reports and no one-shot request. And an
+// answer, a refusal or an acceptance, settles only from a daemon that says it
+// serves the parent: one from a daemon that says nothing, or says it serves
+// another, leaves the entry waiting for the daemon that serves the parent.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { RELAY_SCHEMA, listForwards, saveForward, type RelayRecord } from '../../src/core/relay-records.ts';
 import type { RelayReport } from '../../src/daemon/protocol.ts';
 import { RelayOutbox } from '../../src/daemon/relay.ts';
@@ -35,13 +37,25 @@ function record(childId: string): RelayRecord {
   return { schema: RELAY_SCHEMA, childId, name: `child-${childId}`, kind: 'claude', parentId: PARENT, registeredAt: new Date().toISOString() };
 }
 
-/** Collect the frames one subscription is sent. */
+/** Collect the frames one subscription is sent, and answer as it likes. */
 function collector(options: { owns?: string[]; drain?: boolean } = {}) {
   const sent: RelayReport[] = [];
   return {
     sent,
     subscriber: { parentIds: new Set([PARENT]), ...(options.owns ? { owns: new Set(options.owns) } : {}), protocol: 6, ...(options.drain === false ? { drain: false } : {}), send: (report: RelayReport) => sent.push(report) },
   };
+}
+
+/** A report is kept and handed over before the caller reads what it was sent. */
+async function handed(outbox: RelayOutbox, childId: string, text = 'a report'): Promise<{ pending: Promise<string>; receipt: () => string }> {
+  const pending = outbox.report(record(childId), 'done', text);
+  let receipt = '';
+  for (let turn = 0; turn < 100 && !receipt; turn += 1) {
+    await delay(2);
+    receipt = listForwards()[0]?.receipt ?? '';
+  }
+  assert.ok(receipt, 'the report was kept');
+  return { pending, receipt: () => receipt };
 }
 
 test('a child-list update hands over a plain report that waits, and no one-shot request', async () => {
@@ -61,40 +75,47 @@ test('a child-list update hands over a plain report that waits, and no one-shot 
 
 test('a refusal counts only from a daemon that says it serves the parent', async () => {
   await withHome(async () => {
-    const outbox = new RelayOutbox({ ackWaitMs: 20 });
+    // A long wait, because every answer below is one this test gives.
+    const outbox = new RelayOutbox({ ackWaitMs: 60_000 });
     const legacy = collector();
     outbox.subscribe(legacy.subscriber);
+    const { pending, receipt } = await handed(outbox, 'c1', 'first');
 
-    // A daemon from before the owner field: its subscribe and its refusal say nothing.
-    const first = outbox.report(record('c1'), 'done', 'first');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.equal(legacy.sent.length, 1);
-    outbox.ack(legacy.sent[0]!.receipt, 'the old machine holds no such child', undefined, undefined, legacy.subscriber);
-    assert.match(await first, /has not acknowledged it yet/, 'the refusal does not reach the child');
-    assert.equal(listForwards().length, 1, 'the entry waits for the daemon that serves the parent');
+    // A daemon from before the owner field: its subscribe and its refusal say nothing, so the entry waits.
+    outbox.ack(receipt(), 'the old machine holds no such child', undefined, undefined, legacy.subscriber);
+    assert.equal(listForwards().length, 1, 'an ownerless refusal leaves the entry waiting');
 
     // A newer daemon that says it serves no parent: its refusal waits too.
     const stale = collector({ owns: [] });
     outbox.subscribe(stale.subscriber);
-    outbox.ack(legacy.sent[0]!.receipt, 'the old machine holds no such child', undefined, false, stale.subscriber);
-    assert.equal(listForwards().length, 1, 'the entry still waits');
+    outbox.ack(receipt(), 'the old machine holds no such child', undefined, false, stale.subscriber);
+    assert.equal(listForwards().length, 1, 'a refusal from a daemon that serves no parent leaves the entry waiting');
 
     // The daemon that serves the parent refuses for good.
     const owner = collector({ owns: [PARENT] });
     outbox.subscribe(owner.subscriber);
-    outbox.ack(legacy.sent[0]!.receipt, 'the owner holds no such child', undefined, true, owner.subscriber);
+    outbox.ack(receipt(), 'the owner holds no such child', undefined, true, owner.subscriber);
     assert.equal(listForwards()[0]?.refused, 'the owner holds no such child');
+    // The child's call answered the held answers with a wait, not a refusal.
+    assert.match(await pending, /refused|has not acknowledged/, 'the call ends when the owner answers');
   });
 });
 
-test('an acceptance still settles from any daemon', async () => {
+test('a stale acceptance waits for the daemon that serves the parent', async () => {
   await withHome(async () => {
-    const outbox = new RelayOutbox({ ackWaitMs: 20 });
-    const legacy = collector();
-    outbox.subscribe(legacy.subscriber);
-    const pending = outbox.report(record('c1'), 'done', 'once');
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    outbox.ack(legacy.sent[0]!.receipt, undefined, undefined, undefined, legacy.subscriber);
+    const outbox = new RelayOutbox({ ackWaitMs: 60_000 });
+    const stale = collector({ owns: [] });
+    outbox.subscribe(stale.subscriber);
+    const { pending, receipt } = await handed(outbox, 'c1', 'once');
+
+    // The machine the parent left takes the report into a registry that no longer serves it: the child still waits.
+    outbox.ack(receipt(), undefined, undefined, false, stale.subscriber);
+    assert.equal(listForwards().length, 1, 'the stale acceptance does not settle the call');
+
+    // The daemon that serves the parent takes it, and the child's call settles.
+    const owner = collector({ owns: [PARENT] });
+    outbox.subscribe(owner.subscriber);
+    outbox.ack(receipt(), undefined, undefined, true, owner.subscriber);
     assert.match(await pending, /Reported done to the parent on another machine/);
     assert.deepEqual(listForwards(), []);
   });

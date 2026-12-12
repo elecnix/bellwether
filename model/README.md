@@ -335,12 +335,12 @@ A parent session that teleports leaves a record on the machine it left, and the 
 The steps are the release, the old machine connecting or dropping, the child's report, the serving daemon's take, the stale record's refusal and its take, and either daemon leaving. Each constant turns one way of getting it wrong on, alone:
 
 - `FirstAnswerWins`: the first answer settles the child's call, whoever gave it.
-- `StaleTakes`: the daemon the parent left takes the entry into a record that no longer serves the parent.
+- `StaleTakes`: the answer of the daemon the parent left settles the child's call, and that daemon keeps the entry.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
 | `OnlyOwnerRefuses` | Breaks in 18 states, on `StaleMove, Report, RefuseOld`, with `FirstAnswerWins = TRUE` | **Holds**, 28 distinct states | **A refusal counts only from the owner.** The outbox applies a refusal only from a daemon that says it serves the parent, and otherwise leaves the entry waiting, so the child hears that its report waits until the daemon that serves the parent answers. |
-| `TakenByOwner` | Breaks in 18 states, on `StaleMove, Report, TakeOld`, with `StaleTakes = TRUE` | **Holds**, 28 states | **A tombstone takes nothing.** `routeReport` answers a report for a released record with `ParentMovedAway`, and the daemon that receives it writes no acknowledgement, so the entry stays for the machine that serves the session. |
+| `TakenByOwner` | Breaks in 18 states, on `StaleMove, Report, TakeOld`, with `StaleTakes = TRUE` | **Holds**, 28 states | **A tombstone takes nothing, and an answer counts only from the owner.** `routeReport` answers a report for a released record with `ParentMovedAway`, the daemon that receives it writes no acknowledgement, and the outbox settles a refusal or an acceptance only from a daemon that says it serves the parent. |
 
 A daemon that serves a release from before the owner fields says nothing about which parents it serves, and the rule counts it as serving none: its refusal leaves the entry waiting rather than refusing the child, which is the cost of the rule on those machines. The code states it where the fields are read.
 

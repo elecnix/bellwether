@@ -104,6 +104,24 @@ export interface ReportInput {
 export type ReportRoute = { kind: 'local'; parent: ParentRecord; child: ChildRecord } | { kind: 'relay'; record: RelayRecord };
 
 /**
+ * The machine a report named holds only the tombstone of the session: the
+ * session moved away, and another machine serves its registry now (issue
+ * #819). The report is not this machine's to refuse, so the daemon that holds
+ * the child keeps it for the machine that serves the session.
+ */
+export class ParentMovedAway extends Error {
+  readonly parentId: string;
+  readonly movedTo: string | undefined;
+
+  constructor(parentId: string, movedTo: string | undefined) {
+    super(`the session ${parentId} moved to machine ${movedTo ?? 'another machine'}, and this machine keeps only the record it left`);
+    this.name = 'ParentMovedAway';
+    this.parentId = parentId;
+    this.movedTo = movedTo;
+  }
+}
+
+/**
  * Decide where a report goes. A parent this daemon holds always wins, so a
  * report the local daemon can serve never waits for another machine. A child
  * with a relay record has its report kept for its parent's daemon, which
@@ -114,15 +132,16 @@ export function routeReport(input: Pick<ReportInput, 'parentId' | 'childId' | 'p
   // that holds the child again answers for it, because its freed book is the history of that freeing (issue #600).
   const freed = freeNow(input.childId);
   if (freed) throw new Error(freedRefusal('A report', freed));
-  if (input.parentId) {
-    const parent = readParent(input.parentId);
+  const named = input.parentId ? readParent(input.parentId) : undefined;
+  if (input.parentId && !named?.releasedAt) {
+    const parent = named;
     const child = parent?.children.find((entry) => entry.id === input.childId);
     if (parent && child) return { kind: 'local', parent, child };
     // The report names the session that gave the child away: it follows the give to the registry that took it (issue #600).
     const handed = parent && input.childId ? giftedHolder(parent, input.childId) : undefined;
     if (handed) return { kind: 'local', ...handed };
     if (parent) throw new Error(`The parent registry ${registryPath(input.parentId)} holds no child ${input.childId ?? '(none named)'} and no record of giving one away, so the report was refused.`);
-  } else {
+  } else if (!input.parentId) {
     // A child id this machine has a relay record for is authoritative: a pane
     // id alone could match some other local child, so it is tried only after.
     const byId = input.childId ? localParentOf(input.childId) : undefined;
@@ -132,6 +151,7 @@ export function routeReport(input: Pick<ReportInput, 'parentId' | 'childId' | 'p
       if (found) return { kind: 'local', ...found };
     }
   }
+  // A tombstone takes nothing: the report goes to the machine that serves the session now, or waits for it (issue #819).
   const record = input.childId ? readRelayRecord(input.childId) : undefined;
   if (record) {
     if (input.parentId && record.parentId !== input.parentId) {
@@ -139,7 +159,10 @@ export function routeReport(input: Pick<ReportInput, 'parentId' | 'childId' | 'p
     }
     return { kind: 'relay', record };
   }
-  if (input.parentId) throw new Error(`No parent registry ${registryPath(input.parentId)} on this machine, and no relay record ${relayChildPath(input.childId ?? '<child id>')}, so the report was refused.`);
+  if (input.parentId) {
+    if (named?.releasedAt) throw new ParentMovedAway(input.parentId, named.releasedTo);
+    throw new Error(`No parent registry ${registryPath(input.parentId)} on this machine, and no relay record ${relayChildPath(input.childId ?? '<child id>')}, so the report was refused.`);
+  }
   const asked = input.childId ? `child ${input.childId}` : input.paneId ? `pane ${input.paneId}` : 'no child';
   throw new Error(`No parent on this machine holds ${asked}, and no relay record names it, so the report was refused.`);
 }

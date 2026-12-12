@@ -54,6 +54,15 @@ export class RelayOutbox {
   private readonly ackWaitMs: number;
   private readonly subscribers = new Set<RelaySubscriber>();
   private readonly acks = new Map<string, (outcome: Outcome) => void>();
+  /**
+   * Which subscribers each receipt was handed to, so a refusal can be read
+   * against the other daemons of the same parent that still hold it (issue
+   * #819). A refusal from one of them waits here while another connected one
+   * may still take the report, because only the daemon that holds the child
+   * decides what the child hears.
+   */
+  private readonly handed = new Map<string, Set<RelaySubscriber>>();
+  private readonly refusalsHeld = new Map<string, string>();
 
   private readonly saved: (entry: ForwardEntry) => void;
 
@@ -78,13 +87,27 @@ export class RelayOutbox {
   /**
    * A parent's daemon subscribed: send it every report that waits for its
    * parents, oldest first, and each new one from now on. Returns how many it
-   * sent, and a function that ends the subscription.
+   * sent, the subscription behind it, and a function that ends it.
    */
-  subscribe(subscriber: RelaySubscriber): { sent: number; stop: () => void } {
-    this.subscribers.add(subscriber);
+  subscribe(subscriber: RelaySubscriber): { sent: number; stop: () => void; subscriber: RelaySubscriber } {
+    // Each report this subscription is sent is written against it, so an answer it gives is read against the others (issue #819).
+    const tracked: RelaySubscriber = {
+      ...subscriber,
+      send: (report) => {
+        let handed = this.handed.get(report.receipt);
+        if (!handed) this.handed.set(report.receipt, (handed = new Set()));
+        handed.add(tracked);
+        subscriber.send(report);
+      },
+    };
+    this.subscribers.add(tracked);
+    const stop = (): void => {
+      this.subscribers.delete(tracked);
+      this.releaseReceipts(tracked);
+    };
     // A subscribe that only updates the child list registers and sends nothing:
     // a report already handed over is idempotent, but a freeing is not (issue #428).
-    if (subscriber.drain === false) return { sent: 0, stop: () => this.subscribers.delete(subscriber) };
+    if (subscriber.drain === false) return { sent: 0, stop, subscriber: tracked };
     const waiting = this.waiting(subscriber.parentIds).filter((entry) => {
       // One already on disk, from an older Bellwether or a hand, would cut this connection and every one after it.
       const tooLong = overLong(entry);
@@ -113,9 +136,9 @@ export class RelayOutbox {
       }
       return true;
     });
-    for (const entry of waiting) subscriber.send(toReport(entry));
+    for (const entry of waiting) tracked.send(toReport(entry));
     if (waiting.length) this.log(`relay: sent ${waiting.length} waiting report(s) to a parent's daemon for ${[...subscriber.parentIds].join(', ')}`);
-    return { sent: waiting.length, stop: () => this.subscribers.delete(subscriber) };
+    return { sent: waiting.length, stop, subscriber: tracked };
   }
 
   /** Whether a parent's daemon collects for this parent right now. */
@@ -124,8 +147,35 @@ export class RelayOutbox {
     return false;
   }
 
-  /** The parent's daemon took a report, or refused it. Either way it is not sent again. */
-  ack(receipt: string, refused?: string, answer?: string): void {
+  /**
+   * The parent's daemon took a report, or refused it. Either way it is not
+   * sent again, unless a refusal arrives from one daemon while another daemon
+   * of the same parent is connected and holds the report: then the refusal
+   * waits, because the daemon that serves the parent may still take it (issue
+   * #819).
+   */
+  ack(receipt: string, refused?: string, answer?: string, from?: RelaySubscriber): void {
+    if (refused && from) {
+      const others = [...(this.handed.get(receipt) ?? [])].filter((subscriber) => subscriber !== from && this.subscribers.has(subscriber));
+      if (others.length) {
+        this.refusalsHeld.set(receipt, refused);
+        this.log(`relay: a daemon refused report ${receipt}, and ${others.length} other daemon(s) of that parent are connected: the child's answer waits for the one that serves it`);
+        return;
+      }
+    }
+    this.settle(receipt, refused, answer);
+  }
+
+  /** Forget a subscriber that ended, and settle each refusal it held while another daemon could have taken the report. */
+  private releaseReceipts(leaving: RelaySubscriber): void {
+    for (const [receipt, handed] of this.handed) {
+      if (!handed.delete(leaving)) continue;
+      const held = this.refusalsHeld.get(receipt);
+      if (!handed.size && held !== undefined) this.settle(receipt, held);
+    }
+  }
+
+  private settle(receipt: string, refused?: string, answer?: string): void {
     const entry = listForwards().find((candidate) => candidate.receipt === receipt);
     if (entry) {
       if (entry.retire) {
@@ -145,6 +195,8 @@ export class RelayOutbox {
       }
       this.settleRecord(entry.childId, !refused);
     }
+    this.refusalsHeld.delete(receipt);
+    this.handed.delete(receipt);
     this.acks.get(receipt)?.({ ...(refused ? { refused } : {}), ...(answer ? { answer } : {}) });
     this.acks.delete(receipt);
   }

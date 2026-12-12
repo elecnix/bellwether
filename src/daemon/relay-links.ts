@@ -86,7 +86,16 @@ export interface RelayLinksOptions {
 export const CLOSE_GRACE_MS = 2_000;
 
 export type AcceptRelayed = (host: string, report: RelayReport) => RelayOutcome | Promise<RelayOutcome>;
-export type RelayOutcome = { refused?: string; answer?: string };
+export type RelayOutcome = {
+  refused?: string;
+  answer?: string;
+  /**
+   * The session this entry names moved away, and this machine holds only the
+   * tombstone: no answer goes back, so the daemon that serves the session now,
+   * connected through a relay record of its own, answers it (issue #819).
+   */
+  ignored?: string;
+};
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
@@ -1199,7 +1208,14 @@ export class RelayLinks {
     if (reply.type === 'relay-report') {
       const report = reply.report;
       const acking = (link.acking ??= new Set());
-      const ack = this.take(link.host, report).then((outcome) => this.write(link, formatRequest({ type: 'relay-ack', receipt: report.receipt, ...(outcome.refused ? { refused: outcome.refused } : {}), ...(outcome.answer ? { answer: outcome.answer } : {}) })));
+      const ack = this.take(link.host, report).then((outcome) => {
+        // A daemon that no longer serves the session answers nothing, so the child's call waits for the daemon that does (issue #819).
+        if (outcome.ignored !== undefined) {
+          this.log(`relay: left report ${report.receipt} from child ${report.childId} unanswered: ${outcome.ignored}`);
+          return;
+        }
+        this.write(link, formatRequest({ type: 'relay-ack', receipt: report.receipt, ...(outcome.refused ? { refused: outcome.refused } : {}), ...(outcome.answer ? { answer: outcome.answer } : {}) }));
+      });
       acking.add(ack);
       void ack.finally(() => acking.delete(ack));
       return;

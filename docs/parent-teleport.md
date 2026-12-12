@@ -54,6 +54,14 @@ A stopped daemon leaves its records and the mark on disk, and each step above be
 - A crossing the old machine has already released is one the destination's next daemon finishes, from the verified list and its mark.
 - A record released while the destination's copy fails its check shows as a `fail` line in `bellwether doctor`, never as silence.
 
+## A child that reports during the move
+
+A child on a third machine gives its report to the daemon of its own machine, and that daemon keeps the entry until a daemon of the parent answers it. Before the release, the daemon on the old machine answers. After it, only the daemon on the destination answers.
+
+A report that arrives after the release waits for the destination. The answer tells the child that the report waits in the outbox and that no daemon acknowledged it, so the child never reads a refusal as lost work. The same rule covers a retirement request and a message to a peer. A tombstone is what the release leaves, and the old daemon stops collecting for that id at once.
+
+A refusal from a stale record, left by a release that kept its record live, also waits while a daemon that serves the parent collects for it. The destination's answer is the one the child reads.
+
 ## Reading a crossing afterwards
 
 On the machine a session left, `bellwether doctor` prints an `info` line for its tombstone. The line gives the machine that serves it now, and the time. When a crossing stopped after the release, the line is a `fail` one instead: what went wrong, and the `bellwether resume` that finishes it. Doctor then exits nonzero until the session runs there.

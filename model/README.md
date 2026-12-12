@@ -32,6 +32,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Watch.tla` | One watch of a `watch/1` plugin ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md), issue #536): emitting, one store call for an event with its cursor, acking within a window, the push, the model's read and its receipt, the replay at a hello, a daemon crash that leaves its plugin running, a hand-over, a plugin crash or stall, the health events, a source that ends, and the removal |
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
 | `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
+| `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the outbox that hands one report to both, a refusal and a take in either order, and a tombstone that answers nothing |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -98,6 +99,8 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `LeftPlaceRecorded` | A finished crossing records the place it left | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
 | `WatchOnePlace` | A child's watch plugin runs on at most one machine | **Holds** at this change, 491 generated and 147 distinct states; breaks `CStart, CImport, CListFiles, CVerify, CWatchEarly` with `StartBeforeStop` on |
 | `NoLoss` | An item a restart would not send again is in the inbox, unread or read | **Holds** at this change, 5,606,379 generated and 883,630 distinct states; breaks `Emit, EarlyAck` with `AckBeforeCommit` on |
+| `RefusalOnlyWithoutOwner` | A child hears a relay report refused only when no daemon that serves its parent was connected to take it | **Holds** in `MovedParent`, 55 states; breaks on `StaleMove, ConnectNew, Report, RefuseOld` with `FirstAnswerWins = TRUE` |
+| `TakenByOwner` | Only the daemon that serves the parent takes a relayed report into its registry | **Holds** in `MovedParent`, 55 states; breaks on `StaleMove, Report, TakeOld` with `StaleTakes = TRUE` |
 | `OnceRead` | The model reads each watch event at most once | **Holds** at this change, 45,934 states, when no adapter process ends between a push and the model's read; breaks `Emit, Commit, AdapterHello, Push, ModelReads, AdapterDrop, AdapterHello, Push, ModelReads` with `TranscriptCheck` off, and `Emit, Commit, AdapterHello, Push, AdapterDrop, AdapterHello, Push, ModelReads, ModelReads` with `RestartWhileQueued` on |
 | `CursorBehind` | The committed cursor never runs ahead of the events on disk | **Holds** at this change, 883,630 states; breaks `Emit` with `CursorFromEmit` on |
 | `NoLoss` | No channel entry a writer wrote is in neither the text file nor the config | **Holds**, 444 generated and 156 distinct states; breaks `HandOver, Take, Take, DaemonWrite, DaemonDelete, CommandWrite` with `Unlocked` on |
@@ -324,6 +327,20 @@ A child that has children of its own keeps their list in the registry of the mac
 | --- | --- | --- | --- |
 | `NoTwoOwners` | Breaks on `Launch, Take` with `TakeFirst = TRUE` | **Holds**, 16 distinct states | **The release comes before the take.** The released record stays on the source's disk, so a daemon that stops between the two reads the same list again. |
 | `ServedWhereItRuns` | Breaks with `RecoverForgets = TRUE`, when the next daemon finishes a crossing without the list. Breaks with `UndoKeepsReleased = TRUE`, when it undoes a crossing and leaves the source's record released | **Holds**, 16 states | **Recovery carries the list both ways.** A finished crossing hands it on again, and an undone one gives it back. |
+
+### A moved parent's far child, at 20b266be and this change
+
+A parent session that teleports leaves a record on the machine it left, and the daemon there kept collecting relay reports for its id (issue [#819](https://github.com/elecnix/bellwether/issues/819)). A child on a third machine then heard two answers to one call, and the stale one came first. `MovedParent.tla` states what keeps one daemon from answering for another: the report's machine hands each entry to every connected daemon of the parent, and a refusal waits while one of them serves the parent.
+
+The steps are the release, the old machine connecting or dropping, the child's report, the owner's take, the stale record's refusal and its take, and either daemon leaving. Each constant turns one way of getting it wrong on, alone:
+
+- `FirstAnswerWins`: the first answer settles the child's call, whoever gave it.
+- `StaleTakes`: the daemon the parent left takes the entry into a record that no longer serves the parent.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `RefusalOnlyWithoutOwner` | Breaks in 23 states, on `StaleMove, ConnectNew, Report, RefuseOld`, with `FirstAnswerWins = TRUE` | **Holds**, 55 distinct states | **A refusal waits for the owner.** The outbox settles a refusal only once no other connected daemon of that parent holds the entry, so the daemon that serves the parent answers first or answers later, and the child hears it. |
+| `TakenByOwner` | Breaks in 19 states, on `StaleMove, Report, TakeOld`, with `StaleTakes = TRUE` | **Holds**, 55 states | **A tombstone takes nothing.** `routeReport` answers a report for a released record with `ParentMovedAway`, and the daemon that receives it writes no acknowledgement, so the entry stays for the machine that serves the session. |
 
 ### The observer connection, at e30b9c7 and this change
 

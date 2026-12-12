@@ -6,6 +6,7 @@
 import { parentId, slug } from './paths.ts';
 import { readsSuggestion } from './reads.ts';
 import { store } from './store/index.ts';
+import { parentReleased } from './store/listeners.ts';
 import { REGISTRY_SCHEMA, type ChildRecord, type DialogDecision, type Harness, type ParentCrossingFailure, type ParentRecord } from './types.ts';
 
 /** The host of a child started before the registry recorded one. */
@@ -54,13 +55,16 @@ export function listAllParents(): ParentRecord[] {
  * failure and where the tree went (issue #383).
  */
 export function releaseParent(id: string, release: { to: string; toMachineId?: string; at?: string; failure?: ParentCrossingFailure }, change?: (record: ParentRecord) => void): ParentRecord | undefined {
-  return store().mutateParent(id, (record) => {
+  const record = store().mutateParent(id, (record) => {
     record.releasedAt = release.at ?? new Date().toISOString();
     record.releasedTo = release.to;
     delete record.crossing;
     if (release.failure) record.parentCrossingFailed = release.failure;
     change?.(record);
   });
+  // A daemon of this machine stops collecting for the session now, before the crossing goes on (issue #819).
+  if (record) parentReleased(id);
+  return record;
 }
 
 /** Read, change and write one registry in a single step. */

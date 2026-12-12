@@ -22,7 +22,7 @@ import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolE
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, readParent } from '../core/registry.ts';
-import { onStoreChanged } from '../core/store/listeners.ts';
+import { onStoreChanged, onParentReleased } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
@@ -42,7 +42,7 @@ import { DaemonRunning } from './already-running.ts';
 import { RelayJudge } from './relay-judge.ts';
 import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { watchStartup } from '../core/startup-dialogs.ts';
-import { RelayOutbox, forwardWaiting } from './relay.ts';
+import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
@@ -50,7 +50,7 @@ import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, hostOf, knownHosts, machineClients, machineNames } from '../core/machine.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
-import { acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput } from '../core/report.ts';
+import { ParentMovedAway, acceptLocalReport, isReportStatus, localParentOf, routeReport, type ReportInput, type ReportRoute } from '../core/report.ts';
 import { listRelayRecords, readRelayParentList, readRelayRecord, removeRelayParentList, saveRelayParentList, updateRelayRecord } from '../core/relay-records.ts';
 import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } from '../core/pane-claims.ts';
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
@@ -464,6 +464,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const pluginSockets = new Map<net.Socket, { name: string; connection: PluginConnection }>();
   /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */
   const relayParents = new Map<net.Socket, string[]>();
+  /** The subscription each relay connection holds, so its acknowledgement is read against the other daemons of that parent (issue #819). */
+  const relaySubscribers = new Map<net.Socket, RelaySubscriber>();
   const startedAt = new Date(now()).toISOString();
   const drainGraceMs = options.drainGraceMs ?? DRAIN_GRACE_MS;
   let lastActivity = now();
@@ -1659,6 +1661,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     links.stop();
     stopListening();
     stopLinkListening();
+    stopReleased();
     stopMachines();
     fs.rmSync(options.socketPath, { force: true });
     release(home, pid);
@@ -2146,13 +2149,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * parent this daemon holds and a child of that parent on that very machine;
    * anything else is refused, which the far end keeps and does not resend. A
    * machine is compared by identity, never by spelling: the link names it by
-   * one of herdr's names and the record by another (issue #396).
+   * one of herdr's names and the record by another (issue #396). A report for
+   * a session this machine only keeps as a tombstone gets no answer at all:
+   * the machine that serves the session now answers it (issue #819).
    */
-  const acceptRelayed = (host: string, report: RelayReport): { refused?: string; answer?: string } | Promise<{ answer: string }> => {
+  const acceptRelayed = (host: string, report: RelayReport): { refused?: string; answer?: string; ignored?: string } | Promise<{ answer: string }> => {
     // Not a report: a freed child's message to its former parent.
     if (report.peer) return acceptPeer(host, report, report.peer);
-    const route = routeReport({ parentId: report.parentId, childId: report.childId });
-    if (route.kind !== 'local') return { refused: `this machine holds no parent ${report.parentId} with child ${report.childId}` };
+    let route: ReportRoute;
+    try {
+      route = routeReport({ parentId: report.parentId, childId: report.childId });
+    } catch (error) {
+      if (!(error instanceof ParentMovedAway)) throw error;
+      log(`relay: report ${report.receipt} from child ${report.childId} was left for the daemon that serves parent ${report.parentId}: ${error.message}`);
+      return { ignored: error.message };
+    }
+    if (route.kind !== 'local') {
+      // A relay record here for the parent's tombstone sends nothing either: the machine that serves the session takes it (issue #819).
+      const named = readParent(report.parentId);
+      if (named?.releasedAt) return { ignored: `the session ${report.parentId} moved to machine ${named.releasedTo ?? 'another machine'}, and this machine keeps only the record it left` };
+      return { refused: `this machine holds no parent ${report.parentId} with child ${report.childId}` };
+    }
     // A report the child left on any machine it moved away from still counts (issue #241).
     const current = hostOf(route.child);
     const away = departuresOf(route.child).find((left) => links.sameMachine(left.host, host));
@@ -2237,7 +2254,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * not hold is not its to take, and the sender keeps the report.
    */
   const acceptForwarded = async (origin: string | undefined, report: RelayReport): Promise<RelayForwardAnswer> => {
-    const route = routeReport({ parentId: report.parentId, childId: report.childId });
+    let route: ReportRoute;
+    try {
+      route = routeReport({ parentId: report.parentId, childId: report.childId });
+    } catch (error) {
+      // A tombstone is not this machine's to take, and `unknown` lets another link of the sender carry it (issue #819).
+      if (error instanceof ParentMovedAway) return { unknown: true };
+      throw error;
+    }
     if (route.kind !== 'local' || route.child.retiredAt) return { unknown: true };
     const answer = await acceptRelayed(hostOf(route.child), report);
     if ('refused' in answer && answer.refused) return { refused: answer.refused };
@@ -2691,9 +2715,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // The feature list answers what this daemon serves once, at the connect, so a peer a build apart asks only
         // for what is here (issue #318).
         reply({ type: 'relay-hello', protocol: ownProtocol, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
-        const { sent, stop } = outbox.subscribe({ parentIds, protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
-        relaySubscription = stop;
-        reply({ type: 'relay-drained', sent });
+        const subscribed = outbox.subscribe({ parentIds, protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
+        relaySubscription = subscribed.stop;
+        relaySubscribers.set(socket, subscribed.subscriber);
+        reply({ type: 'relay-drained', sent: subscribed.sent });
         // A parent's daemon just spoke, and the pass reads that as proof about its children (issue #428).
         reconcileQuiet();
         return;
@@ -2707,7 +2732,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return;
       }
       if (request.type === 'relay-ack') {
-        outbox.ack(request.receipt, request.refused, request.answer);
+        outbox.ack(request.receipt, request.refused, request.answer, relaySubscribers.get(socket));
         return;
       }
       if (request.type === 'relay-read') {
@@ -3294,6 +3319,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const forget = (): void => {
       relaySubscription?.();
       relaySubscription = undefined;
+      relaySubscribers.delete(socket);
       const attachedGone = pluginSockets.get(socket);
       if (attachedGone) {
         pluginSockets.delete(socket);
@@ -3322,6 +3348,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Each write this daemon makes to the registry, and each relay link it opens, drops or brings up, is a topology change (issue #332).
   const stopListening = onStoreChanged(topologyChanged);
   const stopLinkListening = links.onStatus(topologyChanged);
+  // A record another machine took stops this daemon collecting for that session at once, not at the end of the crossing (issue #819).
+  const stopReleased = onParentReleased(() => links.sync());
   // Every upgrade ends in a hand-over, so a new daemon checks every child's files once.
   repairTools();
   // A child whose session is not connected has no watcher, so this daemon reads the panes once at its start (issue #428).

@@ -655,7 +655,7 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.38', {
     'gateway': "A session's adapter says which gateway its model requests go through now, as when pi changes model.",
     'relay-gateways': "A parent's agent_list asks the daemon on a child's machine which gateway each child there reports.",
-  }, [814]),
+  }, [815]),
   // A parent's agent_stop of a child on another machine asks that machine's
   // daemon for the departure check before it closes anything (issue #717). A
   // far daemon that predates it has no workflows to stop, so the parent skips it.

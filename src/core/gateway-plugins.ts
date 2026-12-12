@@ -33,9 +33,13 @@ function readGateway(file: string): GatewayPlugin | undefined {
   }
 }
 
-/** Every gateway plugin the package and the local plugin directory hold, packaged first. A file that cannot be read is skipped. */
+/**
+ * Every gateway plugin on this machine. Precedence is that of watch plugins:
+ * directories are read by name, and a packaged one keeps its name from a local
+ * one. A file that cannot be read is skipped.
+ */
 export function loadGateways(roots: { packaged?: string; local?: string } = {}): GatewayPlugin[] {
-  const found: GatewayPlugin[] = [];
+  const found = new Map<string, GatewayPlugin>();
   for (const root of [roots.packaged ?? packagedPluginsDir(), roots.local ?? localPluginsDir()]) {
     let names: string[];
     try {
@@ -44,11 +48,13 @@ export function loadGateways(roots: { packaged?: string; local?: string } = {}):
       continue;
     }
     for (const name of names.sort()) {
-      const plugin = readGateway(path.join(root, name, 'gateway.json'));
-      if (plugin) found.push(plugin);
+      if (found.has(name)) continue;
+      const file = path.join(root, name, 'gateway.json');
+      const plugin = readGateway(file);
+      if (plugin) found.set(name, plugin);
     }
   }
-  return found;
+  return [...found.values()];
 }
 
 /** The plugin that claims a launcher program, named by its path or its name. */

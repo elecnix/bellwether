@@ -196,7 +196,7 @@ A launcher route says how Bellwether started a session. The gateway says where t
 | `route` reads | When |
 | --- | --- |
 | `Anthropic subscription` | the adapter confirms a subscription login, and the endpoint is Anthropic's own |
-| a gateway's name, such as `Prizmal Switch` | a gateway plugin claims the endpoint's host or the launcher |
+| a gateway's name, such as `Example Gateway` | a gateway plugin claims the endpoint's host or the launcher |
 | a host, with its port | the adapter reports a host that every plugin passes on |
 | `unknown` | nothing confirms where the requests go |
 
@@ -218,7 +218,7 @@ Is the child on another machine? Listing asks the daemon there. A machine that i
 
 ### Gateway plugins
 
-Adding a gateway takes one data file, `gateway.json`, in a directory under the package's `plugins/` or `~/.config/bellwether/plugins/`. Bellwether only reads it, and the package includes one for Prizmal Switch.
+Adding a gateway takes one data file, `gateway.json`, in a directory under `~/.config/bellwether/plugins/`. Since the package comes without any, start from the sample below and change its names to your gateway's.
 
 ```json
 {
@@ -228,7 +228,7 @@ Adding a gateway takes one data file, `gateway.json`, in a directory under the p
 }
 ```
 
-Under `hosts`, a plain name matches exactly, and `*.` matches the names below a domain. `launchers` lists launcher programs by their file name. If a file doesn't parse, or its `name` holds a tab or a line break, Bellwether skips it.
+Under `hosts`, a plain name matches exactly, and `*.` matches the names below a domain. `launchers` lists launcher programs by their file name. If a file doesn't parse, or its `name` holds a tab or a line break, Bellwether skips it. Precedence follows watch plugins. A packaged directory keeps its name from a local one. When two plugins claim one host, Bellwether takes the first directory by name.
 
 An adapter guards your credentials. It sends a host name, or the word subscription, so Bellwether never receives a URL, a path, a query or a key, and the daemon treats whatever else arrives as `unknown`.
 

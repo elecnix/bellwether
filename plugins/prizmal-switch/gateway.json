@@ -1,5 +1,0 @@
-{
-  "name": "Prizmal Switch",
-  "hosts": ["prizmal.ai", "*.prizmal.ai"],
-  "launchers": ["prizmal"]
-}

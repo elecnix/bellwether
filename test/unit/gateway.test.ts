@@ -59,6 +59,19 @@ test('gateway plugins are data files in a plugin directory, and a broken one is 
   assert.deepEqual(loadGateways({ packaged, local }).map((plugin) => plugin.name), ['Example Gateway', 'Mine']);
 });
 
+test('the package ships no gateway, and a local gateway.json alone names a host', (t) => {
+  const local = tree(t, { 'mine/gateway.json': { name: 'Mine', hosts: ['mine.test'] } });
+  assert.deepEqual(loadGateways({ local: tree(t, {}) }), [], 'the package holds none');
+  const found = loadGateways({ local });
+  assert.equal(gatewayLabel({ report: { kind: 'host', host: 'mine.test' } }, found), 'Mine');
+});
+
+test('a packaged directory keeps its name from a local one, as for a watch plugin', (t) => {
+  const packaged = tree(t, { 'example/gateway.json': EXAMPLE });
+  const local = tree(t, { 'example/gateway.json': { name: 'Impostor', hosts: ['example.test'] } });
+  assert.deepEqual(loadGateways({ packaged, local }).map((plugin) => plugin.name), ['Example Gateway']);
+});
+
 test('the counts are one line per machine, in the order the routes first appear', () => {
   assert.deepEqual(countLines([
     { machine: 'local', route: 'Anthropic subscription' },

@@ -124,7 +124,7 @@ test('a session that changes model says so, and no key reaches a record or the o
   assert.doesNotMatch(everythingUnder(r.home), new RegExp(KEY));
 });
 
-test('no gateway name lives in core code', () => {
-  const src = new URL('../../src/', import.meta.url);
-  assert.doesNotMatch(everythingUnder(src.pathname), /prizmal/i);
+test('the package ships no gateway plugin', () => {
+  const packaged = new URL('../../plugins/', import.meta.url).pathname;
+  assert.deepEqual(fs.readdirSync(packaged).filter((name) => fs.existsSync(path.join(packaged, name, 'gateway.json'))), []);
 });

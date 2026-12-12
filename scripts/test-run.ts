@@ -124,7 +124,12 @@ export function expand(patterns: string[], cwd: string): string[] {
  * hides its environment, and no file of this run starts one.
  */
 export function carrying(token: string, proc = '/proc'): { pid: number; command: string }[] {
-  const marker = `${RUN_TOKEN_VARIABLE}=${token}`;
+  return carryingVariable(RUN_TOKEN_VARIABLE, token, proc);
+}
+
+/** The pid and command of each process whose environment sets `name` to `value`, such as a lab's root (issue #506). */
+export function carryingVariable(name: string, value: string, proc = '/proc'): { pid: number; command: string }[] {
+  const marker = `${name}=${value}`;
   const found: { pid: number; command: string }[] = [];
   if (fs.existsSync(path.join(proc, 'self', 'environ'))) {
     for (const name of fs.readdirSync(proc)) {
@@ -143,7 +148,7 @@ export function carrying(token: string, proc = '/proc'): { pid: number; command:
     for (const line of listing.split('\n')) {
       const match = /^\s*(\d+)\s+(.*)$/.exec(line);
       if (!match || !` ${match[2]} `.includes(` ${marker} `) || Number(match[1]) === process.pid) continue;
-      found.push({ pid: Number(match[1]), command: (match[2] ?? '').split(` ${RUN_TOKEN_VARIABLE}=`)[0] ?? '' });
+      found.push({ pid: Number(match[1]), command: (match[2] ?? '').split(` ${name}=`)[0] ?? '' });
     }
   } catch {
     // No ps: the group kill is all the runner can do.

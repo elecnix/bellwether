@@ -21,7 +21,7 @@ test('the lab starts a real server under its own config root', { skip }, async (
   const lab = await startLab();
   try {
     assert.notEqual(lab.socketPath, liveSocketPath());
-    assert.equal(lab.socketPath.startsWith(lab.root), true);
+    assert.equal(lab.socketPath.startsWith(lab.sockets), true);
     assert.equal(fs.existsSync(lab.socketPath), true);
   } finally {
     await lab.stop();

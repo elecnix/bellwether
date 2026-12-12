@@ -757,6 +757,16 @@ The state counts come from runs with two workers, and a calibration's count can 
 
 The model's `Spawn` needs `current \notin live`, and `askHerdr` in `src/core/schedule-tick.ts` reads that proof from herdr. A session missing from every pane counts only beside the record's own pane: herdr has dropped the pane, or `pane.process_info` shows the shell in its foreground. An agent in that pane counts as live when herdr leaves its session out, and one under another session holds. So a harness that keeps its own store, or a child after `/clear`, never takes the `SpawnOnDoubt` path. A pane where herdr detects no agent while a program holds it goes to delivery, and herdr's refusal there is `RefuseMessage`. The table above speaks for 5a0d7aa.
 
+#### A group of jobs, at ae327efe
+
+With `Group` set, the spec leaves the single job behind and runs two jobs of one session that share one agent, one lock and one `current` (issue [#809](https://github.com/elecnix/bellwether/issues/809)). Both fall due together. Each takes the lock, adopts or clears what a stopped tick left, reads the agent, writes its mark, spawns and records, and a daemon can stop at any of those steps.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `GroupOneLive` | Breaks in 140 states, on `GAgentEnds, GBegin, GBegin, GRead, GRead, GWriteMark, GSpawn, GWriteMark, GSpawn`, with `NoGroupLock` on | **Holds**, 144 distinct states | **A group has at most one live agent, and starts one only after one ended.** Without the group's lock, two jobs that fall due together each read the agent as ended, and each starts a replacement. |
+
+`Schedule-GroupOneLive.cfg` checks it, and `ScheduleNoGroupLock-GroupOneLive.cfg` is the calibration. Every other `Schedule` configuration sets `Group` to false.
+
 ### The stop after a job's end, at 5b529df
 
 `JobStop.tla` covers the stop an hour after a scheduled job's until (docs/design/scheduled-spawns.md, issue [#631](https://github.com/elecnix/bellwether/issues/631)). During a hand-over, either of two daemons may take the same job's stop.

@@ -566,17 +566,41 @@ class Release {
   private async protocolChange(tree: string, latest: string | undefined): Promise<ProtocolChange | undefined> {
     const to = protocolOf(await readFile(path.join(tree, 'src/daemon/protocol.ts'), 'utf8'));
     if (!latest || to === undefined) return undefined;
-    const from = protocolOf(await this.publishedFile(latest, 'package/dist/daemon/protocol.js'));
+    const from = protocolOf(await this.publishedProtocol(tree, latest));
     return from !== undefined && from !== to ? { from, to } : undefined;
   }
 
-  private async publishedFile(version: string, member: string): Promise<string> {
+  /**
+   * The daemon protocol in the published package. A modern tarball records the
+   * commit it was built from in `dist/build.json`, and the source at that commit
+   * is authoritative. An older tarball carries the bundled protocol module.
+   */
+  private async publishedProtocol(tree: string, version: string): Promise<string> {
+    const build = await this.publishedFile(version, 'package/dist/build.json');
+    if (build.code === 0) {
+      let commit: string | undefined;
+      try {
+        const metadata = JSON.parse(build.stdout) as { commit?: unknown };
+        if (typeof metadata.commit === 'string' && /^[0-9a-f]{40}$/.test(metadata.commit)) commit = metadata.commit;
+      } catch {}
+      if (commit) {
+        const present = await this.deps.run('git', ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], { cwd: tree });
+        if (present.code !== 0) await this.must('git', ['fetch', '--quiet', 'origin', commit], { cwd: tree });
+        return await this.must('git', ['show', `${commit}:src/daemon/protocol.ts`], { cwd: tree });
+      }
+    }
+    const legacy = await this.publishedFile(version, 'package/dist/daemon/protocol.js');
+    if (legacy.code === 0) return legacy.stdout;
+    throw new ReleaseError(`${PACKAGE}@${version} has neither package/dist/build.json with a build commit nor package/dist/daemon/protocol.js, so the release cannot read the published daemon protocol.`);
+  }
+
+  private async publishedFile(version: string, member: string): Promise<RunResult> {
     const url = (await this.must('npm', ['view', `${PACKAGE}@${version}`, 'dist.tarball'])).trim();
     const dir = await mkdtemp(path.join(tmpdir(), 'bellwether-release-'));
     try {
       const file = path.join(dir, 'package.tgz');
       await writeFile(file, await this.deps.fetchBytes(url));
-      return await this.must('tar', ['-xzOf', file, member]);
+      return await this.deps.run('tar', ['-xzOf', file, member]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

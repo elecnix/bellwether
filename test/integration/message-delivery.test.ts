@@ -414,7 +414,7 @@ test('EntersOnce: a session whose connection closes after its adapter took the m
   assert.equal(inSession.length + typed(space.fake, WRITER.pane).length, 1, 'the message entered the child once');
 });
 
-test('a blocked child keeps the old refusal: nothing is pushed to its session, herdr refuses the prompt, and the parent gets the dialog', async (t) => {
+test('a blocked child gets its dialog back: nothing is pushed to its session, herdr is never asked to type, and the parent gets the dialog', async (t) => {
   const stuck: Kid = { ...WRITER, status: 'blocked' };
   const space = await room(t, [stuck]);
   space.world.panes.get(stuck.pane)!.screen = 'Allow this command?\n ❯ 1. Yes\n   2. No';
@@ -425,14 +425,14 @@ test('a blocked child keeps the old refusal: nothing is pushed to its session, h
   });
   await until('the watcher to read the child blocked', () => readParent(space.parentId)?.children[0]?.lastStatus === 'blocked');
   const reply = await space.parent.tool('agent_send', { child: 'writer', text: 'Carry on.' });
-  assert.match(reply, /^herdr refused the prompt because writer is blocked\. The dialog:\nAllow this command\?/);
-  assert.match(reply, /Reply with agent_send keys/);
+  assert.match(reply, /^writer is on a dialog in pane w1:p1, so nothing was typed\. The dialog:\nAllow this command\?/);
+  assert.match(reply, /agent_send keys/);
   assert.deepEqual(pushed, [], 'a message must not wait unseen behind a dialog');
-  assert.deepEqual(typed(space.fake, stuck.pane), ['Carry on.'], 'herdr was asked, and refused');
+  assert.deepEqual(typed(space.fake, stuck.pane), [], 'the dialog comes first, so herdr never receives the prompt (issue #821)');
   const [message] = messagesOf(space, stuck.id);
   assert.equal(message?.path, 'keystrokes');
-  assert.match(message?.reason ?? '', /blocked on a dialog/);
-  assert.match(message?.undelivered ?? '', /herdr refused the prompt/);
+  assert.match(message?.undelivered ?? '', /dialog/);
+  assert.equal(message?.typedInDoubt, undefined, 'nothing reached herdr, so nothing is in doubt');
 });
 
 test('a session that reconnects before reading takes the message again, marked as a replay', async (t) => {

@@ -189,17 +189,21 @@ A name that belongs to a peer rather than a child takes the message to that peer
 Even a `claude`, `pi` or `omp` child can receive a message in its pane. That happens in four cases:
 
 - The child runs on another machine whose Bellwether predates `relay-message`, or the connection to it is down. [remote-machines.md](remote-machines.md#messages-to-a-child-there) gives the path a message takes there.
-- The child is `blocked`. herdr refuses the prompt and shows the dialog, as before.
+- The child is `blocked`. The dialog comes back in the reply, and no text goes into the pane.
 - No Bellwether session of the child holds a connection to this daemon.
 - The child is an adopted session whose adapter takes no message, and the reason names that adapter.
 
 The reply gives the reason for the pane fallback. Each message takes exactly one of the two paths.
 
+Before it types anything into a pane, Bellwether reads the pane through herdr. herdr reports the child `idle` or `done`, the screen shows no dialog, the input box holds nothing a person typed, and the screen can be read at all.
+
+A dialog on screen comes back in the reply with the keys that answer it, as the tool description promises, and nothing is typed, so the answer stays the operator's choice (issue #821). A message is refused, and recorded as undelivered, when the child is not `idle` or `done`, when the input box holds a draft, or when herdr cannot read the pane. A message beside a draft would join that person's text, and a pane whose state Bellwether cannot read is never typed into. The gate applies to an adopted session with no adapter, whose fallback is the only path it has.
+
 A session that holds the message but doesn't answer within 5 seconds keeps it, and herdr types nothing, because a late answer would leave the child a second copy. The reply says so, and a session that reconnects receives the message again.
 
 A closed connection works the same way: herdr types nothing when the session's connection to the daemon closes between the push and its answer.
 
-A busy child takes a session message after the tool calls in flight and before its next model call. Typed input reaches the child at that same point, so a correction arrives mid-turn instead of after the turn ends. Claude Code queues a channel message the way it queues a typed prompt. The pi extension steers it with `deliverAs: 'steer'`. An idle child starts a turn on the message.
+A busy child takes a session message after the tool calls in flight and before its next model call. Claude Code queues a channel message the way it queues a typed prompt. The pi extension steers it with `deliverAs: 'steer'`. An idle child starts a turn on the message. Typed input waits for the turn instead: a `working` child takes no typed message, and the reply asks the parent to send it once the turn ends.
 
 The child record keeps the newest 20 messages. Each entry records its id, its path and, for a typed message, the reason. `agent_list` prints the newest three per child.
 

@@ -56,7 +56,7 @@ export const CLAUDE_PROMPT = ` ▐▛███▛█   Claude Code v2.1.332
 ▎ restart without --dangerously-load-development-channels to stop
 
 ───────────────────────────────────────────────────────────────────────────────
-❯ Try "write a test for <filepath>"
+❯ [2mTry "write a test for <filepath>"[0m
 ───────────────────────────────────────────────────────────────────────────────
   ⏵⏵ auto mode on (shift+tab to cycle)
 `;

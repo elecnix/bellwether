@@ -961,7 +961,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }),
       archived: (owner, childId) => archivedRecord(owner, childId),
       adopted: (owner, childId) => services.get(owner)?.adopted?.(childId),
-      holding: (record) => watchScheduleHolder(record),
+      // Only a job's own record needs a service started here; a session's own service starts at its hello or with the spawn.
+      holding: (record) => {
+        if (record.holder === 'schedule') watchScheduleHolder(record);
+      },
       // The scheduled stop reads agent_stop's refusal as the check that left the agent running.
       stopChild: async (owner, childId) => {
         const text = await stopForOwner(owner, childId);
@@ -1577,7 +1580,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * session reads their events, so each is read once it has updated the record.
    */
   function watchScheduleHolder(holder: ParentRecord): ParentService {
-    if (holder.holder !== 'schedule') return services.get(holder.id) ?? serviceFor(helloOf(holder)).service;
+    // A service already running has its reader, so a second call adds none.
+    const running = services.get(holder.id);
+    if (running) return running;
     const service = holderService(holder);
     service.onEvents((entries: OutboxEntry[]) => service.markRead(entries.map((entry) => entry.receipt)));
     return service;

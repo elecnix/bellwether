@@ -2,6 +2,7 @@
 // "A job an agent sets for itself", issue #809). It takes its predecessor's
 // place: the session that held the predecessor holds it while that record
 // stands and has not retired, and otherwise the job's own record holds it.
+import { ownPaneFields } from './herdr-link.ts';
 import { parentId } from './paths.ts';
 import { REGISTRY_SCHEMA } from './types.ts';
 import type { ParentRecord } from './types.ts';
@@ -40,7 +41,7 @@ export function ensureScheduleHolder(store: Store, job: JobRecord, place: Holder
     host: place.host,
     cwd: place.cwd,
     depth: place.depth,
-    ...(place.herdr ? { herdrSocket: place.herdr } : {}),
+    ...(place.herdr ? ownPaneFields(place.herdr) : {}),
     children: [],
     updatedAt: new Date(now).toISOString(),
   });

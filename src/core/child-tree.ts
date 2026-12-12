@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ownPaneFields, ownPaneHerdr } from './herdr-link.ts';
 import { LOCAL_HOST, hostOf, resolveMachine, type MachineResolver } from './machine.ts';
 import { childMachines } from './parent-crossing-plan.ts';
 import type { CrossingFar } from './parent-crossing-far.ts';
@@ -121,7 +122,7 @@ async function join(deps: TreeDeps, list: CrossList, self: string[]): Promise<Tr
   });
   const record: ParentRecord = {
     ...staged.record,
-    ...(live ? { paneId: live.paneId, workspaceId: live.workspaceId, herdrSocket: live.herdrSocket } : { paneId: undefined, workspaceId: undefined }),
+    ...(live ? { paneId: live.paneId, workspaceId: live.workspaceId, ...ownPaneFields(ownPaneHerdr(live)) } : { paneId: undefined, workspaceId: undefined }),
     host: live?.host ?? os.hostname(),
     machineId: live?.machineId,
     children: [...children, ...(live?.children.filter((child) => !carried.has(child.id)) ?? [])],

@@ -26,7 +26,8 @@ import { holderOf, sessionIfWhole } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
-import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
+import { ceilingOf } from './depth.ts';
+import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unlinkPeer, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf } from './report.ts';
 import { childById, listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord, unheldAnswer } from './relay-records.ts';
@@ -130,10 +131,47 @@ export function alreadyFree(book: { name: string; address: string; freed?: { byN
   return `freed: no parent holds ${book.name} (child ${book.address}), so there is no supervision left to end.${former ? ` Reach ${former.name} with peer_send to ${former.address}.` : ''}`;
 }
 
-/** What a parent hears when it names a child it freed as though it were still one. */
+/**
+ * What a parent hears when it names a child it freed as though it were still
+ * one: the rule, and the path back. A parent that needs to fix something in a
+ * peer adopts it back, owns its problems while it is unhealthy, and frees it
+ * again once it is healthy (issue #801). `peer_send` still reaches it without
+ * adopting.
+ */
 export function freedNotice(entry: FreedChild): string {
-  const how = entry.freedBy === entry.id ? 'at its own request' : 'by this session';
-  return `${entry.name} was freed at ${entry.freedAt} (${how}): it is no longer this session's child but a peer at address ${entry.id}. Reach it with peer_send to ${entry.id}.`;
+  const how = entry.freedBy === entry.id ? 'it freed itself at its own request' : 'this session freed it';
+  return `${entry.name} is your peer, not your child, because ${how} at ${entry.freedAt}. Adopt it back with agent_adopt to restart it, then free it again once it is healthy. Its address is ${entry.id}, and peer_send reaches it without adopting.`;
+}
+
+/**
+ * What a caller hears when it asks to change the launch of a peer it freed:
+ * the launch is the caller's to change only while the peer is its child
+ * again, and the freeing gave it the address to ask with (issues #799, #801).
+ */
+export function peerLaunchNotice(entry: FreedChild): string {
+  return `${freedNotice(entry)} A launch is yours to change while it is your child again: adopt it, restart it with the via and model you want, then free it once it is healthy.`;
+}
+
+/**
+ * Take a freed entry off a registry, for the adoption that makes the agent a
+ * child again under the same id. The caller returns the entry so its reply can
+ * say when the freeing was, and nothing else changes: the peer books stay as
+ * the freeing wrote them (issue #801).
+ */
+export function readoptFreed(parentId: string, childId: string): FreedChild | undefined {
+  const record = readParent(parentId);
+  const entry = record?.freed?.find((each) => each.id === childId);
+  if (!record || !entry) return undefined;
+  mutateParent(parentId, (kept) => {
+    kept.freed = (kept.freed ?? []).filter((each) => each.id !== childId);
+  });
+  // The pair's peer link belonged to the freeing, so taking the child back ends it on both
+  // sides. Every other link stays, and a book with no entries left stays as its owner's
+  // record of the freeing (issue #801).
+  const by = sessionAddress(record);
+  unlinkPeer(by, childId);
+  unlinkPeer(childId, by);
+  return entry;
 }
 
 /**
@@ -478,7 +516,7 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   // A written entry keeps the stage that turned the child into a peer: the
   // address it answers to from now on, and who let it go (issue #501). A far
   // child's entry is written by its own machine, which records the freeing there.
-  if (host === LOCAL_HOST) learnFreed(cardOfChild(child), { peer: { address: child.id, name: child.name }, by: { address: by, name: byName, host: LOCAL_HOST }, at });
+  if (host === LOCAL_HOST) learnFreed(cardOfChild(child), { peer: { address: child.id, name: child.name }, by: { address: by, name: byName, host: LOCAL_HOST }, at }, { launch: true });
   // The child leaves the registry. Its history keeps who it was, and nothing of its briefs, events or reports.
   const entry: FreedChild = { id: child.id, name: child.name, kind: child.kind, harness: child.harness, host, ...(child.cwd ? { cwd: child.cwd } : {}), startedAt: child.startedAt, ...(child.session ? { session: child.session } : {}), paneId: child.paneId, freedAt: at, freedBy: asked === 'child' ? child.id : by, ...(whyItLeft ? { reason: whyItLeft } : {}) };
   mutateParent(record.id, (kept) => {
@@ -487,7 +525,14 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   });
   // An adopted session said hello without a child id, so its own record takes the one it now has: that is how its daemon finds its peer address after the registry lets it go.
   const connected = hooks.ownRecords?.(child) ?? [];
-  for (const record of ownRecordsOf(child.session?.value, [child.id], connected)) mutateParent(record.id, (kept) => { kept.childId = child.id; kept.peerAddress = child.id; });
+  // Its ceiling was on the child record that just left, so its own record keeps it, and never a lower one (issue #796).
+  for (const record of ownRecordsOf(child.session?.value, [child.id], connected)) {
+    mutateParent(record.id, (kept) => {
+      kept.childId = child.id;
+      kept.peerAddress = child.id;
+      kept.maxDepth = Math.max(kept.maxDepth ?? 0, ceilingOf(child));
+    });
+  }
   // Its own record may hold the party as a child of its own, and that mirror would keep delivering the party's turns as a child's (issue #394). A far child's own record is on its machine, which the request above asks to drop it there.
   const dropped = host === LOCAL_HOST ? dropMirrors(child.session?.value, [child.id], party, hooks.forget, hooks.log, connected) : farDropped;
   // The claims that session left on panes here go with the mirrors it dropped there, since no parent of it stays here to end them (issue #397).

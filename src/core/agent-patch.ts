@@ -63,8 +63,11 @@ export function unknownFieldRefusal(field: string): string {
   return `${AGENT_PATCH_TOOL} patches depth, knowledge and watch. It has no field ${field}, and nothing changed.`;
 }
 
-/** (A): a session never raises its own ceiling. */
-export const SELF_DEPTH_REFUSAL = `Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session raises its own. Ask with agent_request_depth, naming the work that needs the levels, and your parent answers with ${AGENT_PATCH_TOOL} on you. ${NOTHING}`;
+/** (A): a session with a parent never raises its own ceiling. A freed one does (issue #796). */
+export const SELF_DEPTH_REFUSAL = `Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session with a parent raises its own. Ask with agent_request_depth, naming the work that needs the levels, and your parent answers with ${AGENT_PATCH_TOOL} on you. ${NOTHING}`;
+
+/** (A'): a freed session raises its own ceiling, and has no request for levels 0 to refuse (issue #796). */
+export const FREED_DEPTH_ZERO_REFUSAL = `Field depth, from this freed session about itself: refused. Levels 0 refuses an open request, and nobody asks a freed session for depth. Pass the levels you need, and the ceiling rises to your depth plus them. ${NOTHING}`;
 
 /** (D): the thresholds are on the parent's record, so only the parent writes them. */
 export const SELF_WATCH_REFUSAL = `Field watch, from this session about itself: refused. The watcher reads the thresholds from your parent's record of you, so only that parent writes them, and a value written here would change what it reads. ${NOTHING}`;

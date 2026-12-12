@@ -103,6 +103,7 @@ export const LIFETIMES = {
   completionSeq: 'child',
   completionPane: 'child',
   transcript: 'child',
+  handle: 'child',
   transcriptMissing: 'child',
   toolSource: 'child',
   session: 'start',

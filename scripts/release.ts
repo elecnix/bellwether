@@ -20,10 +20,12 @@
 //      owner approves the stage on npmjs.com, return awaiting-approval with
 //      the approval page, and the run after the approval starts at step 1.
 //   3. An open pull request from release/<version>: merge it once CI is green.
-//   4. Nothing yet: refuse a dirty tree or a red main, stop on a pull request
-//      merged since the last release that no release note names, run the
-//      gates in a worktree of origin/main, bump the version fields, push, open
-//      the pull request and merge it once CI is green.
+//   4. Nothing yet: read the draft GitHub release as the notes source, refuse
+//      a dirty tree or a red main, stop on a pull request merged since the
+//      last release that the draft does not link, run the gates in a worktree
+//      of origin/main, bump the version fields, push, open the pull request
+//      with the draft body and merge it once CI is green. The release workflow
+//      publishes that body after it compares it with the draft.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -35,9 +37,12 @@ import { pathToFileURL } from 'node:url';
 import type { Feature } from '../src/daemon/features.ts';
 import { runsAsScript } from './entry.ts';
 import { pluginTag } from './plugin-tag.ts';
-import { ADDED_NOTES_LOG, addedBy, NOTES_DIR, parseNote, readNotes, resolvePrs, type Behavior } from './release-notes.ts';
+import { NO_ENTRY_LABEL, releaseTag, requireDraftRelease, RELEASE_FIELDS, unrecorded, type DraftRelease, type MergedPr } from './release-draft.ts';
 import { findOnPath, ghRefusal, typescriptRefusal, VERSION } from './release-runtime.js';
 import { bylineVersion, SITE_URL } from './site-version.ts';
+
+export { NO_ENTRY_LABEL } from './release-draft.ts';
+export type { MergedPr } from './release-draft.ts';
 
 export const PACKAGE = '@elecnix/bellwether';
 export const REPO = 'elecnix/bellwether';
@@ -115,13 +120,7 @@ export interface ProtocolChange { from: number; to: number }
 
 /** One row of `gh run list`: a workflow run, and the conclusion GitHub writes when it finishes. */
 interface CiRun { databaseId: number; status: string; conclusion: string; url?: string }
-interface PullRequest { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; url: string }
-/**
- * The tables on origin/main once the release commit is there, and the pull
- * requests that commit carries since the previous release, or none when npm
- * serves no earlier release.
- */
-interface Shipped { tables: { features: readonly Feature[]; behaviors: readonly Behavior[] }; carried?: ReadonlySet<number> }
+interface PullRequest { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; url: string; body: string }
 
 export class ReleaseError extends Error {}
 
@@ -258,9 +257,6 @@ export function protocolOf(source: string): number | undefined {
   return match?.[1] ? Number(match[1]) : undefined;
 }
 
-/** Where the release and upgrade docs live, for a pull request body that GitHub renders. */
-const DOCS_URL = 'https://github.com/elecnix/bellwether/blob/main/docs';
-
 /** The line printed before the tag push, which publishes, when the daemon protocol moves. */
 export function publishNotice(change: ProtocolChange): string {
   return `The daemon protocol moves from ${change.from} to ${change.to}, and the tag this run pushes stages it on npm. Before you approve it, follow the protocol-change steps in docs/releasing.md#a-release-that-changes-the-daemon-protocol.`;
@@ -271,128 +267,50 @@ export function installNotice(version: string, formula: string): string {
   return `${PACKAGE}@${version} is on npm, and ${formula}. Install it on each machine with the steps in docs/upgrading.md#what-you-run-on-each-machine.`;
 }
 
-/** The order the release notes list each kind in, and the word each takes. */
-const KIND_ORDER: readonly Feature['kind'][] = ['tool', 'request', 'notice', 'argument'];
-
-/**
- * One release-note line for a feature: what it is, then its summary. An
- * argument reads as the argument of its tool, and `agent_spawn.kind=<kind>`
- * as a kind of `agent_spawn`.
- */
-export function featureLine(feature: Feature): string {
-  const [tool, rest] = feature.name.split(/\.(.*)/s);
-  let what = `The \`${feature.name}\` ${feature.kind}`;
-  if (feature.kind === 'argument' && rest) {
-    const [argument, value] = rest.split('=');
-    what = value ? `The \`${value}\` ${argument} of \`${tool}\`` : `The \`${argument}\` argument of \`${tool}\``;
-  }
-  return `- ${what}. ${feature.summary}`;
+/** The error for a release whose draft GitHub release is missing, published, untitled, or empty. */
+export function missingDraftMessage(version: string, detail: string): string {
+  const tag = releaseTag(version);
+  return `the draft GitHub release ${tag} is not ready: ${detail}. `
+    + `Write this version's release notes in a draft titled ${tag}, then run \`npm run release -- ${version}\` again. `
+    + `For example: \`gh release create ${tag} -R ${REPO} --draft --title ${tag} --notes-file <file>\`. `
+    + 'Nothing was pushed or published.';
 }
 
-/** One release-note line for a change in behavior: its summary, then the pull requests that brought it. */
-export function behaviorLine(behavior: Behavior): string {
-  const prs = behavior.prs.length > 0 ? ` (${behavior.prs.map((number) => `#${number}`).join(', ')})` : '';
-  return `- ${behavior.summary}${prs}`;
+/** The error for a release commit whose reviewed release pull request body cannot be read. */
+export function missingReleaseBodyMessage(version: string): string {
+  return `no pull request on release/${version} carries the reviewed body for ${releaseTag(version)}, so the release cannot check every change against it. `
+    + `A release whose version is already on main still needs its merged release pull request, with the body the draft release held. `
+    + 'Nothing was pushed or published.';
 }
 
-/**
- * The release pull request's description. It lists every entry recorded
- * under the version released: first what the release does, from the notes
- * under release-notes/<version>/, then what it adds to the protocol, from
- * FEATURES. A reader learns what changes for them before what the wire speaks.
- */
-export function prBody(version: string, previous: string | undefined, change: ProtocolChange | undefined, features: readonly Feature[], behaviors: readonly Behavior[] = []): string {
-  const since = previous ? ` since ${previous}` : '';
-  const lines = [
-    `\`npm run release\` moves the version in \`package.json\`, \`package-lock.json\` and \`.claude-plugin/plugin.json\` to ${version}, so the next publish includes every change merged${since}. It opened the pull request and merges it once CI passes.`,
+/** The error for a release with merged pull requests that the draft body does not link. */
+export function unrecordedMessage(version: string, previous: string, missing: readonly MergedPr[]): string {
+  return [
+    `${missing.length === 1 ? 'One pull request' : `${missing.length} pull requests`} merged since ${previous} ${missing.length === 1 ? 'is' : 'are'} not linked in the draft GitHub release ${releaseTag(version)}, and no entry under ${version} in src/daemon/features.ts names ${missing.length === 1 ? 'it' : 'them'}:`,
     '',
-  ];
-  const changed = behaviors.filter((behavior) => behavior.version === version);
-  if (changed.length > 0) {
-    lines.push(`## What ${version} changes`, '', `The notes in \`${NOTES_DIR}/${version}/\` record these changes in behavior:`, '', ...changed.map(behaviorLine), '');
-  } else {
-    lines.push(`\`${NOTES_DIR}/${version}/\` is empty.`, '');
-  }
-  const added = features
-    .filter((feature) => feature.version === version)
-    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
-  if (added.length > 0) {
-    lines.push(`## What ${version} adds to the protocol`, '', `\`src/daemon/features.ts\` records these under ${version}:`, '', ...added.map(featureLine), '');
-  } else {
-    lines.push(`\`src/daemon/features.ts\` doesn't record a new tool, request, notice or argument under ${version}.`, '');
-  }
-  if (change) {
-    // The pr-body check reports a description where too many sentences open
-    // with the same word, so these vary their openings (SentenceStartRepetition).
-    lines.push(`With this release, the daemon protocol moves from ${change.from} to ${change.to}. On the new install, a session's first call hands the old daemon over. A session still on the old install keeps working, because a daemon serves every protocol back to the last bump marked as breaking in PROTOCOL_HISTORY. Only a session below that floor fails its tool calls until it restarts. Before approving the staged version on npmjs.com, follow [the steps for a protocol change](${DOCS_URL}/releasing.md#a-release-that-changes-the-daemon-protocol). [docs/upgrading.md](${DOCS_URL}/upgrading.md#daemon-protocol-changes) says what each session sees.`);
-  } else {
-    lines.push('The daemon protocol stays the same, so a running daemon keeps serving sessions after the upgrade.');
-  }
-  return lines.join('\n') + '\n';
-}
-
-/** The label that says a merged pull request changes nothing a release note would mention. */
-export const NO_ENTRY_LABEL = 'release-note: none';
-
-/** A pull request merged on main since the previous release. */
-export interface MergedPr { number: number; title: string; labels: readonly string[] }
-
-/**
- * The merged pull requests that neither a note or entry under `version`
- * names in its `prs`, nor the NO_ENTRY_LABEL marks. Each one shipped something the release
- * pull request would not mention.
- */
-export function unrecorded(version: string, merged: readonly MergedPr[], features: readonly Feature[], behaviors: readonly Behavior[]): MergedPr[] {
-  const named = new Set([...features, ...behaviors].filter((entry) => entry.version === version).flatMap((entry) => entry.prs ?? []));
-  return merged.filter((pr) => !named.has(pr.number) && !pr.labels.includes(NO_ENTRY_LABEL));
+    ...missing.flatMap((pr) => [`  #${pr.number} ${pr.title}`, `    https://github.com/${REPO}/pull/${pr.number}`]),
+    '',
+    `Link each pull request in the draft release body by its full URL, through \`gh release edit ${releaseTag(version)} -R ${REPO} --notes-file <file>\`. `
+      + `A wire change can instead name its pull request in the \`prs\` of the tool, request, notice or argument it added. `
+      + `A pull request that changes nothing a person would read about, such as a test, a typo or a dependency bump, takes the \`${NO_ENTRY_LABEL}\` label instead (\`gh pr edit <number> -R ${REPO} --add-label '${NO_ENTRY_LABEL}'\`). `
+      + `Then run \`npm run release -- ${version}\` again. Nothing was pushed or published.`,
+  ].join('\n');
 }
 
 /**
- * The error for a release commit that carries pull requests which merged
- * after the check, while the release pull request waited for its gates.
+ * The error for pull requests the release commit carries beyond what the
+ * reviewed release body links, after the gates have run.
  */
 export function lateMessage(version: string, commit: string, missing: readonly MergedPr[]): string {
   return [
-    `${missing.length === 1 ? 'One pull request' : `${missing.length} pull requests`} merged while the release pull request was open, so the release commit ${commit.slice(0, 7)} carries ${missing.length === 1 ? 'it' : 'them'} into ${version}, with no note in ${NOTES_DIR}/${version}/ and no entry under ${version} in src/daemon/features.ts:`,
+    `${missing.length === 1 ? 'One pull request' : `${missing.length} pull requests`} merged while the release pull request was open, so the release commit ${commit.slice(0, 7)} carries ${missing.length === 1 ? 'it' : 'them'} into ${version}, and the body that release publishes does not link ${missing.length === 1 ? 'it' : 'them'}:`,
     '',
-    ...missing.map((pr) => `  #${pr.number} ${pr.title}`),
+    ...missing.flatMap((pr) => [`  #${pr.number} ${pr.title}`, `    https://github.com/${REPO}/pull/${pr.number}`]),
     '',
-    `Give each one a note through a pull request: a file ${NOTES_DIR}/${version}/<name>.md whose front matter names it, \`prs: [<number>]\`. `
+    `Link each one in both the draft GitHub release ${releaseTag(version)} and the release pull request body, so the bodies stay equal and the review covers what publishes. `
+      + `A wire change can instead name its pull request in the \`prs\` of the tool, request, notice or argument it added. `
       + `A pull request that changes nothing a person would read about takes the \`${NO_ENTRY_LABEL}\` label instead (\`gh pr edit <number> -R ${REPO} --add-label '${NO_ENTRY_LABEL}'\`). `
-      + `This check reads the notes on origin/main, so run \`npm run release -- ${version}\` again once they merge. Nothing was published.`,
-  ].join('\n');
-}
-
-/** A note under a published version that its release commit did not carry, and why. */
-export interface MisplacedNote {
-  file: string;
-  /** What keeps the note from belonging to its version, in one clause. */
-  reason: string;
-}
-
-/** The error for notes that merged under a version npm already serves, where no release will list them. */
-export function publishedNoteMessage(version: string, previous: string, notes: readonly MisplacedNote[]): string {
-  return [
-    `${notes.length === 1 ? 'One note' : `${notes.length} notes`} merged since ${previous} under a version npm already serves, so no release lists ${notes.length === 1 ? 'it' : 'them'}:`,
-    '',
-    ...notes.map((note) => `  ${note.file}: ${note.reason}`),
-    '',
-    'A note stays under a published version only when its front matter names each pull request it describes, and the commit that set that version carries every one of them.',
-    `Move each one to ${NOTES_DIR}/${version}/ through a pull request, then run \`npm run release -- ${version}\` again. Nothing was pushed or published.`,
-  ].join('\n');
-}
-
-/** The error for a release with merged pull requests that no note names. */
-export function unrecordedMessage(version: string, previous: string, missing: readonly MergedPr[]): string {
-  return [
-    `${missing.length === 1 ? 'One pull request' : `${missing.length} pull requests`} merged since ${previous} ${missing.length === 1 ? 'has' : 'have'} no note in ${NOTES_DIR}/${version}/ and no entry under ${version} in src/daemon/features.ts:`,
-    '',
-    ...missing.map((pr) => `  #${pr.number} ${pr.title}`),
-    '',
-    `Give each one a note: a file ${NOTES_DIR}/${version}/<name>.md that holds one paragraph. A note added by a later pull request names the one it describes in front matter, \`prs: [<number>]\`, because the release otherwise reads the number from the commit that added the file. `
-      + `A wire change can instead put its number in the \`prs\` of the tool, request, notice or argument it added. `
-      + `A pull request that changes nothing a person would read about, such as a test, a typo or a dependency bump, takes the \`${NO_ENTRY_LABEL}\` label instead (\`gh pr edit <number> -R ${REPO} --add-label '${NO_ENTRY_LABEL}'\`). `
-      + `Merge the entries through a pull request, then run \`npm run release -- ${version}\` again. Nothing was pushed or published.`,
+      + `Then run \`npm run release -- ${version}\` again. Nothing was pushed or published.`,
   ].join('\n');
 }
 
@@ -483,13 +401,12 @@ class Release {
       if (!commit) throw new ReleaseError(`origin/main has no commit that sets the version to ${this.version}, although the pull request merged`);
     }
 
-    const shipped = await this.refuseLateUnrecorded(top, commit, latest);
+    await this.refuseLateUnrecorded(top, commit, latest);
     const tree = await this.worktree(top, commit);
     await this.must('npm', ['ci'], { cwd: tree, inherit: true });
     const manifest = JSON.parse(await readFile(path.join(tree, 'package.json'), 'utf8')) as { version?: string };
     if (manifest.version !== this.version) throw new ReleaseError(`${commit} declares ${manifest.version}, not ${this.version}`);
     const change = await this.protocolChange(tree, latest);
-    await this.describeRelease(shipped, latest, change);
     await this.verifyInstall(tree, latest);
     // The tag is what publishes, so a protocol change is told before it goes out.
     if (change) this.deps.log(publishNotice(change));
@@ -566,17 +483,41 @@ class Release {
   private async protocolChange(tree: string, latest: string | undefined): Promise<ProtocolChange | undefined> {
     const to = protocolOf(await readFile(path.join(tree, 'src/daemon/protocol.ts'), 'utf8'));
     if (!latest || to === undefined) return undefined;
-    const from = protocolOf(await this.publishedFile(latest, 'package/dist/daemon/protocol.js'));
+    const from = protocolOf(await this.publishedProtocol(tree, latest));
     return from !== undefined && from !== to ? { from, to } : undefined;
   }
 
-  private async publishedFile(version: string, member: string): Promise<string> {
+  /**
+   * The daemon protocol in the published package. A modern tarball records the
+   * commit it was built from in `dist/build.json`, and the source at that commit
+   * is authoritative. An older tarball carries the bundled protocol module.
+   */
+  private async publishedProtocol(tree: string, version: string): Promise<string> {
+    const build = await this.publishedFile(version, 'package/dist/build.json');
+    if (build.code === 0) {
+      let commit: string | undefined;
+      try {
+        const metadata = JSON.parse(build.stdout) as { commit?: unknown };
+        if (typeof metadata.commit === 'string' && /^[0-9a-f]{40}$/.test(metadata.commit)) commit = metadata.commit;
+      } catch {}
+      if (commit) {
+        const present = await this.deps.run('git', ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], { cwd: tree });
+        if (present.code !== 0) await this.must('git', ['fetch', '--quiet', 'origin', commit], { cwd: tree });
+        return await this.must('git', ['show', `${commit}:src/daemon/protocol.ts`], { cwd: tree });
+      }
+    }
+    const legacy = await this.publishedFile(version, 'package/dist/daemon/protocol.js');
+    if (legacy.code === 0) return legacy.stdout;
+    throw new ReleaseError(`${PACKAGE}@${version} has neither package/dist/build.json with a build commit nor package/dist/daemon/protocol.js, so the release cannot read the published daemon protocol.`);
+  }
+
+  private async publishedFile(version: string, member: string): Promise<RunResult> {
     const url = (await this.must('npm', ['view', `${PACKAGE}@${version}`, 'dist.tarball'])).trim();
     const dir = await mkdtemp(path.join(tmpdir(), 'bellwether-release-'));
     try {
       const file = path.join(dir, 'package.tgz');
       await writeFile(file, await this.deps.fetchBytes(url));
-      return await this.must('tar', ['-xzOf', file, member]);
+      return await this.deps.run('tar', ['-xzOf', file, member]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -724,13 +665,36 @@ class Release {
     }
   }
 
+  /** The draft release that holds this version's notes, read before any record or push. */
+  private async releaseDraft(): Promise<DraftRelease> {
+    const tag = releaseTag(this.version);
+    const result = await this.deps.run('gh', ['release', 'view', tag, '-R', REPO, '--json', RELEASE_FIELDS]);
+    if (result.code !== 0) {
+      throw new ReleaseError(missingDraftMessage(this.version, (result.stderr || result.stdout).trim() || `gh release view exited ${result.code}`));
+    }
+    try {
+      return requireDraftRelease(result.stdout, this.version);
+    } catch (error) {
+      throw new ReleaseError(missingDraftMessage(this.version, (error as Error).message));
+    }
+  }
+
+  /** Refuse a second release pull request, because the reviewed body belongs to one version at a time. */
+  private async refuseOpenReleasePr(): Promise<void> {
+    const open = JSON.parse(await this.must('gh', ['pr', 'list', '-R', REPO, '--state', 'open', '--json', 'number,url,headRefName', '--limit', '100'])) as Array<{ headRefName?: string; url?: string }>;
+    const other = open.find((pr) => (pr.headRefName ?? '').startsWith('release/') && pr.headRefName !== this.branch);
+    if (other) throw new ReleaseError(`${other.url} is already an open release pull request. Merge or close it before opening ${this.branch}, so only one reviewed release body waits at a time.`);
+  }
+
   private async openReleasePr(top: string, latest: string | undefined): Promise<void> {
+    const draft = await this.releaseDraft();
+    await this.refuseOpenReleasePr();
     await this.refuseDirty(this.deps.cwd);
     await this.refuseRedMain(top);
     const tree = await this.worktree(top);
     await this.must('npm', ['ci'], { cwd: tree, inherit: true });
-    const tables = await this.treeTables(tree);
-    await this.refuseUnrecorded(tree, latest, tables);
+    const features = await this.treeFeatures(tree);
+    await this.refuseUnrecorded(tree, latest, features, draft.body);
     await this.checkStyles(tree);
     for (const args of [['run', 'typecheck'], ['test'], ['run', 'doctor']]) {
       await this.must('npm', args, { cwd: tree, inherit: true });
@@ -743,8 +707,7 @@ class Release {
       await this.must('git', ['commit', '--quiet', '-m', `release: ${this.version}`, '--', 'package.json', 'package-lock.json', PLUGIN_MANIFEST], { cwd: tree });
     }
     await this.must('git', ['push', '--quiet', '-u', 'origin', `HEAD:refs/heads/${this.branch}`], { cwd: tree });
-    const change = await this.protocolChange(tree, latest);
-    const body = await this.tempFile('pr-body.md', prBody(this.version, latest, change, tables.features, tables.behaviors));
+    const body = await this.tempFile('pr-body.md', draft.body);
     try {
       const url = (await this.must('gh', ['pr', 'create', '-R', REPO, '--base', 'main', '--head', this.branch, '--title', `release: ${this.version}`, '--body-file', body.file])).trim();
       this.deps.log(`opened ${url}`);
@@ -756,91 +719,49 @@ class Release {
     }
   }
 
-  /**
-   * The feature table and the release notes of the tree being released. A
-   * note that names no pull request takes the one whose squash commit added
-   * its file.
-   */
-  private async treeTables(tree: string): Promise<{ features: readonly Feature[]; behaviors: readonly Behavior[] }> {
+  /** The feature table of the tree being released, which can be newer than the checkout running this script. */
+  private async treeFeatures(tree: string): Promise<readonly Feature[]> {
     const head = (await this.must('git', ['rev-parse', 'HEAD'], { cwd: tree })).trim();
-    const features = await treeFeatures(tree, head);
-    let notes;
-    try {
-      notes = readNotes(tree);
-    } catch (error) {
-      throw new ReleaseError(`a release note in ${tree} cannot be read: ${(error as Error).message}`);
-    }
-    const added = addedBy(await this.must('git', ADDED_NOTES_LOG, { cwd: tree }));
-    return { features, behaviors: resolvePrs(notes, added) };
+    return treeFeatures(tree, head);
   }
 
   /**
    * Stop before the gates when a pull request merged since `previous` has no
-   * entry under this version and no NO_ENTRY_LABEL, or when a note merged
-   * since then sits under a version npm already serves. The entries go in
-   * through a pull request of their own, so nobody writes a summary mid-release.
+   * link in the draft release body and no FEATURES entry under this version.
    */
-  private async refuseUnrecorded(tree: string, previous: string | undefined, tables: { features: readonly Feature[]; behaviors: readonly Behavior[] }): Promise<void> {
+  private async refuseUnrecorded(tree: string, previous: string | undefined, features: readonly Feature[], body: string): Promise<void> {
     if (!previous) {
-      this.deps.log(`npm serves no earlier release, so no merged pull request is checked against ${NOTES_DIR}/ and src/daemon/features.ts`);
+      this.deps.log('npm serves no earlier release, so no merged pull request is checked against the draft release body');
       return;
     }
     const base = await this.releaseBase(tree, previous);
-    await this.refuseNotesUnderPublished(tree, base, previous);
     const merged = await this.mergedBetween(tree, base, 'HEAD');
-    const missing = unrecorded(this.version, merged, tables.features, tables.behaviors);
+    const missing = unrecorded(this.version, merged, features, body);
     if (missing.length > 0) throw new ReleaseError(unrecordedMessage(this.version, previous, missing));
-    this.deps.log(`each of the ${merged.length} pull requests merged since ${previous} has a note or entry under ${this.version}, or the ${NO_ENTRY_LABEL} label`);
+    this.deps.log(`each of the ${merged.length} pull requests merged since ${previous} is linked in the draft release body or named by ${this.version} in src/daemon/features.ts, or carries ${NO_ENTRY_LABEL}`);
   }
 
   /**
    * Stop before the tag when the release commit carries a pull request that
-   * no note under this version names. The check before the gates read main
-   * as it stood then. GitHub squash-merges the release pull request onto main
-   * as it stands at the merge, so a pull request that merged during the gates
-   * ships in this version without that check (issue #211). This reads the
-   * notes and the feature table on origin/main, where a note filed for such a
-   * pull request lands, and lists every pull request from the previous
-   * release commit up to the release commit, which it leaves out.
+   * the reviewed release body does not link. The check before the gates read
+   * main as it stood then. GitHub squash-merges the release pull request onto
+   * main as it stands at the merge, so a pull request that merged during the
+   * gates ships in this version without that check (issue #211). This reads
+   * the body of the release pull request, which is the text the release
+   * workflow publishes, and the feature table on origin/main.
    */
-  private async refuseLateUnrecorded(top: string, commit: string, previous: string | undefined): Promise<Shipped> {
+  private async refuseLateUnrecorded(top: string, commit: string, previous: string | undefined): Promise<void> {
+    if (!previous) return;
+    const pr = await this.findPr(REPO, this.branch);
+    if (!pr?.body.trim()) throw new ReleaseError(missingReleaseBodyMessage(this.version));
     const main = (await this.must('git', ['rev-parse', 'origin/main'], { cwd: top })).trim();
     const tree = await this.worktree(top, main);
-    const tables = await this.treeTables(tree);
-    if (!previous) return { tables };
+    const features = await this.treeFeatures(tree);
     const base = await this.releaseBase(tree, previous);
-    await this.refuseNotesUnderPublished(tree, base, previous);
     const merged = await this.mergedBetween(tree, base, `${commit}^`);
-    const missing = unrecorded(this.version, merged, tables.features, tables.behaviors);
+    const missing = unrecorded(this.version, merged, features, pr.body);
     if (missing.length > 0) throw new ReleaseError(lateMessage(this.version, commit, missing));
-    this.deps.log(`each of the ${merged.length} pull requests in the release commit ${commit.slice(0, 7)} has a note or entry under ${this.version} on origin/main, or the ${NO_ENTRY_LABEL} label`);
-    return { tables, carried: new Set(merged.map((pr) => pr.number)) };
-  }
-
-  /**
-   * Write the release pull request's description again from the tables on
-   * origin/main, the ones the late check just read (issue #265). The run
-   * composed the first description before the gates, and a note or a
-   * FEATURES entry that merged while they ran ships in the release without
-   * reaching it. An entry that names a pull request the release commit does
-   * not carry stays out, because it belongs to the next release.
-   */
-  private async describeRelease(shipped: Shipped, previous: string | undefined, change: ProtocolChange | undefined): Promise<void> {
-    const pr = await this.findPr(REPO, this.branch);
-    if (!pr) {
-      this.deps.log(`no pull request lists ${this.branch} as its head, so no description lists what ${this.version} ships`);
-      return;
-    }
-    const carried = shipped.carried;
-    const inRelease = (entry: { prs?: readonly number[] }) => !carried || (entry.prs ?? []).every((number) => carried.has(number));
-    const text = prBody(this.version, previous, change, shipped.tables.features.filter(inRelease), shipped.tables.behaviors.filter(inRelease));
-    const body = await this.tempFile('pr-body.md', text);
-    try {
-      await this.must('gh', ['pr', 'edit', String(pr.number), '-R', REPO, '--body-file', body.file]);
-    } finally {
-      await body.remove();
-    }
-    this.deps.log(`${pr.url} lists what ${this.version} ships, from origin/main`);
+    this.deps.log(`each of the ${merged.length} pull requests in the release commit ${commit.slice(0, 7)} is linked in ${pr.url} or named by ${this.version} in src/daemon/features.ts, or carries ${NO_ENTRY_LABEL}`);
   }
 
   /** The commit in the tree's history that set package.json to `previous`. */
@@ -850,59 +771,6 @@ class Release {
     const base = shas.at(-1);
     if (!base) throw new ReleaseError(`no commit in ${tree} sets package.json to ${previous}, so the pull requests merged since it cannot be listed`);
     return base;
-  }
-
-  /**
-   * Stop when a commit since `base` added a note under `previous` or an
-   * older version that the version's release commit did not carry. npm
-   * already serves that version, so no release would list a change that
-   * merged after it, and a label on its pull request would hide it (issue
-   * #211). A note belongs to a version when the commit that set the version
-   * has every pull request the note's front matter names as an ancestor, as
-   * for the entries #206 moved into files after 0.1.9 shipped them. Git
-   * decides the ancestry, never a date, because a squash merge keeps its
-   * author's date and a rebase moves it. A note whose front matter names no
-   * pull request belongs to the one that added it, which merged since
-   * `base`, so it never stays: leaving `prs:` out is no way past the check.
-   */
-  private async refuseNotesUnderPublished(tree: string, base: string, previous: string): Promise<void> {
-    const added = (await this.must('git', ['log', '--first-parent', '--diff-filter=A', '--format=', '--name-only', `${base}..HEAD`, '--', NOTES_DIR], { cwd: tree }))
-      .split('\n').map((line) => line.trim()).filter(Boolean);
-    const candidates = [...new Set(added)].filter((file) => {
-      const version = file.split('/')[1] ?? '';
-      return VERSION.test(version) && compareVersions(version, previous) <= 0 && existsSync(path.join(tree, file));
-    }).sort();
-    if (candidates.length === 0) return;
-    // Main takes squash merges, so the first-parent commit whose subject ends with (#N) is pull request N's.
-    const commits = new Map<number, string>();
-    for (const line of (await this.must('git', ['log', '--first-parent', '--format=%H %s', 'HEAD'], { cwd: tree })).split('\n')) {
-      const match = /^([0-9a-f]+) .*\(#(\d+)\)\s*$/.exec(line);
-      if (match && !commits.has(Number(match[2]))) commits.set(Number(match[2]), match[1]!);
-    }
-    const bases = new Map<string, string>();
-    const misplaced: MisplacedNote[] = [];
-    for (const file of candidates) {
-      const note = parseNote(file, await readFile(path.join(tree, file), 'utf8'));
-      if (note.prs.length === 0) {
-        misplaced.push({ file, reason: `its front matter names no pull request, so it belongs to the one that added it after ${previous}` });
-        continue;
-      }
-      if (!bases.has(note.version)) bases.set(note.version, await this.releaseBase(tree, note.version));
-      const versionCommit = bases.get(note.version)!;
-      const late: string[] = [];
-      for (const number of note.prs) {
-        const commit = commits.get(number);
-        if (!commit) {
-          late.push(`#${number}, which no commit on main carries`);
-          continue;
-        }
-        const ancestor = await this.deps.run('git', ['merge-base', '--is-ancestor', commit, versionCommit], { cwd: tree });
-        if (ancestor.code === 1) late.push(`#${number}, which merged after ${note.version}`);
-        else if (ancestor.code !== 0) throw new ReleaseError(`git merge-base --is-ancestor ${commit} ${versionCommit} failed in ${tree}: ${ancestor.stderr.trim()}`);
-      }
-      if (late.length > 0) misplaced.push({ file, reason: `it names ${late.join(' and ')}` });
-    }
-    if (misplaced.length > 0) throw new ReleaseError(publishedNoteMessage(this.version, previous, misplaced));
   }
 
   /**
@@ -952,7 +820,7 @@ class Release {
   }
 
   private async findPr(repo: string, head: string): Promise<PullRequest | undefined> {
-    const out = await this.must('gh', ['pr', 'list', '-R', repo, '--head', head, '--state', 'all', '--json', 'number,state,url', '--limit', '5']);
+    const out = await this.must('gh', ['pr', 'list', '-R', repo, '--head', head, '--state', 'all', '--json', 'number,state,url,body', '--limit', '5']);
     const prs = JSON.parse(out) as PullRequest[];
     return prs.find((pr) => pr.state === 'OPEN') ?? prs.find((pr) => pr.state === 'MERGED') ?? prs[0];
   }

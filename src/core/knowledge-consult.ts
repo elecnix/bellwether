@@ -176,7 +176,7 @@ export async function consultKnowledge(client: HerdrClient, request: ConsultRequ
       emptyParent(found.harness as Harness, entry.card.session, entry.card.cwd, {
         host: here,
         machineId: localMachineId(),
-        ...(entry.card.route ? { route: { name: entry.card.route } } : {}),
+        ...(entry.card.route ? { route: { name: entry.card.route, ...(entry.card.routeTier ? { tier: entry.card.routeTier } : {}) } } : {}),
         ...(entry.card.model ? { model: { provider: entry.card.model.provider, id: entry.card.model.model, source: 'session' as const } } : {}),
       }),
     );

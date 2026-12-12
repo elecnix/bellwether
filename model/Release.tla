@@ -1,104 +1,125 @@
 ---- MODULE Release ----
-\* Release notes and the release script (scripts/release.ts, scripts/release-notes.ts).
-\* Written at 2645cf4 and brought up to f3fe3a7: #223 added a second check after the
-\* release pull request merges, over the pull requests its release commit carries, and
-\* refused notes under a published version; #260 keeps such a note when that version's
-\* release commit carries every pull request it names. Invariant 9. Trusted publishing renamed
-\* Stage and Approve to Tag and Publish: the script pushes the tag after check 2, and the release
-\* workflow publishes the tagged commit, with no person in between. The interleavings are the same.
-\* A note is a file under release-notes/<version>/. No check runs when a pull request merges.
+\* A release whose notes are the draft GitHub release body (scripts/release.ts,
+\* scripts/release-draft.ts, scripts/release-publish.ts). The script copies the
+\* draft body into the release pull request, and the release workflow publishes
+\* the pull request body only when the draft still matches it.
+\*
+\* The draft is the only notes source. A merged pull request is covered by a
+\* link in the body, by a FEATURES entry under the version, or by the
+\* release-note: none label. The model leaves FEATURES out, as the earlier one did.
 EXTENDS Naturals
 
-CONSTANTS PRs, MaxV
+CONSTANTS PRs, MaxV,
+          \* Calibrations: allow the failure each invariant must catch.
+          AllowMismatch, AllowEmpty, SkipCoverage
 
 VARIABLES
-  opened,     \* PR -> BOOLEAN
-  mergedAt,   \* PR -> position on main's first-parent history, 0 while open
-  note,       \* PR -> version directory of its note, 0 for none
-  label,      \* PR -> carries "release-note: none"
-  cur,        \* the version the next release cuts (npm latest + 1)
-  published,  \* versions npm serves
-  relAt,      \* version -> position of its "release: V" commit, 0 if unreleased
-  phase,      \* "idle", "checked" (check 1 passed, the release PR waits on CI), "merged"
-              \* (the release commit is on main), "tagged" (check 2 passed, v<version> pushed)
+  opened,          \* PR -> BOOLEAN
+  mergedAt,        \* PR -> position on main's first-parent history, 0 while open
+  draftLink,       \* PR -> the current draft body links it
+  bodyLink,        \* PR -> the release pull request body links it
+  draftText,       \* the current draft release has a body
+  bodyText,        \* the release pull request has a body
+  label,           \* PR -> carries "release-note: none"
+  cur,             \* the version the next release cuts
+  published,       \* versions npm serves
+  relAt,           \* version -> position of its "release: V" commit, 0 if unreleased
+  phase,           \* "idle", "checked", "merged", "tagged"
   clock,
-  shippedStale \* ghost: a release went out whose commit carries a note check 2 should refuse
+  shippedUnlinked, \* ghost: PRs a published release carried without a link or label
+  publishedMismatch, \* ghost: a release published when the draft and PR body differed
+  publishedEmpty   \* ghost: a release published with an empty body
 
-vars == <<opened, mergedAt, note, label, cur, published, relAt, phase, clock, shippedStale>>
+vars == <<opened, mergedAt, draftLink, bodyLink, draftText, bodyText, label, cur,
+          published, relAt, phase, clock, shippedUnlinked, publishedMismatch, publishedEmpty>>
 
 LastRel == IF cur = 1 THEN 0 ELSE relAt[cur - 1]
 
-Init == opened = [p \in PRs |-> FALSE] /\ mergedAt = [p \in PRs |-> 0] /\ note = [p \in PRs |-> 0]
-        /\ label = [p \in PRs |-> FALSE] /\ cur = 1 /\ published = {} /\ relAt = [v \in 1..MaxV |-> 0]
-        /\ phase = "idle" /\ clock = 0 /\ shippedStale = FALSE
+Init == opened = [p \in PRs |-> FALSE] /\ mergedAt = [p \in PRs |-> 0]
+     /\ draftLink = [p \in PRs |-> FALSE] /\ bodyLink = [p \in PRs |-> FALSE]
+     /\ draftText = FALSE /\ bodyText = FALSE /\ label = [p \in PRs |-> FALSE]
+     /\ cur = 1 /\ published = {} /\ relAt = [v \in 1..MaxV |-> 0]
+     /\ phase = "idle" /\ clock = 0 /\ shippedUnlinked = {}
+     /\ publishedMismatch = FALSE /\ publishedEmpty = FALSE
 
-\* A PR opens with a note for the version that is next at that moment, or none, or a label.
-Open(p, withNote, lab) ==
+\* A person writes or edits the draft body before or after the release pulls it.
+DraftEdit(p, linked) ==
+  /\ phase \in {"idle", "checked", "merged", "tagged"}
+  /\ draftLink' = [draftLink EXCEPT ![p] = linked]
+  /\ draftText' = TRUE
+  /\ UNCHANGED <<opened, mergedAt, bodyLink, bodyText, label, cur, published, relAt, phase, clock, shippedUnlinked, publishedMismatch, publishedEmpty>>
+
+\* A person fixes a late pull request in both bodies, as the late error asks.
+LinkBoth(p, linked) ==
+  /\ phase \in {"merged", "tagged"}
+  /\ draftLink' = [draftLink EXCEPT ![p] = linked]
+  /\ bodyLink' = [bodyLink EXCEPT ![p] = linked]
+  /\ draftText' = TRUE /\ bodyText' = TRUE
+  /\ UNCHANGED <<opened, mergedAt, label, cur, published, relAt, phase, clock, shippedUnlinked, publishedMismatch, publishedEmpty>>
+
+Open(p, lab) ==
   /\ ~opened[p] /\ opened' = [opened EXCEPT ![p] = TRUE]
-  /\ note' = [note EXCEPT ![p] = IF withNote THEN cur ELSE 0]
   /\ label' = [label EXCEPT ![p] = lab]
-  /\ UNCHANGED <<mergedAt, cur, published, relAt, phase, clock, shippedStale>>
+  /\ UNCHANGED <<mergedAt, draftLink, bodyLink, draftText, bodyText, cur, published, relAt, phase, clock, shippedUnlinked, publishedMismatch, publishedEmpty>>
 
 Merge(p) ==
   /\ opened[p] /\ mergedAt[p] = 0
   /\ clock' = clock + 1 /\ mergedAt' = [mergedAt EXCEPT ![p] = clock + 1]
-  /\ UNCHANGED <<opened, note, label, cur, published, relAt, phase, shippedStale>>
+  /\ UNCHANGED <<opened, draftLink, bodyLink, draftText, bodyText, label, cur, published, relAt, phase, shippedUnlinked, publishedMismatch, publishedEmpty>>
 
-\* refuseNotesUnderPublished (release.ts:640-679): a note under a published version stays only
-\* when that version's release commit carries the pull request it names (#260).
-Stale(p, upto) == mergedAt[p] /= 0 /\ mergedAt[p] <= upto /\ note[p] \in published /\ mergedAt[p] > relAt[note[p]]
-NoStale(upto) == \A p \in PRs : ~Stale(p, upto)
-\* Every pull request merged in (LastRel, upto] has a note under cur, or the label.
-Recorded(upto) == \A p \in PRs : (mergedAt[p] > LastRel /\ mergedAt[p] <= upto) => (note[p] = cur \/ label[p])
+RecordedDraft(upto) ==
+  \A p \in PRs : (mergedAt[p] > LastRel /\ mergedAt[p] <= upto) => (draftLink[p] \/ label[p])
+RecordedBody(upto) ==
+  \A p \in PRs : (mergedAt[p] > LastRel /\ mergedAt[p] <= upto) => (bodyLink[p] \/ label[p])
 
-\* Check 1, refuseUnrecorded in openReleasePr (release.ts:583-596), over main as it is now.
+\* Check 1, refuseUnrecorded, over main as it stands when the release PR opens.
 StartRelease ==
   /\ phase = "idle" /\ cur <= MaxV
-  /\ NoStale(clock) /\ Recorded(clock)
+  /\ (draftText \/ AllowEmpty)
+  /\ (SkipCoverage \/ RecordedDraft(clock))
+  /\ bodyLink' = draftLink /\ bodyText' = draftText
   /\ phase' = "checked"
-  /\ UNCHANGED <<opened, mergedAt, note, label, cur, published, relAt, clock, shippedStale>>
+  /\ UNCHANGED <<opened, mergedAt, draftLink, draftText, label, cur, published, relAt, clock, shippedUnlinked, publishedMismatch, publishedEmpty>>
 
-\* Someone files a missing note under cur in a note-only pull request: after check 1 stops,
-\* or after check 2 stops, before a rerun.
-FixNote(p) ==
-  /\ phase \in {"idle", "merged"}
-  /\ mergedAt[p] > LastRel /\ note[p] /= cur /\ ~label[p]
-  /\ note' = [note EXCEPT ![p] = cur]
-  /\ UNCHANGED <<opened, mergedAt, label, cur, published, relAt, phase, clock, shippedStale>>
-
-\* mergeWhenGreen squash-merges the release PR onto main, after anything merged meanwhile.
 MergeRelease ==
   /\ phase = "checked"
   /\ clock' = clock + 1 /\ relAt' = [relAt EXCEPT ![cur] = clock + 1]
   /\ phase' = "merged"
-  /\ UNCHANGED <<opened, mergedAt, note, label, cur, published, shippedStale>>
+  /\ UNCHANGED <<opened, mergedAt, draftLink, bodyLink, draftText, bodyText, label, cur, published, shippedUnlinked, publishedMismatch, publishedEmpty>>
 
-\* Check 2, refuseLateUnrecorded (release.ts:606-618): the pull requests the release commit
-\* carries, and the notes on main's tip. Then the tag v<version>, pinned to the release commit.
+\* Check 2, refuseLateUnrecorded, over the body the release publishes.
 Tag ==
   /\ phase = "merged"
-  /\ NoStale(clock) /\ Recorded(relAt[cur] - 1)
+  /\ (SkipCoverage \/ RecordedBody(relAt[cur] - 1))
   /\ phase' = "tagged"
-  /\ UNCHANGED <<opened, mergedAt, note, label, cur, published, relAt, clock, shippedStale>>
+  /\ UNCHANGED <<opened, mergedAt, draftLink, bodyLink, draftText, bodyText, label, cur, published, relAt, clock, shippedUnlinked, publishedMismatch, publishedEmpty>>
 
-\* The release workflow (.github/workflows/release.yml) publishes the tagged commit.
+\* The release workflow publishes the PR body only when it equals the draft.
 Publish ==
   /\ phase = "tagged"
-  /\ shippedStale' = (shippedStale \/ ~NoStale(relAt[cur]))
+  /\ (AllowMismatch \/ (draftText = bodyText /\ draftLink = bodyLink))
+  /\ (SkipCoverage \/ RecordedBody(relAt[cur] - 1))
+  /\ publishedMismatch' = IF publishedMismatch THEN TRUE
+       ELSE IF draftText = bodyText THEN draftLink /= bodyLink ELSE TRUE
+  /\ publishedEmpty' = IF publishedEmpty THEN TRUE ELSE ~bodyText
+  /\ shippedUnlinked' = shippedUnlinked \cup
+       { p \in PRs : mergedAt[p] > LastRel /\ mergedAt[p] < relAt[cur] /\ ~bodyLink[p] /\ ~label[p] }
   /\ published' = published \cup {cur} /\ cur' = cur + 1 /\ phase' = "idle"
-  /\ UNCHANGED <<opened, mergedAt, note, label, relAt, clock>>
+  /\ bodyLink' = [p \in PRs |-> FALSE] /\ draftLink' = [p \in PRs |-> FALSE]
+  /\ bodyText' = FALSE /\ draftText' = FALSE
+  /\ UNCHANGED <<opened, mergedAt, label, relAt, clock>>
 
-Next == \/ \E p \in PRs, n \in BOOLEAN, l \in BOOLEAN : Open(p, n, l)
-        \/ \E p \in PRs : Merge(p) \/ FixNote(p)
+Next == \/ \E p \in PRs, n \in BOOLEAN : DraftEdit(p, n)
+        \/ \E p \in PRs, n \in BOOLEAN : LinkBoth(p, n)
+        \/ \E p \in PRs, l \in BOOLEAN : Open(p, l)
+        \/ \E p \in PRs : Merge(p)
         \/ StartRelease \/ MergeRelease \/ Tag \/ Publish
 Spec == Init /\ [][Next]_vars
 
-\* 9a. Every merged PR that a published release contains has a note (or the label).
-ShippedHasNote == \A p \in PRs, v \in published :
-  (mergedAt[p] /= 0 /\ mergedAt[p] < relAt[v]) => (note[p] /= 0 \/ label[p])
-\* 9b. No note sits under a version that was already published when its PR merged.
-NoNoteUnderPublished == \A p \in PRs :
-  (mergedAt[p] /= 0 /\ note[p] \in published) => mergedAt[p] < relAt[note[p]]
-\* 9b, as a release can enforce it: no published release carries such a note.
-NoReleaseOverStaleNote == ~shippedStale
+\* Every merged PR a published release carried has a body link or the label.
+ShippedHasLink == shippedUnlinked = {}
+\* A published release had equal draft and PR bodies.
+PublishedMatchesDraft == ~publishedMismatch
+\* A published release had a nonempty body.
+NoEmptyReleasePublished == ~publishedEmpty
 ====

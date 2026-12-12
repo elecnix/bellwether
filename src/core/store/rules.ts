@@ -208,6 +208,7 @@ export function matchesKnowledge(entry: KnowledgeEntry, terms: readonly string[]
     entry.description?.doNotResume ?? '',
     ...entry.names,
     ...entry.childIds,
+    entry.handle ?? '',
     entry.card.kind,
     entry.card.session,
     entry.card.host,
@@ -242,7 +243,7 @@ export function findKnowledge(entries: readonly KnowledgeEntry[], target: string
   if (exact) return exact;
   const session = sessionIdentity(target);
   const named = entries.filter((entry) => entry.card.session === target || entry.card.session === session);
-  const matches = named.length ? named : entries.filter((entry) => entry.names.includes(target) || entry.childIds.includes(target));
+  const matches = named.length ? named : entries.filter((entry) => entry.names.includes(target) || entry.childIds.includes(target) || entry.handle === target);
   return [...matches].sort(compareKnowledge)[0];
 }
 

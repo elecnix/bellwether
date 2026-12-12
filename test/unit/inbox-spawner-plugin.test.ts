@@ -148,3 +148,52 @@ test('a start whose card names the machine id reaches the spawner although the h
   await wrong.handleStart({ type: 'start', id: 's_b', key: 'c2:1', card: 'c2', agent: 'claude:8d93', harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: 'ffffffffffffffffffffffffffffffff', by: 'person', why: 'answer', at: 2 });
   assert.equal(refused.find((frame) => frame['type'] === 'start-refused')?.['reason'], 'not allowed');
 });
+
+test("a hello keeps this machine's machine id after a Bonjour rename, under the label the pairing approved", () => {
+  const dir = home();
+  const id = '0123456789abcdef0123456789abcdef';
+  const spawner = new InboxSpawner({
+    stateDir: dir,
+    env: { YOUR_ATTENTION_HOME: dir },
+    home: dir,
+    // macOS appended a number to the name after a collision, and a restart paired for the old one.
+    hostname: 'MacBookPro-de-Nicolas-7177',
+    machineId: id,
+    machines: () => [],
+    resume: async () => ({ outcome: 'resumed' }),
+    status: () => {},
+    signal: new AbortController().signal,
+    WebSocket: globalThis.WebSocket,
+  });
+  const pairing = { url: 'http://inbox.test', token: 't', id: 's1', hosts: ['MacBookPro-de-Nicolas-6344', 'hawthorne'], machines: [{ host: 'MacBookPro-de-Nicolas-6344', id }] };
+  assert.deepEqual(spawner.helloMachines(pairing), [{ host: 'MacBookPro-de-Nicolas-6344', id }], 'the id rides under the label the person approved');
+  assert.deepEqual(spawner.helloHosts(pairing), ['MacBookPro-de-Nicolas-6344'], 'the approved label stands in for the name today, so the id is not dropped from the hello');
+  assert.deepEqual(spawner.helloMachines({ ...pairing, machines: [{ host: 'MacBookPro-de-Nicolas-6344', id: 'ffffffffffffffffffffffffffffffff' }] }), [], 'a machine id the pairing did not approve is left out');
+  const sibling = new InboxSpawner({ stateDir: dir, env: { YOUR_ATTENTION_HOME: dir }, home: dir, hostname: 'MacBookPro-de-Nicolas-7177', machineId: id, machines: () => ['hawthorne'], resume: async () => ({ outcome: 'resumed' }), status: () => {}, signal: new AbortController().signal, WebSocket: globalThis.WebSocket });
+  assert.deepEqual(sibling.helloHosts({ ...pairing, hosts: ['hawthorne'], machines: [{ host: 'MacBookPro-de-Nicolas-6344', id }] }), ['hawthorne'], 'a label outside the approved hosts is never sent');
+});
+
+test('the spawner keeps its pairing when the inbox answers at another address with the same id', async () => {
+  const dir = home();
+  const answers: Record<string, unknown> = { 'http://127.0.0.1:4815': { id: 'db9abc9cda69f5b8' }, 'http://192.168.2.165:4815': { id: 'other' } };
+  const fetch = async (url: URL | RequestInfo, _init?: RequestInit) => {
+    const body = answers[new URL(String(url)).origin];
+    return new Response(JSON.stringify(body ?? {}), { status: body === undefined ? 500 : 200, headers: { 'content-type': 'application/json' } });
+  };
+  const spawner = new InboxSpawner({
+    stateDir: dir,
+    env: { YOUR_ATTENTION_HOME: dir },
+    home: dir,
+    machineId: '0123456789abcdef0123456789abcdef',
+    machines: () => [],
+    fetch,
+    resume: async () => ({ outcome: 'resumed' }),
+    status: () => {},
+    signal: new AbortController().signal,
+    WebSocket: globalThis.WebSocket,
+  });
+  const pairing = { url: 'http://192.168.2.165:4815', token: 't', id: 's1', hosts: ['hawthorne'], inbox: 'db9abc9cda69f5b8' };
+  assert.equal(await spawner.sameInbox(pairing, 'http://127.0.0.1:4815'), true, 'a restart moved the address of the same inbox');
+  assert.equal(await spawner.sameInbox({ ...pairing, inbox: undefined }, 'http://127.0.0.1:4815'), false, 'a pairing made before the id was kept asks again');
+  assert.equal(await spawner.sameInbox(pairing, 'http://192.168.2.165:4815'), false, 'another inbox at the old address is not this one');
+});

@@ -56,6 +56,8 @@ export interface AgentFacts {
   childIds: string[];
   /** Every name a record or the knowledge entry gives it, beside herdr's. */
   names: string[];
+  /** The handle the session signs with, from its record or its knowledge entry (issue #798). */
+  handle?: string;
   knowledge?: { key: string; text?: string; repo?: string; branch?: string };
   reach: AgentReach;
 }
@@ -101,8 +103,8 @@ function fieldTexts(agent: AgentFacts): Record<SearchField, string[]> {
   const optional = (...values: (string | undefined)[]): string[] => values.filter((value): value is string => Boolean(value));
   return {
     tab: optional(agent.tabLabel),
-    name: optional(agent.name, ...agent.names),
-    id: optional(...agent.childIds, agent.session, agent.paneId, agent.tabId, agent.knowledge?.key),
+    name: optional(agent.name, agent.handle, ...agent.names),
+    id: optional(agent.handle, ...agent.childIds, agent.session, agent.paneId, agent.tabId, agent.knowledge?.key),
     place: optional(agent.cwd, agent.knowledge?.repo, agent.knowledge?.branch, agent.workspaceLabel),
     knowledge: optional(agent.knowledge?.text),
     machine: optional(agent.host),
@@ -251,10 +253,12 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
   const entry = session ? sources.knowledge.find((candidate) => sameSession(session, candidate.card.session)) : undefined;
   const childIds: string[] = [];
   const names: string[] = [];
+  const handles: string[] = [];
   for (const { child } of holders) {
     pushOnce(childIds, child.id);
     pushOnce(names, child.name);
     pushOnce(names, (child as ChildRecord & { agentName?: string }).agentName);
+    pushOnce(handles, child.handle);
   }
   for (const child of freed) {
     pushOnce(childIds, child.id);
@@ -262,6 +266,8 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
   }
   for (const id of entry?.childIds ?? []) pushOnce(childIds, id);
   for (const name of entry?.names ?? []) pushOnce(names, name);
+  pushOnce(handles, entry?.handle);
+  const handle = handles[0];
   const knowledge = entry
     ? { key: entry.key, ...(entry.description?.text ? { text: entry.description.text } : {}), ...(entry.card.repo ? { repo: entry.card.repo } : {}), ...(entry.card.branch ? { branch: entry.card.branch } : {}) }
     : undefined;
@@ -280,6 +286,7 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
     ...(pane.cwd ? { cwd: pane.cwd } : {}),
     childIds,
     names,
+    ...(handle ? { handle } : {}),
     ...(knowledge ? { knowledge } : {}),
     reach: reachOf(sources, host, pane, holders, childIds),
   };
@@ -370,7 +377,7 @@ export function describeSearch(query: string, hits: readonly AgentHit[], gathere
     lines.push('');
     lines.push(`${at + 1}. ${agent.name ?? agent.names[0] ?? agent.tabLabel ?? agent.paneId}  ${agent.kind ?? 'unknown harness'}  ${agent.status}  on ${where}  pane ${agent.paneId}${agent.tabLabel ? `  tab "${agent.tabLabel}"` : ''}  score ${hit.score.toFixed(2)}, matched ${hit.matched.join(', ')}`);
     lines.push(`   ${reachLine(agent)}`);
-    const ids = [...(agent.childIds.length ? [`child id ${agent.childIds.join(', ')}`] : []), ...(agent.session ? [`session ${agent.session}`] : [])];
+    const ids = [...(agent.childIds.length ? [`child id ${agent.childIds.join(', ')}`] : []), ...(agent.handle ? [`handle ${agent.handle}`] : []), ...(agent.session ? [`session ${agent.session}`] : [])];
     if (ids.length) lines.push(`   ${ids.join('; ')}`);
     const place = [agent.cwd, agent.knowledge?.repo ? `${agent.knowledge.repo}${agent.knowledge.branch ? ` on ${agent.knowledge.branch}` : ''}` : undefined, agent.workspaceLabel ? `workspace ${agent.workspaceLabel}` : undefined].filter(Boolean);
     if (place.length) lines.push(`   ${place.join('; ')}`);

@@ -101,7 +101,7 @@ test('a parent grants depth to its child through the depth field', async (t) => 
 
 test('a session that patches its own depth or watch is refused, with the field and the actor', async (t) => {
   const { a, b } = await tree(t);
-  await assert.rejects(patch(b, { depth: { levels: 1 } }), /^Error: Field depth, from this session about itself: refused\. A ceiling is a parent's grant to a child, and no session raises its own\. Ask with agent_request_depth.*Nothing changed\.$/s);
+  await assert.rejects(patch(b, { depth: { levels: 1 } }), /^Error: Field depth, from this session about itself: refused\. A ceiling is a parent's grant to a child, and no session with a parent raises its own\. Ask with agent_request_depth.*Nothing changed\.$/s);
   await assert.rejects(patch(b, { agent: 'reviewer', depth: { levels: 1 } }), /Field depth, from this session about itself: refused/, 'its own name patches the session itself');
   await assert.rejects(patch(b, { watch: { stuck_minutes: 1 } }), /^Error: Field watch, from this session about itself: refused\. The watcher reads the thresholds from your parent's record of you/);
   assert.equal(record(a, 'child-b').maxDepth, 2);

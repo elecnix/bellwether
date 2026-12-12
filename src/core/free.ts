@@ -138,6 +138,15 @@ export function freedNotice(entry: FreedChild): string {
 }
 
 /**
+ * What a caller hears when it asks to change the launch of a peer it freed:
+ * the account a session runs on is its own to change, and the caller asks it
+ * to with the peer address the freeing gave it (issue #799).
+ */
+export function peerLaunchNotice(entry: FreedChild): string {
+  return `${freedNotice(entry)} A launch is its own to change: it runs agent_restart with via none to leave its route, or via a route to take one, and you ask it with peer_send to ${entry.id}.`;
+}
+
+/**
  * How a reply opens when a message reached a peer rather than a child, so
  * neither the sender nor a later reader takes a peer's session for a child's.
  * It names the freeing, because the relationship is what changed (issue #262).
@@ -479,7 +488,7 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   // A written entry keeps the stage that turned the child into a peer: the
   // address it answers to from now on, and who let it go (issue #501). A far
   // child's entry is written by its own machine, which records the freeing there.
-  if (host === LOCAL_HOST) learnFreed(cardOfChild(child), { peer: { address: child.id, name: child.name }, by: { address: by, name: byName, host: LOCAL_HOST }, at });
+  if (host === LOCAL_HOST) learnFreed(cardOfChild(child), { peer: { address: child.id, name: child.name }, by: { address: by, name: byName, host: LOCAL_HOST }, at }, { launch: true });
   // The child leaves the registry. Its history keeps who it was, and nothing of its briefs, events or reports.
   const entry: FreedChild = { id: child.id, name: child.name, kind: child.kind, harness: child.harness, host, ...(child.cwd ? { cwd: child.cwd } : {}), startedAt: child.startedAt, ...(child.session ? { session: child.session } : {}), paneId: child.paneId, freedAt: at, freedBy: asked === 'child' ? child.id : by, ...(whyItLeft ? { reason: whyItLeft } : {}) };
   mutateParent(record.id, (kept) => {

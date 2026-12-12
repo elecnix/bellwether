@@ -1285,7 +1285,7 @@ function knowledgeResultLines(entry: KnowledgeEntry): string[] {
     ...(entry.contextTokens === undefined ? [] : [`a resume loads about ${Math.round(entry.contextTokens / 1000)}k tokens`]),
   ];
   lines.push(`  ${facts.join('; ')}`);
-  const harness = `${entry.card.kind}${entry.card.route ? ` on route ${entry.card.route}` : ''}${entry.card.model ? `, ${entry.card.model.provider}/${entry.card.model.model}` : ''}`;
+  const harness = `${entry.card.kind}${entry.card.route ? ` on route ${entry.card.route}${entry.card.routeTier ? ` at tier ${entry.card.routeTier}` : ''}` : ''}${entry.card.model ? `, ${entry.card.model.provider}/${entry.card.model.model}` : ''}`;
   const place = [harness, ...(entry.card.repo ? [`${entry.card.repo}${entry.card.branch ? ` on ${entry.card.branch}` : ''}`] : []), ...(entry.card.host ? [`machine ${entry.card.host}`] : []), entry.card.cwd].filter(Boolean);
   lines.push(`  ${place.join('; ')}`);
   const newest = entry.lineage[0];

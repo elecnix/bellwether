@@ -77,8 +77,11 @@ export interface KnowledgeCard {
   /** The repository and branch, which place the session for a reader. */
   repo?: string;
   branch?: string;
-  /** The launcher route and the model pair, when the record knew them. */
+  /** The launcher route the session last started on, when the record knew it. */
   route?: string;
+  /** The tier the route's launcher was given, so a resume on that route keeps it rather than the route's default. */
+  routeTier?: string;
+  /** The model pair, when the record knew them. */
   model?: { provider: string; model: string };
 }
 

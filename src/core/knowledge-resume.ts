@@ -16,7 +16,7 @@ import { copyVerified } from './carry.ts';
 import type { NoticeOutcome } from './delivery.ts';
 import { HerdrClient, resolveSocketPath } from './herdr-client.ts';
 import { harnessNamed, resolveTranscript } from './harnesses/index.ts';
-import { beginConsultation, cardOfChild, endConsultation, learnCard, learnConsulted, learnTranscript } from './knowledge-lineage.ts';
+import { beginConsultation, cardOfChild, endConsultation, learnCard, learnConsulted, learnLaunch, learnTranscript } from './knowledge-lineage.ts';
 import { acquired } from './authority.ts';
 import { firstPlacement } from './placement.ts';
 import { firstRun, runOpens, sessionSeen } from './incarnation.ts';
@@ -38,6 +38,7 @@ import { exportSession, probeHarness } from './session-state.ts';
 import type { SessionBundle, WrittenFile } from './session-state.ts';
 import { hostName } from './spawn.ts';
 import { store } from './store/index.ts';
+import { BARE } from './routes.ts';
 import { findKnowledge } from './store/rules.ts';
 import type { ChildRecord } from './types.ts';
 
@@ -300,6 +301,16 @@ export interface KnowledgeResumeRequest {
   acceptUndescribed?: boolean;
   /** The prompt the child reads after the notice. */
   prompt?: string;
+  /**
+   * The route the consultation starts on, or `none` to take it off the route
+   * its card names. Without it the card's route applies, which is where the
+   * session last ran (issue #799).
+   */
+  via?: string;
+  /** The tier on a route, or the harness's model on a bare start. */
+  model?: string;
+  /** The pi provider for a bare pi start, which a pi session leaving a route needs. */
+  provider?: string;
 }
 
 /** Whether this machine can start a movable harness at all. */
@@ -400,6 +411,22 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
   // file the check found; one that reopens by id keeps its id, and reads the
   // copy from the folder it now runs in.
   const session = consultedSession(entry.card.kind, entry.card.session, { ...(copied ? { copiedFile: copied.sessionFile } : {}), ...(transcriptNow(entry).path ? { found: transcriptNow(entry).path } : {}) });
+  // A caller that names a route changes the account the consultation starts on:
+  // `via none` takes it off the route its card names, and a route takes it onto
+  // that one. Without either, the card's launch applies, as before (issue #799).
+  const via = request.via?.trim() || undefined;
+  const launch: { via?: string; model?: string; provider?: string } = via === undefined
+    ? {
+        ...(entry.card.route ? { via: entry.card.route } : {}),
+        // A route's tier belongs to the session's launch, so a resume on the card's
+        // route starts on that tier rather than on the route's default (issue #802).
+        ...(entry.card.model ? { model: entry.card.model.model, provider: entry.card.model.provider } : entry.card.routeTier ? { model: entry.card.routeTier } : {}),
+      }
+    : {
+        via,
+        ...(request.model ? { model: request.model } : via === BARE && entry.card.model ? { model: entry.card.model.model } : {}),
+        ...(request.provider ? { provider: request.provider } : via === BARE && entry.card.model ? { provider: entry.card.model.provider } : {}),
+      };
   try {
     const resumed = await resumeChild(
       deps.client,
@@ -410,13 +437,15 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
         notice,
         inbox: deps.inbox,
         from: request.caller.address,
-        ...(entry.card.route ? { via: entry.card.route } : {}),
-        ...(entry.card.model ? { model: entry.card.model.model, provider: entry.card.model.provider } : {}),
+        ...launch,
         ...hooks,
       },
       hooks.signal,
     );
     learnConsulted(entry.card, { address: request.caller.address, name: request.caller.name, host: request.caller.host }, at);
+    // The card follows the launch the consultation started on, so the next
+    // resume replays the account this one had (issue #799).
+    learnLaunch(entry.key, resumed.child);
     if (copied) {
       // The card keeps the folder and the transcript the session runs with now,
       // so the next reader finds it there rather than in the folder the copy left.
@@ -566,7 +595,7 @@ export async function knowledgeResumeForRelay(deps: RelayConsultDeps, ask: Relay
         depth: ask.depth,
         ...(cwd ? { cwd } : {}),
         session,
-        ...(entry.card.route ? { route: { name: entry.card.route } } : {}),
+        ...(entry.card.route ? { route: { name: entry.card.route, ...(entry.card.routeTier ? { tier: entry.card.routeTier } : {}) } } : {}),
         ...(entry.card.model ? { model: { provider: entry.card.model.provider, id: entry.card.model.model } } : {}),
       },
       { ...(deps.herdrSession ? { herdrSession: deps.herdrSession } : {}), ...(deps.hooks ? { hooks: deps.hooks } : {}), ...(deps.connect ? { connect: deps.connect } : {}), machine: 'this machine' },

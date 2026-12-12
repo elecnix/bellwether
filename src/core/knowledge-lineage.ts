@@ -65,6 +65,7 @@ export function cardOfChild(child: Pick<ChildRecord, 'kind' | 'session' | 'cwd' 
     cwd: child.cwd ?? '',
     ...place,
     ...(child.route ? { route: child.route.name } : {}),
+    ...(child.route?.tier ? { routeTier: child.route.tier } : {}),
     ...(child.model ? { model: { provider: child.model.provider, model: child.model.id } } : {}),
   };
 }
@@ -183,7 +184,7 @@ export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName
     if (child.agentName) rememberName(kept, child.agentName);
     rememberHandle(kept, child.handle);
     rememberChildId(kept, child.id);
-    keepCard(kept, cardOfChild(child));
+    keepCard(kept, cardOfChild(child), 'record');
     // A consultation is already the newest stage, and it says who asked for it.
     if (kept.consulting?.childId === child.id) return;
     addStage(kept, relationOf(kind, who, child.startedAt));
@@ -214,11 +215,11 @@ export function learnOwn(parent: Held & Pick<ParentRecord, 'cwd' | 'host' | 'mac
  * peer address it answers to from now on, and the address of the session that
  * freed it, so a reader can tell a freed agent from a child of a live parent.
  */
-export function learnFreed(card: KnowledgeCard, freed: { peer: { address: string; name?: string }; by: Relater; at: string; machine?: string }): KnowledgeEntry | undefined {
+export function learnFreed(card: KnowledgeCard, freed: { peer: { address: string; name?: string }; by: Relater; at: string; machine?: string }, options: { launch?: boolean } = {}): KnowledgeEntry | undefined {
   const key = knowledgeKey(card.kind, card.session);
   if (!store().knowledge(key)) return undefined;
   return store().updateKnowledge(key, (kept) => {
-    keepCard(kept, card);
+    keepCard(kept, card, options.launch ? 'record' : 'part');
     if (freed.peer.name) rememberName(kept, freed.peer.name);
     rememberChildId(kept, freed.peer.address);
     addStage(kept, relationOf('freed', { address: freed.peer.address, name: freed.peer.name ?? freed.peer.address, host: freed.by.host }, freed.at, { by: freed.by.address, machine: freed.machine ?? freed.by.host }));
@@ -247,11 +248,11 @@ export function learnConsulted(card: KnowledgeCard, who: Relater, at: string): K
  * `inbox` for a person's answer; and the card. The watcher may write the same
  * stage when it learns the child's session, and the two copies become one.
  */
-export function learnResumed(card: KnowledgeCard, holder: Relater, at: string, why: { by: string; card?: string }): KnowledgeEntry | undefined {
+export function learnResumed(card: KnowledgeCard, holder: Relater, at: string, why: { by: string; card?: string }, options: { launch?: boolean } = {}): KnowledgeEntry | undefined {
   if (!card.session) return undefined;
   const entry = ensureEntry(card);
   return store().updateKnowledge(entry.key, (kept) => {
-    keepCard(kept, card);
+    keepCard(kept, card, options.launch ? 'record' : 'part');
     addStage(kept, relationOf('resumed', holder, at, { by: why.by, ...(why.card ? { card: why.card } : {}) }));
   });
 }
@@ -328,8 +329,37 @@ function addStage(entry: KnowledgeEntry, relation: KnowledgeRelation): void {
   addRelation(entry, relation);
 }
 
-/** Keep the card current as the record learns more: the route, the model pair, the folder. */
-function keepCard(entry: KnowledgeEntry, card: KnowledgeCard): void {
+/**
+ * Put a launch that a restart or a resume chose on an entry's card, so a later
+ * resume replays the account the session runs on and never one it left. The
+ * entry's other fields stay as they are, and a launch for a session no entry
+ * describes writes nothing.
+ */
+export function learnLaunch(key: string, launch: Pick<ChildRecord, 'route' | 'model'>): KnowledgeEntry | undefined {
+  if (!store().knowledge(key)) return undefined;
+  return store().updateKnowledge(key, (kept) => {
+    if (launch.route) {
+      kept.card.route = launch.route.name;
+      if (launch.route.tier) kept.card.routeTier = launch.route.tier;
+      else delete kept.card.routeTier;
+    } else {
+      delete kept.card.route;
+      delete kept.card.routeTier;
+    }
+    if (launch.route || !launch.model) delete kept.card.model;
+    else kept.card.model = { provider: launch.model.provider, model: launch.model.id };
+  });
+}
+
+/**
+ * Keep the card current as the record learns more: the route, the model pair,
+ * the folder. `record` says the card was built from the record that decides how
+ * the session starts, so a route or model the record no longer names leaves the
+ * card too: a resume must never replay a route the session has left (issue
+ * #799). `part` is a card that says nothing about the launch, and it leaves the
+ * two as they are.
+ */
+function keepCard(entry: KnowledgeEntry, card: KnowledgeCard, launch: 'record' | 'part' = 'part'): void {
   const kept = entry.card;
   entry.card = {
     ...kept,
@@ -340,8 +370,14 @@ function keepCard(entry: KnowledgeEntry, card: KnowledgeCard): void {
     ...(card.repo ? { repo: card.repo } : {}),
     ...(card.branch ? { branch: card.branch } : {}),
     ...(card.route ? { route: card.route } : {}),
+    ...(card.routeTier ? { routeTier: card.routeTier } : {}),
     ...(card.model ? { model: card.model } : {}),
   };
+  if (launch === 'record') {
+    if (!card.route) delete entry.card.route;
+    if (!card.routeTier) delete entry.card.routeTier;
+    if (!card.model) delete entry.card.model;
+  }
 }
 
 /**

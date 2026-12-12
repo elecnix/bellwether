@@ -268,7 +268,11 @@ async function harness(overrides: Partial<World> = {}) {
     if (line.includes('git/ref/heads/bellwether-')) return { code: 1, stdout: '', stderr: 'Not Found' };
     if (line.includes('repos/elecnix/claude-plugins/git/ref/heads/main')) return ok('base2\n');
     if (line.includes('git/ref/heads/main')) return ok('base1\n');
-    if (line.startsWith('tar -xzOf')) return ok('export const DAEMON_PROTOCOL = 2;\n');
+    if (line.startsWith('tar -xzOf')) {
+      return args.at(-1) === 'package/dist/daemon/protocol.js'
+        ? ok('export const DAEMON_PROTOCOL = 2;\n')
+        : { code: 2, stdout: '', stderr: `tar: ${args.at(-1)}: not found in archive` };
+    }
     if (line.startsWith('npm pack')) return ok(JSON.stringify([{ filename: 'elecnix-bellwether-0.1.4.tgz' }]));
     if (line.startsWith('npm install --global')) {
       const prefix = args[args.indexOf('--prefix') + 1]!;
@@ -547,6 +551,56 @@ test('a protocol change is announced before the tag goes out, because the tag pu
   const notice = events.indexOf(`log: ${publishNotice({ from: 2, to: 3 })}`);
   const push = events.indexOf('git push origin refs/tags/v0.1.4');
   assert.ok(notice >= 0 && push > notice, events.join('\n'));
+});
+
+test('a modern published tarball reads the protocol at the commit its build metadata names', async () => {
+  const h = await harness({ mainVersion: '0.1.4', publishOnGreen: false });
+  const commit = relSha('0.1.3').slice(0, 40);
+  const run = h.deps.run;
+  h.deps.run = async (cmd, args, options) => {
+    if (cmd === 'tar' && args.at(-1) === 'package/dist/build.json') {
+      await run(cmd, args, options);
+      return { code: 0, stdout: JSON.stringify({ commit }), stderr: '' };
+    }
+    if (cmd === 'git' && args.join(' ') === `show ${commit}:src/daemon/protocol.ts`) {
+      await run(cmd, args, options);
+      return { code: 0, stdout: 'export const DAEMON_PROTOCOL = 3;\n', stderr: '' };
+    }
+    return run(cmd, args, options);
+  };
+  const outcome = await release({ version: '0.1.4', pollMs: 10, serveTimeoutMs: 30 }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  assert.ok(!('protocolChange' in outcome), 'the protocol read at the published commit is compared, not the current file');
+  assert.ok(h.calls.some((call) => call.startsWith('tar -xzOf') && call.endsWith(' package/dist/build.json')), h.calls.join('\n'));
+  assert.ok(h.calls.includes(`git fetch --quiet origin ${commit}`), h.calls.join('\n'));
+  assert.ok(h.calls.includes(`git show ${commit}:src/daemon/protocol.ts`), h.calls.join('\n'));
+  assert.ok(!h.calls.some((call) => call.startsWith('tar -xzOf') && call.endsWith(' package/dist/daemon/protocol.js')), 'the modern path does not read the legacy file');
+});
+
+test('an older published tarball falls back to its bundled protocol module', async () => {
+  const h = await harness({ mainVersion: '0.1.4', publishOnGreen: false });
+  const outcome = await release({ version: '0.1.4', pollMs: 10, serveTimeoutMs: 30 }, h.deps);
+  assert.equal(outcome.state, 'awaiting-approval');
+  assert.deepEqual(outcome.protocolChange, { from: 2, to: 3 });
+  const modern = h.calls.findIndex((call) => call.startsWith('tar -xzOf') && call.endsWith(' package/dist/build.json'));
+  const legacy = h.calls.findIndex((call) => call.startsWith('tar -xzOf') && call.endsWith(' package/dist/daemon/protocol.js'));
+  assert.ok(modern >= 0 && legacy > modern, 'the modern source is tried before the legacy fallback is read');
+  assert.ok(!h.calls.some((call) => call.startsWith('git show ') && call.includes(':src/daemon/protocol.ts')), 'the legacy path needs no git source read');
+});
+
+test('a published tarball with neither metadata source stops with the version and both missing paths', async () => {
+  const h = await harness({ mainVersion: '0.1.4' });
+  const run = h.deps.run;
+  h.deps.run = async (cmd, args, options) => {
+    if (cmd === 'tar') return { code: 2, stdout: '', stderr: `tar: ${args.at(-1)}: not found in archive` };
+    return run(cmd, args, options);
+  };
+  const error = await release({ version: '0.1.4' }, h.deps).then(() => undefined, (caught: unknown) => caught);
+  assert.ok(error instanceof ReleaseError, String(error));
+  assert.match(error.message, /@elecnix\/bellwether@0\.1\.3/);
+  assert.match(error.message, /package\/dist\/build\.json/);
+  assert.match(error.message, /package\/dist\/daemon\/protocol\.js/);
+  assert.ok(!h.calls.some((call) => call.startsWith('git tag') || call.startsWith('git push origin refs/tags/')), 'no tag went out without the comparison');
 });
 
 test('a tag already pushed whose run is still going is watched, and the release goes on once npm serves it', async () => {

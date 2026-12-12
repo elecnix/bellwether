@@ -10,6 +10,7 @@
 // pushes one, and the extension hands it to pi.sendMessage as a steered
 // message, so nothing is typed into the child's pane. It tells the daemon
 // once pi holds it, and again at message_end, when the model has it.
+import { piGateway, type PiModel } from './gateway.ts';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DaemonClient } from '../../daemon/client.ts';
@@ -32,7 +33,8 @@ import { composeWatchEvent, composeWatchFlush, type WatchPushEvent } from '../..
 interface PiContext {
   isIdle(): boolean;
   /** The model the session runs on now. It changes with /model, so it is read at each call. */
-  model?: { provider: string; id: string };
+  model?: PiModel;
+  modelRegistry?: { isUsingOAuth(model: PiModel): boolean };
   sessionManager: { getSessionId(): string; getCwd(): string; getSessionName?(): string | undefined; getEntries?(): unknown[] };
 }
 /** A message as pi records it: a custom one carries the extension's customType and details. */
@@ -61,6 +63,8 @@ interface ToolResult {
   details: unknown;
 }
 interface PiApi {
+  /** The model of this session changed, as with /model. */
+  on(event: 'model_select', handler: (event: unknown, ctx: PiContext) => void | Promise<void>): void;
   on(event: 'session_start' | 'session_shutdown', handler: (event: unknown, ctx: PiContext) => void | Promise<void>): void;
   on(event: 'message_end', handler: (event: { message: PiMessage }, ctx: PiContext) => void | Promise<void>): void;
   /** pi 0.84.4 and later: a blocking ctx.ui dialog opened or closed. Older pi never fires them. */
@@ -371,6 +375,7 @@ export default function bellwether(pi: PiApi): void {
     try {
       daemon = await DaemonClient.start({
         harness: 'pi',
+        gateway: piGateway(ctx),
         session: ctx.sessionManager.getSessionId(),
         cwd: ctx.sessionManager.getCwd(),
         host: hostName() || os.hostname(),
@@ -425,6 +430,9 @@ export default function bellwether(pi: PiApi): void {
   // awaits each extension's handler in load order, and a name is minted by an
   // extension loaded from settings, after this one from the command line. The
   // name arrives here, and the record a viewer reads takes it at once.
+  // A /model switch can move this session to another gateway (issue #813).
+  pi.on('model_select', (_event, ctx) => daemon?.setGateway(piGateway(ctx)));
+
   pi.on('session_info_changed', async (event) => {
     if (!daemon) return;
     const agentName = ownAgentName(event?.name, process.env['PI_AGENT_NAME']);

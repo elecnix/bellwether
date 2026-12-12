@@ -651,6 +651,11 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     'relay-depth': "The daemon on a child's machine writes a depth grant from the parent on another machine, once by its request id, and never lowers the ceiling its spawns check.",
   }, [770]),
+  // Each adapter reports the gateway its session's requests go through (issue #813).
+  ...brought('request', 6, '0.1.38', {
+    'gateway': "A session's adapter says which gateway its model requests go through now, as when pi changes model.",
+    'relay-gateways': "A parent's agent_list asks the daemon on a child's machine which gateway each child there reports.",
+  }, [815]),
   // A parent's agent_stop of a child on another machine asks that machine's
   // daemon for the departure check before it closes anything (issue #717). A
   // far daemon that predates it has no workflows to stop, so the parent skips it.

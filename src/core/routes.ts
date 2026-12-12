@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ChannelChange } from './types.ts';
+import { launcherGateway, loadGateways } from './gateway-plugins.ts';
 import { harnessFor } from './harnesses/index.ts';
 import { piAgentDir } from './pi-extension.ts';
 import type { RouteSettings } from './harnesses/types.ts';
@@ -328,9 +329,13 @@ export function resolveRoute(request: RouteRequest, routes: RoutesFile): Resolve
 export function resolveRouteHere(request: RouteRequest, machine?: string): PlacedRoute {
   const routes = routesFor(request.via?.trim() || undefined);
   const resolved = resolveRoute({ ...request, ...(machine ? { machine } : {}) }, routes);
+  const config = resolved.route ? routeConfig(routes, resolved.route, request.name) : undefined;
+  // A launcher that a gateway plugin claims says where the child's requests go until its adapter does (issue #813).
+  const launcher = config?.launcher[0];
+  if (resolved.route && launcher && launcherGateway(launcher, loadGateways())) resolved.route.launcher = path.basename(launcher);
   return {
     ...resolved,
-    ...(resolved.route ? { config: routeConfig(routes, resolved.route, request.name) } : {}),
+    ...(config ? { config } : {}),
     machine: LOCAL_HOST,
     file: routes.file,
     names: Object.keys(routes.routes),

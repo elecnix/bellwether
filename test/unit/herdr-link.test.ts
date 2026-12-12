@@ -50,7 +50,7 @@ test("a session's own pane is in the herdr its hello named, and a hello that nam
   assert.equal(ownPaneHerdr({ herdrSocket: '/run/herdr/one.sock' }), '/run/herdr/one.sock');
   assert.equal(ownPaneHerdr({}), undefined);
   // The modules that follow a session's own pane take it from here, and read no hello's socket of their own.
-  for (const file of ['core/pane-claims.ts', 'core/relay-records.ts', 'daemon/relay-judge.ts', 'daemon/service.ts', 'daemon/server.ts', 'core/adopt-shell.ts', 'core/machine-config.ts', 'core/schedule-holder.ts', 'integrations/tools.ts', 'cli.ts', 'core/workflows.ts']) assert.doesNotMatch(fs.readFileSync(path.join(SRC, file), 'utf8'), /\.herdrSocket\b|herdrSocket\??:/, file);
+  for (const file of ['core/pane-claims.ts', 'core/relay-records.ts', 'daemon/relay-judge.ts', 'daemon/service.ts', 'daemon/server.ts', 'core/adopt-shell.ts', 'core/machine-config.ts', 'core/schedule-holder.ts', 'core/child-tree.ts', 'integrations/tools.ts', 'cli.ts', 'core/workflows.ts']) assert.doesNotMatch(fs.readFileSync(path.join(SRC, file), 'utf8'), /\.herdrSocket\b|herdrSocket\??:/, file);
 });
 
 test('live children name the herdr; with none, the hello; with no hello here, the machine file', () => {

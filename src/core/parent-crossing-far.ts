@@ -14,6 +14,7 @@
 // A daemon that predates one answers nothing it knows, and the source refuses
 // the crossing by name with the release that brings it, as every far command
 // does.
+import type { TreeAnswer, TreeRequest } from './child-tree.ts';
 import type { MachineResolver } from './machine.ts';
 import { runRemoteBellwether } from './ssh.ts';
 import type { CrossFile, ParentRecord } from './types.ts';
@@ -53,6 +54,8 @@ export interface CrossingFar {
   tell(host: string, parentId: string, servedFrom: { host: string; machineId?: string }, ids: string[]): Promise<void>;
   state(host: string, parentId: string): Promise<CrossStateAnswer>;
   abandon(target: string, parentId: string): Promise<void>;
+  /** One step of a child's own list moving with it (issue #817, child-tree.ts). */
+  tree(host: string, request: TreeRequest): Promise<TreeAnswer>;
 }
 
 /** One JSON line back from a far command, as the move verbs answer. */
@@ -94,5 +97,6 @@ export function crossingFar(options: { timeoutMs?: number; resolve?: MachineReso
     abandon: async (target, parentId) => {
       await call(target, 'abandon', { parentId }, bound, resolve);
     },
+    tree: (host, request) => call<TreeAnswer>(host, 'tree', { request }, bound, resolve),
   };
 }

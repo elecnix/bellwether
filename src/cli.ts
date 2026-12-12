@@ -943,7 +943,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
   { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
   { verb: 'move-probe', text: '  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH' },
-  { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon   the machine side of a parent session\'s crossing (issue #383): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
+  { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon|crossing-tree   the machine side of a parent session\'s crossing (issue #383) and of a child\'s own list (issue #817): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
 ];
 
 const HELP_REGISTRY: HelpLine[] = [
@@ -1726,7 +1726,7 @@ async function moveVerb(verb: MoveVerb): Promise<number> {
 }
 
 /** The machine side of a parent session's crossing, which the source's daemon runs here over SSH (issue #383). */
-const CROSSING_VERBS = ['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon'] as const;
+const CROSSING_VERBS = ['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon', 'crossing-tree'] as const;
 type CrossingVerb = (typeof CROSSING_VERBS)[number];
 
 export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): Promise<unknown> {
@@ -1769,6 +1769,9 @@ export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): P
       const record = readParent(String(body['parentId'] ?? ''));
       return { state: record ? (record.releasedAt ? 'released' : 'live') : 'none' };
     }
+    case 'crossing-tree':
+      // The daemon runs the step, because the registry it changes is the daemon's.
+      return JSON.parse(await daemonCrossing({ type: 'crossing-tree', request: body['request'] }) || '{}');
     case 'crossing-abandon':
       dropStagedCross(String(body['parentId'] ?? ''));
       return { dropped: true };

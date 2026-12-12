@@ -239,6 +239,7 @@ export const parentTools: ToolDefinition[] = [
     schema: {
       type: 'object',
       properties: {
+        child: { type: 'string', description: 'A child of this session by name, id or pane, and nothing else: one that matches no child refuses the call. Use it or target.' },
         target: { type: 'string', description: 'What to restart: a child name, id or pane, a parent session id or pane, or a live agent no registry holds by its pane id, its herdr name or its session id. Omit it to restart this session.' },
         wait_seconds: { type: 'number', description: 'How long to wait for the target\'s turn to end before refusing. Defaults to 30, and is held under 45 so the call can still answer. A pane no registry holds is restarted when the wait runs out, and the reply says its turn was cut.' },
         via: { type: 'string', description: 'Restart the target through this route from the routes file of the machine it runs on, or none to restart it bare, on the same session either way. A target on another machine resolves the route there, against its own file. Omit it to keep the route it runs on. A parent session that leaves a route starts bare, with a model of its own, because a harness resumes a session on the model its own file saved.' },

@@ -27,6 +27,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DAEMON_INSTANCE, where, type CarryDeps } from './carry.ts';
+import { handTree, returnTree } from './child-tree.ts';
 import { withChildLock } from './child-lock.ts';
 import { recordDeparture } from './departures.ts';
 import type { HerdrPane } from './herdr-client.ts';
@@ -141,6 +142,8 @@ async function recoverOne(deps: CarryDeps, parentId: string, childId: string, in
       recordDeparture(entry, { host: crossing.from, at, ...(crossing.source?.cwd ? { cwd: crossing.source.cwd } : {}), verb, ...(crossing.reason ? { reason: crossing.reason } : {}) });
       crossingEnded(entry, { ran: true });
     });
+    // The daemon may have stopped before the child's own list followed it (issue #817).
+    if (deps.tree) await handTree(deps.tree, { childId, ...(crossing.target?.session ? { session: crossing.target.session.value } : {}), source: crossing.from, target: crossing.to }).catch((error: unknown) => deps.log?.(`crossing of ${child.name}: ${(error as Error).message}`));
     appendLog(crossing, { ...base, outcome: verb === 'teleport' ? 'teleported-untold' : 'moved', pane: there.paneId, ...(verb === 'teleport' ? { undelivered: 'the daemon that ran the teleport stopped before it saw the notice taken' } : {}) });
     return { childId, name: child.name, outcome: 'finished', detail: `the session runs in pane ${there.paneId} on ${where(crossing.to)}, so the ${verb} stands` };
   }
@@ -155,6 +158,8 @@ async function recoverOne(deps: CarryDeps, parentId: string, childId: string, in
   const source = crossing.source;
   const here = await holding(deps, crossing.from, source?.session);
   if (here === 'unreadable') return { childId, name: child.name, outcome: 'unknown', detail: `${where(crossing.from)} could not be read, so Bellwether cannot tell whether the session still runs there, and changed nothing. It tries again when the daemon next starts.` };
+  // A list the crossing handed on goes back with it (model/ChildList.tla).
+  if (deps.tree) await returnTree(deps.tree, { childId, source: crossing.from, target: crossing.to });
   await deps.endpointFor(crossing.to).discard({ childId, files: crossing.files ?? [] }).catch(() => {});
   if (crossing.to !== LOCAL_HOST) await deps.cleanupRemote?.(viewOf(child, { host: crossing.to })).catch(() => {});
   updateChild(parentId, childId, (entry) => {

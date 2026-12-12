@@ -1791,3 +1791,41 @@ test('a restart of a peer on another machine names the peer, its machine and its
 
   await assert.rejects(context(id, rig).tool('agent_restart', { target: 'peerling', via: 'none' }), /peer peerling on machine example-linux at address child-peer.*agent_restart there, with via none.*peer_send to child-peer/s);
 });
+
+// Issue #816: a child argument was dropped, and the empty target that was left
+// meant "restart me", so the caller lost its own session.
+test('a restart that names an adopted child restarts that child and leaves the caller as it was', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-child-argument', { paneId: 'w1:p1' });
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'caller', agent_status: 'working', agent_session: { ...SESSION_1, value: 'restart-child-argument' } });
+  const ctx = context(id, rig);
+  const before = structuredClone(readParent(id));
+
+  const text = await ctx.tool('agent_restart', { child: 'worker' }, { paneId: 'w1:p1' });
+
+  assert.match(text, /^Restarted worker \(child child-worker\)/);
+  assert.equal(ctx.jobs.size, 0, 'nothing is deferred for the caller');
+  assert.equal(readParent(id)?.restartRequestedAt, before?.restartRequestedAt);
+  assert.equal(readParent(id)?.paneId, 'w1:p1');
+  assert.equal(harnessStarts(rig.fake).every((start) => start.paneId === 'w1:p3'), true);
+});
+
+test('a restart that names a child this session does not hold is refused by that name, and nothing restarts', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-missing-child', { paneId: 'w1:p1' });
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  const ctx = context(id, rig);
+
+  for (const args of [{ child: 'ghost' }, { child: '' }, { target: '' }, { name: 'worker' }, { child: 'worker', target: 'other' }]) {
+    await assert.rejects(ctx.tool('agent_restart', args, { paneId: 'w1:p1' }), (error: Error) => /nothing was restarted/.test(error.message), JSON.stringify(args));
+  }
+  await assert.rejects(ctx.tool('agent_restart', { child: 'ghost' }, { paneId: 'w1:p1' }), /"ghost"/);
+  assert.equal(harnessStarts(rig.fake).length, 0);
+  assert.equal(ctx.jobs.size, 0);
+  assert.equal(readParent(id)?.restartRequestedAt, undefined);
+});

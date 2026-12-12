@@ -21,11 +21,14 @@ function routes(file: string, defined: Record<string, unknown>): void {
 
 /** This machine's file, and the destination's, which its CLI reads from its own HOME. */
 function withRoutes(t: test.TestContext, w: TwoMachines, here: Record<string, unknown>, box: Record<string, unknown>): void {
-  const previous = process.env['BELLWETHER_ROUTES'];
-  delete process.env['BELLWETHER_ROUTES'];
-  t.after(() => {
-    if (previous !== undefined) process.env['BELLWETHER_ROUTES'] = previous;
-  });
+  // Either variable would point this machine at a file other than the one in its HOME, as a CI runner's XDG_CONFIG_HOME does.
+  for (const key of ['BELLWETHER_ROUTES', 'XDG_CONFIG_HOME']) {
+    const previous = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (previous !== undefined) process.env[key] = previous;
+    });
+  }
   routes(path.join(w.here.user, '.config', 'bellwether', 'routes.json'), here);
   routes(path.join(w.box.user, '.config', 'bellwether', 'routes.json'), box);
 }

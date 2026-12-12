@@ -182,7 +182,7 @@ A child on another machine belongs to the daemon of the machine that runs it, be
 
 ## A blocked or stuck child
 
-When a `blocked` event arrives, the child waits on a question. Read its screen with `agent_read` and `lines`, then answer with `agent_send`. If herdr refuses a prompt to a blocked pane, `agent_send` sends keys instead.
+When a `blocked` event arrives, the child waits on a question. Read its screen with `agent_read` and `lines`, then answer with `agent_send` keys. Text sent to a child on a dialog comes back in the reply with the dialog, and nothing is typed (issue #821).
 
 A `stuck` event means herdr still reports the child as working, but nothing has changed for 10 minutes. Read its screen first. If the child hangs, stop it with `agent_stop` and `force`, then resume it as above.
 

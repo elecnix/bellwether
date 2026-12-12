@@ -1076,7 +1076,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       return `Sent ${keys.join(' ')} to ${child.name}.`;
     }
     if (!text) throw new Error('agent_send needs text or keys');
-    return (await messageChild({ herdr, parentId: ctx.parentId, from: senderName(record), child, text, inbox: ctx.inbox })).text;
+    return (await messageChild({ herdr, parentId: ctx.parentId, from: senderName(record), child, text, inbox: ctx.inbox, expectIdle: true })).text;
   }
 
   if (name === 'agent_stop') {

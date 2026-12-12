@@ -121,7 +121,7 @@ export async function paneAtShell(client: HerdrClient, paneId: string, signal?: 
 }
 
 /** The status herdr reports for a pane, or undefined when no agent answers for it. */
-async function statusOf(client: HerdrClient, paneId: string, signal?: AbortSignal): Promise<string | undefined> {
+export async function statusOf(client: HerdrClient, paneId: string, signal?: AbortSignal): Promise<string | undefined> {
   try {
     const result = await client.request('agent.get', { target: paneId }, { signal });
     const agent = typeof result === 'object' && result !== null ? (result as Record<string, unknown>)['agent'] : undefined;

@@ -30,7 +30,7 @@ That request joins two things that live apart today: a clock, and the part of Be
 
 4. **A tick message gives its due time and the job's tick text, and a job keeps at most one unread tick.** A per-job lock and a `pending` mark written before each spawn stop two ticks from starting two agents.
 
-5. **The brief specifies the retirement condition, and Bellwether enforces the end.** A job needs an `until` at most 30 days away. When that date passes, Bellwether sends the agent a last message and stops the agent an hour later, unless the agent still holds work. When three spawns in a row end without a report, the daemon pauses the job.
+5. **The brief specifies the retirement condition, and Bellwether enforces the end.** A job needs an `until`, which is any future date or `never`. When the date passes, Bellwether sends the agent a last message and stops the agent an hour later, unless the agent still holds work. When three spawns in a row end without a report, the daemon pauses the job.
 
 6. **Three built-in tools, `cron_add`, `cron_list` and `cron_remove`, plus `bellwether cron` for a person.** `cron_add` refuses a machine the daemon has no route to, a job with no end, a period under five minutes, and a caller that may not spawn.
 
@@ -205,6 +205,8 @@ On 2026-12-04, three agents of one burst could not retire, because their spawner
 
 The first six decisions describe an owner that schedules work for a child. The operator's second case turns that round: someone asks an agent to repeat a task it has done once. Because it knows how, the agent sets up the job itself, and the ticks come to it.
 
+`cron_add` takes `target`, which is `self` or one of the caller's own children. Another session's child is never a target. While the target runs, each tick goes to it as a message and no spawn happens.
+
 `cron_add` with `target: "self"` writes a job whose `current` is the calling session, and its first tick doesn't spawn. Each tick reaches that session as a `schedule` event in its own spool, which is the path a job's notice to its owner takes today. The liveness table above says whether the session still runs.
 
 **Several jobs, one agent.** One session may set an hourly job, a daily one and a weekly one. They all belong to one group, keyed by that session's registry id in the field `group`. Each job keeps its own schedule, its own tick text and its own unread tick. The group keeps the one thing they share: the current agent. A write to it takes the lock `schedule-group:<group>`, and one store call changes every job of the group.
@@ -213,23 +215,25 @@ The first six decisions describe an owner that schedules work for a child. The o
 
 Once any job of the group ticks and finds proof of the end, that tick starts one replacement. Under the group lock it reads `current` again, and it doesn't start an agent when another job of the group already did. So jobs that fall due in the same second start one agent between them.
 
+A job on a child has no group. Its replacement starts fresh from the brief, and two jobs never each replace one child.
+
 **The replacement resumes before it spawns.** Only the session that set the job knows the task, so the tick resumes it when its transcript is still on its machine, through the path `agent_spawn` takes with `resume`. When the transcript no longer exists, or the retirement removed its directory, a new agent starts from the job's `brief` in the job's `cwd`. For that reason `cron_add` refuses `respawn` without a brief and a spawn spec. The spawned brief gets the section Bellwether writes for any job's child, and one more line that points to the knowledge entry of the session before it.
 
 From then on the replacement stands where the first agent stood. The group's jobs give it as `current`, so it may remove or extend them, and it may add one.
 
-**Who holds the replacement.** It takes its predecessor's place. When a session held the predecessor, and that session's record still stands and hasn't retired, the replacement is that session's child. The parent then sees it in `agent_list` and can stop it. Without such a session, the replacement becomes a child of the job's own record, the way a step is a child of its workflow's record. `holder` gains the value `schedule`, and every reader goes through `src/core/holder.ts`. `cron_list` and `bellwether cron list` show such an agent, and no session's `agent_list` does.
+**Who holds the replacement.** It takes its predecessor's place. When a session held the predecessor, and that session's record still stands and hasn't retired, the replacement is that session's child. The parent then sees it in `agent_list` and can stop it. Without such a session, the job's own record holds the replacement. `holder` gains the value `schedule`, and every reader goes through `src/core/holder.ts`. `cron_list` and `bellwether cron list` show such an agent, and no session's `agent_list` does.
 
 **Leaving on purpose.** Bellwether doesn't refuse a retirement or a stop of an agent with `respawn` jobs, because the flag exists for the stop nobody planned. Instead the reply to `request_retirement` and to `agent_stop` names each such job. It says a replacement starts at the job's next tick, and that `cron_remove` ends the job first.
 
-The limits of a spawning job hold for these jobs too. `until` is at most 30 days ahead, and the group's current agent extends it. Each period is five minutes or more, and one session keeps at most ten jobs. The group pauses after a third replacement in a row ends without a report.
+The limits of a spawning job hold for these jobs too. `until` is any future date or `never`, and the group's current agent may change it. Each period is five minutes or more, and one session keeps at most ten jobs. The group pauses after a third replacement in a row ends without a report.
 
 ## Retirement and the end of a job
 
 "Please retire when X happens" is a sentence in a brief. X is whatever the owner wrote, so no check can verify it. Bellwether doesn't enforce X. It enforces the end of the job and caps the cost of an agent that never retires.
 
-- **Jobs end on a set date.** The job needs an `until`, at most 30 days ahead. `cron_add` refuses a job without one. When `until` passes, the job's state changes to `ended`. The owner hears of it first, then the record ends, then the current agent gets one last message. An hour later the daemon stops that agent if it still runs, with or without the owner's session online, and the owner gets one event either way. The owner extends a job by calling `cron_add` again with the same name and a later `until`, which cancels a stop still due and keeps the agent. That call needs a live session, and it waits for the job's lock, so it never lands half way through a stop.
+- **A job ends on the date it names, or runs until removed.** The job needs an `until`: any future date, or `never`. `cron_add` refuses a job without one. When `until` passes, the job's state changes to `ended`. The owner hears of it first, then the record ends, then the current agent gets one last message. An hour later the daemon stops that agent if it still runs, with or without the owner's session online, and the owner gets one event either way. The owner extends a job by calling `cron_add` again with the same name and a later `until`, which cancels a stop still due and keeps the agent. That call needs a live session, and it waits for the job's lock, so it never lands half way through a stop.
 - **The daemon never forces the stop.** It takes `agent_stop` without force, after checks for a turn in progress, a change or stash in the worktree, commits on no remote, and an open pull request. When a check refuses, the agent keeps running and the job remains ended. The owner's event quotes the check and points at `agent_stop` for the owner to call. A timer never destroys work that a person's own `agent_stop` would have kept. `model/JobStop.tla` checks the stop across two daemons.
-- **The owner's retirement ends its jobs, except a job with `respawn` that the owner set for itself.** Such a job starts a replacement at its next tick, as the section above describes.
+- **The owner's retirement ends its jobs, except a job with `respawn` that the owner set for itself.** The retirement leaves such a job active, so its next tick starts a replacement. The job's own record holds that agent, because the session that held the old one has retired, as the section above describes.
 - **For every other job, the retirement ends it.** Retiring the owner removes its watches and, in the same pass, ends its jobs with the same last message; what becomes of each agent then follows the retirement's `children` answer, since the daemon doesn't stop it. An owner that only exits, without retiring, keeps its jobs.
 - **The prune removes an ended job a week after it ended.** Until then `cron_list` shows it. A job whose stop is still due stays, whatever its age.
 - **A crash loop pauses the job.** `spawnsWithoutReport` counts spawns in a row whose child ended without one `parent_report`. The tick adds to that count in the write that gives the next child its id, so a tick that stops between the two counts it once. At three the tick pauses the job in the write that records it, the owner gets one event with the job name and the count, and ticks stop spawning until the owner calls `cron_add` again or a person runs `bellwether cron resume <name>`. This is the same three-strikes rule a parent applies to an executor.
@@ -252,7 +256,9 @@ It refuses exactly what `agent_spawn` refuses for the job's first agent, because
 It also refuses what belongs to the job alone, each with a sentence that says what to pass instead:
 
 - a `cwd` that does not exist on that machine;
-- no `until`, or an `until` more than 30 days ahead or already past;
+- no `until`, or an `until` already past;
+- `respawn` on a job with no `target`, or without a brief, a kind and a working directory;
+- a `target` that is neither `self` nor one of the caller's children;
 - a schedule whose period is under five minutes, or a cron expression that never matches a time before `until`;
 - an owner that already holds ten jobs that are active or paused.
 

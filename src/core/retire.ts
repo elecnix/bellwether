@@ -17,7 +17,7 @@ import { store } from './store/index.ts';
 import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowDepart, type WorkflowStopper } from './workflow-departure.ts';
 import { toolPath } from './tool-path.ts';
 import { machineConfigPath } from './machine-file.ts';
-import { holderOf } from './holder.ts';
+import { holderOf, otherHolder } from './holder.ts';
 import { refusal } from './authority.ts';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1333,7 +1333,7 @@ export function liveChildrenIn(dir: string, except: string): { parent: ParentRec
 /** Who holds a child's record, in a refusal: the session, or the workflow that started it as a step. */
 function heldBy(parent: ParentRecord): string {
   const holder = holderOf(parent);
-  return holder.kind === 'session' ? `the ${holder.harness} session ${holder.session}` : `the workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `the ${holder.harness} session ${holder.session}` : `the ${otherHolder(holder)}`;
 }
 
 /** The live children standing in a directory, by name, id, pane and parent session, for a refusal. */

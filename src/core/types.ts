@@ -1264,7 +1264,9 @@ export interface ParentRecord {
    * record written before workflows. src/core/workflows.ts alone writes
    * `workflow`, and every reader asks src/core/holder.ts which it is.
    */
-  readonly holder?: 'session' | 'workflow';
+  readonly holder?: 'session' | 'workflow' | 'schedule';
+  /** The job group, or the job, that holds the record, when `holder` is `schedule` (issue #809). */
+  readonly scheduleId?: string;
   /** The workflow that holds the record, when `holder` is `workflow`. */
   readonly workflowId?: string;
   /** The harness of the session that holds the record. A workflow's record has none. Read it through holderOf. */
@@ -1670,8 +1672,8 @@ export interface ScheduleNotice {
   /** The job's id, which is no child's id, so the notice names it under `job:<id>`. */
   job: string;
   name: string;
-  /** Held or paused by its ticks, or ended or resumed by a person at the shell (issue #630). */
-  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped';
+  /** A tick of a job the session set for itself, held or paused by its ticks, or ended or resumed by a person at the shell (issues #630, #809). */
+  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped' | 'tick';
 }
 
 /** What a resume on request tells the session that holds the child now (issue #596). */

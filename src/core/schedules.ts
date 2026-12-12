@@ -7,7 +7,7 @@
 import crypto from 'node:crypto';
 import type { Store } from './store/interface.ts';
 import { comesDue, countDue, MIN_PERIOD_MS, nextDue, parseSchedule, ScheduleError, type ParsedSchedule } from './schedule-time.ts';
-import type { JobDraft, JobEndedBy, JobHistoryEntry, JobHold, JobPending, JobRecord, JobStop } from './schedule-types.ts';
+import type { JobCurrent, JobDraft, JobEndedBy, JobHistoryEntry, JobHold, JobPending, JobRecord, JobStop } from './schedule-types.ts';
 
 /** The fields only this module writes, which the ownership gate scans for. */
 export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextDueAt', 'unreadTick', 'coalesced', 'spawnsWithoutReport', 'hold', 'endedAt', 'endedBy', 'stopDueAt', 'stopChild', 'stop'] as const;
@@ -16,8 +16,13 @@ export const JOB_FIELD_NAMES = ['state', 'current', 'pending', 'history', 'nextD
 export const JOB_HISTORY_LIMIT = 50;
 /** A job name is short and plain, so a spawned child's name `<name>-<tick>` is plain too. */
 export const JOB_NAME = /^[a-z0-9-]{1,32}$/;
-/** The furthest ahead a job may end, which `cron_add` and the record both refuse past. */
-export const JOB_MAX_END_MS = 30 * 86_400_000;
+/** The `until` of a job that has no end (issue #809). */
+export const NEVER = 'never';
+
+/** When a job ends, as a time: infinity for a job with no end. */
+export function untilOf(job: Pick<JobRecord, 'until'>): number {
+  return job.until === NEVER ? Number.POSITIVE_INFINITY : Date.parse(job.until);
+}
 /** How many ticks in a row a job may hold before its owner hears of it. */
 export const HOLD_NOTICE_TICKS = 3;
 /** How long a job may hold before its owner hears of it, counted from the first hold of the streak. */
@@ -48,8 +53,9 @@ export function newJobId(): string {
 /** A new job, with its first due time, written before anything acts on it. */
 export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = newJobId()): JobRecord {
   if (!JOB_NAME.test(draft.name)) throw new ScheduleRefused(`a job name is 1 to 32 characters, lowercase letters, digits and dashes, and ${JSON.stringify(draft.name)} is not one.`);
-  if (findJob(store, draft.name, draft.owner)) throw new ScheduleRefused(`the owner already has a job named ${draft.name}, so this job needs another name or a call that replaces that one.`);
-  const held = runningJobs(store, draft.owner);
+  const visible = draft.group ? [...groupJobs(store, draft.group), ...jobsOf(store, draft.owner)] : jobsOf(store, draft.owner);
+  if (visible.some((job) => job.name === draft.name)) throw new ScheduleRefused(`the owner already has a job named ${draft.name}, so this job needs another name or a call that replaces that one.`);
+  const held = runningJobs(visible);
   if (held.length >= JOB_ACTIVE_LIMIT) throw new ScheduleRefused(`the owner already holds ${JOB_ACTIVE_LIMIT} jobs that are active or paused (${held.map((job) => job.name).join(', ')}), so end one with cron_remove before adding another.`);
   const { until, due } = checkDraft(draft, now);
   const at = new Date(now);
@@ -60,12 +66,16 @@ export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = new
     owner: draft.owner,
     createdAt: at.toISOString(),
     schedule: draft.schedule,
-    until: new Date(until).toISOString(),
+    until: untilText(until),
     spawn: draft.spawn,
     brief: draft.brief,
     retireWhen: draft.retireWhen,
     tickText: draft.tickText,
-    current: null,
+    ...(draft.target ? { target: draft.target } : {}),
+    ...(draft.respawn ? { respawn: true } : {}),
+    ...(draft.group ? { group: draft.group } : {}),
+    ...(draft.self ? { self: draft.self } : {}),
+    current: draft.current ?? null,
     pending: null,
     nextDueAt: new Date(due).toISOString(),
     unreadTick: null,
@@ -78,25 +88,28 @@ export function addJob(store: Store, draft: JobDraft, now = Date.now(), id = new
   return store.putJob(record);
 }
 
-/** An owner's jobs that still tick or wait to be resumed, which the limit counts. */
-function runningJobs(store: Store, owner: string): JobRecord[] {
-  return jobsOf(store, owner).filter((job) => job.state !== 'ended');
+/** The jobs that still tick or wait to be resumed, which the limit counts, each once. */
+export function runningJobs(jobs: readonly JobRecord[]): JobRecord[] {
+  return [...new Map(jobs.filter((job) => job.state !== 'ended').map((job) => [job.id, job])).values()];
+}
+
+function untilText(until: number): string {
+  return until === Number.POSITIVE_INFINITY ? NEVER : new Date(until).toISOString();
 }
 
 /**
  * The end and the first due time of a draft, or the sentence that refuses it:
- * an end that is missing, past or more than 30 days ahead, a period under five
- * minutes, or a schedule that never fires before the end.
+ * an end that is missing or past, a period under five minutes, or a schedule
+ * that never fires before the end. A job may end `never`.
  */
 export function checkDraft(draft: Pick<JobDraft, 'until' | 'schedule'>, now: number): { until: number; due: number } {
   const at = new Date(now);
-  const until = Date.parse(draft.until);
-  if (!Number.isFinite(until)) throw new ScheduleRefused(`a job needs an end, as an ISO time such as 2026-12-31T23:59:00Z, and ${JSON.stringify(draft.until)} is not one.`);
+  const until = untilOf(draft);
+  if (Number.isNaN(until)) throw new ScheduleRefused(`a job needs an end, as an ISO time such as 2026-12-31T23:59:00Z or the word never, and ${JSON.stringify(draft.until)} is not one.`);
   if (until <= now) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is already past (the job starts ${at.toISOString()}), so the job needs a later end.`);
-  if (until - now > JOB_MAX_END_MS) throw new ScheduleRefused(`the end ${new Date(until).toISOString()} is more than 30 days after the job starts, so the job needs an end within 30 days.`);
   const schedule = parseForJob(draft.schedule);
   assertPeriod(schedule, draft.schedule, now);
-  if (!comesDue(schedule, now, now, until)) throw new ScheduleRefused(`the schedule never comes due before ${new Date(until).toISOString()}, so the job needs a schedule that fires before its end.`);
+  if (!comesDue(schedule, now, now, until)) throw new ScheduleRefused(Number.isFinite(until) ? `the schedule never comes due before ${new Date(until).toISOString()}, so the job needs a schedule that fires before its end.` : 'the schedule never comes due, so the job needs one that fires.');
   return { until, due: nextDue(schedule, now, now) as number };
 }
 
@@ -115,7 +128,7 @@ export function replaceJob(store: Store, id: string, draft: JobDraft, now = Date
     return {
       ...kept,
       schedule: draft.schedule,
-      until: new Date(until).toISOString(),
+      until: untilText(until),
       spawn: draft.spawn,
       brief: draft.brief,
       retireWhen: draft.retireWhen,
@@ -124,6 +137,8 @@ export function replaceJob(store: Store, id: string, draft: JobDraft, now = Date
       hold: null,
       spawnsWithoutReport: 0,
       state: 'active' as const,
+      ...(draft.respawn === undefined ? {} : { respawn: draft.respawn }),
+      ...(draft.self ? { self: draft.self } : {}),
     };
   });
   if (!written) throw new ScheduleRefused(`no job ${id} in this store, so the replace had nothing to replace.`);
@@ -193,7 +208,7 @@ export function resumeJob(store: Store, id: string, now = Date.now()): JobRecord
   if (!before) throw new ScheduleRefused(`no job ${id} in this store, so there is nothing to resume.`);
   if (before.state !== 'paused') throw new ScheduleRefused(`job ${before.name} (${id}) is ${before.state}, not paused, so it has nothing to resume.`);
   const next = nextDue(parseForJob(before.schedule), now, Date.parse(before.createdAt));
-  if (next === undefined || next > Date.parse(before.until)) throw new ScheduleRefused(`job ${before.name} (${id}) never comes due again before its end ${before.until}, so resuming it would start nothing. Replace it with cron_add and a later until.`);
+  if (next === undefined || next > untilOf(before)) throw new ScheduleRefused(`job ${before.name} (${id}) never comes due again before its end ${before.until}, so resuming it would start nothing. Replace it with cron_add and a later until.`);
   const written = store.updateJob(id, (job) => (job.state === 'paused' ? { ...job, state: 'active' as const, spawnsWithoutReport: 0, hold: null, nextDueAt: new Date(next).toISOString() } : job));
   if (!written) throw new ScheduleRefused(`job ${id} could not be resumed.`);
   return written;
@@ -233,6 +248,75 @@ export function jobsOf(store: Store, owner: string): JobRecord[] {
 /** The jobs that tick, which the daemon's clock reads and its idle exit checks. */
 export function activeJobs(store: Store): JobRecord[] {
   return store.jobs().filter((job) => job.state === 'active');
+}
+
+/** The jobs of one group: every `self` job of the session that keys it. */
+export function groupJobs(store: Store, group: string): JobRecord[] {
+  return store.jobs().filter((job) => job.group === group);
+}
+
+/** Who asks for its jobs: the calling session, and the child it is when it is one. */
+export interface JobViewer {
+  registryId: string;
+  childId?: string;
+}
+
+/** Whether a job's current agent is this session or child. */
+export function isCurrentAgent(job: JobRecord, viewer: JobViewer): boolean {
+  const childId = job.current?.childId;
+  return childId !== undefined && (childId === viewer.childId || childId === viewer.registryId);
+}
+
+/**
+ * The jobs a session lists and ends: the ones it owns, and every job of a
+ * group whose current agent it is, so a replacement holds what its
+ * predecessor held (issue #809).
+ */
+export function jobsVisibleTo(store: Store, viewer: JobViewer): JobRecord[] {
+  const jobs = store.jobs();
+  const mine = new Set(jobs.filter((job) => job.group && (job.group === viewer.registryId || isCurrentAgent(job, viewer))).map((job) => job.group));
+  return jobs.filter((job) => job.owner === viewer.registryId || (job.group !== undefined && mine.has(job.group)));
+}
+
+/**
+ * The agent a group holds now: the newest current among its jobs. One store
+ * call writes them all, and a daemon that stopped half way through it leaves
+ * the newest write to answer for the group.
+ */
+export function groupCurrent(jobs: readonly JobRecord[]): JobCurrent | null {
+  return jobs.reduce<JobCurrent | null>((best, job) => (job.current && (!best || Date.parse(job.current.spawnedAt) > Date.parse(best.spawnedAt)) ? job.current : best), null);
+}
+
+/** Give a job the agent its group holds, before its tick reads that agent. */
+export function followGroup(store: Store, id: string): JobRecord | undefined {
+  const job = store.job(id);
+  if (!job?.group) return job;
+  const current = groupCurrent(groupJobs(store, job.group));
+  if (!current || current.childId === job.current?.childId) return job;
+  return store.updateJob(id, (kept) => ({ ...kept, current, unreadTick: null }));
+}
+
+/**
+ * The agent a group's tick started or adopted, written to every job of the
+ * group in one store call, with the group's count of spawns without a report.
+ * A job without `respawn` ends here: its target ended.
+ */
+export function recordGroupSpawn(store: Store, id: string, current: JobCurrent, spawnsWithoutReport: number, now: number): void {
+  const job = store.job(id);
+  if (!job) return;
+  const ids = (job.group ? groupJobs(store, job.group) : [job]).filter((each) => each.state !== 'ended').map((each) => each.id);
+  store.updateJobs(ids, (kept) => {
+    if (kept.id !== id && !kept.respawn) return { ...kept, state: 'ended' as const, endedAt: new Date(now).toISOString(), endedBy: 'agent-ended' as const, pending: null };
+    return { ...kept, current, pending: null, unreadTick: null, spawnsWithoutReport };
+  });
+}
+
+/** A group whose replacements die silently pauses as one job does: every running job of it. */
+export function pauseGroup(store: Store, id: string): void {
+  const job = store.job(id);
+  if (!job?.group) return;
+  const ids = groupJobs(store, job.group).filter((each) => each.id !== id && each.state === 'active').map((each) => each.id);
+  store.updateJobs(ids, (kept) => ({ ...kept, state: 'paused' as const, spawnsWithoutReport: SPAWN_PAUSE_LIMIT }));
 }
 
 /** An owner's job by name, which `cron_add` replaces and `cron_remove` ends. */
@@ -375,8 +459,11 @@ export function markPending(store: Store, id: string, pending: JobPending): JobR
  * The next tick adopts a child a stopped tick started. Adoption names it and
  * clears the mark in one write, so the child is never in neither place.
  */
-export function adoptPending(store: Store, id: string, current: NonNullable<JobRecord['current']>): JobRecord | undefined {
-  return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, current, pending: null } : job));
+export function adoptPending(store: Store, id: string, current: NonNullable<JobRecord['current']>, now = Date.now()): JobRecord | undefined {
+  const job = store.job(id);
+  if (!job || job.state !== 'active') return job;
+  recordGroupSpawn(store, id, current, job.spawnsWithoutReport, now);
+  return store.job(id);
 }
 
 /** Clear a pending mark whose tick started no child, after the window that gives a slow spawn time to write its record. */
@@ -423,8 +510,11 @@ export function pausesAfter(job: JobRecord, ended: { reported: boolean } | undef
  * that names the new child carries the count, so a tick that stops between the
  * two is counted once.
  */
-export function recordSpawn(store: Store, id: string, current: NonNullable<JobRecord['current']>, ended: { reported: boolean }): JobRecord | undefined {
-  return store.updateJob(id, (job) => (job.state === 'active' ? { ...job, current, pending: null, unreadTick: null, spawnsWithoutReport: spawnCountAfter(job, ended) } : job));
+export function recordSpawn(store: Store, id: string, current: NonNullable<JobRecord['current']>, ended: { reported: boolean }, now = Date.now()): JobRecord | undefined {
+  const job = store.job(id);
+  if (!job || job.state !== 'active') return job;
+  recordGroupSpawn(store, id, current, spawnCountAfter(job, ended), now);
+  return store.job(id);
 }
 
 /**

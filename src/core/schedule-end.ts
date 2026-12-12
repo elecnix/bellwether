@@ -6,8 +6,8 @@
 // over stays running, the job stays ended, and the owner hears which check
 // refused. Each step writes the record before it acts, so a daemon that stops
 // between two of them finishes the end at its next pass.
-import { endJob, JOB_STOP_DELAY_MS, jobsOf, recordStop } from './schedules.ts';
-import { currentChild, lastMessage, lastMessageId, readLiveness, type TickDeps } from './schedule-tick.ts';
+import { endJob, groupJobs, JOB_STOP_DELAY_MS, jobsOf, recordStop, untilOf } from './schedules.ts';
+import { currentChild, holderRecordOf, lastMessage, lastMessageId, readLiveness, selfRegistry, type TickDeps } from './schedule-tick.ts';
 import type { JobRecord, JobStop } from './schedule-types.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
@@ -38,12 +38,13 @@ export interface StopVerdict {
 export async function settleEnd(deps: TickDeps, job: JobRecord, now: number): Promise<EndOutcome> {
   const owner = deps.parents().find((record) => record.id === job.owner);
   if (job.state !== 'ended') {
-    if (Date.parse(job.until) > now) return { action: 'none' };
+    if (untilOf(job) > now) return { action: 'none' };
     return endAtUntil(deps, job, owner, now);
   }
-  if (!job.stopDueAt || !owner) return { action: 'none' };
-  if (Date.parse(job.stopDueAt) <= now) return stopDue(deps, job, owner, now);
-  return tellOwed(deps, job, owner);
+  const holder = holderRecordOf(deps, job, owner);
+  if (!job.stopDueAt || !holder) return { action: 'none' };
+  if (Date.parse(job.stopDueAt) <= now) return stopDue(deps, job, holder, now);
+  return tellOwed(deps, job, holder);
 }
 
 /**
@@ -52,17 +53,20 @@ export async function settleEnd(deps: TickDeps, job: JobRecord, now: number): Pr
  * that stops before the end is written tells the owner once all the same.
  */
 async function endAtUntil(deps: TickDeps, job: JobRecord, owner: ParentRecord | undefined, now: number): Promise<EndOutcome> {
-  const verdict = owner && job.current ? await readLiveness(deps, owner, job) : undefined;
-  // A live agent and one the tick cannot read both get the stop, which reads again before it acts.
-  const running = verdict && verdict.act !== 'spawn' ? verdict.child : undefined;
-  const reachable = verdict?.act === 'deliver' ? verdict.child : undefined;
+  const verdict = job.current ? await readLiveness(deps, owner, job) : undefined;
+  // An agent other jobs of its group still tick gets no last message and no stop.
+  const shared = job.group ? groupJobs(deps.store, job.group).some((each) => each.id !== job.id && each.state === 'active' && untilOf(each) > now) : false;
+  // A live agent and one the tick cannot read both get the stop, which reads again before it acts. The job stops only an agent it started.
+  const running = !shared && job.current && job.current.tick > 0 && verdict && verdict.act !== 'spawn' ? verdict.child : undefined;
+  const reachable = !shared && verdict?.act === 'deliver' ? verdict.child : undefined;
   const stopAt = new Date(now + JOB_STOP_DELAY_MS).toISOString();
   const about = running
     ? `Its agent ${running.name} (${running.id}) ${reachable ? 'gets the last message' : 'could not be reached for the last message'}, and Bellwether stops it at ${stopAt} unless its work is unfinished.`
     : 'It had no running agent.';
   deps.notify({ job, ...(running ? { childId: running.id } : {}), kind: 'ended', text: `Job ${job.name} (${job.id}) ended at its until, ${job.until}. ${about} cron_add with the name ${job.name}, replace: true and a later until brings it back with its agent.`, receipt: `schedule-ended:${job.id}:${job.until}` });
   const ended = endJob(deps.store, job.id, 'until', now, reachable ? lastMessageId(job) : undefined, running ? { stopChild: running.id } : {});
-  if (reachable && owner) await sendLast(deps, ended, owner, reachable);
+  const holder = holderRecordOf(deps, job, owner);
+  if (reachable && holder) await sendLast(deps, ended, holder, reachable);
   deps.log?.(`schedule: job ${ended.name} ended at its until${running ? `, and stops ${running.id} at ${ended.stopDueAt}` : ''}`);
   return { action: 'ended', evidence: verdict?.evidence ?? 'the job had no agent' };
 }
@@ -71,7 +75,8 @@ async function endAtUntil(deps: TickDeps, job: JobRecord, owner: ParentRecord | 
 async function sendLast(deps: TickDeps, job: JobRecord, owner: ParentRecord, child: ChildRecord): Promise<boolean> {
   const id = lastMessageId(job);
   try {
-    await deps.send({ job, owner, child, text: lastMessage(job, `it reached its end, ${job.until}. An hour from now Bellwether stops you, unless your work is unfinished`), id });
+    const registryId = selfRegistry(deps.parents(), job);
+    await deps.send({ job, owner, child, ...(registryId ? { registryId } : {}), text: lastMessage(job, `it reached its end, ${job.until}. An hour from now Bellwether stops you, unless your work is unfinished`), id });
     return true;
   } catch (error) {
     deps.log?.(`schedule: job ${job.name} could not send its last message to ${child.id}: ${(error as Error).message}`);
@@ -162,9 +167,12 @@ export async function endOwnedJobs(deps: TickDeps, owner: string, now: number): 
   const record = deps.parents().find((entry) => entry.id === owner);
   const ended: string[] = [];
   for (const job of jobsOf(deps.store, owner)) {
-    if (job.state === 'ended') continue;
+    // A job the session set for itself with respawn outlives it (issue #809).
+    if (job.state === 'ended' || (job.group && job.respawn)) continue;
     const verdict = record && job.current ? await readLiveness(deps, record, job) : undefined;
-    const child = verdict?.act === 'deliver' ? verdict.child : undefined;
+    // The retiring session needs no message from its own job.
+    const itself = job.current?.childId === owner || job.current?.childId === record?.childId;
+    const child = verdict?.act === 'deliver' && !itself ? verdict.child : undefined;
     const written = endJob(deps.store, job.id, 'retire', now, child ? lastMessageId(job) : undefined);
     ended.push(job.id);
     if (child && record) {

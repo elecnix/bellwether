@@ -101,6 +101,7 @@ function sessionOfParent(record: ParentRecord, held: SessionHolder): HarnessSess
 function crossingSession(record: ParentRecord): SessionHolder {
   const holder = holderIfWhole(record);
   if (holder?.kind === 'workflow') throw new ParentCrossRefused(`record ${record.id} belongs to the workflow ${holder.workflowId}, which runs no session to move; a workflow stays on the machine that started it. Nothing moved.`);
+  if (holder?.kind === 'schedule') throw new ParentCrossRefused(`record ${record.id} belongs to the scheduled job ${holder.scheduleId}, which runs no session to move. Nothing moved.`);
   if (!holder) throw new ParentCrossRefused(`session ${record.id} names no harness session, so there is nothing to move. Nothing moved.`);
   return holder;
 }

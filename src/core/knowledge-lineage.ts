@@ -18,7 +18,7 @@ import path from 'node:path';
 import { acquiredBy } from './authority.ts';
 import { LOCAL_HOST } from './machine.ts';
 import { harnessNamed } from './harnesses/index.ts';
-import { holderOf, requireSession } from './holder.ts';
+import { holderOf, requireSession, otherHolder } from './holder.ts';
 import { localMachineId } from './machine-identity.ts';
 import { addRelation, knowledgeKey, newKnowledgeEntry, rememberChildId, rememberHandle, rememberName, type KnowledgeCard, type KnowledgeEntry, type KnowledgeRelation, type KnowledgeRelationKind } from './knowledge.ts';
 import { store } from './store/index.ts';
@@ -42,7 +42,7 @@ export function relationOf(kind: KnowledgeRelationKind, who: Relater, at: string
 /** The relater a parent session is: the registry id it answers to, its name, and its machine. */
 export function parentRelater(parent: Held & Pick<ParentRecord, 'host' | 'agentName'>): Relater {
   const holder = holderOf(parent);
-  return { address: parent.id, name: parent.agentName ?? (holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`), host: parent.host };
+  return { address: parent.id, name: parent.agentName ?? (holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : otherHolder(holder)), host: parent.host };
 }
 
 /** The fields of a parent record that say who holds it, as src/core/holder.ts reads them. */

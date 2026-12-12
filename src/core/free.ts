@@ -22,7 +22,7 @@ import { firstPlacement } from './placement.ts';
 import { firstTurn } from './turn.ts';
 import { withChildLock } from './child-lock.ts';
 import { unreadBrief } from './brief-history.ts';
-import { holderOf, sessionIfWhole } from './holder.ts';
+import { holderOf, sessionIfWhole, otherHolder } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
@@ -292,7 +292,7 @@ function ownName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
   if (own) return own;
   const holder = holderOf(record);
-  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : otherHolder(holder);
 }
 
 

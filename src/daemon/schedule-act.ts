@@ -25,7 +25,12 @@ import type { ChildRecord, ParentRecord } from '../core/types.ts';
 import type { Liveness } from '../core/ancestry.ts';
 import type { ScheduleNotice } from '../core/types.ts';
 import type { Store } from '../core/store/interface.ts';
-import { jobBrief, type OwnerNotice, type SendRequest, type SpawnRequest, type TickDeps } from '../core/schedule-tick.ts';
+import { jobBrief, resumeNotice, selfRegistry, type OwnerNotice, type SendRequest, type SpawnRequest, type TickDeps } from '../core/schedule-tick.ts';
+import type { JobSelf } from '../core/schedule-types.ts';
+import { spawnResume } from '../core/spawn-resume.ts';
+import { locateTranscript } from '../core/harnesses/index.ts';
+import { Outbox } from '../core/outbox.ts';
+import fs from 'node:fs';
 
 export interface ScheduleActOptions {
   store: Store;
@@ -45,6 +50,8 @@ export interface ScheduleActOptions {
   archived?: (owner: string, childId: string) => ChildRecord | undefined;
   /** Tell the owner's service that a child arrived in its registry, so its watcher follows the pane now. */
   adopted?: (owner: string, childId: string) => void;
+  /** Watch the panes of a record a job holds, which no session's hello would start (issue #809). */
+  holding?: (record: ParentRecord) => void;
   /**
    * Close a child of an owner as agent_stop does, without force, through the
    * owner's service whether or not the owner is connected (issue #631).
@@ -64,7 +71,9 @@ export function scheduleDeps(options: ScheduleActOptions): TickDeps {
     liveness: options.liveness,
     clientFor: (host, owner) => ownerClient(options, host, owner),
     archived: options.archived ?? ((owner, childId) => archivedRecord(owner, childId)),
-    spawn: (request) => startScheduled(options, request),
+    spawn: (request) => (request.resume ? resumeScheduled(options, request.owner, request) : startScheduled(options, request)),
+    transcriptExists,
+    tickUnread,
     routeRefusal: (job, name) => routeRefusal(options, job, name),
     send: (request) => pushTick(options, request),
     notify: (notice) => notifyOwner(options, notice),
@@ -132,6 +141,7 @@ async function startScheduled(options: ScheduleActOptions, request: SpawnRequest
   const { job, owner, tick, name } = request;
   const record = ownerRecord(owner.id);
   if (!record) throw new Error(`this machine holds no registry for ${owner.id}, so its job's child has no parent to report to`);
+  options.holding?.(record);
   const depth = childCeiling(record, undefined);
   const host = job.spawn.machine ?? LOCAL_HOST;
   // The one mapping cron_add's preflight checks, so the tick starts the spawn that was checked.
@@ -154,9 +164,19 @@ async function startScheduled(options: ScheduleActOptions, request: SpawnRequest
   return { childId: child.id, ...(child.session ? { session: child.session.value } : {}) };
 }
 
-/** Step 4, alive: one message through the `agent_send` path. */
+/**
+ * Step 4, alive: one message through the `agent_send` path. A `self` job's
+ * agent reads its tick as a `schedule` event in its own spool (issue #809).
+ */
 async function pushTick(options: ScheduleActOptions, request: SendRequest): Promise<string> {
-  const { job, owner, child, text, id } = request;
+  const { job, owner, child, text, id, registryId } = request;
+  if (registryId) {
+    writeReport({ parentId: registryId, childId: `job:${job.id}`, childName: `job ${job.name}`, status: 'progress', text, receipt: `schedule-tick:${id}`, schedule: { job: job.id, name: job.name, kind: 'tick' } });
+    options.adopted?.(registryId, '');
+    options.log(`schedule: job ${job.name} put tick ${id} in the spool of ${registryId}`);
+    return 'held';
+  }
+  if (!child) throw new Error('the job has no child to send to');
   const record = ownerRecord(owner.id);
   const held = record ? childById(record, child.id) : undefined;
   if (!held) throw new Error(`${child.name} is not in ${owner.id}'s registry any more`);
@@ -175,6 +195,45 @@ async function pushTick(options: ScheduleActOptions, request: SendRequest): Prom
   return word;
 }
 
+/** A replacement that resumes the session that set the job, under the record that holds it. */
+async function resumeScheduled(options: ScheduleActOptions, record: ParentRecord, request: SpawnRequest): Promise<{ childId: string; session?: string }> {
+  options.holding?.(record);
+  const { job, name, tick, resume } = request;
+  const self = resume as JobSelf;
+  const known = record.children.find((child) => child.session?.value === self.session);
+  const result = await spawnResume(
+    (host) => ownerClient(options, host, record),
+    record.id,
+    {
+      target: known?.id ?? self.session,
+      kind: self.kind,
+      name,
+      cwd: self.cwd,
+      prompt: resumeNotice(job, tick),
+      ...(job.spawn.via ? { via: job.spawn.via } : {}),
+      ...(job.spawn.model ? { model: job.spawn.model } : {}),
+      ...(job.spawn.keyFile ? { keyFile: job.spawn.keyFile } : {}),
+      ...(options.inbox ? { inbox: options.inbox } : {}),
+      from: `Bellwether, at the scheduled job ${job.name}`,
+    },
+  );
+  const child = result.child;
+  options.adopted?.(record.id, child.id);
+  options.log(`schedule: job ${job.name} resumed ${self.session} as ${child.name} (${child.id}) at tick ${tick}`);
+  return { childId: child.id, session: self.session };
+}
+
+/** Whether a tick message the job put in a session's spool still waits for its model. */
+export function tickUnread(registryId: string, job: JobRecord): boolean {
+  return Outbox.load(registryId).unreadFor(`job:${job.id}`).some((entry) => entry.event === 'schedule');
+}
+
+/** Whether the transcript of the session that set a job is still on this machine. */
+export function transcriptExists(self: JobSelf): boolean {
+  const found = locateTranscript(self.harness, self.session, self.cwd).path;
+  return Boolean(found && fs.existsSync(found));
+}
+
 /**
  * Step 4, held or paused: one notice to the owner's spool, keyed by its
  * receipt so a daemon that stops between the notice and the record it writes
@@ -184,7 +243,7 @@ async function pushTick(options: ScheduleActOptions, request: SendRequest): Prom
 function notifyOwner(options: ScheduleActOptions, notice: OwnerNotice): void {
   const schedule: ScheduleNotice = { job: notice.job.id, name: notice.job.name, kind: notice.kind };
   writeReport({
-    parentId: notice.job.owner,
+    parentId: selfRegistry(listParents(), notice.job) ?? notice.job.owner,
     childId: `job:${notice.job.id}`,
     childName: `job ${notice.job.name}`,
     status: 'progress',

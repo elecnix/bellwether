@@ -24,6 +24,7 @@ const ALLOWED: Record<string, string> = {
   'core/types.ts': 'the field itself',
   'core/registry.ts': 'emptyParent writes the hello it was given',
   'core/workflows.ts': 'ensureHolder writes, as the workflow record\'s hello, the herdr herdr-link.ts chose for its owner\'s children at the start',
+  'core/schedule-holder.ts': 'ensureScheduleHolder writes, as a job record\'s hello, the herdr herdr-link.ts chose for the predecessor\'s holder',
   'daemon/protocol.ts': 'the wire: a hello, a resume, a consult and an adoption carry the caller\'s socket',
   'daemon/client.ts': 'the wire',
   'daemon/service.ts': 'the session\'s own pane, and the fallback before its record exists',

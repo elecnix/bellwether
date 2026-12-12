@@ -105,8 +105,8 @@ interface Lab {
 }
 
 function lab(): Lab {
-  // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
-  const root = fs.mkdtempSync(path.join('/tmp', 'bw-once-'));
+  // The preload's root is short enough for a socket path, and on macOS it is under /tmp (issue #780).
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-once-'));
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
   const cwd = path.join(root, 'worktree');

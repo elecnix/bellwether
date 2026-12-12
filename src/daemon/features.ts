@@ -57,7 +57,7 @@ const PR_FAR_JUDGE = 768;
 const PR_SESSION_NAME = 421;
 
 /** The pull request that let a job tick the session that set it, or a child (issue #809). */
-const PR_SCHEDULE_SELF = 811;
+const PR_SCHEDULE_SELF = 812;
 /** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
 const PR_SCHEDULE_TICK = 649;
 

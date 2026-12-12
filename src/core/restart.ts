@@ -56,7 +56,7 @@ import { isMoving } from './move-plan.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import { HerdrApiError, HerdrClient, resolveSocketPath, type HerdrEvent, type HerdrPane, type Subscription } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
-import { freedEntry, freedNotice } from './free.ts';
+import { freedEntry, freedNotice, peerLaunchNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
@@ -76,8 +76,10 @@ import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from '
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, startHarness, startWithRetry, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { foregroundArgvOf } from './start-check.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
-import { CONSULT_DELIVER_ENV, consultEnvironment } from './knowledge.ts';
-import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
+import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowledge.ts';
+import { learnLaunch } from './knowledge-lineage.ts';
+import { peerBookHolding, sessionAddresses } from './peers.ts';
+import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfAnyArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript } from './harnesses/index.ts';
@@ -306,12 +308,38 @@ async function agentAfterStart(client: HerdrClient, kind: string, paneId: string
   }
 }
 
+const RESTART_ARGS: ReadonlySet<string> = new Set(['target', 'child', 'wait_seconds', 'via', 'model', 'key_file', 'provider', 'reads', 'add_channels', 'remove_channels']);
+
+/**
+ * What a call names. An argument that fails to name anything never means "this
+ * session", which is what omitting both `target` and `child` asks for
+ * (issue #816).
+ */
+export function restartNamed(args: Record<string, unknown>): { target?: string; childOnly?: true } {
+  const refuse = (why: string): RestartRefused => new RestartRefused(`${why}, so nothing was restarted. Name one agent with child or target, or omit both to restart this session.`);
+  const read = (key: 'target' | 'child'): string | undefined => {
+    const value = args[key];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string' || !value.trim()) throw refuse(`${key} is ${JSON.stringify(value)}, which names no agent`);
+    return value.trim();
+  };
+  const target = read('target');
+  const child = read('child');
+  if (target !== undefined && child !== undefined && target !== child) throw refuse(`child names "${child}" and target names "${target}"`);
+  if (child !== undefined) return { target: child, childOnly: true };
+  if (target !== undefined) return { target };
+  const unknown = Object.keys(args).filter((key) => !RESTART_ARGS.has(key));
+  if (unknown.length) throw refuse(`agent_restart takes no ${unknown.join(' or ')}`);
+  return {};
+}
+
 /**
  * Resolve what a call names: no target is the caller itself, then a child of
  * this session, a child of another local session, a parent session, and last a
- * live agent herdr shows that no registry holds.
+ * live agent herdr shows that no registry holds. A `childOnly` target is a
+ * child of this session or nothing.
  */
-export async function resolveRestartTarget(client: HerdrClient, ownParentId: string, caller: CallerIdentity, target?: string): Promise<RestartTarget> {
+export async function resolveRestartTarget(client: HerdrClient, ownParentId: string, caller: CallerIdentity, target?: string, changing = false, childOnly = false): Promise<RestartTarget> {
   const own = readParent(ownParentId);
   if (!target) {
     const self = childOfCaller(caller);
@@ -326,12 +354,16 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
     return { kind: 'parent', parent: own, self: true };
   }
 
-  const isSelf = (child: ChildRecord): boolean => (caller.childId !== undefined && caller.childId === child.id) || (caller.paneId !== undefined && caller.paneId === child.paneId);
+  // herdr numbers panes per machine and reuses a closed one's id, so only a live child here is judged by its pane.
+  const isSelf = (child: ChildRecord): boolean => (caller.childId !== undefined && caller.childId === child.id) || (caller.paneId !== undefined && caller.paneId === child.paneId && !child.exitedAt && hostOf(child) === LOCAL_HOST);
   const child = own ? matchesChild(own, target) : undefined;
-  if (own && child) return { kind: 'child', parent: own, child, self: isSelf(child) };
+  // A child of this session is never the session that calls, whatever pane its record names (issue #816).
+  if (own && child) return { kind: 'child', parent: own, child, self: false };
   // A child this session freed is a peer now, so a restart names the freeing rather than a pane (issue #322).
+  // A caller that asks to change the launch hears that the peer changes its own, and how to ask it (issue #799).
   const freed = freedEntry(own, target);
-  if (freed) throw new RestartRefused(freedNotice(freed));
+  if (freed) throw new RestartRefused(changing ? peerLaunchNotice(freed) : freedNotice(freed));
+  if (childOnly) throw new RestartRefused(`No child of this session matches "${target}", so nothing was restarted. Call agent_list to see them, or pass target to name another agent.`);
   for (const parent of listParents()) {
     if (own && parent.id === own.id) continue;
     const other = matchesChild(parent, target);
@@ -353,6 +385,13 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
   if (byName.length > 1) throw new RestartRefused(`More than one live agent matches "${target}": ${byName.map((pane) => `${pane.name ?? pane.label} in pane ${pane.paneId}`).join(', ')}. Name it by pane id.`);
   const bare = (await client.paneList().catch(() => [] as HerdrPane[])).find((pane) => pane.paneId === target);
   if (bare) throw new RestartRefused(`Pane ${target} holds no agent herdr recognizes, so there is nothing to restart.`);
+  // A peer this session holds on another machine runs where this daemon's herdr cannot reach it, and its
+  // launch is its own to change: the refusal names the peer, its machine and the two calls that reach it (issue #799).
+  const peer = own ? peerBookHolding(sessionAddresses(own, caller.childId), target) : undefined;
+  if (peer) {
+    const there = peer.entry.host && peer.entry.host !== LOCAL_HOST ? ` on machine ${peer.entry.host}` : '';
+    throw new RestartRefused(`"${target}" is your peer ${peer.entry.name}${there} at address ${peer.entry.address}, and a restart of it is its own to make: it runs agent_restart there, with via none to leave its route or via a route to take one, and you ask it with peer_send to ${peer.entry.address}.`);
+  }
   throw new RestartRefused(`No child, parent session or live agent matches "${target}". Call agent_list for this session's children, or pass a child name or id, a session id, a parent id, or a live agent's name or pane.`);
 }
 
@@ -606,15 +645,15 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     });
   }
   if (far) return restartRemoteChild(parent, child, session, change, hooks, decided);
-  let launch = nextLaunch(child, change, 'restarted');
+  const launch = nextLaunch(child, change, 'restarted');
   // A bare launch would pass the model the record saved. When that model is a
-  // route's tier, only the launcher resolves it, so the restart takes the route
-  // rather than starting a harness whose every turn fails.
+  // route's tier, only the launcher resolves it, and Bellwether will not take a
+  // route nobody asked for: a relaunch keeps the account the session started
+  // with, and the caller names the route to change that (issue #799).
   if (!launch.route && launch.harnessModel && !change.via?.trim()) {
     const tierOf = routeServingModel(child.kind, launch.harnessModel);
     if (tierOf) {
-      launch = nextLaunch(child, { ...change, via: tierOf, model: launch.harnessModel }, 'restarted');
-      hooks.log?.(`restart: ${child.name} starts through route ${tierOf}, because its model ${launch.harnessModel} is that route's tier`);
+      throw new RestartRefused(`${child.name} was not restarted, and nothing was closed: its model ${launch.harnessModel} is a tier of route ${tierOf}, so a bare start would run it on a model its harness does not know. Restart it with via ${tierOf} to run it through the launcher that serves that tier, or with another model to keep it off the route.`);
     }
   }
 
@@ -637,12 +676,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
 async function keptRoute(client: HerdrClient, child: ChildRecord): Promise<ChildRoute | undefined> {
   if (!child.paneId) return undefined;
   const reply = await client.request('pane.process_info', { pane_id: child.paneId }).catch(() => undefined);
-  const routes = routesFor(undefined);
-  for (const argv of foregroundArgvOf(reply)) {
-    const route = routeOfArgv(argv, routes);
-    if (route) return route;
-  }
-  return undefined;
+  return routeOfAnyArgv(foregroundArgvOf(reply), routesFor(undefined));
 }
 
 /**
@@ -908,6 +942,9 @@ function markRestarted(entry: ChildRecord, back: { session: ChildSession; status
   busyAt(entry, at);
   restartAnswered(entry, at);
   applyLaunch(entry, back.settled ?? back.launch, back.change ?? {});
+  // The card a resume replays follows the launch the restart chose, so a route
+  // this restart left never comes back on the next resume (issue #799).
+  if (entry.session?.value && hostOf(entry) === LOCAL_HOST) learnLaunch(knowledgeKey(entry.kind, entry.session.value), entry);
   // Every field of the run before goes. The new harness has yet to show herdr
   // it runs, and the watcher checks it once after its start window.
   runStarts(entry, { ...back.where, session: back.session, ...(back.status ? { status: back.status } : {}), resumedAt: at, ...(back.staysAdopted ? {} : { launchedAt: at }) });
@@ -2325,13 +2362,13 @@ function unmanagedReply(outcome: UnmanagedRestart, waitTimeoutMs: number): strin
  * either acts and answers with the new identity or, for the caller itself,
  * records the request, arms the deferred act and answers first.
  */
-export async function runAgentRestart(client: HerdrClient, ownParentId: string, caller: CallerIdentity, hooks: RestartHooks, target?: string, waitSeconds?: number, change?: RouteChange): Promise<string> {
+export async function runAgentRestart(client: HerdrClient, ownParentId: string, caller: CallerIdentity, hooks: RestartHooks, target?: string, waitSeconds?: number, change?: RouteChange, childOnly = false): Promise<string> {
   const changing = change && Object.values(change).some((value) => value !== undefined);
   // A child registered on another machine belongs to its parent's daemon.
   if (!target && caller.childId && readRelayRecord(caller.childId) && !childOfCaller(caller)) {
     throw new RestartRefused(`This session is child ${caller.childId}, registered on another machine, and only its parent's daemon can restart it in place. Report home and ask the parent to run agent_restart.`);
   }
-  const resolved = await resolveRestartTarget(client, ownParentId, caller, target);
+  const resolved = await resolveRestartTarget(client, ownParentId, caller, target, changing, childOnly);
   const waitTimeoutMs = waitFor(waitSeconds, hooks);
   if (resolved.kind === 'child') {
     if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined);

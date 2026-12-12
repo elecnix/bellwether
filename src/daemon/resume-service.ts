@@ -221,7 +221,7 @@ export class ResumeService {
     const started = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(holder, held.child);
     const now = readParent(holder.id)?.children.find((entry) => entry.id === held.child.id) ?? held.child;
     const at = now.startedAt && now.startedAt >= asked ? now.startedAt : asked;
-    if (now.session?.value) learnResumed(cardOfChild(now), parentRelater(holder), at, why);
+    if (now.session?.value) learnResumed(cardOfChild(now), parentRelater(holder), at, why, { launch: true });
     // The holder hears it from its spool, so a holder that runs nowhere now reads it when it comes back.
     writeReport({ parentId: holder.id, childId: now.id, childName: now.name, status: 'progress', text: heldNotice(now.name, why, started.paneId), resumed: { childId: now.id, ...why, at } });
     this.firstMessage(requester.plugin, resolved.owner, request);

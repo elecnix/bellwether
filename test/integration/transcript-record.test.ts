@@ -8,10 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { knowledgeKey } from '../../src/core/knowledge.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { resumeChild } from '../../src/core/resume.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
+import { store } from '../../src/core/store/index.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -55,9 +57,10 @@ async function exitPane(space: Room, watcher: Watcher, paneId: string): Promise<
   space.fake.send({ event: 'pane_exited', data: { pane_id: paneId } });
 }
 
-function writeTranscript(file: string): void {
+function writeTranscript(file: string, handle?: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'done' } })}\n`);
+  const identity = handle ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: `SessionStart hook additional context: Your agent handle is ${handle}.` } })}\n` : '';
+  fs.writeFileSync(file, `${identity}${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'done' } })}\n`);
 }
 
 function record(parentId: string, childId: string): ChildRecord | undefined {
@@ -74,22 +77,35 @@ async function until<T>(what: string, check: () => T | undefined, timeoutMs = 5_
   }
 }
 
-test('a Claude spawn records the transcript path when Claude Code has written the file', async (t) => {
+test('a Claude spawn records the transcript path and signing handle when Claude Code has written the file', async (t) => {
   const space = await room(t);
   let expected = '';
+  const handle = 'cc-example-spawn-11';
   space.world.onStart = (pane) => {
     expected = claudeTranscriptPath(pane.agent_session?.value ?? '', space.cwd);
-    writeTranscript(expected);
+    writeTranscript(expected, handle);
   };
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'claude', name: 'fast', prompt: 'go', cwd: space.cwd });
   assert.match(expected, /\/\.claude\/projects\/-.*-work-repo-git\/fresh-w1:p\d+\.jsonl$/);
   const saved = record(space.parentId, child.id);
   assert.equal(saved?.session?.value, `fresh-${child.paneId}`);
   assert.equal(saved?.transcript, expected);
+  assert.equal(saved?.handle, handle);
+  assert.equal(saved?.transcriptMissing, undefined);
+  assert.equal(store().knowledge(knowledgeKey('claude', saved?.session?.value ?? ''))?.handle, handle, 'the spawn entry carries the handle');
+});
+
+test('a transcript with no injected handle leaves the record as it was', async (t) => {
+  const space = await room(t);
+  space.world.onStart = (pane) => writeTranscript(claudeTranscriptPath(pane.agent_session?.value ?? '', space.cwd));
+  const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'claude', name: 'unsigned', prompt: 'go', cwd: space.cwd });
+  const saved = record(space.parentId, child.id);
+  assert.ok(saved?.transcript, 'the transcript path is still recorded');
+  assert.equal(saved?.handle, undefined);
   assert.equal(saved?.transcriptMissing, undefined);
 });
 
-test('a Claude spawn that looks before the first turn records why, and the watcher records the path once the file appears', async (t) => {
+test('a Claude spawn that looks before the first turn records why, and the watcher records the path and handle once the file appears', async (t) => {
   const space = await room(t);
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'claude', name: 'slow', prompt: 'go', cwd: space.cwd });
   const expected = claudeTranscriptPath(`fresh-${child.paneId}`, space.cwd);
@@ -98,12 +114,13 @@ test('a Claude spawn that looks before the first turn records why, and the watch
   assert.ok(saved?.transcriptMissing?.includes(expected), `the reason names the expected file: ${saved?.transcriptMissing}`);
   assert.match(saved?.transcriptMissing ?? '', /first turn/);
 
-  writeTranscript(expected);
+  writeTranscript(expected, 'cc-example-late-12');
   const watcher = new Watcher({ client: space.client, parentId: space.parentId, onEntries: () => {}, tickMs: 20 });
   t.after(() => watcher.stop());
   watcher.start();
   const found = await until('the transcript on the record', () => record(space.parentId, child.id)?.transcript);
   assert.equal(found, expected);
+  assert.equal(record(space.parentId, child.id)?.handle, 'cc-example-late-12');
   assert.equal(record(space.parentId, child.id)?.transcriptMissing, undefined);
 });
 
@@ -139,10 +156,10 @@ test('a Claude child whose session never had a turn keeps a null transcript and 
   assert.match(exited.transcriptMissing ?? '', /first turn/);
 });
 
-test('a resumed Claude child keeps the transcript path of its session', async (t) => {
+test('a resumed Claude child keeps the transcript path and signing handle of its session', async (t) => {
   const space = await room(t);
   const expected = claudeTranscriptPath('sess-kept', space.cwd);
-  writeTranscript(expected);
+  writeTranscript(expected, 'cc-example-resume-13');
   const at = new Date(Date.now() - 3_600_000).toISOString();
   const exited: ChildRecord = {
     id: 'child-kept',
@@ -169,13 +186,15 @@ test('a resumed Claude child keeps the transcript path of its session', async (t
   assert.notEqual(resumed?.paneId, 'w1:p9');
   assert.equal(resumed?.session?.value, 'sess-kept');
   assert.equal(resumed?.transcript, expected);
+  assert.equal(resumed?.handle, 'cc-example-resume-13');
   assert.equal(resumed?.transcriptMissing, undefined);
+  assert.equal(store().knowledge(knowledgeKey('claude', 'sess-kept'))?.handle, 'cc-example-resume-13', 'the resume updates the knowledge entry');
 });
 
-test('a resume records the transcript a spawn missed, once the session has its file', async (t) => {
+test('a resume records the transcript and handle a spawn missed, once the session has its file', async (t) => {
   const space = await room(t);
   const expected = claudeTranscriptPath('sess-late', space.cwd);
-  writeTranscript(expected);
+  writeTranscript(expected, 'cc-example-late-resume-14');
   const at = new Date(Date.now() - 3_600_000).toISOString();
   upsertChild(space.parentId, {
     id: 'child-late',
@@ -198,5 +217,6 @@ test('a resume records the transcript a spawn missed, once the session has its f
   await resumeChild(space.client, parent, { child: parent.children[0] });
   const resumed = record(space.parentId, 'child-late');
   assert.equal(resumed?.transcript, expected);
+  assert.equal(resumed?.handle, 'cc-example-late-resume-14');
   assert.equal(resumed?.transcriptMissing, undefined);
 });

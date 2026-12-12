@@ -296,6 +296,10 @@ export class FilesStore implements Store {
     return this.putJob(change(record));
   }
 
+  updateJobs(ids: readonly string[], change: (record: JobRecord) => JobRecord): JobRecord[] {
+    return ids.flatMap((id) => this.updateJob(id, change) ?? []);
+  }
+
   removeJob(id: string): boolean {
     return this.io.remove(schedulePath(id, this.home));
   }

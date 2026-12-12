@@ -2,7 +2,7 @@
 
 A TLA+ model of what the daemon holds and what the acts do to it: machines, sessions, panes, workspaces, children, claims, relay links, briefs, messages, reports, restarts, resumes, moves and retirements.
 
-It exists to answer one kind of question before code is written: **which sequences of steps can leave a child watched by two parents, a session with no pane and no trace, a brief recorded as taken but never read, or a release shipping a change no note mentions.** Each of those happened once, on a real fleet, before the model existed.
+It exists to answer one kind of question before code is written: **which sequences of steps can leave a child watched by two parents, a session with no pane and no trace, a brief recorded as taken but never read, or a release shipping a change its body never links.** Each of those happened once, on a real fleet, before the model existed.
 
 `everystate` checks it. It is a TLA+ model checker in Rust, so no Java is needed:
 
@@ -25,11 +25,13 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Ownership.tla` | Whose worktree a retirement removes, and which requests it records while keeping the worktree: the spawn's claim, a worktree the child makes and names, the shared main checkout, the request that used to be refused with nothing written, and the inference each replaced (issues #341, #328) |
 | `Delivery.tla` | A brief: the push, the adapter's receipt, a stray status, a turn, a read, an ack timeout, a resend, a typed copy, the hello replay, a copy held for a session that connects late, and the turn a typed copy needs |
 | `ParentEvent.tla` | A child's event to its parent (issue #77): the daemon's outbox, the adapter's own view of what the parent has not seen, a publish the daemon wrote before it read a receipt, the resend at idle, and the hello replay |
-| `Release.tla` | A release: both checks, merging pull requests between them, the tag, the workflow's publish, and the note each merged change needs |
+| `Release.tla` | A release: the draft GitHub release as the notes source, both coverage checks, merging pull requests between them, the tag, and the workflow's publish only when the draft and the reviewed release body agree |
 | `Crossing.tla` | A move or teleport of a live child to another machine: the copy, the stop, the start at the destination, the rollback, a daemon that stops part way, the next daemon's recovery, and the child's watch plugins that cross with it |
-| `Schedule.tla` | The daemon's clock over a scheduled job (docs/design/scheduled-spawns.md, issues #628 and #629): the due time, the lock, the pending mark a spawn writes before the child starts, the three writes of a spawn, the adoption of the child a stopped tick started, the id a tick keeps before its message exists, the coalescing of an unread tick, the hold notice with its receipt, the pause a crash loop earns, the record with its next due time, a daemon that stops at any step, and the pass a starting daemon makes |
+| `Schedule.tla` | The daemon's clock over a scheduled job (docs/design/scheduled-spawns.md, issues #628 and #629): the due time, the lock, the pending mark a spawn writes before the child starts, the three writes of a spawn, the adoption of the child a stopped tick started, the id a tick keeps before its message exists, the coalescing of an unread tick, the hold notice with its receipt, the pause a crash loop earns, the record with its next due time, a daemon that stops at any step, and the pass a starting daemon makes. With `Group` set, two jobs of one session that share one agent and one lock |
+| `JobStop.tla` | The stop an hour after a scheduled job's until (issue #631), which takes the job's lock and checks the agent's work before `agent_stop`, with a turn that starts after the check, a replace that brings the job back, and a daemon that stops between any two writes |
 | `Watch.tla` | One watch of a `watch/1` plugin ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md), issue #536): emitting, one store call for an event with its cursor, acking within a window, the push, the model's read and its receipt, the replay at a hello, a daemon crash that leaves its plugin running, a hand-over, a plugin crash or stall, the health events, a source that ends, and the removal |
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
+| `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -45,6 +47,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
 | `StuckCall.tla` | The stuck notice for one tool call (issue #693): a call the harness's record shows open, its age from its own start, the one notice past the stuck threshold, the call id the record keeps, and a daemon that crashes between the record and the offer |
 | `QuietCall.tla` | A quiet stretch with a call open, or two calls in sequence, where the call's stuck notice and the inactivity steps meet (issue #693): the step the stuck event stands for, the record's two writes before the offer, and a restart between any two of them |
+| `FarJudge.tla` | A child judged on its own machine for a parent on another one (issue #693): the hand-over by a `judging` entry with a base turn, the far daemon's entry before its record under a receipt made from what it tells, the parent's turn and call checks, the hand-back under an epoch, the adapter's connection closing, a dropped link and a far restart |
 | `Disposition.tla` | What a retirement does with the children its session holds: the refusal without a disposition, the freeing, the hand-over that writes the target first and the source second, the wrong order that loses the child, and the child on another machine that exited before this machine could free it |
 | `MissedClose.tla` | A pane herdr closed with no event reaching the watcher: the stuck and inactivity backstops, the check of the pane before an alert, and the record that ends when herdr no longer lists it |
 | `CardGate.tla` | The cards a retirement leaves in the person's inbox: the open card, the answer nobody read, the refusal that names them, and the caller's word to orphan them |
@@ -53,8 +56,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Store.tla` | How the home is stored through the declared interface ([docs/storage.md](../docs/storage.md)): the backend `store.json` selects, the JSON files and SQLite behind it, a daemon refusing a selection it lacks, a call that changes one row or several, a crash in the middle, and a switch that copies before it writes the selection |
 | `RelayRecord.tla` | One relay record on a child's machine (issue #486): the child's last report in the relay outbox, the acknowledgement the daemon settles in two steps, `relay-cleanup`'s count, read and write, and the resume's `relay-register`, written from a process of their own or through the daemon |
 | `Subscribe.tla` | What a parent's daemon puts on the relay wire (issue #465): the child list in its registry, the list the link recorded as sent, the list the other machine keeps, the subscribe in flight, the link's three states, and the reconcile a change and a hello each ask for |
-| `DepthRelay.tla` | A depth grant to a child on another machine (issue #610): the parent's saved grant, the send, the far write that keeps the larger ceiling once per request id, the answer that records the grant, the hello that keeps the larger ceiling, a lost message and a parent daemon that stops |
+| `DepthRelay.tla` | A depth grant to a child on another machine (issue #610): the parent's saved grant, the send, the far write that keeps the larger ceiling once per request id, the answer that records the grant, the hello that keeps the larger ceiling, a lost message and a parent daemon that stops, then the freeing and the freed session's raise of its own ceiling (issue #796) |
 | `Workflow.tla` | One workflow ([docs/design/workflows.md](../docs/design/workflows.md), issue #715): the runner's calls, the journal's mark, spawn and record, the settle before the reply, the reattach and the next attempt, an inbox read, the budget and the owner's standing at each dispatch, the end and its event, and a runner or a daemon that stops between any two steps |
+| `WorkflowDeparture.tla` | An owner's departure and a workflow that starts during it ([docs/design/workflows.md](../docs/design/workflows.md), issue #717): the check that lists the owner's workflows, the hold the daemon takes with it, the sweep, the retirement's write, a refusal, and a `workflow_start` that arrives between any two of them |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -85,9 +89,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `SuccessMeansEntered` | A start reports success only if the brief entered the model's conversation | Breaks in 30 states on `Push`, `Stray`, `TypedEnd`, and in 10 on `Push`, `TypedEnd` without the turn a typed copy needs; **holds** without a stray status, 3,130 states, at this change |
 | `EntersOnce` | A brief enters a session once | Breaks: `Push`, `AdapterQueue`, `Replay`, `Enter`, `Enter`; **holds** with one copy and one adapter process |
 | `EventEnteredOnce` | A child event enters its parent's conversation once | **Holds** at this change, 21 states; breaks on the replay of a settled entry with `SettleIgnored` on, and on a publish that crossed the receipt with `SettleIgnored` on and `ReplayAllowed` off |
-| `ShippedHasNote` | A merged pull request has a note in the release that includes it | **Holds**, 2,757 states |
-| `NoNoteUnderPublished` | A note never goes under an already published version | Breaks: `Open`, `StartRelease`, `MergeRelease`, `Merge`, `Tag`, `Publish` |
-| `NoReleaseOverStaleNote` | No published release carries a note under an earlier published version from a later pull request | **Holds**, 2,757 states |
+| `ShippedHasLink` | A merged pull request the release carries has a link in its body or the `release-note: none` label | **Holds**, 7,071 states |
+| `PublishedMatchesDraft` | A published release had equal draft and release pull request bodies | **Holds**, 7,071 states |
+| `NoEmptyReleasePublished` | A published release had a nonempty body | **Holds**, 7,071 states |
 | `SessionOnePlace` | A session runs on one machine at a time, counting a harness herdr has not reported yet | Breaks when `OtherResume` starts the session on the source after a crossing up to `CLaunch`, and it **holds** in `CrossingAlone`, 72 states |
 | `RecordNeverStranded` | A record that no act is working on always has a pane, an exit, a mark or `crossingFailed` | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
 | `CopyAccounted` | A crossing either keeps each file it writes on the destination or lists it before writing it | **Holds**, 127 states at 10c1e32, and 147 with the watch step at this change |
@@ -183,7 +187,7 @@ One hundred six configurations hold, and three more run past the 4G ceiling with
 - `DeliveryTypedUnchecked-SuccessMeansEntered.cfg` turns off the turn a typed copy needs, which is the code before this change, and `SuccessMeansEntered` breaks there on `Push`, `TypedEnd`.
 - `DeliveryNoResendOneAdapter-EntersOnce.cfg` needs one copy and one adapter process.
 - `Watch-NoLoss.cfg`, `Watch-CursorBehind.cfg`, `Watch-OneRunner.cfg` and `Watch-NeverSilent.cfg` hold on the spec as written, at three source items, a window of two and a failing count of two. `Watch-OnceRead.cfg` passes only with `RestartWhileQueued` off, as the watch verdicts below explain. `Crossing-WatchOnePlace.cfg` holds on the spec as written.
-- `Release-ShippedHasNote.cfg` and `Release-NoReleaseOverStaleNote.cfg` hold on the spec as written, and so do `Crossing-RecordNeverStranded.cfg`, `Crossing-CopyAccounted.cfg` and `Crossing-LeftPlaceRecorded.cfg`. `CrossingAlone-SessionOnePlace.cfg` turns off the two other starters, and what it holds says the crossing itself no longer runs one session twice.
+- `Release-ShippedHasLink.cfg`, `Release-PublishedMatchesDraft.cfg` and `Release-NoEmptyReleasePublished.cfg` hold on the spec as written, and so do `Crossing-RecordNeverStranded.cfg`, `Crossing-CopyAccounted.cfg` and `Crossing-LeftPlaceRecorded.cfg`. Their calibrations are `ReleaseSkipCoverage-ShippedHasLink.cfg`, `ReleaseAllowMismatch-PublishedMatchesDraft.cfg` and `ReleaseAllowEmpty-NoEmptyReleasePublished.cfg`. `CrossingAlone-SessionOnePlace.cfg` turns off the two other starters, and what it holds says the crossing itself no longer runs one session twice.
 - `LoadSettled-NoStaleDecision.cfg`, `LoadSettled-MeasuredOnly.cfg`, `LoadSettled-PowerLast.cfg` and `LoadSettled-OneLinePerWindow.cfg` hold on the spec as written, each at the bound its configuration names: a clock of two ticks, two machines, and one signal.
 - `Secrets-NoLiveGrantWithoutHolder.cfg`, `Secrets-FileNeverOlderThanGrant.cfg`, `Secrets-RefusalNotForgotten.cfg` and `Secrets-ToldOnce.cfg` hold on the spec as written, each at two adapter processes: the record ends what an earlier process held, the new process sweeps the file, and a refusal waits for a connection.
 - `Observer-NoActingObserver.cfg`, `Observer-SeenOnce.cfg`, `Observer-SeenAll.cfg` and `Observer-RevokeEndsStream.cfg` hold on the spec as written, at one connection, one observer name, three changes and three record generations. Each one's calibration turns off the condition the code keeps: `Observer-NoActingObserverUngated.cfg` reads the role after the act, `Observer-SeenOnceUnflushed.cfg` attaches ahead of the pending read, and `Observer-RevokeEndsStreamUnchecked.cfg` trusts the record it read at attach.
@@ -198,6 +202,20 @@ One hundred six configurations hold, and three more run past the 4G ceiling with
 Two of them calibrate the model. `LifecycleHerdrRemovesEmpty-LiveWorkspaceKept` and `DeliveryNoStrayNoResend-TakenMeansTurn` held at 2645cf4, and they still hold. A calibration configuration that starts to break means the model drifted, not the code.
 
 ## Verdicts from the model
+
+### Release notes in the GitHub release, at this change
+
+A release used to read its notes from `release-notes/<version>/` in the checkout. The notes now live in the draft GitHub release, and the reviewed release pull request body is what publishes. The draft can change after review, and a pull request can merge after the release pull request opens, so the model checks coverage before the gates, before the tag, and again when the workflow publishes.
+
+The spec has two pull requests, two releases and the draft and pull request bodies. `DraftEdit` changes only the draft after the pull request copied it. `LinkBoth` is the person fixing a late pull request in both bodies. Each calibration turns one guard off.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `ShippedHasLink` | Breaks in 852 states with `SkipCoverage` on | **Holds**, 7,071 distinct states | **The body link is checked before the tag and again at publish.** A pull request that merges during the gates stops the tag. A body edited after the tag is checked again before the workflow publishes it. |
+| `PublishedMatchesDraft` | Breaks in 531 states with `AllowMismatch` on | **Holds**, 7,071 states | **The workflow compares both bodies.** A draft edit after review leaves the release unpublished, and the refusal names the draft and the pull request. |
+| `NoEmptyReleasePublished` | Breaks in 316 states with `AllowEmpty` on | **Holds**, 7,071 states | **A missing or empty draft stops the release before the gates.** The script has no fallback to commit subjects or pull request titles. |
+
+`Release.cfg` runs the three invariants together. Each `Release-<Invariant>.cfg` runs one, and the calibrations are `ReleaseSkipCoverage-ShippedHasLink.cfg`, `ReleaseAllowMismatch-PublishedMatchesDraft.cfg` and `ReleaseAllowEmpty-NoEmptyReleasePublished.cfg`. The model leaves out the FEATURES table, as the earlier one did, so its coverage means a body link or the label. `scripts/release.ts` and `scripts/release-publish.ts` also accept a FEATURES entry under the version.
 
 ### The parent's teleport of a working child, at this change
 
@@ -297,6 +315,15 @@ Inside the spec are one parent, a child on its own machine and a child on anothe
 | `ParentUnmoved` | Breaks in 6 states, on `CStart, HRelease`, with `ReleaseOnAsk = TRUE` | **Holds**, 48 states | **The release rests on a verified copy.** Without one, a destination that stops after the ask leaves a parent that nothing serves, and children whose records refer to a tree that died with that ask. |
 
 The model does not state the spool or the outbox. It judges the parent record's ownership and each child's standing, which is where the two hazards above live, and the code that moves the spool's entries and the outbox's read flags will keep the order this spec states for the record. A child spawned during a crossing is out of scope, and so is the parent's own session, which follows the record rather than deciding it.
+
+### A crossing child's own list, at f2d64dfb and this change
+
+A child that has children of its own keeps their list in the registry of the machine it runs on. The list follows the session, so the machine that runs the child serves it, and only one machine does.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoTwoOwners` | Breaks on `Launch, Take` with `TakeFirst = TRUE` | **Holds**, 16 distinct states | **The release comes before the take.** The released record stays on the source's disk, so a daemon that stops between the two reads the same list again. |
+| `ServedWhereItRuns` | Breaks with `RecoverForgets = TRUE`, when the next daemon finishes a crossing without the list. Breaks with `UndoKeepsReleased = TRUE`, when it undoes a crossing and leaves the source's record released | **Holds**, 16 states | **Recovery carries the list both ways.** A finished crossing hands it on again, and an undone one gives it back. |
 
 ### The observer connection, at e30b9c7 and this change
 
@@ -468,8 +495,6 @@ Two tables, because the four specs do not answer the same question. The first gi
 | `LiveWorkspaceKept` | **Holds within one daemon.** The workspace turn closes the old trace. Some openers stand outside the turn. A far daemon's `restartForRelay` opens a tab there. A second daemon on one home does too. A person can, as well. Real herdr 0.9.5 removes an empty workspace, as `EMPIRICAL.md` shows, so the premise fails there too. |
 | `TakenMeansTurn` | **Code permissive, needs a stray status.** The turn signal does not identify a message, and a read can come without a turn. A `working` that the brief did not cause, plus a read, writes `takenAt`. Without a stray status, it holds. In 80 s of idle harnesses, the runs in `EMPIRICAL.md` saw only `idle`. |
 | `EntersOnce` | **Code wrong, narrowly, and a resend by design.** A new adapter process says hello while a copy still waits in the harness's queue. It checks the transcript, and it pushes the copy again because the transcript lacks it. Separately, `DeliveryOneAdapterSessionUp` shows the resend that #248 keeps. A copy that entered, but whose read took longer than 20 s, gets a second copy. #248 accepts that trade against `BriefNotTaken`. |
-| `ShippedHasNote` | **Holds.** Check 2 reads the pull requests the release commit contains, so a merge between the checks cannot get into a release unnoted. |
-| `NoNoteUnderPublished` | **Model stricter.** The release script checks notes only during a release, so a note can land under a version published between its opening and its merge. `NoReleaseOverStaleNote` holds: the next release refuses it. #355 changed how a CI conclusion is read, and no release check moved with it. |
 
 The second table covers the crossing, and its three changes are the verdicts #365 reported. Each breach it used to report at f3fe3a7 now has a trace that needs another starter.
 
@@ -684,6 +709,49 @@ The bounds are one child, one threshold for both rules, two inactivity steps and
 
 `QuietCall.cfg` runs both invariants for one call, and `QuietCall-OneNoticePerStep.cfg` runs one. The two-call configurations are `QuietCallTwoCalls-<Invariant>.cfg`, and the calibrations are `QuietCallStuckNoMark-OneNoticePerStep.cfg`, `QuietCallTwoCallsStuckNoMark-OneNoticePerStep.cfg` and `QuietCallTwoCallsToldByChild-EachCallTold.cfg`.
 
+### A child judged on its own machine, at 363bdf59
+
+`FarJudge.tla` covers the daemon on a child's machine that judges the child for a parent on another machine. The far daemon writes the `judging` announcement on the relay record before the outbox, and every other entry on the outbox before the record. It reads that record back after a restart, follows the pane again with no hello, and announces it once more under the same receipt. An entry's receipt comes from what it tells, so an entry appended again after a restart is the same entry. Entries cross in any order, and the parent takes a receipt once. The parent judges the child until it takes the `judging` entry, keeps telling turns up to the base turn that entry names, and keeps the highest base it took. It offers a far `idle` only for a turn newer than the one it told, and a far `stuck` only for a call other than the one it told.
+
+The far judge follows the pane, not the adapter's connection, which opens and closes at will. When herdr refuses it, the far daemon appends a `released` entry under the record's epoch, then raises the epoch. The parent clears its far epoch on that entry and judges again, and it hears no far verdict from an epoch handed back or older than the one it took.
+
+The main bounds are two calls, two turns, one far restart and one dropped link, with no refusal. The hand-back bounds are two turns, no call, one restart and one refusal, or one call and one turn. `EachTurnTold` runs with no call, because its fairness check at two calls passes the memory ceiling, and a call doesn't change who tells a turn.
+
+| Property | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneJudge`: a live far child has a judge on one side, or a hand-back the parent has not taken | Breaks in 524 states with `SilentStop`, on `Follow, FirstWrite, SecondWrite, AdapterDown, Far`: the far side stops when the adapter's last connection closes, and the parent takes its announcement. Breaks in 145 states at the hand-back bounds | **Holds**, 1,981,932 states; 203,886 at the hand-back bounds, 451,628 with a call | **A child is never judged by neither side**, across the connection closing, a restart and a hand-back. |
+| `OneStuckPerCall` | Breaks in 558,105 states with `FreshReceipts`, and in 46,036 with `FreshReceipts` and `ParentNoCheck` | **Holds**, 1,981,932 states, also with `ParentNoCheck` alone; 451,628 at the hand-back bounds | **A far restart never tells a call twice.** |
+| `OneIdlePerTurn` | Breaks in 3,275 states, on `Follow, EndTurn, FirstWrite, SecondWrite, JudgeIdle, FirstWrite, ParentIdle, Far`, with `BothOffer` on | **Holds**, 1,981,932 states; 203,886 at the hand-back bounds | **One turn end yields one idle at the parent, from one source.** |
+| `EachTurnTold`, under weak fairness of every step but the child's, the adapter's and the faults | Fails with `SilentStop`, `SeedAtFollow` and `StopAtJudging`, and at the hand-back bounds with `StrictEpoch`, where a far idle that crosses ahead of its announcement is dropped while the parent has stopped telling that turn. With `RecordBeforeEntry` it now holds, 12,750 states: the announcement a restart repeats names the record's told turn as its base, so the parent tells a turn whose entry was lost | **Holds**, 16,566 states; 203,886 at the hand-back bounds | **No turn goes untold**: the hand-over, the hand-back and a far restart leave none to neither side. |
+
+Each `FarJudge-<Property>.cfg` runs one property at the main bounds, `FarJudgeHandBack-<Property>.cfg` and `FarJudgeHandBackCall-<Property>.cfg` at the hand-back bounds, and the calibrations are `FarJudge<Calibration>-<Property>.cfg`.
+
+### A far child's dialogs and the end of its pane, at 1065982b
+
+`FarJudge.tla` also covers issue [#762](https://github.com/elecnix/bellwether/issues/762), where the daemon on a child's machine tells the end of the child's pane as an `exit` entry and the parent's daemon holds no herdr subscription there. The pane ends once, at any time. The far daemon tells the end of a pane it announced, to a parent that takes ends, with the entry on the outbox before the record's `endTold`, and a daemon that starts again follows no pane whose end the record notes. The parent offers the end once, read from its record first, whether its own subscription or the far entry tells it. It drops that subscription once it holds a far epoch whose announcement covers the end and it has told every turn up to the announcement's base.
+
+`MaxEnds` is 0 and `Ends` is FALSE in every configuration from before this change, so their state spaces and verdicts are the ones in the table above, unchanged. The configurations for the end set `Ends` to TRUE and `MaxEnds` to 1, with no call and two turns, because the default bounds with an end pass the 4G ceiling. Dialogs are not in the model: a `blocked` entry changes no record on the parent's side that another entry reads, and its receipt comes from the pane and herdr's number for the status.
+
+| Property | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneEndPerPane` | Breaks in 85 states with `ParentNoEndCheck`: the parent offers the end each time it hears of it, and its own subscription and the far entry both tell it | **Holds**, 323,982 states | **A pane's end reaches the parent once**, across a far restart, a dropped link and the two sources. |
+| `EndTold`, under weak fairness of every step but the child's, the adapter's and the faults | Breaks with `SilentEnd`, the far judge dropping a pane that ended with no entry, in a graph of 173,250 states, and with `RecordBeforeEntry`, which loses the entry across a restart, in 253,494 | **Holds**, 323,982 states | **A pane that ends after the parent dropped its subscription is still told.** |
+| `EachTurnTold`, with ends | Breaks with `DropEarly`, where the parent drops its subscription when it takes the announcement, before it has told every turn up to the base | **Holds**, 323,982 states | **Dropping the subscription loses no turn.** A pane that ends before its last turn settles owes that turn no idle, as on one machine: the end speaks for it. |
+| `OneJudge`, with ends | | **Holds**, 323,982 states | **A live child still has a judge on one side**, and a pane that ended needs none. |
+
+`FarJudge-OneEndPerPane.cfg`, `FarJudge-EndTold.cfg`, `FarJudgeEnds-OneJudge.cfg` and `FarJudgeEnds-EachTurnTold.cfg` run the properties, and the calibrations are `FarJudgeParentNoEndCheck-OneEndPerPane.cfg`, `FarJudgeSilentEnd-EndTold.cfg`, `FarJudgeRecordBeforeEntry-EndTold.cfg` and `FarJudgeDropEarly-EachTurnTold.cfg`. `test/integration/far-judge.test.ts` covers the code.
+
+A far daemon can also halt while ssh and its socket accept connections. `Hang` leaves the link up and the daemon silent, and `Resume` wakes it. Those actions exist only when `Outage` is TRUE, so every configuration from before this change keeps the state space and verdicts it had, with `Outage` FALSE. A holder with live far children there and no subscription says `unreachable` once, and says `reachable` once when the daemon answers. A wake stays impossible until that notice when the holder has a live far child, because a wake before the watcher's next look would leave the outage unsaid. `OutageTold` and `ReachableTold` carry the liveness, and `OneOutageNotice` and `NoNoticeWhileConnected` the safety. The notices are modelled, not the ping that detects the halt: three missed answers end the link, which is the `link` transition in this model. These outage rows speak for d7bc9bac, where the outage configurations were rerun.
+
+| Property | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OutageTold`, under weak fairness | Breaks in 1,656 states with `SilentOutage`, where the watcher says nothing when the daemon halts | **Holds**, 2,376 states | **A holder with a live far child hears that its machine is unobserved.** |
+| `OneOutageNotice` | | **Holds**, 2,376 states | **One notice per outage**, not per child or per tick. |
+| `NoNoticeWhileConnected` | | **Holds**, 2,376 states | **The current outage notice exists only while the daemon is halted**, and a wake clears it before the answers-again notice. |
+| `ReachableTold`, under weak fairness | | **Holds**, 2,376 states | **The holder hears once when the machine answers again**, and the verdicts that waited arrive after it. |
+
+`FarJudgeOutage.cfg` runs the two invariants and the two liveness properties with `Ends` and `MaxEnds` on and no call or turn, and `FarJudgeSilentOutage-OutageTold.cfg` is the calibration. `test/integration/far-judge.test.ts` stops a far daemon with `SIGSTOP` by its recorded pid, with its socket open, and checks one notice, one return notice, and one queued verdict.
+
 ### A peer link, at PEERLINK_COMMIT
 
 `PeerLink.tla` came with `agent_peer`, which links two running sessions as peers with no parent or child step between (issue [#686](https://github.com/elecnix/bellwether/issues/686)). A link writes two peer books, the target's on the machine that runs it and then the caller's own, and each machine writes its book under a lock. Nothing orders two links of one pair that start at its two ends at once, one on each machine, and a message passes only when the target's book keeps the sender's token.
@@ -721,9 +789,37 @@ One job, two daemons and three due times make up its state. The steps are the cl
 
 The state counts come from runs with two workers, and a calibration's count can differ by a few states from one run to the next. Each trace comes from a run with one worker, which finds the shortest.
 
-`Schedule.cfg` runs all ten invariants together. Each `Schedule-<Invariant>.cfg` runs one, and the calibrations are `ScheduleNoLock-OneTickPerDue.cfg`, `ScheduleIgnoreState-EndedNoSpawn.cfg`, `ScheduleIgnoreState-PausedNoSpawn.cfg`, `ScheduleSpawnOnDoubt-OneLiveAgent.cfg`, `ScheduleSpawnEarly-PendingBeforeSpawn.cfg`, `ScheduleNoAdopt-OneLiveAgent.cfg`, `ScheduleHoldMovesCurrent-HoldKeepsCurrent.cfg`, `ScheduleNoCoalesce-OneUnreadTick.cfg`, `ScheduleSendFirst-OneUnreadTick.cfg`, `ScheduleRefusalKeptUnread-OneUnreadTick.cfg`, `ScheduleNoReceipt-OneHoldNotice.cfg`, `ScheduleRefusalSkipsNotice-ToldAtThreshold.cfg` and `ScheduleRefuseBeforeListed-NoLossWhileStarting.cfg`, `ScheduleReplaceClearsCurrent-OneLiveAgent.cfg` and `ScheduleRemoveClearsMark-OneLiveAgent.cfg`. The spec leaves out the words of a tick message and the end that stops an agent, which arrives with issue [#631](https://github.com/elecnix/bellwether/issues/631).
+`Schedule.cfg` runs all ten invariants together. Each `Schedule-<Invariant>.cfg` runs one, and the calibrations are `ScheduleNoLock-OneTickPerDue.cfg`, `ScheduleIgnoreState-EndedNoSpawn.cfg`, `ScheduleIgnoreState-PausedNoSpawn.cfg`, `ScheduleSpawnOnDoubt-OneLiveAgent.cfg`, `ScheduleSpawnEarly-PendingBeforeSpawn.cfg`, `ScheduleNoAdopt-OneLiveAgent.cfg`, `ScheduleHoldMovesCurrent-HoldKeepsCurrent.cfg`, `ScheduleNoCoalesce-OneUnreadTick.cfg`, `ScheduleSendFirst-OneUnreadTick.cfg`, `ScheduleRefusalKeptUnread-OneUnreadTick.cfg`, `ScheduleNoReceipt-OneHoldNotice.cfg`, `ScheduleRefusalSkipsNotice-ToldAtThreshold.cfg` and `ScheduleRefuseBeforeListed-NoLossWhileStarting.cfg`, `ScheduleReplaceClearsCurrent-OneLiveAgent.cfg` and `ScheduleRemoveClearsMark-OneLiveAgent.cfg`. The spec leaves out the words of a tick message and the stop after a job's end, which `JobStop.tla` covers.
 
-The model's `Spawn` needs `current \notin live`, and `askHerdr` in `src/core/schedule-tick.ts` reads that proof from herdr. A session missing from every pane counts only beside the record's own pane: herdr has dropped the pane, or `pane.process_info` shows the shell in its foreground. An agent in that pane counts as live when herdr leaves its session out, and one under another session holds. So a harness that keeps its own store, or a child after `/clear`, never takes the `SpawnOnDoubt` path. A pane where herdr detects no agent while a program holds it goes to delivery, and herdr's refusal there is `RefuseMessage`. The table above speaks for 5a0d7aa.
+The model's `Spawn` needs `current \notin live`, and `askHerdr` in `src/core/schedule-tick.ts` reads that proof from herdr. A session missing from every pane counts only beside the record's own pane: herdr has dropped the pane, or `pane.process_info` shows the shell in its foreground. An agent in that pane counts as live when herdr leaves its session out, and one under another session holds. So a harness that keeps its own store, or a child after `/clear`, never takes the `SpawnOnDoubt` path. A pane where herdr detects no agent while a program holds it goes to delivery, and herdr's refusal there is `RefuseMessage`. The table above speaks for 5a0d7aa, and for ae327efe, where every configuration gave the same verdict.
+
+#### A group of jobs, at ae327efe
+
+With `Group` set, the spec leaves the single job behind and runs two jobs of one session that share one agent, one lock and one `current` (issue [#809](https://github.com/elecnix/bellwether/issues/809)). Both fall due together. Each takes the lock, adopts or clears what a stopped tick left, reads the agent, writes its mark, spawns and records, and a daemon can stop at any of those steps.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `GroupOneLive` | Breaks in 140 states, on `GAgentEnds, GBegin, GBegin, GRead, GRead, GWriteMark, GSpawn, GWriteMark, GSpawn`, with `NoGroupLock` on | **Holds**, 144 distinct states | **A group has at most one live agent, and starts one only after one ended.** Without the group's lock, two jobs that fall due together each read the agent as ended, and each starts a replacement. |
+
+`Schedule-GroupOneLive.cfg` checks it, and `ScheduleNoGroupLock-GroupOneLive.cfg` is the calibration. Every other `Schedule` configuration sets `Group` to false.
+
+### The stop after a job's end, at 5b529df
+
+`JobStop.tla` covers the stop an hour after a scheduled job's until (docs/design/scheduled-spawns.md, issue [#631](https://github.com/elecnix/bellwether/issues/631)). During a hand-over, either of two daemons may take the same job's stop.
+
+Each pass takes the job's lock, checks the agent, acts, sends the owner's notice and then records the outcome. The act calls `agent_stop` without force, which refuses an agent in a turn, so a turn that started after the check leaves the agent running. Its receipt comes from the job's end, so a daemon that stops between the notice and the record writes the same line again, which the spool takes once. A replace takes the same lock, so it never brings the job back between the check and the act.
+
+One job, two daemons and one agent make up its state. The steps are the stop's begin, check, act, notice and record, a turn that starts, changes the work and ends, an agent that exits on its own, a replace, the job ending again at a later until, and a daemon that stops where it stands or starts again.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoTurnCut` | Breaks in 109 states, on `Begin, Check, TurnStarts, Act`, with `Force` on | **Holds**, 6,652 distinct states | **The stop never closes an agent in the middle of a turn.** `Force` calls `agent_stop` with force, which closes the agent whatever its status. |
+| `ProofsHonored` | Breaks in 76 states, on `Begin, Check, Act`, with `NoProofs` on | **Holds**, 6,652 states | **The stop never closes an agent whose work its check read as unfinished.** When a turn starts and ends between the check and the act, a closed agent can leave work behind. Retirement's own proofs in `src/core/retire.ts` then keep that worktree, as after a person's `agent_stop`. |
+| `ReplaceCancelsStop` | Breaks in 138 states, on `Begin, Check, Replace, Act`, with `NoLock` on | **Holds**, 6,652 states | **A replace waits for the job's lock**, so the stop never closes the agent of a job a replace made active. |
+| `OneStopNotice` | Breaks in 1,590 states, on `Begin, Check, Act, Notify, Crash, Begin, Check, Act, Notify`, with `NoReceipt` on | **Holds**, 6,652 states | **The owner hears of one stop once**, with a crash allowed between the notice and the record. |
+| `SettledTold` | Breaks in 99 states, on `Begin, Check, Act, Record`, with `RecordFirst` on | **Holds**, 6,652 states | **A settled stop told the owner, whichever way it went.** A record written first leaves a settled stop with no notice when the daemon stops before the notice. |
+
+`JobStop.cfg` runs all five invariants together. Each `JobStop-<Invariant>.cfg` runs one, and the calibrations are `JobStopForce-NoTurnCut.cfg`, `JobStopNoProofs-ProofsHonored.cfg`, `JobStopNoLock-ReplaceCancelsStop.cfg`, `JobStopNoReceipt-OneStopNotice.cfg` and `JobStopRecordFirst-SettledTold.cfg`. The spec leaves out the end at the until and the last message, whose id the tick's `OneUnreadTick` already covers, and the owner's retirement, which ends the jobs and leaves the agent to the retirement's `children` answer. The table above speaks for 5b529df.
 
 ### A child's event to its parent, before its release
 
@@ -769,6 +865,22 @@ Each `Workflow-<Invariant>.cfg` runs one, and the calibrations are `WorkflowSpaw
 
 The spec leaves out steps on another machine and a step's worktree, which [#717](https://github.com/elecnix/bellwether/issues/717) adds, a result's schema and the hash of an edited script, which [#718](https://github.com/elecnix/bellwether/issues/718) adds, and the owner's move and freeing, which refuse or stop the workflow before any of these steps.
 
+### A workflow that starts during its owner's departure
+
+`WorkflowDeparture.tla` came with issue [#717](https://github.com/elecnix/bellwether/issues/717). A retirement or a stop of a session that owns workflows lists them, stops each, and writes the retirement afterwards, so a call from the session can reach `workflow_start` between the list and the write. `Workflow.tla` holds one workflow that already runs, so it cannot show a workflow that did not exist at the check.
+
+The new spec holds the owner's departure in four acts and one start. `Depart` lists the workflows and marks the owner in the same step, `Sweep` stops them, `Record` writes the retirement and releases the mark, and `Refuse` ends a departure that another check refused. `Release` clears the mark when the parent's stop never reached the write, and `Expire` ends it at the bound the parent sends, which is what a parent that stopped leaves. `StartLate` is the call that arrives between any two of them.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NoLateWorkflow` | Breaks in 21 states, on `Depart, Sweep, StartLate, Record`, with `NoHold` on | **Holds**, 120 distinct states | **The mark stands from the check to the write.** A departure that takes none lets a start land after the sweep, and the retirement lands over a workflow that runs. |
+| `HoldOnlyInDeparture` | No calibration: it keeps the mark from standing outside a departure | **Holds**, 120 distinct states | **The write, the refusal, the release or the lapse ends the mark.** |
+| `HoldWithinBound` | Breaks in 22 states, on `Depart, Tick, Tick, Tick`, with `NoRelease`, `NoEnd` and `NoExpire` on | **Holds**, 120 distinct states | **A mark never passes the bound its parent sends.** Without a release and without the bound, a parent that stopped leaves the owner marked for good. |
+
+`WorkflowDeparture.cfg` runs all three invariants together, `WorkflowDeparture-NoLateWorkflow.cfg` runs the first alone, and the calibrations are `WorkflowDepartureNoHold-NoLateWorkflow.cfg` and `WorkflowDepartureNoRelease-HoldWithinBound.cfg`. The counts speak for commit `65021e39`. `HoldWithinBound` checks the bound as a state invariant; `everystate` reads invariants and not weak fairness, so the liveness half is not a separate check.
+
+The far check of `agent_stop` runs these acts on two machines. The far daemon's `check` marks the owner with the bound the parent sends, its `stop` lists again and stops, and the parent's `release` clears a mark whose stop never reached the write. The state rows above cover both, and `Workflow.tla` keeps the workflow that already runs.
+
 ### A depth grant across machines
 
 Issue [#610](https://github.com/elecnix/bellwether/issues/610) lets a parent grant depth to a child that runs on another machine. The parent's daemon keeps the child's record, and the daemon on the child's machine keeps the ceiling the child's next spawn reads, on the child session's own record there. A grant writes both over a relay link that can lose a message either way, and the parent's daemon can stop between any two steps. `DepthRelay.tla` models two grants, the second lower than the first, so a write out of order is one that would lower the ceiling, and a hello that brings the ceiling the spawn put in the environment.
@@ -777,8 +889,10 @@ The order the code follows is the order `depth.ts` writes: `farDepthSaved` puts 
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
-| `PendingBeforeFarWrite` | Breaks in 5 states, on `Grant, FarWrite`, with `SendFirst` on | **Holds**, 100 distinct states | **The parent saves the grant before it sends it.** Every ceiling the far machine holds is recorded at the parent or still saved there, so a crash never leaves a raise the parent doesn't know of. |
-| `NeverLowers` | Breaks in 37 states, on `Grant, Send, FarWrite, Grant, Send, FarWrite`, with `NoMax` on | **Holds**, 100 distinct states | **The far write keeps the larger ceiling.** A grant that arrives late never takes a level back. |
-| `GrantHolds` | Breaks in 27 states, on `Grant, Send, FarWrite, Settle, Hello`, with `HelloLowers` on | **Holds**, 100 distinct states | **A hello keeps the larger of its environment's ceiling and the record's.** The parent never records a grant the far machine doesn't hold. |
+| `PendingBeforeFarWrite` | Breaks in 6 states, on `Grant, FarWrite`, with `SendFirst` on | **Holds**, 300 distinct states | **The parent saves the grant before it sends it.** While the parent holds the child, every ceiling the far machine holds is recorded at the parent or still saved there, so a crash never leaves a raise the parent doesn't know of. |
+| `PendingBeforeFarWrite` | Breaks in 5 states, on `SelfRaise`, with `RaiseUnfreed` on | **Holds**, 300 distinct states | **Only a freed session raises its own ceiling.** A session whose parent still holds it can't raise its ceiling past what that parent knows of. |
+| `NeverLowers` | Breaks in 50 states, on `Grant, Send, Free, SelfRaise, FarWrite`, with `NoMax` on | **Holds**, 300 distinct states | **The far write keeps the larger ceiling.** A grant that arrives late, even after the freeing and a raise of the freed session's own, never takes a level back. |
+| `NeverLowers` | Breaks in 24 states, on `Grant, Send, FarWrite, Free`, with `FreeOverwrites` on | **Holds**, 300 distinct states | **The freeing keeps the larger ceiling.** When the far machine applies a grant before the parent's record shows it, the freeing doesn't lower the ceiling. |
+| `GrantHolds` | Breaks in 47 states, on `Grant, Send, FarWrite, Settle, Hello`, with `HelloLowers` on | **Holds**, 300 distinct states | **A hello keeps the larger of its environment's ceiling and the record's.** The parent never records a grant the far machine doesn't hold. |
 
-These rows speak for commit fce50522. `DepthRelay.cfg` runs the three invariants together, `DepthRelay-PendingBeforeFarWrite.cfg`, `DepthRelay-NeverLowers.cfg` and `DepthRelay-GrantHolds.cfg` run each one, and the calibrations are `DepthRelaySendFirst-PendingBeforeFarWrite.cfg`, `DepthRelayNoMax-NeverLowers.cfg` and `DepthRelayHelloLowers-GrantHolds.cfg`.
+Issue [#796](https://github.com/elecnix/bellwether/issues/796) adds the freeing, which copies the larger ceiling onto the session's own record and stops the parent's grants, and the freed session's raise of its own ceiling. These rows speak for commit 920cf08b. `DepthRelay.cfg` runs the three invariants together, `DepthRelay-PendingBeforeFarWrite.cfg`, `DepthRelay-NeverLowers.cfg` and `DepthRelay-GrantHolds.cfg` run each one, and the calibrations are `DepthRelaySendFirst-PendingBeforeFarWrite.cfg`, `DepthRelayRaiseUnfreed-PendingBeforeFarWrite.cfg`, `DepthRelayNoMax-NeverLowers.cfg`, `DepthRelayFreeOverwrites-NeverLowers.cfg` and `DepthRelayHelloLowers-GrantHolds.cfg`.

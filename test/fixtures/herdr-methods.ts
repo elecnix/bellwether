@@ -5,6 +5,7 @@ export const REQUIRED_FIELDS: Record<string, readonly string[]> = {
   'agent.list': [],
   'agent.get': ['target'],
   'pane.list': [],
+  'pane.get': ['pane_id'],
   'pane.current': [],
   'workspace.list': [],
   'workspace.create': [],

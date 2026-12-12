@@ -10,9 +10,10 @@ import crypto from 'node:crypto';
 import { REGISTRY_SCHEMA, type ParentRecord } from './types.ts';
 import type { Store } from './store/interface.ts';
 import type { JournalEntry, RunnerCrash, StepPlace, StepResult, WorkflowBudget, WorkflowEnd, WorkflowRecord, WorkflowStopRequest } from './workflow-types.ts';
+import { ownPaneFields } from './herdr-link.ts';
 
 /** Every field this module alone writes, on a workflow record, a journal entry, or the parent record a workflow holds. */
-export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'stopRequest', 'runnerCrashes', 'end', 'workflowState', 'workflowStateAt', 'place', 'result', 'noticeAt'] as const;
+export const WORKFLOW_FIELD_NAMES = ['holder', 'workflowId', 'scriptHash', 'holderId', 'budget', 'base', 'stopRequest', 'runnerCrashes', 'end', 'workflowState', 'workflowStateAt', 'place', 'result', 'noticeAt'] as const;
 
 /** Same-cause runner crashes in a row that end the workflow as failed. */
 export const SAME_CAUSE_CRASHES = 3;
@@ -48,6 +49,8 @@ export interface StartWorkflow {
   args?: unknown;
   cwd: string;
   budget: WorkflowBudget;
+  /** The repository and commit a step's worktree builds from, read at the start (issue #717). */
+  base?: { repo: string; commit: string };
   host: string;
   /** The depth of the owner, so the steps sit one below the workflow's record. */
   ownerDepth: number;
@@ -80,6 +83,7 @@ export function startWorkflow(store: Store, start: StartWorkflow): WorkflowRecor
     ...(start.args !== undefined ? { args: start.args } : {}),
     cwd: start.cwd,
     budget: start.budget,
+    ...(start.base ? { base: start.base } : {}),
     createdAt: at,
     workflowState: 'running',
     workflowStateAt: at,
@@ -102,7 +106,7 @@ export function ensureHolder(store: Store, record: WorkflowRecord, host: string,
     host,
     cwd: record.cwd,
     depth: ownerDepth + 1,
-    ...(herdr ? { herdrSocket: herdr } : {}),
+    ...ownPaneFields(herdr),
     children: [],
     updatedAt: new Date(now).toISOString(),
   };

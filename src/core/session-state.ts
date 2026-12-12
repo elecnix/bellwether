@@ -16,6 +16,9 @@ import { findLeftBehind, type LeftBehind, type LeftBehindRequest } from './move-
 import { parsePiModelList, piModelOf, claudeVersionsOf, readBrokenProbe, sha256, targetSessionLayout, type HarnessDirs, type HarnessProbe, type ModelPair, type MovableHarness } from './move-plan.ts';
 import { store } from './store/index.ts';
 import { watchesOf } from './watches.ts';
+import { routeOfAnyArgv, routesFor } from './routes.ts';
+import type { ChildRoute } from './types.ts';
+import { runningWorkflowsOfSession } from './workflow-departure.ts';
 
 /** This machine's harness directories, from its environment. */
 export function harnessDirs(): HarnessDirs {
@@ -95,6 +98,10 @@ export interface ProbeRequest {
   leftBehind?: LeftBehindRequest;
   /** A child on this machine whose watches to list, which a crossing would leave behind. */
   watchesOf?: string;
+  /** A child on this machine whose own registries' running workflows to list, which a crossing must wait for. */
+  workflowsOf?: { childId: string; session?: string };
+  /** A pane's foreground command lines on this machine, to name the route of this machine's file that started them (issue #814). */
+  routeArgv?: string[][];
 }
 
 export interface ProbeResult {
@@ -113,6 +120,10 @@ export interface ProbeResult {
   leftBehind?: LeftBehind;
   /** The watches the child named in `watchesOf` owns on this machine. A Bellwether that predates watches leaves it out. */
   watches?: { id: string; name: string; plugin: string }[];
+  /** The running workflows the child named in `workflowsOf` owns on this machine. A Bellwether that predates workflows leaves it out. */
+  workflows?: { id: string; name?: string }[];
+  /** The route that started one of the `routeArgv` lines. A Bellwether that predates it leaves it out. */
+  route?: ChildRoute;
 }
 
 /** What this machine offers a move: its harnesses, their versions, a directory and pi's models. An aborted signal stops the commands it runs. */
@@ -133,7 +144,12 @@ export async function probeMachine(request: ProbeRequest = {}, signal?: AbortSig
     }
   }
   if (request.leftBehind) result.leftBehind = await findLeftBehind(request.leftBehind);
+  if (request.workflowsOf) result.workflows = runningWorkflowsOfSession(store(), request.workflowsOf.session, [request.workflowsOf.childId]);
   if (request.watchesOf) result.watches = watchesOf(store(), { childId: request.watchesOf }).map((record) => ({ id: record.id, name: record.name, plugin: record.plugin }));
+  if (request.routeArgv) {
+    const route = routeOfAnyArgv(request.routeArgv, routesFor(undefined));
+    if (route) result.route = route;
+  }
   if (request.piSessions?.length) {
     result.piSessionModels = {};
     for (const file of request.piSessions) {

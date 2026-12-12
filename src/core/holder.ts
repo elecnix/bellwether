@@ -20,12 +20,23 @@ export interface WorkflowHolder {
   workflowId: string;
 }
 
-export type Holder = SessionHolder | WorkflowHolder;
+/** A scheduled job's own record holds the agents no session can (issue #809). */
+export interface ScheduleHolder {
+  kind: 'schedule';
+  scheduleId: string;
+}
+
+export type Holder = SessionHolder | WorkflowHolder | ScheduleHolder;
+
+/** A holder that is no session, in words. */
+export function otherHolder(holder: WorkflowHolder | ScheduleHolder): string {
+  return holder.kind === 'workflow' ? `workflow ${holder.workflowId}` : `scheduled job ${holder.scheduleId}`;
+}
 
 /** The part of a parent record that says who holds it. */
 // The two fields are named here rather than picked from ParentRecord, so the
 // gate's copy, which renames them there, still accepts a record at each call.
-type HolderFields = Pick<ParentRecord, 'id' | 'holder' | 'workflowId'> & { harness?: Harness; session?: string };
+type HolderFields = Pick<ParentRecord, 'id' | 'holder' | 'workflowId' | 'scheduleId'> & { harness?: Harness; session?: string };
 
 /**
  * Who holds a parent record. A record without `holder` predates workflows and
@@ -36,6 +47,10 @@ export function holderOf(parent: HolderFields): Holder {
   if (parent.holder === 'workflow') {
     if (!parent.workflowId) throw new Error(`The parent record ${parent.id} says a workflow holds it, and names no workflow.`);
     return { kind: 'workflow', workflowId: parent.workflowId };
+  }
+  if (parent.holder === 'schedule') {
+    if (!parent.scheduleId) throw new Error(`The parent record ${parent.id} says a scheduled job holds it, and names no job.`);
+    return { kind: 'schedule', scheduleId: parent.scheduleId };
   }
   if (!parent.harness || !parent.session) throw new Error(`The parent record ${parent.id} is a session's, and lacks its ${parent.harness ? 'session id' : 'harness'}.`);
   return { kind: 'session', harness: parent.harness, session: parent.session };
@@ -79,6 +94,7 @@ export class NotASession extends Error {
 export function requireSession(parent: HolderFields, act: string): SessionHolder {
   const holder = holderOf(parent);
   if (holder.kind === 'workflow') throw new NotASession(parent, holder.workflowId, act);
+  if (holder.kind === 'schedule') throw new Error(`${act} needs a session, and the parent record ${parent.id} belongs to a scheduled job. cron_list shows the job.`);
   return holder;
 }
 
@@ -91,5 +107,5 @@ export function sameSession(parent: HolderFields, harness: string | undefined, s
 /** A label for the holder in a log line or a doctor line: `<harness> <session>` or `workflow <id>`. */
 export function holderLabel(parent: HolderFields): string {
   const holder = holderOf(parent);
-  return holder.kind === 'session' ? `${holder.harness} ${holder.session}` : `workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `${holder.harness} ${holder.session}` : holder.kind === 'workflow' ? `workflow ${holder.workflowId}` : `scheduled job ${holder.scheduleId}`;
 }

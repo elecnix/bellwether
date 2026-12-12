@@ -272,6 +272,12 @@ export interface Conversation {
   /** The provider and model a session file says the child runs on. */
   modelOf?(file: string): ModelPair | undefined;
   /**
+   * The signing handle a harness injects at the start of a session's
+   * transcript, or undefined when it injects none (issue #798). Only a
+   * harness that declares this read gets a handle on its child record.
+   */
+  signingHandle?(file: string): string | undefined;
+  /**
    * The model a session file says its last turn ran on, as the harness names
    * it, for the notice a restart leaves. Undefined when the file does not say.
    */

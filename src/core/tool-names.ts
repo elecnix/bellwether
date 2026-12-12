@@ -30,6 +30,10 @@ export const WATCH_LIST_TOOL = 'watch_list';
 export const WATCH_READ_TOOL = 'watch_read';
 export const WATCH_REMOVE_TOOL = 'watch_remove';
 export const WATCH_TOOL_NAMES = [WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL] as const;
+export const WORKFLOW_START_TOOL = 'workflow_start';
+export const WORKFLOW_LIST_TOOL = 'workflow_list';
+export const WORKFLOW_STOP_TOOL = 'workflow_stop';
+export const WORKFLOW_TOOL_NAMES = [WORKFLOW_START_TOOL, WORKFLOW_LIST_TOOL, WORKFLOW_STOP_TOOL] as const;
 /** The call a child's adapter makes when its harness opens or closes a dialog. */
 export const PROMPT_NOTICE = 'child_prompt';
 /**
@@ -46,6 +50,22 @@ export const ACTIVITY_NOTICE = 'child_activity';
  * that predates it answers `unknown_tool`, which the adapter ignores.
  */
 export const SESSION_NAME_CALL = 'session_name';
+
+/**
+ * The feature a daemon lists when it judges its children for a parent on
+ * another machine and sends each verdict through its relay outbox (issue
+ * #693). A parent's daemon that reads it from that machine offers no stuck,
+ * inactive or idle event of its own for a child there.
+ */
+export const RELAY_VERDICT = 'relay-report.verdict';
+
+/**
+ * What a parent's daemon lists in its subscribe when it also takes the
+ * `blocked` and `exited` verdicts (issue #762). A daemon that reads it from
+ * the parent tells those two as well, and says in its `judging` entry that it
+ * covers them, so the parent holds no subscription on its herdr.
+ */
+export const RELAY_VERDICT_ENDS = 'relay-report.ends';
 
 /** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
 export const CRON_ADD_TOOL = 'cron_add';

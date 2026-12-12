@@ -39,7 +39,11 @@ export class ResumeRefused extends Error {
 
 /** The records a target names: a registry id, a session id or pi file, or the pane a session last ran in. */
 export function recordsNaming(target: string, parents: readonly ParentRecord[] = listParents()): ParentRecord[] {
-  // A record the command line made for itself names no harness session, and a workflow's record names none at all.
+  // A workflow's record names no session, so only its registry id finds it,
+  // and the resume then refuses it as a workflow's, naming workflow_list.
+  const workflows = parents.filter((record) => record.holder === 'workflow' && record.id === target);
+  if (workflows.length) return workflows;
+  // A record the command line made for itself names no harness session.
   const sessions = parents.filter((record) => {
     const holder = sessionOf(record);
     return holder !== undefined && record.id === registryIdOf(holder.harness, holder.session);
@@ -88,6 +92,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   if (!named.length) throw new ResumeRefused(`No Bellwether record names "${target}". Pass a registry id, a session id or the pane a session last ran in; \`bellwether doctor\` lists each session whose pane is gone, and \`bellwether parents\` lists every record.`);
   if (named.length > 1) throw new ResumeRefused(`"${target}" names ${named.length} sessions: ${named.map((record) => `${record.id} (folder ${record.cwd}, last pane ${record.paneId ?? 'none'})`).join('; ')}. Pass one registry id.`);
   const record = named[0] as ParentRecord;
+  requireSession(record, '`bellwether resume`');
   const here = hostName() || os.hostname();
   if (!sameMachine(record, here)) {
     const id = localMachineId();

@@ -131,6 +131,8 @@ export interface ParentFacts {
   unread: number;
   /** Whether a child appended a report to the spool that the parent has not read. */
   spoolUnread: boolean;
+  /** Whether a scheduled job that has not ended reads this record, as its owner or the holder of its agent (issue #809). */
+  jobHeld?: boolean;
   /** Whether the parent's archive still holds a child in the week it keeps one (issue #447). */
   archived?: boolean;
 }
@@ -141,6 +143,7 @@ function liveReason(facts: ParentFacts): string | undefined {
   // A workflow's record has no session to go quiet: src/core/workflows.ts ends it with its workflow, and the session-idle prune never removes it.
   if (holderOf(record).kind === 'workflow') return 'a workflow holds it, and the record goes when the workflow ends';
   if (facts.connected) return 'its session is connected';
+  if (facts.jobHeld) return 'a scheduled job reads it';
   const live = record.children.filter((child) => !child.exitedAt).length;
   if (live) return `${live} child${live === 1 ? '' : 'ren'} still running`;
   if (facts.unread) return `${facts.unread} unread event${facts.unread === 1 ? '' : 's'}`;
@@ -257,6 +260,7 @@ export function parentFacts(record: ParentRecord, connected: ReadonlySet<string>
     unread: Outbox.load(record.id).pending().length,
     spoolUnread: store().unreadReports(record.id, record),
     archived: store().hasArchive(record.id),
+    jobHeld: store().jobs().some((job) => job.state !== 'ended' && (job.owner === record.id || job.current?.holder === record.id || (job.current?.root === true && job.current.childId === record.id))),
   };
 }
 

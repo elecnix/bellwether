@@ -273,5 +273,5 @@ test('agent_list names how an exited child\'s pane ended, and that herdr removed
   const text = await runBellwetherTool(ctx, 'agent_list', {});
   const row = text.split('\n').find((line) => line.startsWith('worker\t')) ?? '';
   assert.match(text, /\tcwd\tlast pane\n/, 'the header names the column');
-  assert.match(row, new RegExp(`^worker\\tclaude\\tbare\\texited\\t.*\\t/work/repo\\tpane w5:p1 closed at ${ended.at.replace(/[.]/g, '\\.')}, and herdr removed its workspace w5$`));
+  assert.match(row, new RegExp(`^worker\\tclaude\\tbare\\tunknown\\texited\\t.*\\t/work/repo\\tpane w5:p1 closed at ${ended.at.replace(/[.]/g, '\\.')}, and herdr removed its workspace w5$`));
 });

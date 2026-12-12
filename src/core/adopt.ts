@@ -8,6 +8,7 @@
 // machine's daemon to record the adoption over the relay connection it holds.
 // That daemon knows both its own parents and the claims of parents on other
 // machines, so it decides whether someone already watches the pane.
+import type { GatewayReport } from './gateway.ts';
 import { socketOfClient } from './herdr-link.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { LOCAL_HOST, farSessionOf, machineNames } from './machine.ts';
@@ -24,7 +25,8 @@ import { clearRetirement } from './retire.ts';
 import { herdrLink } from './spawn.ts';
 import { harnessFor } from './harnesses/index.ts';
 import { takeFromDeadHolder, type HolderCheck, type TakenFrom } from './dead-holder.ts';
-import type { ChildRecord, ParentRecord } from './types.ts';
+import type { ChildRecord, FreedChild, ParentRecord } from './types.ts';
+import { sameSession } from './pane-fate.ts';
 import { resolveInactiveMs } from './inactivity.ts';
 import type { SessionReach } from './adopted-session.ts';
 import { firstRun, runStarts, stopAwaiting } from './incarnation.ts';
@@ -74,8 +76,19 @@ export interface AdoptOptions {
    * report yet (issue #149).
    */
   sessionReach?: (paneId: string) => SessionReach;
+  /** The gateway the adapter connected from a pane on this machine reports (issue #813). */
+  sessionGateway?: (paneId: string) => GatewayReport | undefined;
   /** The handle to use for the child. Defaults to the agent's herdr name. */
   name?: string;
+  /**
+   * For a pane whose session this parent freed: the freeing, so the adoption
+   * makes the agent this session's child again under its own id, with the
+   * history its knowledge entry holds. The pane must run the session the
+   * freeing recorded; otherwise Bellwether refuses rather than give that id to
+   * another agent, and a freeing that recorded no session is refused too
+   * (issue #801).
+   */
+  readopt?: Pick<FreedChild, 'id' | 'name' | 'session'>;
   stuckMinutes?: number;
   /** The child's inactivity threshold, in minutes. Clamped by resolveInactiveMs, as a spawn's is. */
   inactiveMinutes?: number;
@@ -161,10 +174,10 @@ export function resumableAdoption(parent: Pick<ParentRecord, 'children'>, host: 
  * again. The turns the pane finished while nobody watched are not news, so
  * the next event is the end of the next turn, as at the adoption.
  */
-export function backInPane(entry: ChildRecord, pane: Pick<HerdrPane, 'paneId' | 'agentStatus' | 'completionSeq' | 'tabId' | 'workspaceId' | 'cwd'>, now = new Date().toISOString()): void {
+export function backInPane(entry: ChildRecord, pane: Pick<HerdrPane, 'paneId' | 'agentStatus' | 'completionSeq' | 'tabId' | 'workspaceId' | 'cwd'>, now = new Date().toISOString(), gateway?: GatewayReport): void {
   // Every field of the run before goes. herdr sees the harness run now, so
   // the start-window check has nothing left to find.
-  runStarts(entry, { paneId: pane.paneId, ...(pane.tabId ? { tabId: pane.tabId } : {}), ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.agentStatus, resumedAt: now, seenAt: now });
+  runStarts(entry, { paneId: pane.paneId, ...(pane.tabId ? { tabId: pane.tabId } : {}), ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.agentStatus, resumedAt: now, seenAt: now, gateway });
   clearRetirement(entry);
   // The process in the pane is not one Bellwether started, so runStarts, given no
   // launchedAt, leaves the parent holding the child by adoption again (issue #256).
@@ -330,6 +343,13 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const forbidden = options.forbid?.(pane);
   if (forbidden) throw new Error(forbidden);
 
+  // The freed id belongs to one harness session. A pane that runs another agent
+  // at the same name or pane must not take it and overwrite the history.
+  const readopt = options.readopt;
+  if (readopt) {
+    if (!readopt.session) throw new Error(`${readopt.name} (child ${readopt.id}) was freed without a harness session on its record, so Bellwether cannot prove that pane ${pane.paneId} on ${place(host)} runs the same agent, and it will not give that child id to another session. Nothing was adopted.`);
+    if (!sameSession(pane.agentSessionId, readopt.session.value)) throw new Error(`${readopt.name} (child ${readopt.id}) was freed with harness session ${readopt.session.value}, and herdr reports ${pane.agentSessionId ?? 'none'} for pane ${pane.paneId} on ${place(host)}: that is another agent, so Bellwether adopted nothing and the freed child keeps its id and its history.`);
+  }
   const held = (found: { parent: ParentRecord; child: ChildRecord }): Error => new Error(`Pane ${pane.paneId} on ${place(host)} is already a child of ${found.parent.id} as ${found.child.name}, so this session cannot adopt it.`);
   let owner = registryHolderOf(host, pane.paneId);
   if (owner && owner.parent.id === parent.id) return confirmHeld(parent.id, owner.child, host, options.claim);
@@ -358,11 +378,12 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   // reaches this parent from the instant of the adoption, without the session learning a new one (issue #600).
   const freedAddress = earlier ? undefined : freedAddressFor(pane.agentSessionId);
   const name = options.name ?? earlier?.name ?? pane.name ?? pane.label ?? pane.paneId;
-  let id = earlier?.id ?? freedAddress ?? newChildId();
+  let id = options.readopt?.id ?? earlier?.id ?? freedAddress ?? newChildId();
   let reach: SessionReach | undefined;
   let messages: boolean | undefined;
   let farNext: NextStart | undefined;
   let farTaken: TakenFrom | undefined;
+  let farGateway: GatewayReport | undefined;
   let inDoubt: string | undefined;
   if (host === LOCAL_HOST) {
     reach = options.sessionReach?.(pane.paneId);
@@ -375,7 +396,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     if (decision.kind === 'take' && holder?.where === 'away') removeRelayRecord(holder.record.childId);
   } else {
     if (!options.claim) throw new Error(`This session holds no relay connection to machine ${host}, so it cannot ask that machine who watches pane ${pane.paneId}.`);
-    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom } | undefined;
+    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom; gateway?: GatewayReport } | undefined;
     try {
       answer = await options.claim(host, { parentId: parent.id, childId: id, name, kind: pane.agent, paneId: pane.paneId, ...(pane.agentSessionId ? { session: pane.agentSessionId } : {}) });
     } catch (error) {
@@ -391,6 +412,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       id = answer.childId;
       reach = answer.session;
       messages = answer.messages;
+      farGateway = answer.gateway;
       farNext = answer.nextStart;
       farTaken = answer.takenFrom;
     }
@@ -414,7 +436,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     const from = earlier.paneId !== pane.paneId ? earlier.paneId : undefined;
     updateChild(parent.id, earlier.id, (entry) => {
       // The session runs in this pane now, wherever it ran before.
-      backInPane(entry, pane, now);
+      backInPane(entry, pane, now, host === LOCAL_HOST ? options.sessionGateway?.(pane.paneId) : farGateway);
       entry.name = name;
       if (doubt) adoptionInDoubt(entry, doubt);
       if (reach === 'none' && next) entry.noAdapter = noAdapterEntry(host, now, next);
@@ -441,13 +463,13 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     name,
     kind,
     harness,
-    ...firstRun({ paneId: pane.paneId, tabId: pane.tabId, host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: pane.cwd, session: pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? 'path' : 'id', value: pane.agentSessionId } : undefined, status: pane.agentStatus }),
+    ...firstRun({ paneId: pane.paneId, tabId: pane.tabId, host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: pane.cwd, session: pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? 'path' : 'id', value: pane.agentSessionId } : undefined, status: pane.agentStatus, gateway: host === LOCAL_HOST ? options.sessionGateway?.(pane.paneId) : farGateway }),
     // Bellwether did not make the pane's workspace, so the child never owns it.
     ...firstPlacement({ at: now, workspaceId: pane.workspaceId }),
     ...acquired('adopt', doubt),
     // The turns the pane finished before this parent adopted it are not news.
     // The first event is the end of the next turn, as for a spawned child.
-    ...firstTurn({ at: now, transcript: found, done: { paneId: pane.paneId, seq: pane.completionSeq } }),
+    ...firstTurn({ at: now, transcript: found, done: { paneId: pane.paneId, seq: pane.completionSeq }, ...(entry.conversation.signingHandle ? { signingHandle: entry.conversation.signingHandle } : {}) }),
     depth: parent.depth + 1,
     stuckMs: options.stuckMinutes === undefined ? undefined : Math.max(1_000, Math.round(options.stuckMinutes * 60_000)),
     inactiveMs: resolveInactiveMs(options.inactiveMinutes),

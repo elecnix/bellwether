@@ -16,7 +16,14 @@
 // answer records the grant here. A grant whose answer was lost waits on the
 // record, and the relay link sends it again each time it comes up.
 // model/DepthRelay.tla checks that order.
+//
+// A freed session left its tree, so no ancestor answers its requests any more
+// (issue #796). It keeps the ceiling it had, on its own record, and raises it
+// itself with the depth field of agent_patch. A session that was not freed
+// never raises its own.
 import crypto from 'node:crypto';
+import { freeNow } from './free.ts';
+import type { PeerBook } from './peers.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { FarPredates } from './pane-claims.ts';
 import { readRelayRecord, updateRelayRecord } from './relay-records.ts';
@@ -104,10 +111,23 @@ export function childCeiling(session: ParentRecord, asked: number | undefined, c
   return { ceiling: own, spawnerCeiling: own, note: `max_depth ${asked} is past this session's own ceiling of ${own}, so the child got ${own}. Ask for more with ${REQUEST_DEPTH_TOOL}.` };
 }
 
+/**
+ * The freeing a session went through, when its parent let it go and no
+ * registry here holds it again: the peer book that records it, or undefined.
+ */
+export function freedSelf(session: Pick<ParentRecord, 'childId' | 'peerAddress'>, caller: CallerIdentity = {}): PeerBook | undefined {
+  for (const address of [session.peerAddress, session.childId, caller.childId]) {
+    const book = freeNow(address);
+    if (book) return book;
+  }
+  return undefined;
+}
+
 /** The sentence a spawn that would go too deep fails with. */
 export function tooDeep(session: ParentRecord, ceiling: number, name: string): string {
   const base = `Bellwether is ${ceiling} level${ceiling === 1 ? '' : 's'} deep already, so ${name} would go one level too far.`;
   if (session.depth === 0) return `${base} Raise max_depth on the spawn if that is what you want.`;
+  if (freedSelf(session)) return `${base} This session was freed, so no parent grants it depth: raise your own ceiling with ${AGENT_PATCH_TOOL}, depth {levels: n}, then spawn again.`;
   return `${base} Ask your parent for more with ${REQUEST_DEPTH_TOOL}, naming the work that needs it. ${ALTERNATIVES}`;
 }
 
@@ -282,6 +302,40 @@ export async function grantDepth(sessionId: string, caller: CallerIdentity, inpu
     return `Granted: ${child.name} may now spawn down to depth ${wanted}, and was told so. The grant is on its record.`;
   }
   return forward(session, caller, child, request, wanted, io);
+}
+
+/** What a freed session's raise of its own ceiling did. */
+export interface OwnRaise {
+  before: number;
+  after: number;
+  text: string;
+}
+
+/**
+ * The depth field of agent_patch from a freed session about itself (issue
+ * #796). Nobody above it grants depth any more, so it raises its own ceiling
+ * to its depth plus the levels. No tree ceiling applies, because the session
+ * left that tree, and the ceiling never comes down. The raise stays on the
+ * session's own record as a grant it gave itself.
+ */
+export function raiseOwnDepth(sessionId: string, by: string, levels: number, reason?: string): OwnRaise {
+  if (!Number.isInteger(levels) || levels < 1) throw new Error(`${GRANT_DEPTH_FIELD} on this freed session needs levels, a whole number of 1 or more: no request waits for a levels 0 refusal. Nothing changed.`);
+  let before = DEFAULT_MAX_DEPTH;
+  let after = DEFAULT_MAX_DEPTH;
+  const record = mutateParent(sessionId, (kept) => {
+    before = kept.maxDepth ?? DEFAULT_MAX_DEPTH;
+    const wanted = kept.depth + levels;
+    after = Math.max(before, wanted);
+    if (after === before) return;
+    const at = new Date().toISOString();
+    kept.maxDepth = after;
+    kept.depthGrants = [...(kept.depthGrants ?? []), { at, by, requestId: newDepthRequestId(), levels, from: before, to: after, reason: oneLine(reason ?? `raised by ${by} itself, after its freeing`) }];
+  });
+  if (!record) throw new Error(`No Bellwether registry for ${sessionId}. Nothing changed.`);
+  const text = after > before
+    ? `Raised: ${by} may now spawn down to depth ${after}. A freed session's raise is on its own record, and nobody else was asked.`
+    : `${by} may already spawn down to depth ${before}, so nothing changed.`;
+  return { before, after, text };
 }
 
 /** Send a request this session cannot grant on to its own parent. */

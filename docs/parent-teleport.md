@@ -44,6 +44,8 @@ A machine serves a child when its daemon watches that child and routes its repor
 
 Each refusal comes before the copy, so a refused move leaves the session running where it is.
 
+A parent that is itself a child of another session moves as a child does. [teleporting.md](teleporting.md#a-child-that-has-children) says how its list follows it.
+
 ## An interrupted crossing
 
 A stopped daemon leaves its records and the mark on disk, and each step above begins again from one of them.

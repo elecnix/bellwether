@@ -1,24 +1,28 @@
 // The Bellwether tools, in one list, so the Pi extension and the Claude
 // MCP channel server register exactly the same names and schemas.
+import type { GatewayReport } from '../core/gateway.ts';
+import { countLines, gatewayLabel, loadGateways } from '../core/gateway-plugins.ts';
 import { heldByAdoption, requireAuthority } from '../core/authority.ts';
 import { childPaneEnd, herdrView, sameSession, type HerdrView } from '../core/pane-fate.ts';
 import fs from 'node:fs';
 import os from 'node:os';
-import { HerdrApiError, type HerdrClient, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, grantDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
-import { AGENT_PATCH_TOOL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
+import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
-import { holderOf } from '../core/holder.ts';
+import { settleCallerPane } from '../core/caller-pane.ts';
+import { holderOf, otherHolder } from '../core/holder.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
+import { respawnLine } from '../core/schedule-leave.ts';
 import { archivedByAgentName } from '../core/exited.ts';
 import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
@@ -28,12 +32,12 @@ import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
 export { adoptTarget, type AdoptTarget } from '../core/adopt.ts';
 import { LOCAL_HOST, farSessionOf, hostOf, knownHosts, machineNames, overruledLine, type ClientFor, type FarSession } from '../core/machine.ts';
-import { farChildrenSession, localChildrenHerdr } from '../core/herdr-link.ts';
+import { farChildrenSession, linkOf, localChildrenHerdr, ownPaneHerdr } from '../core/herdr-link.ts';
 import { sessionOf } from '../core/machine-config.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
-import { RESTART_DEFER_MS, RESTART_TOOL, runAgentRestart, type RestartHooks } from '../core/restart.ts';
+import { RESTART_DEFER_MS, RESTART_TOOL, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
 import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -48,7 +52,7 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerNotChild, peerSend, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
 import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
@@ -77,9 +81,12 @@ import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
 import { findKnowledge } from '../core/store/rules.ts';
 import { newChildId } from '../core/outbox.ts';
-import { herdrLink, hostName } from '../core/spawn.ts';
+import { childStartFiles, herdrLink, hostName } from '../core/spawn.ts';
 import type { SecretTransport } from '../core/secrets.ts';
 import { WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL_NAMES, type WatchService } from '../daemon/watch-service.ts';
+import { FarPredates } from '../core/pane-claims.ts';
+import { farHoldMs, namedWorkflows, ownerIdsOfSession, type DepartureAnswer, type OwnedWorkflow, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal } from '../core/workflow-departure.ts';
+import { WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL, WORKFLOW_TOOL_NAMES } from '../core/tool-names.ts';
 import { CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_TOOL_NAMES } from '../core/tool-names.ts';
 import { cronAdd, cronList, cronRemove, type ScheduleHooks } from './cron-tools.ts';
 
@@ -138,6 +145,9 @@ export interface ToolContext {
   inbox?: Inbox;
   /** Whether a Bellwether adapter from a pane on this machine is connected to the daemon, so an adoption can say whether the session can report. */
   sessionReach?: (paneId: string) => SessionReach;
+  /** The gateway the adapter connected from a pane on this machine reports, and a child's (issue #813). */
+  sessionGateway?: (paneId: string) => GatewayReport | undefined;
+  childGateway?: (childId: string) => GatewayReport | undefined;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
   /** The cards a session still waits on, asked before a retirement ends it. Tests pass their own; the daemon asks the inbox. */
@@ -154,6 +164,8 @@ export interface ToolContext {
   secretTransport?: SecretTransport;
   /** The daemon's watches: the tools, the supervisor and delivery (docs/design/watch-plugins.md). Without it, every watch tool refuses. */
   watches?: WatchService;
+  /** The daemon's workflows (docs/design/workflows.md). Without it, every workflow tool refuses. */
+  workflows?: WorkflowToolsPort;
   /** The job store and the clock, which the cron tools need (issue #630). */
   schedules?: ScheduleHooks;
   /** Register a watch for a child on another machine, over the relay link to that machine. */
@@ -280,20 +292,52 @@ function hostColumn(child: ChildRecord, relayState: ToolContext['relayState']): 
  * adapter of that session is connected. A child on another machine keeps its
  * registry there, and this daemon reads only its own.
  */
-function describeGrandchildren(children: readonly ChildRecord[]): string[] {
+function describeGrandchildren(children: readonly ChildRecord[], routeOf: (child: ChildRecord) => string): { rows: string[]; live: ChildRecord[] } {
   const rows: string[] = [];
+  const live: ChildRecord[] = [];
   for (const child of children) {
     if (hostOf(child) !== LOCAL_HOST || !child.session) continue;
     const own = readParent(parentId(child.harness, sessionIdentity(child.session.value)));
     for (const held of own?.children ?? []) {
       const state = held.exitedAt ? `exited${held.exitCode === undefined ? '' : ` (${held.exitCode})`}` : held.lastStatus;
-      rows.push(`${child.name}\t${held.name}\t${held.kind}\t${state}\t${held.paneId}\t${held.depth}/${ceilingOf(held)}\t${held.cwd ?? ''}`);
+      if (!held.exitedAt) live.push(held);
+      rows.push(`${child.name}\t${held.name}\t${held.kind}\t${routeOf(held)}\t${state}\t${held.paneId}\t${held.depth}/${ceilingOf(held)}\t${held.cwd ?? ''}`);
     }
   }
-  return rows;
+  return { rows, live };
 }
 
-function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolContext['relayState'], view?: HerdrView, shared?: ReturnType<typeof sharedNames>): string {
+/** How long a list waits on another machine for the gateways its sessions report. */
+const GATEWAY_WAIT_MS = 5_000;
+
+/**
+ * The gateway each child's session reports now: from this daemon's connections,
+ * and for a live child elsewhere from the daemon on its machine. A machine that
+ * does not answer leaves its children with what their records hold.
+ */
+async function gatewayReader(ctx: ToolContext, children: readonly ChildRecord[]): Promise<(child: ChildRecord) => string> {
+  const plugins = loadGateways();
+  const reports = new Map<string, GatewayReport>();
+  const away = new Map<string, string[]>();
+  for (const child of children) {
+    const host = hostOf(child);
+    if (child.exitedAt) continue;
+    if (host === LOCAL_HOST) continue;
+    away.set(host, [...(away.get(host) ?? []), child.id]);
+  }
+  const remote = ctx.remote;
+  if (remote?.gateways) {
+    await Promise.all([...away].map(async ([host, childIds]) => {
+      for (const [childId, report] of Object.entries(await remote.gateways!(host, childIds, GATEWAY_WAIT_MS).catch(() => ({})))) reports.set(childId, report as GatewayReport);
+    }));
+  }
+  return (child) => {
+    const report = reports.get(child.id) ?? (hostOf(child) === LOCAL_HOST && !child.exitedAt ? ctx.childGateway?.(child.id) : undefined) ?? child.gateway;
+    return gatewayLabel({ report, launcher: child.route?.launcher }, plugins);
+  };
+}
+
+function describeChild(child: ChildRecord, route: string, watcher: Watcher, relayState?: ToolContext['relayState'], view?: HerdrView, shared?: ReturnType<typeof sharedNames>): string {
   const unread = watcher.outboxEntries().filter((entry) => !entry.read && entry.childId === child.id).length;
   const age = Math.max(0, Math.round((Date.now() - Date.parse(child.startedAt)) / 1000));
   const restart = child.restartRequestedAt ? ', restart pending' : '';
@@ -318,7 +362,7 @@ function describeChild(child: ChildRecord, watcher: Watcher, relayState?: ToolCo
   const current = child.model ? `${child.model.provider}/${child.model.id}` : undefined;
   const mapped = substituted && current === substituted.to ? `, mapped from ${substituted.from}` : '';
   const kind = `${child.model ? `${child.kind} (${current ?? ''})` : child.kind}${mapped}`;
-  return `${name}\t${kind}\t${routeLabel(child.route)}\t${state}\t${age}s\t${hostColumn(child, relayState)}\t${workspaceColumn(child)}\t${child.paneId}\t${child.depth}/${ceilingOf(child)}\tunread ${unread}\t${child.cwd ?? ''}\t${ended}`;
+  return `${name}\t${kind}\t${routeLabel(child.route)}\t${route}\t${state}\t${age}s\t${hostColumn(child, relayState)}\t${workspaceColumn(child)}\t${child.paneId}\t${child.depth}/${ceilingOf(child)}\tunread ${unread}\t${child.cwd ?? ''}\t${ended}`;
 }
 
 /** Each child a teleport runs on a pair other than the one its session used, with when and by whom. */function describeModelChanges(children: readonly ChildRecord[]): string[] {
@@ -431,6 +475,13 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   // A record that holds the child again answers for it, here or through the machine that runs it (issue #600).
   const freedSelf = ownBook?.book.freed && freeNow(caller.childId) ? ownBook.book : undefined;
   if (freedSelf && (name === 'parent_report' || name === REQUEST_DEPTH_TOOL || name === RETIRE_TOOL)) throw new Error(freedRefusal(name, freedSelf));
+  // A pane herdr moved keeps the id its shell started with, so the call may
+  // name the id the pane had before the move (issue #788). Settled here, once,
+  // for every tool that routes by the caller's pane.
+  caller = await settleCallerPane(caller, async (target, holder) => {
+    const socket = linkOf(target, holder);
+    return socket ? new HerdrClient({ socketPath: socket }) : undefined;
+  });
 
   if (name === PEER_SEND_TOOL) {
     const to = optionalString(args['to']);
@@ -473,6 +524,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if ((WATCH_TOOL_NAMES as readonly string[]).includes(name)) return runWatchTool(ctx, name, args, caller);
+  if ((WORKFLOW_TOOL_NAMES as readonly string[]).includes(name)) return runWorkflowTool(ctx, name, args, caller);
   if ((CRON_TOOL_NAMES as readonly string[]).includes(name)) return runCronTool(ctx, name, args, caller);
 
   // Routed by the caller's identity and the records this daemon holds, as parent_report is.
@@ -535,25 +587,35 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const asked = childOfCaller(caller);
     const cards = await cardAsk(ctx, asked ? cardAgent(asked.child.kind, asked.child.session?.value) : undefined, args['orphan_cards'] === true, asked?.child.name ?? 'This session');
     if (cards.refusal) throw new Error(cards.refusal);
+    // Read before the retirement, which leaves the jobs as they are.
+    const back = ctx.schedules && asked ? respawnLine(ctx.schedules.deps().store, { childId: asked.child.id, ...(asked.child.session ? { session: asked.child.session.value } : {}) }) : '';
     // Routed by the caller's identity and this daemon's records, like parent_report.
     const text = await requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
       ...(optionalString(args['children']) === undefined ? {} : { children: optionalString(args['children']) as string }),
+      ...(optionalString(args['workflows']) === undefined ? {} : { workflows: optionalString(args['workflows']) as string }),
+      ...(ctx.workflows ? { stopWorkflows: (ids: readonly string[], why: string) => (ctx.workflows as WorkflowToolsPort).stopOwned(ids, why), departWorkflows: (ownerIds: readonly string[]) => (ctx.workflows as WorkflowToolsPort).depart(ownerIds) } : {}),
       free: freeHooks(ctx),
       ...(ctx.ownRecords ? { ownRecords: (child: ChildRecord) => ctx.ownRecords?.(child) ?? [] } : {}),
       ...(ctx.adopted ? { watched: ctx.adopted } : {}),
       ...(ctx.childrenLeft || ctx.adopted ? { forgotten: (ownerId: string, childId: string) => (ownerId === ctx.parentId ? ctx.watcher.forget(childId) : ctx.childrenLeft?.(ownerId, childId)) } : {}),
       ...(ctx.log ? { log: ctx.log } : {}),
     });
-    return cards.note ? `${text}\n${cards.note}` : text;
+    return [text, back, cards.note].filter(Boolean).join('\n');
   }
 
   if (name === RESTART_TOOL) {
     // Routed by the caller's identity and the records this daemon holds.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
     const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}) };
+    const named = restartNamed(args);
     const remote = ctx.remote;
     const relay = remote?.restart ? (host: string, ask: Parameters<NonNullable<typeof remote.restart>>[1]) => (remote.restart as NonNullable<typeof remote.restart>)(host, ask) : undefined;
-    return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, optionalString(args['target']), typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change);
+    return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, named.target, typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change, named.childOnly);
+  }
+
+  // Without child the call moves the caller, so an argument that fails to name a child never means that (issue #816).
+  if (name === 'agent_teleport' && !optionalString(args['child']) && (args['child'] !== undefined || args['target'] !== undefined)) {
+    throw new Error(`agent_teleport takes the child to carry in child, and this call named none, so nothing was teleported. Pass child, or omit child and target to teleport this session itself.`);
   }
 
   if (name === 'agent_teleport' && !optionalString(args['child']) && args['model_map'] !== undefined) {
@@ -586,6 +648,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         knownHosts: ctx.knownHosts ?? (() => knownHosts()),
         ...(remote ? { registerFor: (parentId: string) => (child, brief, settings, channels) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child) => remote.cleanup(child), resolveRemoteRoute: (host, request) => remote.route(host, request) } : {}),
         log: ctx.log,
+        tree: { far: crossingFar(), log: ctx.log },
         ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
         inbound: async (host) => farInboundGap(host, ctx.relayState?.(host)),
         from: 'Bellwether, at your own request',
@@ -621,11 +684,16 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       if (text) return sendToPeer(ctx, record, addresses, caller, peer, text);
     }
   }
-  if (named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
+  // A freed peer is adopted back with agent_adopt, which the block below runs.
+  if (name !== 'agent_adopt' && named && freedNamed && !childNamedLive(record, named)) throw new Error(freedNotice(freedNamed));
 
   if (name === 'agent_spawn' && optionalString(args['resume'])) {
     const freed = freedEntry(record, optionalString(args['resume']) ?? '');
-    if (freed && !record.children.some((entry) => entry.id === freed.id)) throw new Error(freedNotice(freed));
+    if (freed && !record.children.some((entry) => entry.id === freed.id)) {
+      // A route the caller names is a launch change, and a peer changes its own (issue #799).
+      const changing = args['via'] !== undefined || args['model'] !== undefined || args['provider'] !== undefined;
+      throw new Error(changing ? peerLaunchNotice(freed) : freedNotice(freed));
+    }
     const target = optionalString(args['resume']) ?? '';
     const held = record.children.find((entry) => entry.id === target || entry.name === target || entry.session?.value === target);
     if (held && args['owns_worktree'] !== undefined) {
@@ -737,7 +805,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const room = child.ownsWorkspace ? `, in workspace ${workspaceName(child)}, which Bellwether created for it` : options.workspace && child.workspaceId ? `, in workspace ${workspaceName(child)}` : '';
     const lines = [`${child.name} started as a ${child.kind} agent${where} in pane ${child.paneId}, tab ${child.tabId ?? child.paneId}${room}${child.route ? `, on route ${routeLabel(child.route)}` : ''}.`, `Bellwether watches it, and your next turn starts when it changes state.`, `herdr link: ${link}`];
     // The claim shows here, while a person can still stop it (issue #341).
-    const placed = placementNote(child.host, linked, record.herdrSocket, pinned, farSessionOf(client));
+    const placed = placementNote(child.host, linked, ownPaneHerdr(record), pinned, farSessionOf(client));
     if (placed) lines.push(placed);
     if (child.ownsWorktree && child.cwd) lines.push(`Retirement will remove its worktree ${child.cwd} and its branch once it exits, if its work is merged, on a remote branch or in a merged pull request.`);
     if (briefNote) lines.push(briefNote);
@@ -765,7 +833,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       throw new Error(`Cannot adopt ${target} on machine ${host}: ${(error as Error).message}`);
     }
     const claim = ctx.remote?.claim?.bind(ctx.remote);
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
+    // A freed peer comes back as the child it was, under the id the freeing kept (issue #801).
+    const freed = freedEntry(record, given) ?? (target === given ? undefined : freedEntry(record, target));
+    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { readopt: { id: freed.id, name: freed.name, ...(freed.session ? { session: freed.session } : {}) } } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.sessionGateway ? { sessionGateway: ctx.sessionGateway } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -782,8 +852,26 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const outage = host === LOCAL_HOST ? '' : ` While the connection to machine ${host} is down, agent_list shows it unreachable, not exited.`;
     const reach = host === LOCAL_HOST ? ctx.sessionReach?.(child.paneId) : farReach;
     const messages = host === LOCAL_HOST ? ctx.sessionMessages?.(child.paneId) : farMessages;
+    // The agent is this session's child again, and the freeing's record leaves its peer list.
+    let filesNote = '';
+    const readopted = freed && child.id === freed.id;
+    if (readopted && freed) {
+      readoptFreed(ctx.parentId, freed.id);
+      // The freeing removed the launch files, so the adoption writes them again and a
+      // restart starts the child with its own id without anyone rebuilding them by hand.
+      if (host === LOCAL_HOST) {
+        try {
+          await childStartFiles(record, child, undefined);
+          filesNote = " Its settings and MCP configuration are in this machine's Bellwether home again, so a restart starts it with its own child id.";
+        } catch (error) {
+          filesNote = ` Bellwether could not write its launch files here: ${(error as Error).message} agent_restart writes them before it starts the child.`;
+        }
+      }
+    }
     // Issue #191: a harness that resumed the session of a child adopted before is that child, under its id.
-    const first = revived
+    const first = readopted && freed
+      ? `Adopted ${child.name} back, as the same child ${child.id}: this session freed it at ${freed.freedAt}, and it is its child again${where}.${filesNote} Its history stays its own, since the knowledge entry keeps its id, its names and its stages.`
+      : revived
       ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
       : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}.${takenFrom ? ` It was held by session ${takenFrom.parentId}, which no longer runs: ${takenFrom.why}. Its record moved to this session under the same child id, so the reports its adapter already sends reach this one, and Bellwether watches it from now on.` : ' Bellwether watches it from now on.'}${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
     // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.
@@ -813,7 +901,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const selfLine = self ? freedSelfLine(self) : undefined;
     const tail = [...(freedLines.length ? ['', ...freedLines] : []), ...(selfLine ? ['', selfLine] : [])];
     if (!record.children.length) return ['No children yet. Start one with agent_spawn.', ...tail].join('\n');
-    const header = 'name\tkind\troute\tstate\tage\thost\tworkspace\tpane\tdepth\tunread\tcwd\tlast pane';
+    const nested = record.children.flatMap((child) => (hostOf(child) === LOCAL_HOST && child.session ? (readParent(parentId(child.harness, sessionIdentity(child.session.value)))?.children ?? []) : []));
+    const routeOf = await gatewayReader(ctx, [...record.children, ...nested]);
+    const header = 'name\tkind\tvia\troute\tstate\tage\thost\tworkspace\tpane\tdepth\tunread\tcwd\tlast pane';
     const depth = record.children.flatMap((child) => describeDepth(child));
     // A grant line names the seal and the path, and never the value.
     const secrets = record.children.flatMap((child) => describeSecrets(child));
@@ -827,7 +917,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const watch = describeWatch(record.children);
     const channels = describeChannels(record.children);
     // A child that adopted or spawned children of its own holds them in a registry of its own, which this machine keeps (issue #575).
-    const grandchildren = describeGrandchildren(record.children);
+    const grandchildren = describeGrandchildren(record.children, routeOf);
+    const counted = countLines([...record.children.filter((child) => !child.exitedAt), ...grandchildren.live].map((child) => ({ machine: hostOf(child), route: routeOf(child) })));
     // An exited child keeps its name, so a respawn under that name leaves two rows that answer to it (issue #473).
     const shared = sharedNames(record.children);
     const sharing = [...shared].map(([shareName, { records, reaches }]) => {
@@ -836,7 +927,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       const which = live ? `the live child, ${reaches.id} in pane ${reaches.paneId}` : `the newest, ${reaches.id} in pane ${reaches.paneId}`;
       return `${shareName}: ${records.length} records share this name${live ? '' : ', none of them live'}. A call by the name reaches ${which}. Name a pane or an id to reach another.`;
     });
-    return [header, ...record.children.map((child) => describeChild(child, ctx.watcher, ctx.relayState, view, shared)), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\tstate\tpane\tdepth\tcwd', ...grandchildren] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, routeOf(child), ctx.watcher, ctx.relayState, view, shared)), ...(counted.length ? ['', 'Routes by machine:', ...counted] : []), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.rows.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\troute\tstate\tpane\tdepth\tcwd', ...grandchildren.rows] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === GIVE_TOOL || name === RETURN_TOOL) {
@@ -885,6 +976,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
           resolveRemoteRoute: routeThere(ctx),
           cleanupRemote: remoteCleanup(ctx),
           log: ctx.log,
+          tree: { far: crossingFar(), log: ctx.log },
         },
         ctx.parentId,
         { child: target, machine: optionalString(args['machine']), cwd: optionalString(args['cwd']), kind: optionalString(args['kind']), reason: optionalString(args['reason']), acceptLoss: args['accept_loss'] === true },
@@ -916,6 +1008,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       knownHosts: ctx.knownHosts ?? (() => knownHosts()),
       ...(remote ? { registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), resolveRemoteRoute: (host: string, ask: Parameters<typeof remote.route>[1]) => remote.route(host, ask) } : {}),
       log: ctx.log,
+      tree: { far: crossingFar(), log: ctx.log },
       ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
       inbound: async (host: string) => farInboundGap(host, ctx.relayState?.(host)),
       from: senderName(record),
@@ -1001,18 +1094,44 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const holder = readParent(ctx.parentId);
     if (!holder) throw new Error(`No Bellwether registry for ${ctx.parentId}, so this session holds no child to close.`);
     const own = ownRecordsOf(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
-    const disposal = (await disposeNow(
-      { holder, retiring: child, ...(optionalString(args['children']) === undefined ? {} : { requested: optionalString(args['children']) as string }), grandparent: holder, own, asker: 'parent', ...(ctx.adopted ? { watched: ctx.adopted } : {}), ...(ctx.childrenLeft ? { forgotten: ctx.childrenLeft } : {}) },
-      freeHooks(ctx),
-      ctx.log,
-    ))?.text;
-    // The stop retires the child: the intent is written before the tab closes,
-    // and the daemon removes the worktree after it, never the child. Issue #143.
-    const retireOps = ctx.retireOps ?? realRetireOps();
-    const leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
-    // herdr reuses a closed tab's id, so the tab about to close must hold this
-    // child's session: another session there is not this parent's to end.
-    requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
+    const back = ctx.schedules ? respawnLine(ctx.schedules.deps().store, { childId: child.id, ...(child.session ? { session: child.session.value } : {}) }) : '';
+    // So does a child that owns running workflows on this machine: they stop
+    // with it, or the stop is refused with their ids and nothing written.
+    const running = runningWorkflowsOfSession(store(), child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
+    const workflowRefusal = workflowDepartureRefusal(child.name, running, optionalString(args['workflows']), 'agent_stop');
+    if (workflowRefusal) throw new Error(workflowRefusal);
+    if (running.length && !ctx.workflows) throw new Error(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
+    // A child on another machine has its workflows in that machine's store: its daemon runs the same check now, and stops them only after every local check below has passed.
+    const far = await farDepartureCheck(ctx, child, optionalString(args['workflows']));
+    if (far?.refused) throw new Error(far.refused);
+    // No workflow starts for the departing owner from here until the retirement is written, or one that started in between would outlive it.
+    const releaseOwners = (ctx.workflows as WorkflowToolsPort | undefined)?.depart(ownerIdsOfSession(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []));
+    let disposal: string | undefined;
+    let workflowsStopped: string;
+    let leftAlone: string | undefined;
+    try {
+      disposal = (await disposeNow(
+        { holder, retiring: child, ...(optionalString(args['children']) === undefined ? {} : { requested: optionalString(args['children']) as string }), grandparent: holder, own, asker: 'parent', ...(ctx.adopted ? { watched: ctx.adopted } : {}), ...(ctx.childrenLeft ? { forgotten: ctx.childrenLeft } : {}) },
+        freeHooks(ctx),
+        ctx.log,
+      ))?.text;
+      // herdr reuses a closed tab's id, so the tab about to close must hold this
+      // child's session: another session there is not this parent's to end. This
+      // check runs before any workflow stops, so a refusal here stops nothing.
+      requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
+      // Every check that can refuse the stop has passed, so the far workflows stop now, and then the local ones.
+      const farStopped = (await far?.stop()) ?? [];
+      // The stop retires the child: the intent is written before the tab closes,
+      // and the daemon removes the worktree after it, never the child. Issue #143.
+      if (running.length) await (ctx.workflows as WorkflowToolsPort).stopOwned(running.map((workflow) => workflow.id), `its owner ${child.name} was stopped`);
+      workflowsStopped = stoppedLine(running.length ? running : farStopped);
+      const retireOps = ctx.retireOps ?? realRetireOps();
+      leftAlone = await retireOnStop(ctx.parentId, child, retireOps).catch((error: unknown) => `Retirement could not read its working directory ${child.cwd}, so it leaves it in place: ${(error as Error).message}`);
+    } finally {
+      releaseOwners?.();
+      // The far mark ends with the parent's own, whether the stop reached its write or not.
+      await far?.release().catch((error: Error) => ctx.log?.(`agent_stop: could not release ${child.name}'s far departure mark: ${error.message}`));
+    }
     // A tab or pane herdr no longer has is already closed, as a pane herdr
     // dropped with no event reaching the watcher leaves it: the stop finishes
     // the record instead of failing on a close of nothing.
@@ -1053,10 +1172,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         ctx.log?.(`agent_stop: could not remove ${child.name}'s files on machine ${hostOf(child)}, and the watcher tries again: ${reason}`);
         // The watcher owns the retry (issue #258).
         cleanupLeft(ctx.parentId, child.id, hostOf(child), reason, Date.now());
-        return `Closed ${child.name}.${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.`;
+        return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.${back ? ` ${back}` : ''}`;
       }
     }
-    return `Closed ${child.name}.${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}`;
+    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}${back ? ` ${back}` : ''}`;
   }
 
   throw new UnknownTool(name);
@@ -1122,6 +1241,77 @@ async function runWatchTool(ctx: ToolContext, name: string, args: Record<string,
   return watches.remove(self, args, ctx.parentId);
 }
 
+/** What a session's tools need of the daemon's workflows. */
+export interface WorkflowToolsPort {
+  start(ownerId: string, caller: CallerIdentity, args: Record<string, unknown>): string;
+  list(ownerId: string, args: Record<string, unknown>): string;
+  stop(ownerId: string, args: Record<string, unknown>): Promise<string>;
+  /** Stop the workflows of a departing owner, by id, each with its steps, before the departure is recorded. */
+  stopOwned(ids: readonly string[], reason: string): Promise<void>;
+  /** Mark owners as departing, so no workflow starts for them until the release runs. */
+  depart(ownerIds: readonly string[]): () => void;
+}
+
+/**
+ * The departure of a child on another machine (issue #717), in the phases that
+ * machine's daemon keeps apart. `check` runs its refusal and marks the owner
+ * for a bound, and stops nothing, so a later local refusal leaves its workflows
+ * running. `stop` runs once every local check that can refuse the stop has
+ * passed, and it stops what it lists again. `release` clears the mark in the
+ * same finally that releases this daemon's own.
+ */
+interface FarDeparture {
+  refused?: string;
+  stop(): Promise<OwnedWorkflow[]>;
+  release(): Promise<void>;
+}
+
+/** The bound a far check's mark stands for: one relay read, and the window this stop may take after the answer. */
+const FAR_HOLD_READ_MS = 15_000;
+
+async function farDepartureCheck(ctx: ToolContext, child: ChildRecord, workflows: string | undefined): Promise<FarDeparture | undefined> {
+  const host = hostOf(child);
+  const departure = ctx.remote?.departure;
+  if (host === LOCAL_HOST || !departure) return undefined;
+  const ask = (phase: 'check' | 'stop' | 'release', holdMs?: number) => ({ parentId: ctx.parentId, childId: child.id, phase, ...(holdMs === undefined ? {} : { holdMs }), ...(workflows === undefined ? {} : { workflows }) });
+  let checked: DepartureAnswer;
+  try {
+    checked = await departure(host, ask('check', farHoldMs(FAR_HOLD_READ_MS, STOP_RETIRE_WAIT_MS)));
+  } catch (error) {
+    if (error instanceof FarPredates) return undefined;
+    throw new Error(`${child.name} runs on machine ${host}, which did not answer the check for the workflows it owns there (${(error as Error).message}), so agent_stop closed nothing. Try again once the link is back.`);
+  }
+  if ('refused' in checked) return { refused: checked.refused, stop: async () => [], release: async () => undefined };
+  const call = async (phase: 'stop' | 'release'): Promise<DepartureAnswer> => {
+    try {
+      return await departure(host, ask(phase));
+    } catch (error) {
+      if (phase === 'release') throw error;
+      throw new Error(`${child.name} runs on machine ${host}, which did not answer the stop (${(error as Error).message}), so agent_stop closed nothing. Try again once the link is back.`);
+    }
+  };
+  return {
+    async stop() {
+      const answer = await call('stop');
+      if ('refused' in answer) throw new Error(answer.refused);
+      return answer.phase === 'stop' ? answer.stopped : [];
+    },
+    async release() {
+      await call('release');
+    },
+  };
+}
+
+/** The three workflow tools, for the calling session as the owner. */
+async function runWorkflowTool(ctx: ToolContext, name: string, args: Record<string, unknown>, caller: CallerIdentity): Promise<string> {
+  const workflows = ctx.workflows;
+  if (!workflows) throw new Error('This daemon runs no workflows. A daemon from this release does: `bellwether doctor` says which one this session reached.');
+  if (name === WORKFLOW_START_TOOL) return workflows.start(ctx.parentId, caller, args);
+  if (name === WORKFLOW_LIST_TOOL) return workflows.list(ctx.parentId, args);
+  if (name !== WORKFLOW_STOP_TOOL) throw new UnknownTool(name);
+  return workflows.stop(ctx.parentId, args);
+}
+
 function transcriptFromSession(parentId: string, child: ChildRecord): string | undefined {
   if (!child.session) return undefined;
   const found = locateTranscript(child.harness, child.session.value, child.cwd);
@@ -1137,7 +1327,7 @@ function senderName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
   if (own) return `your parent, ${own}`;
   const holder = holderOf(record);
-  return holder.kind === 'session' ? `your parent, ${holder.harness} session ${holder.session}` : `your parent, the workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `your parent, ${holder.harness} session ${holder.session}` : `your parent, the ${otherHolder(holder)}`;
 }
 
 /** Whether a name, id or pane given as agent is this child record. */
@@ -1179,7 +1369,7 @@ function describeMetadata(target: { self: true; record: ParentRecord; own?: Chil
   const card = own?.session?.value && hostOf(own) === LOCAL_HOST ? { kind: own.kind, session: own.session.value } : cardOfSession(record);
   return [
     `This session${own ? `, ${own.name} (child ${own.id}),` : ` (${record.id})`} has:`,
-    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants),
+    depthLine(sessionCeiling(record, caller), record.depth, own?.depthGrants ?? record.depthGrants),
     knowledgeLine(store().knowledge(knowledgeKey(card.kind, card.session))),
     own ? `${watchReadLine(own)}, as your parent set them` : 'watch: no parent watches this session',
   ].join('\n');
@@ -1197,7 +1387,10 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   if (!record) throw new Error(`No Bellwether registry for ${ctx.parentId}, so there is no session to patch.`);
   // A target that gives the caller's own name, id or pane patches the caller itself.
   const own = childOfCaller(caller);
-  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent));
+  // A freed session has no parent to grant it depth, so it raises its own ceiling (issue #796). Its peer book keeps the name and address it answers to.
+  const freedBook = own ? undefined : freedSelf(record, caller);
+  const self = patch.agent === undefined || (own !== undefined && namesChild(own.child, patch.agent)) || (freedBook !== undefined && (patch.agent === freedBook.name || patch.agent === freedBook.address));
+  const freed = self ? freedBook : undefined;
   let child: ChildRecord | undefined;
   if (!self) {
     child = resolve(record, patch.agent as string);
@@ -1211,7 +1404,8 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   // Every field is checked before any is written, and the refusals arrive together.
   const refusals: string[] = [];
   if (self) {
-    if (patch.depth) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && !freed) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && freed && patch.depth.levels < 1) refusals.push(FREED_DEPTH_ZERO_REFUSAL);
     if (patch.watch !== undefined) refusals.push(SELF_WATCH_REFUSAL);
   } else if (child) {
     if (patch.depth) {
@@ -1244,7 +1438,7 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
     return describeMetadata(self ? { self: true, record, ...(own ? { own: own.child } : {}), caller } : { self: false, child: child as ChildRecord });
   }
 
-  const label = self ? (own ? own.child.name : 'This session') : (child as ChildRecord).name;
+  const label = self ? (own ? own.child.name : (freed?.name ?? 'This session')) : (child as ChildRecord).name;
   const outcomes: string[] = [];
   const lines: string[] = [];
   const step = async (field: string, act: () => Promise<{ outcome: string; text: string }>): Promise<void> => {
@@ -1271,6 +1465,13 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
       return { outcome: ceiling > before ? `depth ceiling raised to ${ceiling}` : `depth answered, ceiling still ${ceiling}`, text };
     });
   }
+  if (patch.depth && freed) {
+    const depth = patch.depth;
+    await step('depth', async () => {
+      const raised = raiseOwnDepth(ctx.parentId, label, depth.levels, depth.reason);
+      return { outcome: raised.after > raised.before ? `depth ceiling raised to ${raised.after}` : `depth ceiling still ${raised.after}`, text: raised.text };
+    });
+  }
   if (patch.knowledge !== undefined) {
     const knowledge = patch.knowledge;
     await step('knowledge', async () => ({
@@ -1285,10 +1486,28 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
       // Read again, so a depth grant written a moment ago is not written back over.
       const current = readParent(ctx.parentId)?.children.find((entry) => entry.id === id) ?? (child as ChildRecord);
       const text = changeWatch(ctx.parentId, current, watch as Record<string, unknown>);
-      return { outcome: patch.watch === null ? 'watch restored to the defaults' : 'watch patched', text };
+      return { outcome: patch.watch === null ? 'watch restored to the defaults' : 'watch patched', text: await handFarThresholds(ctx, current, text) };
     });
   }
   return [`${label}: ${outcomes.join(', ')}.`, ...lines].join('\n');
+}
+
+/**
+ * A child on another machine is judged there (issue #693), so the thresholds
+ * a patch changed go to the relay record on that machine too. The reply says
+ * whether that machine took them, and which thresholds it judges by if not.
+ */
+async function handFarThresholds(ctx: ToolContext, before: ChildRecord, said: string): Promise<string> {
+  const host = hostOf(before);
+  const now = readParent(ctx.parentId)?.children.find((entry) => entry.id === before.id);
+  if (host === LOCAL_HOST || !now || (now.stuckMs === before.stuckMs && now.inactiveMs === before.inactiveMs)) return said;
+  if (!ctx.remote?.thresholds) return `${said}\nThis session holds no connection to machine ${host}, so the daemon there judges ${before.name} by the thresholds it had until a restart or resume registers it again.`;
+  try {
+    await ctx.remote.thresholds(host, { parentId: ctx.parentId, childId: before.id, ...(now.stuckMs === undefined ? {} : { stuckMs: now.stuckMs }), ...(now.inactiveMs === undefined ? {} : { inactiveMs: now.inactiveMs }) });
+    return `${said}\nMachine ${host}, which judges ${before.name}, keeps them too.`;
+  } catch (error) {
+    return `${said}\nMachine ${host} did not take them: ${(error as Error).message}. Its daemon judges ${before.name} by the thresholds it had until a restart or resume registers it again.`;
+  }
 }
 
 /**
@@ -1414,6 +1633,9 @@ async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: C
     ...(optionalString(args['cwd']) ? { cwd: optionalString(args['cwd']) } : {}),
     ...(args['accept_undescribed'] === true ? { acceptUndescribed: true } : {}),
     ...(optionalString(args['prompt']) ? { prompt: optionalString(args['prompt']) } : {}),
+    ...(optionalString(args['via']) ? { via: optionalString(args['via']) } : {}),
+    ...(optionalString(args['model']) ? { model: optionalString(args['model']) } : {}),
+    ...(optionalString(args['provider']) ? { provider: optionalString(args['provider']) } : {}),
   };
   const lines: string[] = [];
   if (onThisMachine) {
@@ -1427,6 +1649,12 @@ async function resumeKnowledge(ctx: ToolContext, record: ParentRecord, caller: C
     if (answer.undelivered) lines.push(`The notice that says this is a consultation did not reach its model: ${answer.undelivered}`);
     lines.push(`herdr link: ${herdrLink('pane', answer.child.paneId)}`);
     return lines.join('\n');
+  }
+  // A route change is decided by the daemon on the machine that runs the child,
+  // and the consult request carries none: the refusal names the calls that
+  // change a launch there (issue #799).
+  if (request.via !== undefined || request.model !== undefined || request.provider !== undefined) {
+    throw new Error(`${target} ran on machine ${host}, and a route change needs a restart there: nothing was started. The session there runs agent_restart with via none to leave its route, or via a route to take one, and its parent or a peer asks it to.`);
   }
   if (!ctx.remote?.knowledgeResume) throw new Error(`${target} ran on machine ${host}, and this session holds no relay connection to it, so nothing was started.`);
   const answer = await resumeKnowledgeThere({ ask: (machine, ask) => (ctx.remote as NonNullable<ToolContext['remote']>).knowledgeResume!(machine, ask) }, record, request, host as string, { kind, harness: harness.harness });

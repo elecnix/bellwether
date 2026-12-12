@@ -13,9 +13,11 @@
 // on the child record, and appends one line to retire.log. Each step checks the
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
+import { store } from './store/index.ts';
+import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowDepart, type WorkflowStopper } from './workflow-departure.ts';
 import { toolPath } from './tool-path.ts';
 import { machineConfigPath } from './machine-file.ts';
-import { holderOf } from './holder.ts';
+import { holderOf, otherHolder } from './holder.ts';
 import { refusal } from './authority.ts';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -95,6 +97,11 @@ export interface RetireOps {
    * branch with no commit of its own proves nothing (issue #599).
    */
   safety(facts: { repo: string; worktree?: string; branch: string; defaultBranch?: string }): Promise<Safety>;
+  /**
+   * An open pull request from the branch, which the stop after a job's until
+   * leaves alone (issue #631). Optional, because only that stop asks.
+   */
+  openPullRequest?(repo: string, worktree: string, branch: string): Promise<number | undefined>;
   /** Whether a directory exists at the path. */
   dirExists(dir: string): boolean;
   /** The processes whose working directory is inside the path, or undefined when that cannot be told. */
@@ -266,6 +273,12 @@ export interface RetireRequestOptions {
   /** Tell the watcher of the registry the child left to forget it. */
   forgotten?: (ownerId: string, childId: string) => void;
   log?: (message: string) => void;
+  /** What the caller said happens to the workflows this session owns: only `stop`. */
+  workflows?: string;
+  /** The daemon's engine, which stops a departing owner's workflows once every check passed. */
+  stopWorkflows?: WorkflowStopper;
+  /** The daemon's hold on the owner, so no workflow starts for it between this check and the retirement's write. */
+  departWorkflows?: WorkflowDepart;
 }
 
 export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
@@ -292,7 +305,17 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
   // the work below writes anything: a retired parent must not leave children
   // pointing at a session that is gone.
   const disposal = disposalFor(parent, child, options);
-  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(disposal ? { before: () => disposal() } : {}) });
+  // So does a session that owns running workflows: they stop once every check
+  // passed, and a refusal leaves them running.
+  const stopping = workflowsStopping(child, reason, options);
+  const before = disposal || stopping ? async () => [stopping ? await stopping() : '', disposal ? await disposal() : ''].filter(Boolean).join('\n') : undefined;
+  // No workflow starts for this owner from the check above until the intent is written or the request is refused.
+  const release = options.departWorkflows?.(ownerIdsOfSession(child.session?.value, [child.id], options.ownRecords?.(child) ?? []));
+  try {
+    return await recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(before ? { before } : {}) });
+  } finally {
+    release?.();
+  }
 }
 
 /**
@@ -300,6 +323,24 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
  * worktree checks have passed. It throws before anything is written when the
  * child holds children and the caller named no legal disposition.
  */
+/**
+ * The workflows a retiring session owns, and the act that stops them once the
+ * worktree checks have passed. It throws before anything is written when one
+ * runs and the caller did not name `workflows: "stop"`.
+ */
+function workflowsStopping(child: ChildRecord, reason: string | undefined, options: RetireRequestOptions): (() => Promise<string>) | undefined {
+  const running = runningWorkflowsOfSession(store(), child.session?.value, [child.id], options.ownRecords?.(child) ?? []);
+  const refused = workflowDepartureRefusal(child.name, running, options.workflows, RETIRE_TOOL);
+  if (refused) throw new RetireRefused(refused);
+  if (!running.length) return undefined;
+  const stop = options.stopWorkflows;
+  if (!stop) throw new RetireRefused(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
+  return async () => {
+    await stop(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
+    return stoppedLine(running);
+  };
+}
+
 function disposalFor(holder: ParentRecord, child: ChildRecord, options: RetireRequestOptions): (() => Promise<string>) | undefined {
   const own = options.ownRecords?.(child).map((id) => readParent(id)).filter((record): record is ParentRecord => record !== undefined);
   const ask: DispositionAsk = {
@@ -838,6 +879,11 @@ export interface ReapDeps {
    * way and runs again repeats it safely.
    */
   removeWatches?: (child: ChildRecord) => Promise<void>;
+  /**
+   * End the scheduled jobs the retiring session owns (issue #631). An end
+   * finds the job ended the second time, so a repeated pass is safe.
+   */
+  endJobs?: (child: ChildRecord) => Promise<void>;
 }
 
 /** What a parent's daemon asks the daemon on a child's far machine to retire, by the directory its record holds (issue #242). */
@@ -888,6 +934,8 @@ async function reapLocked(parentId: string, childId: string, deps: ReapDeps, log
   if (!child) return { outcome: 'skipped' };
   // Its watches go first: they belong to the session, which has exited and asked to go, whatever becomes of its worktree.
   if (deps.removeWatches) await deps.removeWatches(child).catch((error: Error) => log(`retire ${child.name}: its watches were not removed: ${error.message}`));
+  // Its jobs end the same way, whatever becomes of its worktree.
+  if (deps.endJobs) await deps.endJobs(child).catch((error: Error) => log(`retire ${child.name}: its jobs were not ended: ${error.message}`));
 
   const refuse = (reason: string): ReapResult => {
     finish(parentId, child, 'refused', reason);
@@ -1285,7 +1333,7 @@ export function liveChildrenIn(dir: string, except: string): { parent: ParentRec
 /** Who holds a child's record, in a refusal: the session, or the workflow that started it as a step. */
 function heldBy(parent: ParentRecord): string {
   const holder = holderOf(parent);
-  return holder.kind === 'session' ? `the ${holder.harness} session ${holder.session}` : `the workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `the ${holder.harness} session ${holder.session}` : `the ${otherHolder(holder)}`;
 }
 
 /** The live children standing in a directory, by name, id, pane and parent session, for a refusal. */
@@ -1540,6 +1588,15 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const closed = pushed.find((entry) => entry.state === 'CLOSED');
       if (closed) return { safe: false, how: `${offRemote}, and pull request #${closed.number} was closed without merging` };
       return { safe: false, how: `${offRemote}, is not merged into ${base ?? 'a default branch'}, and no merged pull request has its tip ${sha.slice(0, 12)}, so its work may exist nowhere else` };
+    },
+    async openPullRequest(repo, worktree, branch) {
+      const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1'], fs.existsSync(worktree) ? worktree : repo);
+      if (listed.code !== 0) return undefined;
+      try {
+        return (JSON.parse(listed.stdout) as { number: number }[])[0]?.number;
+      } catch {
+        return undefined;
+      }
     },
     dirExists(dir) {
       return fs.existsSync(dir);

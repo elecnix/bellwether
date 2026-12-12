@@ -36,7 +36,7 @@ function ownerId(): string {
   return `claude-code-owner-${process.pid}-${owners}`;
 }
 
-function rig(shared?: Pick<Rig, 'spawns' | 'stopped' | 'notices'>): Rig {
+function rig(shared?: Pick<Rig, 'spawns' | 'stopped' | 'notices'>, far?: { host: string; paneHerdr: string }): Rig {
   const listeners = new Map<string, (entries: OutboxEntry[]) => void>();
   const out: Rig = {
     spawns: shared?.spawns ?? [],
@@ -63,7 +63,7 @@ function rig(shared?: Pick<Rig, 'spawns' | 'stopped' | 'notices'>): Rig {
       isRunning: (id) => out.running.has(id),
     },
     spawnStep: async (holder: ParentRecord, call, beforeRecord) => {
-      const child = childRecord({ id: `step-${call.name}`, name: call.name, paneId: `w9:${call.name}` });
+      const child = childRecord({ id: `step-${call.name}`, name: call.name, paneId: `w9:${call.name}`, ...(far ? { host: far.host, paneHerdr: far.paneHerdr } : {}) });
       beforeRecord(child);
       upsertChild(holder.id, child);
       out.spawns.push(call.name);
@@ -133,6 +133,34 @@ test('a step starts as a child of the workflow, its report answers the call, and
   assert.match(r.notices[0]?.text ?? '', /is done/);
 });
 
+test("a start records the repository and the commit its worktrees build from, read once (issue #717)", () => {
+  const r = rig();
+  r.deps.repoBase = (cwd) => (cwd === '/work' ? { repo: '/work', commit: 'a'.repeat(40) } : undefined);
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  assert.deepEqual(r.deps.store.workflow(record.id)?.base, { repo: '/work', commit: 'a'.repeat(40) });
+});
+
+test("the end event waits for a settled step's retirement, so a kept worktree is named once (issue #717)", async () => {
+  const r = rig();
+  r.deps.retireWaitMs = () => 2_000;
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  const answer = call(r, record.id, 0, 'isolated');
+  await tick();
+  const step = stepOf(r, record.id, 0);
+  // The stop answers after the settle and writes the retirement outcome the end event reads.
+  r.deps.stopStep = async (holder, child) => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    upsertChild(holder.id, { ...child, exitedAt: new Date().toISOString(), ownsWorktree: true, cwd: '/home/.bellwether/worktrees/wf/place', retireOutcome: 'refused', retireReason: 'the worktree has unpushed commits' });
+  };
+  r.event(step.id, 'report', 'step-isolated reported done:\nresult');
+  await answer;
+  r.engine.handlers.onReturn(record.id, 'done');
+  const deadline = Date.now() + 3_000;
+  while (r.notices.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(r.notices.length, 1);
+  assert.equal((r.notices[0]?.text ?? '').split('unpushed commits').length - 1, 1, 'the kept worktree appears once');
+});
+
 test('a runner crash replays the script: the settled step answers from the journal, the live one is reattached, and nothing spawns twice', async () => {
   const r = rig();
   const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
@@ -155,6 +183,27 @@ test('a runner crash replays the script: the settled step answers from the journ
   r.event(stepOf(r, record.id, 1).id, 'report', 'two');
   const settled = await again1;
   assert.equal(settled.ok && settled.value, 'two');
+});
+
+test("a step on another machine is reattached from the workflow's record, and no second tab opens", async () => {
+  // The step's record is here, under the workflow, while its pane is on child-box: a replay finds it and waits on it.
+  const r = rig(undefined, { host: 'child-box', paneHerdr: 'machine:child-box' });
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget });
+  void call(r, record.id, 0, 'far').catch(() => undefined);
+  await tick();
+  assert.equal(r.spawns.length, 1);
+  const step = stepOf(r, record.id, 0);
+  assert.equal(step.host, 'child-box');
+  // The runner crashes while the far tab is not yet confirmed, and the replay asks for the same place.
+  r.running.delete(record.id);
+  r.engine.handlers.onCrash(record.id, 'loop', 'no frame for 10 s');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const again = call(r, record.id, 0, 'far');
+  await tick();
+  assert.equal(r.spawns.length, 1, 'the far step is reattached, not started again');
+  r.event(step.id, 'report', 'step-far reported done:\nfrom child-box');
+  const settled = await again;
+  assert.equal(settled.ok && settled.value, 'from child-box');
 });
 
 test('a daemon restart resumes the workflow in a new runner, and a step that settled before it never starts again', async () => {
@@ -297,4 +346,14 @@ test('a step reattached after a crash, whose report the engine missed, answers w
   const again = await call(r, record.id, 0, 'first');
   assert.equal(again.ok ? again.value : undefined, 'found while away');
   assert.equal(r.spawns.length, 1, 'nothing spawns again');
+});
+
+test('a step past the wall time from the workflow start is refused, and the script reads null', async () => {
+  const r = rig();
+  const record = r.engine.start({ ownerId: ownerId(), script: 'return 1;', cwd: '/work', budget: { maxSteps: 5, maxConcurrent: 5, wallMs: 60_000 } });
+  r.deps.now = () => Date.parse(record.createdAt) + 60_000;
+  const refused = await call(r, record.id, 0, 'late');
+  assert.equal(refused.ok, false);
+  assert.match(!refused.ok ? refused.error : '', /wall time of 1 minutes/);
+  assert.equal(r.spawns.length, 0);
 });

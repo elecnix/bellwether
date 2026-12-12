@@ -69,6 +69,7 @@
 // A start clears every `run` and `end` field by reading this table, so a new
 // field with either lifetime is cleared by all five paths without any of them
 // naming it.
+import type { GatewayReport } from './gateway.ts';
 import { LOCAL_HOST } from './machine.ts';
 import type { AgentStatus, ChildMute, ChildRecord, ChildSession, CrossingFailure, PaneEnd, RestartFailure, RestartInDoubt } from './types.ts';
 
@@ -76,6 +77,7 @@ export type Lifetime = 'start' | 'run' | 'end' | 'child';
 
 /** Every field of the child record, with its lifetime. A field without one fails the typecheck. */
 export const LIFETIMES = {
+  gateway: 'run',
   id: 'child',
   name: 'child',
   agentName: 'child',
@@ -103,6 +105,7 @@ export const LIFETIMES = {
   completionSeq: 'child',
   completionPane: 'child',
   transcript: 'child',
+  handle: 'child',
   transcriptMissing: 'child',
   toolSource: 'child',
   session: 'start',
@@ -123,6 +126,8 @@ export const LIFETIMES = {
   turnBaseline: 'child',
   turnFailed: 'child',
   stuckCall: 'child',
+  judgedFar: 'child',
+  farReleased: 'child',
   lastBusyAt: 'child',
   // The channels a session's own command line loaded, which its restarts keep (issue #517).
   channels: 'child',
@@ -230,7 +235,7 @@ function place(record: ChildRecord, where: Place): void {
 }
 
 /** The incarnation of a record that has never run: a spawn, an adoption, a resume of a session no child ran. */
-export function firstRun(start: { paneId: string; tabId?: string | undefined; host: string; paneHerdr?: string | undefined; cwd?: string | undefined; session?: ChildSession | undefined; status?: AgentStatus }): Pick<ChildRecord, 'paneId' | 'tabId' | 'host' | 'paneHerdr' | 'cwd' | 'session' | 'lastStatus'> {
+export function firstRun(start: { paneId: string; tabId?: string | undefined; host: string; paneHerdr?: string | undefined; cwd?: string | undefined; session?: ChildSession | undefined; status?: AgentStatus; gateway?: GatewayReport | undefined }): Pick<ChildRecord, 'paneId' | 'tabId' | 'host' | 'paneHerdr' | 'cwd' | 'session' | 'lastStatus' | 'gateway'> {
   return {
     paneId: start.paneId,
     ...(start.tabId === undefined ? {} : { tabId: start.tabId }),
@@ -239,6 +244,7 @@ export function firstRun(start: { paneId: string; tabId?: string | undefined; ho
     ...(start.cwd === undefined ? {} : { cwd: start.cwd }),
     ...(start.session === undefined ? {} : { session: start.session }),
     lastStatus: start.status ?? 'unknown',
+    ...(start.gateway ? { gateway: start.gateway } : {}),
   };
 }
 
@@ -255,6 +261,8 @@ export interface RunStart extends Place {
    * an adoption's return does, leaves it out, and the field goes (issue #256).
    */
   launchedAt?: string;
+  /** The gateway the adapter of a harness already running reports, which an adoption's return records (issue #813). */
+  gateway?: GatewayReport | undefined;
 }
 
 /**
@@ -269,6 +277,7 @@ export function runStarts(record: ChildRecord, start: RunStart): void {
   entry.lastStatus = start.status ?? 'unknown';
   if (start.resumedAt) entry.resumedAt = start.resumedAt;
   if (start.seenAt) entry.harnessSeenAt = start.seenAt;
+  if (start.gateway) entry.gateway = start.gateway;
   if (start.launchedAt) entry.launchedAt = start.launchedAt;
   else delete entry.launchedAt;
 }

@@ -474,6 +474,14 @@ export class HerdrClient {
     return result['panes'].map(parsePane).filter((pane): pane is HerdrPane => pane !== undefined);
   }
 
+  /** The pane an id resolves to. herdr resolves the id a pane had before it moved to the same pane. */
+  async paneGet(paneId: string, signal?: AbortSignal): Promise<HerdrPane> {
+    const result = await this.request('pane.get', { pane_id: paneId }, { signal });
+    const pane = isRecord(result) ? parsePane(result['pane']) : undefined;
+    if (!pane) throw new Error('herdr returned an invalid pane');
+    return pane;
+  }
+
   snapshot(signal?: AbortSignal): Promise<Record<string, unknown>> {
     return this.request('session.snapshot', {}, { signal }).then((result) => (isRecord(result) ? result : {}));
   }

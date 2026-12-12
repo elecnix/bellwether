@@ -35,8 +35,6 @@ function git(cwd: string, args: string[], input?: string): Promise<string> {
   });
 }
 
-const NOTE = 'Bellwether now does something a person reads about.\n';
-
 function features(entries: Record<string, string>): string {
   const lines = Object.entries(entries).map(([name, summary]) => `    ${/^\w+$/.test(name) ? name : `'${name}'`}: '${summary}',`);
   return [
@@ -56,7 +54,7 @@ function features(entries: Record<string, string>): string {
 const BEFORE = { agent_spawn: 'A parent starts a child.' };
 const FREEING = { ...BEFORE, agent_free: 'A parent frees a child.', 'relay-free': 'The far daemon writes the freeing.' };
 
-/** A repository whose main has one merged pull request, #10, with its note, its feature entries and its code. */
+/** A repository whose main has one merged pull request, #10, with its feature entries and its code. */
 async function repository(t: test.TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'bellwether-merged-work-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -80,30 +78,19 @@ async function repository(t: test.TestContext) {
   await commit('Free a child (#10)', {
     'src/daemon/features.ts': features(FREEING),
     'src/free.ts': 'free\n',
-    'release-notes/0.1.11/free.md': NOTE,
   });
   await git(root, ['checkout', '--quiet', '-b', 'branch']);
   const check = (labels: string[] = []) => checkMergedWork({ cwd: root, base: 'main', head: 'HEAD', labels });
   return { root, older, commit, check };
 }
 
-test('a branch that deletes a note it never added fails, and the failure names the note', async (t) => {
+test('a branch that adds a FEATURES entry and then removes its own entry passes', async (t) => {
   const repo = await repository(t);
-  await repo.commit('Tidy', { 'release-notes/0.1.11/free.md': null });
-  const result = await repo.check();
-  assert.equal(result.ok, false);
-  assert.deepEqual(result.deletedNotes, ['release-notes/0.1.11/free.md']);
-  assert.match(result.message, /release-notes\/0\.1\.11\/free\.md/);
-  assert.match(result.message, new RegExp(REMOVES_MERGED_WORK));
-});
-
-test('a branch that adds a note and then deletes its own note passes', async (t) => {
-  const repo = await repository(t);
-  await repo.commit('Add mine', { 'src/b.ts': 'b\n', 'release-notes/0.1.12/mine.md': NOTE });
-  await repo.commit('Drop mine', { 'release-notes/0.1.12/mine.md': null });
+  await repo.commit('Add mine', { 'src/daemon/features.ts': features({ ...FREEING, example_mine: 'A caller asks for an example.' }) });
+  await repo.commit('Drop mine', { 'src/daemon/features.ts': features(FREEING) });
   const result = await repo.check();
   assert.equal(result.ok, true, result.message);
-  assert.deepEqual(result.deletedNotes, []);
+  assert.deepEqual(result.removedFeatures, []);
 });
 
 test('a branch that adds a FEATURES entry and rewords another passes', async (t) => {
@@ -128,10 +115,9 @@ test('a branch that removes a FEATURES entry fails, and the failure names the en
 
 test(`a branch that removes merged work passes with the ${REMOVES_MERGED_WORK} label, and still lists what it removes`, async (t) => {
   const repo = await repository(t);
-  await repo.commit('Retire freeing', { 'src/daemon/features.ts': features(BEFORE), 'release-notes/0.1.11/free.md': null, 'src/free.ts': null });
+  await repo.commit('Retire freeing', { 'src/daemon/features.ts': features(BEFORE), 'src/free.ts': null });
   const result = await repo.check([REMOVES_MERGED_WORK]);
   assert.equal(result.ok, true, result.message);
-  assert.deepEqual(result.deletedNotes, ['release-notes/0.1.11/free.md']);
   assert.deepEqual(result.removedFeatures, ['agent_free', 'relay-free']);
 });
 
@@ -150,7 +136,6 @@ test('a commit on the current main that carries the tree from before another pul
 
   const result = await repo.check();
   assert.equal(result.ok, false, 'the branch reverts #10 and the guard passed it');
-  assert.deepEqual(result.deletedNotes, ['release-notes/0.1.11/free.md']);
   assert.deepEqual(result.removedFeatures, ['agent_free', 'relay-free']);
 });
 
@@ -158,7 +143,7 @@ test('a stale branch whose main moved on passes, because the check compares agai
   const repo = await repository(t);
   await repo.commit('Fix a', { 'src/a.ts': 'a, fixed\n' });
   await git(repo.root, ['checkout', '--quiet', 'main']);
-  await repo.commit('Remove a note on main (#11)', { 'release-notes/0.1.11/free.md': null });
+  await repo.commit('Add a peer feature on main (#11)', { 'src/daemon/features.ts': features({ ...FREEING, peer_send: 'A pair sends messages.' }) });
   await git(repo.root, ['checkout', '--quiet', 'branch']);
   const result = await repo.check();
   assert.equal(result.ok, true, result.message);

@@ -10,7 +10,7 @@ import { store } from './store/index.ts';
 import type { UnreadableLine } from './store/interface.ts';
 import { MODAL_LINE_LIMIT } from './modal.ts';
 import { readRelayRecord, type RelayRecord } from './relay-records.ts';
-import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, ReportVia, SpoolReport } from './types.ts';
+import type { CallerIdentity, ChildRecord, ParentRecord, ReportStatus, RelayVerdict, ReportVia, SpoolReport } from './types.ts';
 import { harnessNamed } from './harnesses/index.ts';
 import { freedRefusal } from './peers.ts';
 import { freeNow } from './free.ts';
@@ -50,7 +50,7 @@ export function childOfCaller(caller: CallerIdentity): { parent: ParentRecord; c
       const child = parent.children.find((entry) => entry.id === caller.childId);
       if (!child) continue;
       if (caller.paneId && child.paneId && child.paneId !== caller.paneId) {
-        throw new Error(`parent_report was called for child ${child.id}, whose record holds pane ${child.paneId}, from pane ${caller.paneId}. One of the two is stale, so nothing was reported. Resume the child with agent_spawn and resume, which writes a new MCP config for its new pane.`);
+        throw new Error(`parent_report was called for child ${child.id}, whose record holds pane ${child.paneId}, from pane ${caller.paneId}. The two do not name one herdr pane, so nothing was reported. The child can still report from its shell with bellwether report --child ${child.id} --status done --text "<what it did>", and agent_spawn and resume gives it a new MCP config for its new pane.`);
       }
       return { parent, child };
     }
@@ -96,6 +96,8 @@ export interface ReportInput {
   via?: ReportVia;
   /** For a shell report: whether a connected session of the child was offered parent_report. */
   toolOffered?: boolean;
+  /** Set when the line carries no report but the verdict the child's own machine reached (issue #693). */
+  verdict?: RelayVerdict;
 }
 
 /** Where a report goes: into a parent this daemon holds, or into the relay outbox for a parent on another machine. */
@@ -185,6 +187,7 @@ export function acceptLocalReport(parent: ParentRecord, child: ChildRecord, inpu
     ...(input.via ? { via: input.via } : {}),
     ...(input.via === 'shell' && input.toolOffered !== undefined ? { toolOffered: input.toolOffered } : {}),
     ...(input.receipt ? { receipt: input.receipt } : {}),
+    ...(input.verdict ? { verdict: input.verdict } : {}),
   });
   return { report, duplicate: false };
 }

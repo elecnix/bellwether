@@ -192,7 +192,7 @@ test('a daemon one protocol behind serves a newer subscribe, and a report crosse
   home(space.dir, () => saveForward(report('rp-0000000000000a01', 'Back online.', 'c-lower')));
 
   const wire = await wireTo(space.socketPath);
-  wire.send({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: [PARENT_ID] });
+  wire.send({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL, parentIds: [PARENT_ID], owner: [PARENT_ID] });
   const hello = await wire.next<{ type: string; protocol: number }>('the negotiated relay hello');
   assert.equal(hello.type, 'relay-hello');
   assert.equal(hello.protocol, DAEMON_PROTOCOL - 1, 'the pair speaks the lower protocol, which is this daemon\'s own');
@@ -202,7 +202,7 @@ test('a daemon one protocol behind serves a newer subscribe, and a report crosse
   assert.equal(pushed.report.text, 'Back online.');
 
   // The acknowledgement crosses back the other way, and clears the report on the child's machine.
-  wire.send({ type: 'relay-ack', receipt: pushed.report.receipt });
+  wire.send({ type: 'relay-ack', receipt: pushed.report.receipt, owner: true });
   await until(() => waiting(space.dir).length === 0, 'the acknowledged report to leave the outbox');
   assert.ok(space.log.some((line) => line.includes(`offered protocol ${DAEMON_PROTOCOL}`) && line.includes(`the pair speaks ${DAEMON_PROTOCOL - 1}`)), space.log.join('\n'));
   wire.close();
@@ -217,7 +217,7 @@ test('a message only the newer protocol carries is refused by name on a pair tha
 
   // An older parent's daemon states protocol 5. The plain report crosses; the retirement that names a worktree is gated behind protocol 6.
   const older = await wireTo(space.socketPath);
-  older.send({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL - 1, parentIds: [PARENT_ID] });
+  older.send({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL - 1, parentIds: [PARENT_ID], owner: [PARENT_ID] });
   const hello = await older.next<{ type: string; protocol: number }>('the relay hello');
   assert.equal(hello.protocol, DAEMON_PROTOCOL);
   const crossed: string[] = [];
@@ -227,7 +227,7 @@ test('a message only the newer protocol carries is refused by name on a pair tha
     assert.equal(line.type, 'relay-report');
     crossed.push(line.report?.receipt ?? '');
   }
-  older.send({ type: 'relay-ack', receipt: 'rp-0000000000000b01' });
+  older.send({ type: 'relay-ack', receipt: 'rp-0000000000000b01', owner: true });
   assert.deepEqual(crossed, ['rp-0000000000000b01'], 'only the message protocol 5 can read crossed');
   const kept = entries(space.dir).find((entry) => entry.receipt === 'rp-0000000000000b02');
   assert.ok(kept?.refused, 'the retirement request stayed on disk, refused');
@@ -238,14 +238,14 @@ test('a message only the newer protocol carries is refused by name on a pair tha
   // A daemon at this protocol, or a newer one, reads it: nothing about it is above protocol 6.
   home(space.dir, () => saveForward({ ...report('rp-0000000000000b03', 'Retirement requested.', 'c-one'), retire: { reason: 'work merged', worktree: '/work/trees/c-one' } }));
   const newer = await wireTo(space.socketPath);
-  newer.send({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL + 1, parentIds: [PARENT_ID] });
+  newer.send({ type: 'relay-subscribe', protocol: DAEMON_PROTOCOL + 1, parentIds: [PARENT_ID], owner: [PARENT_ID] });
   const again = await newer.next<{ type: string; protocol: number }>('the relay hello on the newer pair');
   assert.equal(again.type, 'relay-hello');
   assert.equal(again.protocol, DAEMON_PROTOCOL);
   const carried = await newer.next<{ type: string; report?: { receipt: string } }>('the retirement report on a pair at this protocol');
   assert.equal(carried.type, 'relay-report');
   assert.equal(carried.report?.receipt, 'rp-0000000000000b03');
-  newer.send({ type: 'relay-ack', receipt: 'rp-0000000000000b03' });
+  newer.send({ type: 'relay-ack', receipt: 'rp-0000000000000b03', owner: true });
   await until(() => waiting(space.dir).length === 0, 'the outbox to empty');
   newer.close();
 });

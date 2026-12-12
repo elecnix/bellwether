@@ -11,7 +11,7 @@
 // last tick started, starts one only with proof that it ended, or holds. The
 // clock records what that decision left, with the next due time.
 import { ChildBusyError, withChildLock } from '../core/child-lock.ts';
-import { activeJobs, allJobs, coalesceTick, jobsAwaitingStop, dueWindow, parseForJob, recordTick, rearmJob } from '../core/schedules.ts';
+import { activeJobs, allJobs, coalesceTick, jobsAwaitingStop, dueWindow, parseForJob, recordTick, rearmJob, untilOf } from '../core/schedules.ts';
 import type { TickOutcome } from '../core/schedule-tick.ts';
 import { nextDue } from '../core/schedule-time.ts';
 import type { JobAction, JobRecord, TickWindow } from '../core/schedule-types.ts';
@@ -80,7 +80,7 @@ export class ScheduleClock {
 
   /** The jobs whose end this pass must take: past their until, or with a stop due (issue #631). */
   private endsDue(now: number): JobRecord[] {
-    return allJobs(this.store).filter((job) => (job.state !== 'ended' && Date.parse(job.until) <= now) || (job.state === 'ended' && Boolean(job.stopDueAt)));
+    return allJobs(this.store).filter((job) => (job.state !== 'ended' && untilOf(job) <= now) || (job.state === 'ended' && Boolean(job.stopDueAt)));
   }
 
   /**
@@ -93,12 +93,12 @@ export class ScheduleClock {
     const now = this.now();
     for (const job of activeJobs(this.store)) {
       const backoff = this.backoff.get(job.id);
-      const due = backoff && backoff.until > now ? backoff.until : Math.min(Date.parse(job.nextDueAt), Date.parse(job.until));
+      const due = backoff && backoff.until > now ? backoff.until : Math.min(Date.parse(job.nextDueAt), untilOf(job));
       if (earliest === undefined || due < earliest) earliest = due;
     }
     // A paused job still ends at its until, and an ended one still owes its stop.
     for (const job of allJobs(this.store)) {
-      const due = job.state === 'paused' ? Date.parse(job.until) : job.state === 'ended' && job.stopDueAt ? Date.parse(job.stopDueAt) : undefined;
+      const due = job.state === 'paused' ? (Number.isFinite(untilOf(job)) ? untilOf(job) : undefined) : job.state === 'ended' && job.stopDueAt ? Date.parse(job.stopDueAt) : undefined;
       if (due !== undefined && (earliest === undefined || due < earliest)) earliest = due;
     }
     return earliest;

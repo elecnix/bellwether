@@ -510,7 +510,7 @@ function spawnProperties(): Record<string, unknown> {
 export const cronTools: ToolDefinition[] = [
   {
     name: CRON_ADD_TOOL,
-    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until at most 30 days ahead, and fires at most every five minutes. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
+    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until, a time or never, and fires at most every five minutes. With target \"self\" the job ticks this session, and with a child's name or id it ticks that child of yours. Every job a session sets for itself shares one agent. A target job ends once its agent ends, unless you pass respawn: true, which starts one replacement and needs brief, kind and cwd. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
     schema: {
       type: 'object',
       properties: {
@@ -518,14 +518,16 @@ export const cronTools: ToolDefinition[] = [
         cron: { type: 'string', description: 'A five-field cron expression, such as "0 7 * * 1-5". Give cron or every.' },
         zone: { type: 'string', description: 'The time zone cron reads, such as America/Toronto. UTC when absent.' },
         every: { type: 'string', description: 'An interval, such as "15m", "2h" or "1d", at least five minutes. Give cron or every.' },
-        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, at most 30 days ahead.' },
+        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, any future date, or never.' },
+        target: { type: 'string', description: '"self" to tick this session, or the name or id of one of your own children to tick it. Leave it out for a job that starts its own agents.' },
+        respawn: { type: 'boolean', description: 'For a target job: once the target has ended, start one replacement at the next tick. A job for self resumes this session when its transcript is there, and otherwise starts from the brief.' },
         brief: { type: 'string', description: 'The task each new agent starts with, as agent_spawn\'s prompt.' },
         tick_text: { type: 'string', description: 'What each tick message asks of a running agent, such as "Triage what arrived since the last tick."' },
         retire_when: { type: 'string', description: 'The condition under which the agent retires itself, which its brief and each tick message give it.' },
         ...spawnProperties(),
         replace: { type: 'boolean', description: 'Replace this session\'s job of the same name: the same id, its agent kept, the new schedule, until, brief, tick text and retire condition, and a paused job resumed.' },
       },
-      required: ['name', 'until', 'brief', 'tick_text', 'retire_when', 'kind', 'cwd'],
+      required: ['name', 'until', 'tick_text', 'retire_when'],
     },
   },
   {

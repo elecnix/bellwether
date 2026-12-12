@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { adoptTarget } from './adopt.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
-import { holderOf, requireSession, sessionIfWhole } from './holder.ts';
+import { holderOf, requireSession, sessionIfWhole, otherHolder } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { sameSession } from './pane-fate.ts';
 import { linkPeerEntry, newPeerToken, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, type PeerEntry } from './peers.ts';
@@ -107,7 +107,7 @@ function nameOf(record: ParentRecord, paneName?: string): string {
   const known = record.agentName ?? asChild ?? paneName;
   if (known) return known;
   const holder = holderOf(record);
-  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : otherHolder(holder);
 }
 
 

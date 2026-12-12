@@ -118,3 +118,44 @@ test('a stop that cron_remove or the shell asks for is agent_stop without force,
   assert.match(await daemonCron({ op: 'remove', job: 'nightly-triage', stopAgent: true, by: 'bellwether cron remove nightly-triage --stop-agent' }, options), /c-1 is working, so agent_stop refused to close it\./);
   assert.ok(readParent(owner.id)?.children.some((entry) => entry.id === 'c-1' && !entry.retireRequestedAt));
 });
+
+test('a session sets three jobs for itself, and they share one agent whose tick arrives as an event', async (t) => {
+  const { parent, job, root } = await session(t);
+  const events: string[] = [];
+  parent.onEvents((entries) => events.push(...entries.map((entry) => entry.text)));
+  const self = { target: 'self', until: 'never', tick_text: 'Triage what arrived.', retire_when: 'nothing is left to triage' };
+  for (const [name, every] of [['hourly', '1h'], ['daily', '1d'], ['weekly', '7d']] as const) {
+    const added = await parent.tool('cron_add', { ...self, name, every, ...(name === 'weekly' ? { respawn: true, brief: 'Triage.', kind: 'claude', cwd: root } : {}) });
+    assert.match(added, /Each tick reaches this session while it runs/);
+  }
+  const jobs = store().jobs();
+  assert.equal(new Set(jobs.map((entry) => entry.group)).size, 1, 'one group');
+  assert.equal(new Set(jobs.map((entry) => entry.current?.childId)).size, 1, 'one agent');
+  const hourly = jobs.find((entry) => entry.name === 'hourly');
+  assert.equal(hourly?.until, 'never');
+  assert.match(await parent.tool('cron_list', {}), /hourly .*until never[\s\S]*target: self, no respawn/);
+
+  // The next call wakes the clock, which finds the first job overdue.
+  store().updateJob(hourly?.id ?? '', (entry) => ({ ...entry, nextDueAt: new Date(Date.now() - 1000).toISOString() }));
+  await parent.tool('cron_add', { ...self, name: 'other', every: '1d' });
+  const deadline = Date.now() + 5000;
+  while (!events.some((text) => text.includes('Triage what arrived.')) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(events.some((text) => text.includes('Triage what arrived.')), 'the tick reaches the session that set the job');
+  assert.equal(store().job(hourly?.id ?? '')?.history.at(-1)?.action, 'delivered');
+  assert.match(await parent.tool('cron_remove', { name: 'hourly' }), /keeps running/);
+});
+
+test('a job targets one of the caller\'s own children, and the reply to a stop names a respawn job', async (t) => {
+  const { parent, job, root } = await session(t);
+  const ownerId = `claude-code-parent-${path.basename(root)}`;
+  const owner = readParent(ownerId) ?? readParent(parentId('claude-code', `parent-${path.basename(root)}`));
+  assert.ok(owner);
+  const now = new Date().toISOString();
+  upsertChild(owner.id, { id: 'c-2', name: 'keeper', kind: 'claude', harness: 'claude', paneId: 'w1:p7', host: 'local', origin: 'spawn', startedAt: now, lastStatus: 'idle', statusChangedAt: now, lastBusyAt: now, depth: 1, cwd: root } as unknown as ChildRecord);
+  await assert.rejects(parent.tool('cron_add', { ...job, name: 'not-mine', target: 'c-99' }), /has no child "c-99"/);
+  await assert.rejects(parent.tool('cron_add', { ...job, name: 'no-target', respawn: true }), /respawn applies to a job with a target/);
+  await parent.tool('cron_add', { ...job, name: 'keep', target: 'keeper', respawn: true });
+  await assert.rejects(parent.tool('cron_add', { ...job, name: 'again', target: 'keeper', respawn: true }), /job keep already starts a replacement/);
+  assert.match(await parent.tool('agent_stop', { child: 'keeper', force: true }), /The scheduled job keep .* has respawn/);
+  assert.deepEqual(store().jobs().map((entry) => entry.name), ['keep']);
+});

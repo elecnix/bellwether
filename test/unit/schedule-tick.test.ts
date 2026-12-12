@@ -144,7 +144,7 @@ function depsFor(space: Omit<Space, 'deps'>): TickDeps {
     },
     send: async (request) => {
       space.sends.push({ id: request.id, text: request.text });
-      updateChild(space.owner.id, request.child.id, (entry) => {
+      updateChild(space.owner.id, request.child!.id, (entry) => {
         messageSending(entry, { id: request.id, at: new Date(AT).toISOString(), text: request.text, from: 'Bellwether, at the scheduled job nightly-triage' });
         messagePushed(entry, request.id, 'pi-message');
       });

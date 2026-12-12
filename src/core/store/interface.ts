@@ -168,6 +168,8 @@ export interface Store {
   putJob(record: JobRecord): JobRecord;
   /** Read, change and write one job in a single step, against the record as it stands at the call. */
   updateJob(id: string, change: (record: JobRecord) => JobRecord): JobRecord | undefined;
+  /** Change several jobs in one call, such as the current agent every job of a group holds. A missing id is skipped. */
+  updateJobs(ids: readonly string[], change: (record: JobRecord) => JobRecord): JobRecord[];
   removeJob(id: string): boolean;
 
   // Workflows (docs/design/workflows.md). One record per workflow and its

@@ -16,10 +16,11 @@ import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from
 import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { settleCallerPane } from '../core/caller-pane.ts';
-import { holderOf } from '../core/holder.ts';
+import { holderOf, otherHolder } from '../core/holder.ts';
 import { childById, describeDecisions, listParents, mutateParent, parentId, readParent, sharedNames, updateChild } from '../core/registry.ts';
 import { sessionIdentity } from '../core/session-identity.ts';
 import { resumableChild } from '../core/resume.ts';
+import { respawnLine } from '../core/schedule-leave.ts';
 import { archivedByAgentName } from '../core/exited.ts';
 import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
@@ -549,6 +550,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const asked = childOfCaller(caller);
     const cards = await cardAsk(ctx, asked ? cardAgent(asked.child.kind, asked.child.session?.value) : undefined, args['orphan_cards'] === true, asked?.child.name ?? 'This session');
     if (cards.refusal) throw new Error(cards.refusal);
+    // Read before the retirement, which leaves the jobs as they are.
+    const back = ctx.schedules && asked ? respawnLine(ctx.schedules.deps().store, { childId: asked.child.id, ...(asked.child.session ? { session: asked.child.session.value } : {}) }) : '';
     // Routed by the caller's identity and this daemon's records, like parent_report.
     const text = await requestRetirement(caller, ctx.retireOps ?? realRetireOps(), optionalString(args['reason']), optionalString(args['worktree']), {
       ...(optionalString(args['children']) === undefined ? {} : { children: optionalString(args['children']) as string }),
@@ -560,7 +563,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       ...(ctx.childrenLeft || ctx.adopted ? { forgotten: (ownerId: string, childId: string) => (ownerId === ctx.parentId ? ctx.watcher.forget(childId) : ctx.childrenLeft?.(ownerId, childId)) } : {}),
       ...(ctx.log ? { log: ctx.log } : {}),
     });
-    return cards.note ? `${text}\n${cards.note}` : text;
+    return [text, back, cards.note].filter(Boolean).join('\n');
   }
 
   if (name === RESTART_TOOL) {
@@ -1042,6 +1045,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const holder = readParent(ctx.parentId);
     if (!holder) throw new Error(`No Bellwether registry for ${ctx.parentId}, so this session holds no child to close.`);
     const own = ownRecordsOf(child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
+    const back = ctx.schedules ? respawnLine(ctx.schedules.deps().store, { childId: child.id, ...(child.session ? { session: child.session.value } : {}) }) : '';
     // So does a child that owns running workflows on this machine: they stop
     // with it, or the stop is refused with their ids and nothing written.
     const running = runningWorkflowsOfSession(store(), child.session?.value, [child.id], ctx.ownRecords?.(child) ?? []);
@@ -1119,10 +1123,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         ctx.log?.(`agent_stop: could not remove ${child.name}'s files on machine ${hostOf(child)}, and the watcher tries again: ${reason}`);
         // The watcher owns the retry (issue #258).
         cleanupLeft(ctx.parentId, child.id, hostOf(child), reason, Date.now());
-        return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.`;
+        return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.${back ? ` ${back}` : ''}`;
       }
     }
-    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}`;
+    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}${back ? ` ${back}` : ''}`;
   }
 
   throw new UnknownTool(name);
@@ -1274,7 +1278,7 @@ function senderName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
   if (own) return `your parent, ${own}`;
   const holder = holderOf(record);
-  return holder.kind === 'session' ? `your parent, ${holder.harness} session ${holder.session}` : `your parent, the workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `your parent, ${holder.harness} session ${holder.session}` : `your parent, the ${otherHolder(holder)}`;
 }
 
 /** Whether a name, id or pane given as agent is this child record. */

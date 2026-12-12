@@ -56,6 +56,8 @@ const PR_FAR_JUDGE = 768;
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
+/** The pull request that let a job tick the session that set it, or a child (issue #809). */
+const PR_SCHEDULE_SELF = 811;
 /** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
 const PR_SCHEDULE_TICK = 649;
 
@@ -679,6 +681,13 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     cron: '`bellwether cron list`, `remove` and `resume` read and end every job on the machine, and resume a paused one, through the daemon, which tells the owner that a person acted.',
   }, [763]),
+  // A job may tick the session that set it, or one of its children, and end
+  // or replace that agent (issue #809). A daemon from before would start a
+  // spawning job instead, so the client refuses each argument by name.
+  ...brought('argument', 6, '0.1.38', {
+    'cron_add.target': 'A job ticks the session that set it, or one of its own children, instead of starting agents of its own.',
+    'cron_add.respawn': 'A target job starts one replacement once its agent has ended.',
+  }, [PR_SCHEDULE_SELF]),
 ];
 
 /**

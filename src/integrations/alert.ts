@@ -32,6 +32,9 @@ export function quietNote(entry: OutboxEntry, now = Date.now()): string {
 
 /** One event's first line and its text. */
 function block(entry: OutboxEntry, now: number): string {
+  // An unreachable machine is no child: its event names the machine, and the
+  // text lists the children left unobserved there (issue #762).
+  if (entry.event === 'unreachable' || entry.event === 'reachable') return `${entry.name} ${entry.event} — receipt ${entry.receipt}${lateNote(entry, now)}\n${entry.text}`;
   return `${childLabel({ name: entry.name, paneId: entry.paneId, id: entry.childId })} ${entry.event}, a ${entry.kind} agent — receipt ${entry.receipt}${lateNote(entry, now)}${quietNote(entry, now)}\n${entry.text}`;
 }
 

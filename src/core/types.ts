@@ -364,7 +364,7 @@ export interface RestartStall {
 /** What the parent is told about a child. */
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
 /** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
-export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow';
+export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow' | 'unreachable' | 'reachable';
 
 /** The three things a child can report through parent_report. */
 export type ReportStatus = 'done' | 'needs-input' | 'progress';
@@ -532,7 +532,7 @@ export interface ChildRecord {
    * verdict (issue #693). While it names the child's pane, the parent's
    * watcher offers no stuck, inactive or idle event of its own for the child.
    */
-  readonly judgedFar?: { paneId: string; since: string; after?: number; epoch?: number };
+  readonly judgedFar?: { paneId: string; since: string; after?: number; epoch?: number; covers?: ('blocked' | 'exited')[] };
   /**
    * The highest epoch the child's own machine handed judging back in (issue
    * #693). An announcement from that epoch or an earlier one, which can cross
@@ -1551,7 +1551,7 @@ export interface RelayVerdict {
    * from its next turn. `mute` says the child cannot report (issue #552), and
    * `heard` that it can again.
    */
-  event: 'judging' | 'released' | 'stuck' | 'inactive' | 'idle' | 'mute' | 'heard';
+  event: 'judging' | 'released' | 'stuck' | 'inactive' | 'idle' | 'blocked' | 'exited' | 'mute' | 'heard';
   /**
    * The epoch that machine judged in, which each hand-back raises. The parent
    * takes a stuck, inactive or idle verdict only under the epoch it holds, so
@@ -1580,6 +1580,31 @@ export interface RelayVerdict {
   turnFailed?: TurnError;
   /** For an idle verdict: the turn's last assistant message, as the transcript there holds it. */
   lastMessage?: string;
+  /**
+   * For a judging verdict: the verdicts beyond the turn's that this machine
+   * tells for the pane (issue #762). A parent that reads `exited` here
+   * watches no herdr on this machine for the pane, and one that reads
+   * `blocked` takes the dialog from this machine's screen. Absent from a
+   * daemon that predates them, whose parent keeps its own subscription.
+   */
+  covers?: ('blocked' | 'exited')[];
+  /** For a blocked verdict: the dialog in one line, as the parent words it, when the screen shows one. */
+  line?: string;
+  /** For a blocked verdict: the pane's screen as text, the last lines, so the parent finds a startup question it answers. */
+  screen?: string;
+  /** For an exited verdict: how the pane ended, as the parent records it. */
+  end?: FarEnd;
+}
+
+/** How a far child's pane ended, read by the machine that runs it (issue #762). */
+export interface FarEnd {
+  how: PaneEnd['how'];
+  at: string;
+  code?: number;
+  /** Set when the harness ended and its pane stayed open on the shell. */
+  harnessEnded?: boolean;
+  session?: string;
+  reason?: string;
 }
 
 export interface SpoolReport {

@@ -28,11 +28,13 @@
 import { DEFAULT_LIMITS, advance, initialState, isReady, type ClassifierState, type SettleLimits } from '../core/classifier.ts';
 import type { HerdrClient, HerdrEvent, Subscription } from '../core/herdr-client.ts';
 import { harnessFor } from '../core/harnesses/index.ts';
+import { detectModal } from '../core/modal.ts';
+import { BLANK_SCREEN } from '../core/screen.ts';
 import { listRelayRecords, readRelayParentList, readRelayRecord, updateRelayRecord, type RelayRecord } from '../core/relay-records.ts';
 import { lastAssistantMessage, transcriptActivity } from '../core/transcript.ts';
 import { readAppended, type TranscriptCursor } from '../core/transcript-cursor.ts';
 import { EMPTY_CLOCK, foldActivity, foldAll, oldestCall, type ActivityBook, type TurnClock } from '../core/turn-clock.ts';
-import type { AgentStatus, RelayVerdict } from '../core/types.ts';
+import type { AgentStatus, FarEnd, RelayVerdict } from '../core/types.ts';
 
 /** How often the judge looks at each child, for the settle times and the thresholds. */
 export const JUDGE_TICK_MS = 1_000;
@@ -67,6 +69,14 @@ interface Judged {
   last: RelayRecord;
   /** Whether this process announced the pane, which a daemon that starts again does once more under the same receipt. */
   announced?: boolean;
+  /** Whether that announcement said this machine covers the pane's dialogs and its end (issue #762). */
+  announcedEnds?: boolean;
+  /** The tab herdr put the pane in, whose close ends the pane with no pane event. */
+  inTab?: string;
+  /** herdr's number for the pane's newest status, from its event. */
+  stateSeq?: number;
+  /** The dialog a screen read found on an idle pane, held until the status moves (issue #762). */
+  prompt?: string;
   /** How many times herdr closed the subscription since the judge last heard from the pane. */
   reopened: number;
   client: HerdrClient;
@@ -121,13 +131,13 @@ export class RelayJudge {
    */
   resume(): void {
     for (const record of listRelayRecords()) {
-      if (record.judging && record.judgedIn) this.start(record.childId, record.judging, record.judgedIn);
+      if (record.judging && record.judgedIn && record.endTold !== record.judging) this.start(record.childId, record.judging, record.judgedIn);
     }
   }
 
   private start(childId: string, paneId: string, ran: { session?: string; herdr: string }): void {
     const record = readRelayRecord(childId);
-    if (!record || record.retiredAt || record.freed) return;
+    if (!record || record.retiredAt || record.freed || record.endTold === paneId) return;
     // A harness whose turn this machine cannot read, from its adapter's events
     // or its transcript, is judged by its parent from the screen, as before.
     const source = harnessFor(record.kind)?.classify.activity;
@@ -182,12 +192,16 @@ export class RelayJudge {
         { type: 'pane.agent_status_changed', pane_id: judged.paneId },
         { type: 'pane.exited', pane_id: judged.paneId },
         { type: 'pane.closed', pane_id: judged.paneId },
+        // A tab close sends no pane event, and a harness that ends leaves its pane open on the shell: herdr releases the agent (issue #762).
+        { type: 'tab.closed' },
+        { type: 'pane.agent_detected', pane_id: judged.paneId },
       ], (event) => this.onEvent(judged, event), judged.abort.signal);
       judged.subscription = subscription;
       // herdr ending the subscription rejects `closed`: either way the judge opens it again or hands the child back, and never lets the rejection end the daemon.
       void subscription.closed.then(() => this.closed(judged), () => this.closed(judged));
       const pane = (await judged.client.agentList(judged.abort.signal)).find((entry) => entry.paneId === judged.paneId);
-      if (!pane) return this.drop(judged.childId);
+      if (!pane) return this.ended(judged, { how: 'missing', at: new Date(this.now()).toISOString() });
+      judged.inTab = pane.tabId;
       this.saw(judged, pane.agentStatus, pane.completionSeq);
       judged.ready = true;
     } catch (error) {
@@ -229,18 +243,46 @@ export class RelayJudge {
     this.drop(judged.childId);
   }
 
+  /**
+   * The pane ended (issue #762). When this machine covers the pane's end for a
+   * parent that takes it, the end goes to that parent as one `exited` entry
+   * under a receipt for this run's pane, and then the relay record notes it, so
+   * a daemon here that starts again follows no pane that ended. A pane this
+   * machine never announced, or a parent that does not take ends, hears
+   * nothing from here: its own herdr subscription tells it.
+   */
+  private ended(judged: Judged, end: FarEnd): void {
+    const record = readRelayRecord(judged.childId) ?? judged.last;
+    if (record.judging === judged.paneId && endsTaken(record)) {
+      const epoch = record.judgeEpoch ?? 1;
+      this.send(record, `exited:${judged.paneId}:${record.registeredAt}`, { event: 'exited', epoch, paneId: judged.paneId, end });
+      updateRelayRecord(judged.childId, (entry) => void (entry.endTold = judged.paneId));
+    }
+    this.drop(judged.childId);
+  }
+
   private onEvent(judged: Judged, event: HerdrEvent): void {
+    const at = new Date(this.now()).toISOString();
+    if ((event.event === 'tab.closed' || event.event === 'tab_closed') && judged.inTab !== undefined && event.data['tab_id'] === judged.inTab) return this.ended(judged, { how: 'closed', at });
     if (event.data['pane_id'] !== judged.paneId) return;
-    if (event.event === 'pane.exited' || event.event === 'pane_exited' || event.event === 'pane.closed' || event.event === 'pane_closed') return this.drop(judged.childId);
+    const code = typeof event.data['exit_code'] === 'number' ? (event.data['exit_code'] as number) : undefined;
+    if (event.event === 'pane.exited' || event.event === 'pane_exited') return this.ended(judged, { how: 'exited', at, ...(code === undefined ? {} : { code }) });
+    if (event.event === 'pane.closed' || event.event === 'pane_closed') return this.ended(judged, { how: 'closed', at, ...(code === undefined ? {} : { code }) });
+    // herdr releases a pane's agent when the harness ends and the shell it ran in stays.
+    if ((event.event === 'pane.agent_detected' || event.event === 'pane_agent_detected') && event.data['released'] === true) return this.ended(judged, { how: 'harness-ended', at, harnessEnded: true });
     if (event.event !== 'pane.agent_status_changed' && event.event !== 'pane_agent_status_changed') return;
     judged.reopened = 0;
     const status = event.data['agent_status'];
     const seq = event.data['completion_seq'];
+    const stateSeq = event.data['state_change_seq'];
+    if (typeof stateSeq === 'number') judged.stateSeq = stateSeq;
     if (typeof status === 'string') this.saw(judged, status as AgentStatus, typeof seq === 'number' ? seq : undefined);
     void this.pass();
   }
 
   private saw(judged: Judged, status: AgentStatus, completionSeq: number | undefined): void {
+    // A dialog read on the screen holds until the status moves, as the parent's record holds it.
+    if (status !== judged.status) delete judged.prompt;
     judged.status = status;
     if (completionSeq !== undefined) judged.completionSeq = completionSeq;
   }
@@ -282,7 +324,10 @@ export class RelayJudge {
     // entry, and one with a later base is a new one, of which the parent
     // keeps the higher base.
     const epoch = record.judgeEpoch ?? 1;
-    if (record.judging !== judged.paneId || !judged.announced) {
+    const ends = endsTaken(record);
+    // The status leaving blocked ends the note of the dialog this machine told.
+    if (record.blockedTold && (record.blockedTold !== judged.paneId || judged.status !== 'blocked')) updateRelayRecord(record.childId, (entry) => void delete entry.blockedTold);
+    if (record.judging !== judged.paneId || !judged.announced || judged.announcedEnds !== ends) {
       const fresh = record.judging !== judged.paneId;
       const after = fresh ? judged.completionSeq : record.turnTold?.paneId === judged.paneId ? record.turnTold.seq : undefined;
       updateRelayRecord(record.childId, (entry) => {
@@ -292,16 +337,18 @@ export class RelayJudge {
         if (after === undefined) delete entry.turnTold;
         else entry.turnTold = { seq: after, paneId: judged.paneId };
       });
-      this.send(record, `judging:${judged.paneId}:${epoch}:${after ?? 'none'}`, { event: 'judging', paneId: judged.paneId, epoch, ...(after === undefined ? {} : { completionSeq: after }) });
+      // The receipt names what the entry says, so one that adds the coverage is a new entry the parent takes after the first.
+      this.send(record, `judging:${judged.paneId}:${epoch}:${after ?? 'none'}${ends ? ':ends' : ''}`, { event: 'judging', paneId: judged.paneId, epoch, ...(after === undefined ? {} : { completionSeq: after }), ...(ends ? { covers: ['blocked', 'exited'] as ('blocked' | 'exited')[] } : {}) });
       judged.announced = true;
+      judged.announcedEnds = ends;
       delete judged.classifier;
       return this.judge(judged);
     }
     const now = this.now();
-    const state = judged.classifier ?? seedOf(record, judged, now);
+    const state = judged.classifier ?? { ...seedOf(record, judged, now), ...(record.blockedTold === judged.paneId && judged.status === 'blocked' ? { firedBlocked: true } : {}) };
     const turn = this.turnOf(record, judged, state);
     const call = turn.call;
-    const observation = { status: judged.status, ...(judged.completionSeq === undefined ? {} : { completionSeq: judged.completionSeq }), busy: false, ...(turn.movedAt === undefined ? {} : { movedAt: turn.movedAt }), ...(call ? { call } : {}), inCall: call !== undefined };
+    const observation = { status: judged.status, ...(judged.completionSeq === undefined ? {} : { completionSeq: judged.completionSeq }), ...(judged.prompt === undefined ? {} : { prompt: judged.prompt }), busy: false, ...(turn.movedAt === undefined ? {} : { movedAt: turn.movedAt }), ...(call ? { call } : {}), inCall: call !== undefined };
     const { state: next, event } = advance(state, observation, now, limitsOf(record));
     judged.classifier = next;
     if (event === 'stuck') {
@@ -316,15 +363,60 @@ export class RelayJudge {
       this.send(record, `inactive:${judged.paneId}:${quietSince}:${next.inactiveNotices ?? 1}`, { event: 'inactive', epoch, status: judged.status, quietSince, ...(next.inactiveNotices === undefined ? {} : { notices: next.inactiveNotices }), ...(call ? { call: callOf(call) } : {}) });
       return;
     }
-    if (event === 'idle') {
-      const seq = next.reportedFor ?? judged.completionSeq;
-      // The pane had finished no turn the parent heard of: none this machine
-      // told, and none before it began, when the parent judged the child.
-      const told = record.turnTold?.paneId === judged.paneId ? record.turnTold.seq : 0;
-      const firstTurn = told === 0;
-      this.send(record, `idle:${judged.paneId}:${seq ?? now}`, { event: 'idle', epoch, status: judged.status, paneId: judged.paneId, ...(seq === undefined ? {} : { completionSeq: seq }), ...this.outcomeOf(record, judged, firstTurn) });
-      if (seq !== undefined) updateRelayRecord(record.childId, (entry) => void (entry.turnTold = { seq, paneId: judged.paneId }));
+    if (event === 'blocked') {
+      // The parent answers or words the dialog from this machine's screen, once this machine says it covers dialogs.
+      if (ends) void this.dialog(judged, record, epoch, next, now, undefined);
+      return;
     }
+    if (event === 'idle') {
+      if (ends) return void this.idleOrDialog(judged, record, epoch, state, next, now);
+      this.idle(judged, record, epoch, next, now);
+    }
+  }
+
+  private idle(judged: Judged, record: RelayRecord, epoch: number, next: ClassifierState, now: number): void {
+    const seq = next.reportedFor ?? judged.completionSeq;
+    // The pane had finished no turn the parent heard of: none this machine
+    // told, and none before it began, when the parent judged the child.
+    const told = record.turnTold?.paneId === judged.paneId ? record.turnTold.seq : 0;
+    const firstTurn = told === 0;
+    this.send(record, `idle:${judged.paneId}:${seq ?? now}`, { event: 'idle', epoch, status: judged.status, paneId: judged.paneId, ...(seq === undefined ? {} : { completionSeq: seq }), ...this.outcomeOf(record, judged, firstTurn) });
+    if (seq !== undefined) updateRelayRecord(record.childId, (entry) => void (entry.turnTold = { seq, paneId: judged.paneId }));
+  }
+
+  /**
+   * herdr reports a harness that waits on a dialog as idle when the harness
+   * never told it otherwise, so a turn end is read against the screen here,
+   * as the parent's watcher reads it for a child beside it: a dialog on the
+   * screen is the verdict, the turn stays unreported, and the idle verdict
+   * comes once the dialog closes (issue #762).
+   */
+  private async idleOrDialog(judged: Judged, record: RelayRecord, epoch: number, before: ClassifierState, next: ClassifierState, now: number): Promise<void> {
+    // TODO(api): the screen tells a finished turn from a dialog for a harness that does not report its prompts, here as on the parent's machine (see the watcher's idle branch). A status herdr maps every harness's dialog to blocked would retire the read.
+    const screen = await judged.client.paneRead({ paneId: judged.paneId, source: 'detection', lines: 30 }, judged.abort.signal).catch(() => BLANK_SCREEN);
+    if (this.judged.get(judged.childId) !== judged) return;
+    const line = detectModal(screen);
+    if (!line) return this.idle(judged, record, epoch, next, now);
+    judged.prompt = line;
+    judged.classifier = { ...next, reportedFor: before.reportedFor, prompt: line, promptSince: now, firedBlocked: true };
+    await this.dialog(judged, record, epoch, judged.classifier, now, { line, screen: screen.plain });
+  }
+
+  /**
+   * A dialog the child waits on, with its text and the screen it is on (issue
+   * #762). The judge reports it and never answers it: the parent decides, and
+   * a startup question it answers goes back as a relay request.
+   */
+  private async dialog(judged: Judged, record: RelayRecord, epoch: number, state: ClassifierState, now: number, read: { line: string; screen: string } | undefined): Promise<void> {
+    // TODO(api): the screen is the only evidence of which dialog a blocked pane is on, here as on the parent's machine (see the watcher's blocked branch).
+    const screen = read ? undefined : await judged.client.paneRead({ paneId: judged.paneId, source: 'detection', lines: 30 }, judged.abort.signal).catch(() => BLANK_SCREEN);
+    if (this.judged.get(judged.childId) !== judged) return;
+    const line = read?.line ?? (screen ? detectModal(screen) : undefined);
+    const plain = read?.screen ?? screen?.plain ?? '';
+    const tail = plain.split('\n').slice(-30).map((entry) => entry.slice(0, 200)).join('\n').trim();
+    const key = `blocked:${judged.paneId}:${judged.stateSeq ?? state.statusSince ?? now}`;
+    this.send(record, key, { event: 'blocked', epoch, status: judged.status, paneId: judged.paneId, ...(line ? { line } : {}), ...(tail ? { screen: tail } : {}) });
+    updateRelayRecord(record.childId, (entry) => void (entry.blockedTold = judged.paneId));
   }
 
   /** The turn's last message and, when it failed, its error, read from the transcript here. */
@@ -373,6 +465,11 @@ export class RelayJudge {
 
 function callOf(call: { id: string; tool: string; detail?: string; since: number }): NonNullable<RelayVerdict['call']> {
   return { id: call.id, tool: call.tool, since: new Date(call.since).toISOString(), ...(call.detail ? { detail: call.detail } : {}) };
+}
+
+/** Whether the parent of the child this record names takes the blocked and exited verdicts (issue #762). */
+function endsTaken(record: RelayRecord): boolean {
+  return readRelayParentList(record.parentId)?.ends === true;
 }
 
 /** The thresholds the parent set, which the relay record keeps. */

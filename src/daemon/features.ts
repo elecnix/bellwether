@@ -52,6 +52,8 @@ const PR_SLACK_BOT = 604;
 const PR_INBOX_SPAWNER = 621;
 /** The pull request that has a far child judged on its own machine (issue #693). Set when it opens. */
 const PR_FAR_JUDGE = 768;
+/** The pull request that has the far judge tell a far child's dialogs and the end of its pane, and say when a far daemon stops answering (issue #762). */
+const PR_FAR_ENDS = 783;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
@@ -622,6 +624,20 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.36', {
     'relay-report.verdict': "The machine a child runs on judges its turns, and the parent on another machine hears one stuck event per call and one idle event per turn, with the turn's outcome, from that machine alone.",
   }, [PR_FAR_JUDGE]),
+  // The same machine also reads the dialog a far child waits on and the end of
+  // its pane, and tells each as a verdict (issue #762). A parent's daemon that
+  // reads `covers` in the machine's `judging` entry holds no herdr
+  // subscription there, and types an answer through `relay-answer`. An older
+  // daemon there says nothing of it, and the parent keeps its subscription.
+  ...brought('argument', 6, '0.1.38', {
+    'relay-report.ends': "The machine a child runs on reads the child's dialogs and the end of its pane, and the parent on another machine hears each as a blocked or exited event from that machine, with no herdr subscription of its own there.",
+  }, [PR_FAR_ENDS]),
+  ...brought('request', 6, '0.1.38', {
+    'relay-ping': "The daemon on a far child's machine answers a ping, so the parent's daemon can tell a daemon that halted from a machine that is merely quiet.",
+  }, [PR_FAR_ENDS]),
+  ...brought('request', 6, '0.1.38', {
+    'relay-answer': "The daemon on a far child's machine types the answer to a startup question into its own pane, when the parent's daemon asks.",
+  }, [PR_FAR_ENDS]),
   ...brought('request', 6, '0.1.36', {
     'relay-thresholds': "agent_patch's watch field hands a far child's new thresholds to the machine that judges it, which uses them from its next look.",
   }, [PR_FAR_JUDGE]),

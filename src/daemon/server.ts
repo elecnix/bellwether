@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import type { GatewayReport } from '../core/gateway.ts';
 import { localChildrenHerdr, ownPaneHerdr, splitNotice } from '../core/herdr-link.ts';
 import { requireSession, sessionIfWhole, sessionOf } from '../core/holder.ts';
 import { translateCall } from '../core/agent-patch.ts';
@@ -83,6 +84,7 @@ import { UnknownTool, servedTools, type ToolScope } from '../integrations/tools.
 import { cronForOperator } from '../integrations/cron-tools.ts';
 import { endOwnedJobs, settleEnd } from '../core/schedule-end.ts';
 import { pruneEndedJobs } from '../core/schedules.ts';
+import { respawnLine } from '../core/schedule-leave.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
@@ -866,6 +868,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return found;
   };
 
+  /** The gateway the adapters connected from a pane, or for a child, report, newest first (issue #813). */
+  const paneGateway = (paneId: string): GatewayReport | undefined =>
+    [...attached].filter(([socket, entry]) => socket.writable && entry.parent.paneId === paneId).map(([, entry]) => entry.parent.gateway).filter((report) => report !== undefined).at(-1);
+  const childGateway = (childId: string): GatewayReport | undefined =>
+    childSockets(childId).map(([, entry]) => entry.parent.gateway).filter((report) => report !== undefined).at(-1);
+
   /** Whether the session in an adopted pane holds a Bellwether adapter connected here, and whether it takes a new tool list. */
   const sessionReach = (paneId: string): SessionReach => {
     let older = false;
@@ -961,6 +969,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }),
       archived: (owner, childId) => archivedRecord(owner, childId),
       adopted: (owner, childId) => services.get(owner)?.adopted?.(childId),
+      // Only a job's own record needs a service started here; a session's own service starts at its hello or with the spawn.
+      holding: (record) => {
+        if (record.holder === 'schedule') watchScheduleHolder(record);
+      },
       // The scheduled stop reads agent_stop's refusal as the check that left the agent running.
       stopChild: async (owner, childId) => {
         const text = await stopForOwner(owner, childId);
@@ -980,7 +992,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   async function stopForOwner(owner: string, childId: string): Promise<string> {
     const record = readParent(owner);
     if (!record) throw new Error(`this machine holds no registry for ${owner}, so nothing can stop ${childId} on its behalf`);
-    const service = services.get(owner) ?? serviceFor(helloOf(record)).service;
+    const service = services.get(owner) ?? (record.holder === 'schedule' ? watchScheduleHolder(record) : serviceFor(helloOf(record)).service);
     // Never forced: a busy agent keeps running, and agent_stop says why (bw-design, #630 and #631).
     return service.tool('agent_stop', { child: childId }, {});
   }
@@ -1519,6 +1531,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      sessionGateway: paneGateway,
+      childGateway,
       holderCheck,
       secretTransport,
       watches: watchService,
@@ -1571,6 +1585,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const hello: ParentHello = { harness: (owner && sessionIfWhole(owner)?.harness) ?? 'claude-code', session: holder.id, cwd: holder.cwd, host: holder.host ?? LOCAL_HOST, depth: holder.depth ?? 1, herdrSocket: holder.herdrSocket ?? owner?.herdrSocket ?? '' };
     return serviceAt(hello, holder.id);
   };
+  /**
+   * Watch the agents a scheduled job's own record holds (issue #809). No
+   * session reads their events, so each is read once it has updated the record.
+   */
+  function watchScheduleHolder(holder: ParentRecord): ParentService {
+    // A service already running has its reader, so a second call adds none.
+    const running = services.get(holder.id);
+    if (running) return running;
+    const service = holderService(holder);
+    service.onEvents((entries: OutboxEntry[]) => service.markRead(entries.map((entry) => entry.receipt)));
+    return service;
+  }
   const workflowEngine: WorkflowEngine = new WorkflowEngine({
     ...workflowHost({
       store: homeStore(),
@@ -1839,7 +1865,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const cards = agent ? cardGate(record.name, agent, await openCardsOf(agent), orphanCards(args)) : {};
       if (cards.refusal) throw new Error(cards.refusal);
       await workflowTools.stopOwned(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
-      const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running)].filter(Boolean).join('\n');
+      const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running), respawnLine(homeStore(), { childId, ...(record.session ? { session: record.session } : {}) })].filter(Boolean).join('\n');
       return cards.note ? `${answer}\n${cards.note}` : answer;
     } finally {
       release();
@@ -2594,6 +2620,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const text = await adoptFromShell(new HerdrClient({ socketPath: request.adopt.herdrSocket }), request.adopt, {
             sessionReach,
+            sessionGateway: paneGateway,
             watched: (registryId) => services.has(registryId),
             claim: (host, claim) => links.adopt(host, claim),
             adopted: (registryId, childId) => services.get(registryId)?.adopted?.(childId),
@@ -2678,6 +2705,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'gateway') {
+        const entry = attached.get(socket);
+        if (entry) entry.parent = { ...entry.parent, gateway: request.gateway };
+        return;
+      }
+      if (request.type === 'relay-gateways') {
+        // A parent on another machine lists its children here; only the sessions connected now can say (issue #813).
+        const gateways = Object.fromEntries(request.childIds.flatMap((childId) => {
+          const report = childGateway(childId);
+          return report ? [[childId, report]] : [];
+        }));
+        reply({ type: 'result', id: request.id, text: JSON.stringify(gateways) });
+        return;
+      }
       if (request.type === 'relay-adopt') {
         // A parent on another machine adopts a pane here. This machine holds both its own parents and the claims of parents elsewhere, so it answers who watches the pane.
         try {
@@ -2709,8 +2750,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const messages = sessionMessages(request.paneId);
           // A session with no adapter gains one at its next start, and the line that gives it one names this machine's files (issue #149).
           const reach = sessionReach(request.paneId);
+          const gateway = paneGateway(request.paneId);
           const next = reach === 'none' ? nextStart(request.kind, request.session ? { kind: request.session.includes('/') ? 'path' : 'id', value: request.session } : undefined, request.paneId) : undefined;
-          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}), ...(takenFrom ? { takenFrom } : {}) }) });
+          reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, session: reach, ...(messages === undefined ? {} : { messages }), ...(next ? { nextStart: next } : {}), ...(takenFrom ? { takenFrom } : {}), ...(gateway ? { gateway } : {}) }) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message, code: 'pane_watched' });
         }
@@ -3270,6 +3312,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // The watches the daemon owns come from their presets first (issue #595), then every watch on this machine starts from its committed cursor, whoever connects first (docs/design/watch-plugins.md).
   await watchService.armDaemonWatches();
   supervisor.armAll();
+  for (const record of listParents()) if (record.holder === 'schedule' && record.children.some((child) => !child.exitedAt)) watchScheduleHolder(record);
   // The clock reads every job at its first pass, which is the catch-up tick for each job that came due while no daemon ran (docs/design/scheduled-spawns.md).
   void scheduleClock.start().catch((error: Error) => log(`the schedule clock stopped: ${error.message}`));
   // Each workflow a daemon left running replays in a new runner, and an end whose notice never went out sends it now.

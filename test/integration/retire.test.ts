@@ -732,7 +732,7 @@ test('agent_stop retires a child that never asked, once its branch is merged, an
   assert.ok(w.git.calls.every((call) => !call.includes('--force')), 'no case runs git worktree remove --force');
   assert.deepEqual(w.log().map((line) => [line['outcome'], line['proof']]), [['removed', 'branch feat/x is merged into origin/main']]);
   const listed = await runBellwetherTool(w.ctx(watcher), 'agent_list', {});
-  assert.equal(listed.split('\n')[1]?.split('\t')[3], 'exited, retired');
+  assert.equal(listed.split('\n')[1]?.split('\t')[4], 'exited, retired');
   // The worktree is gone because Bellwether removed it, so agent_read gives the retire line, not a warning.
   w.git.override.inspect = async () => ({ error: 'unreachable' });
   const read = await runBellwetherTool(w.ctx(watcher), 'agent_read', { child: 'feat-x' }).catch((error: unknown) => String(error));

@@ -41,6 +41,8 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   'relay-free': { type: 'relay-free', id: 'f1', parentId: 'p1', childId: 'c1', token: 't', by: 'p1', byName: 'parent', at: AT },
   'relay-thresholds': { type: 'relay-thresholds', id: 'k1', parentId: 'p1', childId: 'c1', stuckMs: 60_000 },
   'relay-answer': { type: 'relay-answer', id: 'k1', parentId: 'p1', childId: 'c1' },
+  gateway: { type: 'gateway' },
+  'relay-gateways': { type: 'relay-gateways', id: 'g1', childIds: ['c1'] },
   'relay-departure': { type: 'relay-departure', id: 'x1', parentId: 'p1', childId: 'c1', phase: 'check', holdMs: 75_000, workflows: 'stop' },
   'relay-ping': { type: 'relay-ping', id: 'p1' },
   'relay-depth': { type: 'relay-depth', id: 'd1', parentId: 'p1', childId: 'c1', requestId: 'dq-1', ceiling: 3, by: 'parent' },

@@ -1,6 +1,7 @@
 // The daemon protocol: one request per line, JSON, on a local socket. The
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
+import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import type { HerdrLocation } from '../core/herdr-bin.ts';
 import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, OutboxEntry, RelayHostState, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
@@ -211,6 +212,8 @@ export interface ParentHello {
   herdrSocket: string;
   /** The child id a spawn handed this session, when it is a Bellwether child. */
   childId?: string;
+  /** The gateway this session's process sends its model requests through (issue #813). Added without a protocol bump. */
+  gateway?: GatewayReport | undefined;
   /** The ceiling the spawn put in the session's environment. Added without a protocol bump. */
   maxDepth?: number;
   /** The parent id the session's environment names, BELLWETHER_PARENT, which gives it parent_report. Added without a protocol bump. */
@@ -256,6 +259,19 @@ export interface ServedTool {
   name: string;
   description: string;
   schema: Record<string, unknown>;
+}
+
+/** A session's gateway changed, as when its model did (issue #813). No gateway means it cannot be confirmed. */
+export interface GatewayRequest {
+  type: 'gateway';
+  gateway?: GatewayReport | undefined;
+}
+
+/** From a parent's daemon on another machine: the gateway each of these children's sessions here reports (issue #813). */
+export interface RelayGatewaysRequest {
+  type: 'relay-gateways';
+  id: string;
+  childIds: string[];
 }
 
 export interface HelloRequest {
@@ -842,6 +858,8 @@ export interface RelayAdoptAnswer {
    * nothing about messages.
    */
   messages?: boolean;
+  /** The gateway the adapter connected from that pane reports (issue #813). */
+  gateway?: GatewayReport;
   /**
    * For a session with no adapter: how that machine says its next start gives
    * the session one, as the line the person starts it with, or why there is
@@ -1293,7 +1311,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1304,6 +1322,7 @@ export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | Receip
 export const REQUEST_TYPES = [
   'observe',
   'hello',
+  'gateway',
   'call',
   'receipt',
   'bye',
@@ -1346,6 +1365,7 @@ export const REQUEST_TYPES = [
   'relay-watch',
   'relay-depth',
   'relay-departure',
+  'relay-gateways',
   'watch-remove',
   'cron',
   'relay-register',
@@ -1909,6 +1929,16 @@ export function parseRequest(line: string): DaemonRequest {
       const caller = parseCaller(value['caller']);
       return caller ? { type: 'call', id, tool, args, caller } : { type: 'call', id, tool, args };
     }
+    case 'gateway': {
+      const gateway = parseGatewayReport(value['gateway']);
+      return { type: 'gateway', ...(gateway ? { gateway } : {}) };
+    }
+    case 'relay-gateways': {
+      const id = text(value['id']);
+      const childIds = Array.isArray(value['childIds']) ? value['childIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+      if (!id) throw new ProtocolError('invalid_relay_gateways', 'a relay-gateways request needs an id');
+      return { type: 'relay-gateways', id, childIds };
+    }
     case 'receipt': {
       const receipts = Array.isArray(value['receipts']) ? value['receipts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       return { type: 'receipt', receipts };
@@ -2452,6 +2482,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const optional = (key: string): string | undefined => (typeof parent[key] === 'string' && parent[key] ? (parent[key] as string) : undefined);
   const maxDepth = typeof parent['maxDepth'] === 'number' && Number.isInteger(parent['maxDepth']) ? parent['maxDepth'] : undefined;
   const accepts = Array.isArray(parent['accepts']) ? parent['accepts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+  const gateway = parseGatewayReport(parent['gateway']);
   const channel = parent['channel'] === null ? null : optional('channel');
   const channels = Array.isArray(parent['channels']) ? [...new Set(parent['channels'].filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim()))] : undefined;
   return {
@@ -2459,7 +2490,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}) },
   };
 }
 

@@ -8,11 +8,13 @@ import { childCeiling } from '../core/depth.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
 import { moveEndpoints, type EndpointFor } from '../core/move-endpoint.ts';
 import { readParent } from '../core/registry.ts';
-import { currentChild, lastMessage, lastMessageId, operatorNotice, readLiveness, type TickDeps } from '../core/schedule-tick.ts';
-import { holderOf } from '../core/holder.ts';
+import { currentChild, holderRecordOf, lastMessage, lastMessageId, operatorNotice, readLiveness, replaces, selfRegistry, type TickDeps } from '../core/schedule-tick.ts';
+import { holderOf, otherHolder, requireSession } from '../core/holder.ts';
 import { underJobLock } from '../core/schedule-lock.ts';
-import { addJob, allJobs, endJob, findJob, jobById, jobsOf, replaceJob, resumeJob, ScheduleRefused, SPAWN_PAUSE_LIMIT } from '../core/schedules.ts';
-import type { JobDraft, JobRecord } from '../core/schedule-types.ts';
+import { childOfCaller } from '../core/report.ts';
+import { agentKinds, harnessFor } from '../core/harnesses/index.ts';
+import { findJob, addJob, allJobs, endJob, groupCurrent, groupJobs, isCurrentAgent, jobById, jobsVisibleTo, NEVER, replaceJob, resumeJob, ScheduleRefused, SPAWN_PAUSE_LIMIT, type JobViewer } from '../core/schedules.ts';
+import type { JobCurrent, JobDraft, JobRecord, JobSelf, JobSpawn } from '../core/schedule-types.ts';
 import type { SpawnHooks } from '../core/spawn.ts';
 import type { CallerIdentity, ParentRecord } from '../core/types.ts';
 
@@ -44,6 +46,62 @@ function ownerOf(parentId: string): ParentRecord {
   return owner;
 }
 
+/** The session that calls, as its jobs name it. */
+function viewerOf(call: CronCall): JobViewer {
+  const child = childOfCaller(call.caller)?.child;
+  return { registryId: call.parentId, ...(child ? { childId: child.id } : {}) };
+}
+
+/** What a target names: the agent the job ticks, and where its replacement would start. */
+interface Target {
+  target: string;
+  current: JobCurrent;
+  /** The record a replacement starts under, which the spawn preflight checks. */
+  holder: ParentRecord;
+  kind: string;
+  cwd: string;
+  /** The job's owner, its group and the session it resumes, for a `self` job. */
+  owner: string;
+  group?: string;
+  self?: JobSelf;
+}
+
+/** The kind that starts a harness, from the name a session's record gives it. */
+function kindOf(harness: string): string {
+  return agentKinds().find((kind) => harnessFor(kind)?.harness === harness) ?? harness;
+}
+
+/** `target: "self"`: the calling session is the job's agent, in the group of the jobs it already runs. */
+function selfTarget(call: CronCall, deps: TickDeps, owner: ParentRecord, now: number): Target {
+  const asked = childOfCaller(call.caller);
+  const viewer = viewerOf(call);
+  const joined = jobsVisibleTo(deps.store, viewer).find((job) => job.group && job.self && (job.group === viewer.registryId || isCurrentAgent(job, viewer)));
+  const session = asked?.child.session?.value ?? requireSession(owner, 'A job a session sets for itself').session;
+  const harness = asked?.child.harness ?? requireSession(owner, 'A job a session sets for itself').harness;
+  const spawnedAt = new Date(now).toISOString();
+  const current: JobCurrent = asked
+    ? { childId: asked.child.id, holder: asked.parent.id, session, spawnedAt, tick: 0 }
+    : { childId: owner.id, root: true, session, spawnedAt, tick: 0 };
+  const self: JobSelf = joined?.self ?? { harness, kind: asked?.child.kind ?? kindOf(harness), session, cwd: asked?.child.cwd ?? owner.cwd };
+  const group = joined?.group ?? owner.id;
+  // A group that already has this agent keeps the record that names it.
+  const held = joined ? groupCurrent(groupJobs(deps.store, group)) : null;
+  const same = joined && held && isCurrentAgent(joined, viewer);
+  return { target: 'self', current: same ? held : current, holder: asked?.parent ?? owner, kind: self.kind, cwd: self.cwd, owner: joined?.owner ?? owner.id, group, self };
+}
+
+/**
+ * A target that is one of the caller's own children. Another session's child
+ * stays out. `replaced` is the job a replace takes over: its target's id keeps
+ * naming it once that child's record has gone.
+ */
+function childTarget(owner: ParentRecord, name: string, replaced?: JobRecord): Target {
+  const child = owner.children.find((entry) => entry.id === name) ?? owner.children.find((entry) => entry.name === name && !entry.exitedAt);
+  if (!child && replaced?.target === name && replaced.current) return { target: name, current: replaced.current, holder: owner, kind: replaced.spawn.kind, cwd: replaced.spawn.cwd, owner: owner.id };
+  if (!child) throw new ScheduleRefused(`this session has no child ${JSON.stringify(name)}, and a job targets "self" or one of this session's own children. agent_list names them.`);
+  return { target: child.id, current: { childId: child.id, ...(child.session ? { session: child.session.value } : {}), spawnedAt: child.startedAt, tick: 0 }, holder: owner, kind: child.kind, cwd: child.cwd ?? owner.cwd, owner: owner.id };
+}
+
 /** `cron_add`: refuse before any write, then add the job, or replace the one of that name. */
 export async function cronAdd(call: CronCall, args: Record<string, unknown>): Promise<string> {
   const deps = call.schedules.deps();
@@ -51,26 +109,41 @@ export async function cronAdd(call: CronCall, args: Record<string, unknown>): Pr
   const owner = ownerOf(call.parentId);
   const name = text(args['name']) ?? '';
   const until = text(args['until']);
-  if (!until) throw new ScheduleRefused('cron_add needs until, when the job ends, as an ISO time at most 30 days ahead: a job with no end is refused.');
+  if (!until) throw new ScheduleRefused(`cron_add needs until, when the job ends, as an ISO time or the word ${NEVER}: a job with no until is refused.`);
+  const asked = text(args['target']);
+  const respawn = args['respawn'] === true;
+  if (!asked && respawn) throw new ScheduleRefused('respawn applies to a job with a target. A job without one already starts a new agent once the last has ended.');
+  const target = asked === 'self' ? selfTarget(call, deps, owner, now) : asked ? childTarget(owner, asked, args['replace'] === true ? findJob(deps.store, name, owner.id) : undefined) : undefined;
+  const starts = !target || respawn;
+  const given = (key: string, what: string): string => (starts ? required(args, key, what) : (text(args[key]) ?? ''));
+  const spawn: JobSpawn = !starts && target ? { kind: target.kind, cwd: target.cwd } : jobSpawnFrom(args);
   const draft: JobDraft = {
     name,
-    owner: owner.id,
+    owner: target?.owner ?? owner.id,
     schedule: jobScheduleFrom(args),
     until,
-    spawn: jobSpawnFrom(args),
-    brief: required(args, 'brief', 'the task each new agent starts with'),
+    spawn,
+    brief: given('brief', 'the task each new agent starts with'),
     retireWhen: required(args, 'retire_when', 'the condition under which the agent retires itself'),
     tickText: required(args, 'tick_text', 'what each tick message asks of a running agent'),
+    ...(target ? { target: target.target, current: target.current, respawn } : {}),
+    ...(target?.group && target.self ? { group: target.group, self: target.self } : {}),
   };
+  if (target && !target.group && respawn) {
+    const taken = jobsVisibleTo(deps.store, { registryId: draft.owner }).find((job) => job.name !== name && job.state !== 'ended' && replaces(job) && job.current?.childId === target.current.childId);
+    if (taken) throw new ScheduleRefused(`job ${taken.name} already starts a replacement for ${target.current.childId}, and two jobs never each replace one agent. Remove it first, or leave respawn out.`);
+  }
   const host = draft.spawn.machine ?? LOCAL_HOST;
   // The machine resolves first, as agent_spawn's does, so a name it does not know leaves nothing behind.
   const client = await call.clientFor(host);
-  const depth = childCeiling(owner, undefined, call.caller);
+  const holder = target?.holder ?? owner;
+  const depth = childCeiling(holder, undefined, holder.id === owner.id ? call.caller : undefined);
   const { existing } = await cronPreflight({
     store: deps.store,
-    owner,
+    owner: holder.id === draft.owner ? holder : { ...holder, id: draft.owner },
     draft,
     replace: args['replace'] === true,
+    spawnless: !starts,
     now,
     client,
     endpointFor: call.endpointFor ?? moveEndpoints(),
@@ -82,11 +155,11 @@ export async function cronAdd(call: CronCall, args: Record<string, unknown>): Pr
   const job = existing ? await underJobLock(existing, 'replaced', async () => replaceJob(deps.store, existing.id, draft, now)) : addJob(deps.store, draft, now);
   call.schedules.wake();
   const where = host === LOCAL_HOST ? 'this machine' : `machine ${host}`;
-  const lines = [
-    `${existing ? 'Replaced' : 'Scheduled'} job ${job.name} (${job.id}): ${scheduleText(job.schedule)}, until ${job.until}. Its next tick is due at ${job.nextDueAt}.`,
-    `Each tick messages the running agent, or starts a ${job.spawn.kind} agent named ${job.name}-<tick> on ${where} once the last has ended. The agents are this session's children, so their reports reach you.`,
-  ];
-  if (existing?.current) lines.push(`The job keeps its agent ${existing.current.childId}, which the next tick messages while it runs.`);
+  const lines = [`${existing ? 'Replaced' : 'Scheduled'} job ${job.name} (${job.id}): ${scheduleText(job.schedule)}, until ${job.until}. Its next tick is due at ${job.nextDueAt}.`];
+  if (target?.group) lines.push(`Each tick reaches this session while it runs, beside the other jobs it set for itself. ${respawn ? `Once it has ended, one replacement starts for all of them: it resumes this session when its transcript is there, and otherwise starts from the brief on ${where}.` : 'Once it has ended, the job ends.'}`);
+  else if (target) lines.push(`Each tick messages ${target.current.childId} while it runs. ${respawn ? `Once it has ended, a new ${job.spawn.kind} agent starts from the brief on ${where}.` : 'Once it has ended, the job ends.'}`);
+  else lines.push(`Each tick messages the running agent, or starts a ${job.spawn.kind} agent named ${job.name}-<tick> on ${where} once the last has ended. The agents are this session's children, so their reports reach you.`);
+  if (existing?.current && !target) lines.push(`The job keeps its agent ${existing.current.childId}, which the next tick messages while it runs.`);
   if (existing && existing.state !== 'active') lines.push(`The job was ${existing.state}, and is active again.`);
   return lines.join('\n');
 }
@@ -101,7 +174,7 @@ function required(args: Record<string, unknown>, key: string, what: string): str
 export async function cronList(call: CronCall): Promise<string> {
   const deps = call.schedules.deps();
   const owner = ownerOf(call.parentId);
-  const jobs = jobsOf(deps.store, owner.id);
+  const jobs = jobsVisibleTo(deps.store, viewerOf(call));
   if (!jobs.length) return 'This session has no scheduled job. cron_add schedules one.';
   const blocks: string[] = [];
   for (const job of jobs) blocks.push(await jobLines(deps, owner, job, deps.now()));
@@ -111,7 +184,10 @@ export async function cronList(call: CronCall): Promise<string> {
 /** One job as cron_list shows it. */
 export async function jobLines(deps: TickDeps, owner: ParentRecord, job: JobRecord, now: number): Promise<string> {
   const lines = [`${job.name} (${job.id}): ${job.state}, ${scheduleText(job.schedule)}, until ${job.until}${job.state === 'ended' ? `, ended ${job.endedAt ?? ''} by ${job.endedBy ?? 'its end'}` : `, next due ${job.nextDueAt}`}.`];
-  const child = currentChild(owner, job);
+  const holder = holderRecordOf(deps, job, owner);
+  const child = holder ? currentChild(holder, job) : undefined;
+  if (job.target) lines.push(`  target: ${job.target}, ${job.respawn ? 'respawn' : 'no respawn'}.`);
+  if (holder?.holder === 'schedule') lines.push('  held by the job itself, since no session holds its agent.');
   if (job.current) {
     const verdict = await readLiveness(deps, owner, job, false);
     const ran = Math.max(0, Math.round((now - Date.parse(job.current.spawnedAt)) / 60_000));
@@ -138,20 +214,18 @@ export async function cronRemove(call: CronCall, args: Record<string, unknown>):
   const owner = ownerOf(call.parentId);
   const target = text(args['name']);
   if (!target) throw new ScheduleRefused('cron_remove needs name, the job to end, by name or id.');
-  const job = findJob(deps.store, target, owner.id) ?? ownJob(deps, owner, target);
+  const viewer = viewerOf(call);
+  const mine = jobsVisibleTo(deps.store, viewer);
+  const job = mine.find((each) => each.name === target) ?? mine.find((each) => each.id === target);
   if (!job) throw new ScheduleRefused(`This session has no job ${JSON.stringify(target)}. cron_list names its jobs.`);
-  const outcome = await endWithLastMessage(deps, owner, job, 'remove', 'its owner removed it with cron_remove');
+  const outcome = await endWithLastMessage(deps, owner, job, 'remove', 'its owner removed it with cron_remove', viewer);
   const lines = [`Ended job ${job.name} (${job.id}). No tick fires for it again, and cron_list keeps it readable.`, outcome.told];
   if (args['stop_agent'] === true) {
-    if (outcome.childId) lines.push(await call.stop(outcome.childId));
+    if (outcome.childId && outcome.childId === viewer.childId) lines.push('stop_agent would stop this session itself, so call request_retirement instead.');
+    else if (outcome.childId) lines.push(await call.stop(outcome.childId));
     else lines.push('stop_agent had no running agent to stop.');
   }
   return lines.join('\n');
-}
-
-function ownJob(deps: TickDeps, owner: ParentRecord, id: string): JobRecord | undefined {
-  const job = jobById(deps.store, id);
-  return job?.owner === owner.id ? job : undefined;
 }
 
 /**
@@ -160,16 +234,25 @@ function ownJob(deps: TickDeps, owner: ParentRecord, id: string): JobRecord | un
  * repeat of the message names the same id. A job whose agent the registry
  * does not show running sends nothing.
  */
-export async function endWithLastMessage(deps: TickDeps, owner: ParentRecord, job: JobRecord, by: 'remove', why: string): Promise<{ told: string; childId?: string }> {
+export async function endWithLastMessage(deps: TickDeps, owner: ParentRecord, job: JobRecord, by: 'remove', why: string, viewer?: JobViewer): Promise<{ told: string; childId?: string }> {
   const verdict = job.current ? await readLiveness(deps, owner, job) : undefined;
-  const child = verdict?.act === 'deliver' ? verdict.child : undefined;
+  const running = verdict?.act === 'deliver' ? verdict.child : undefined;
+  // An agent the job did not start, or one its group still ticks, is told nothing about retiring.
+  const shared = job.group ? groupJobs(deps.store, job.group).some((each) => each.id !== job.id && each.state === 'active') : false;
+  if (verdict?.act === 'deliver' && (shared || job.current?.tick === 0 || running?.id === viewer?.childId)) {
+    endJob(deps.store, job.id, by, deps.now());
+    // A session no parent holds has no child record to name, and nothing for stop_agent to stop.
+    return running ? { told: `Its agent ${running.name} (${running.id}) keeps running.`, childId: running.id } : { told: 'Its agent keeps running.' };
+  }
+  const child = running;
   const ended = endJob(deps.store, job.id, by, deps.now(), child ? lastMessageId(job) : undefined);
   if (!child) {
     const live = verdict?.act === 'hold' ? verdict.child : undefined;
     return { told: job.current ? `Its agent ${job.current.childId} got no last message: ${verdict?.evidence ?? 'no agent'}.` : 'It had no agent to tell.', ...(live ? { childId: live.id } : {}) };
   }
   try {
-    const word = await deps.send({ job: ended, owner, child, text: lastMessage(ended, why), id: lastMessageId(job) });
+    const registryId = selfRegistry(deps.parents(), job);
+    const word = await deps.send({ job: ended, owner: holderRecordOf(deps, job, owner) ?? owner, child, ...(registryId ? { registryId } : {}), text: lastMessage(ended, why), id: lastMessageId(job) });
     return { told: `Its agent ${child.name} (${child.id}) got the last message, as ${word}.`, childId: child.id };
   } catch (error) {
     return { told: `Its agent ${child.name} (${child.id}) did not get the last message: ${(error as Error).message}`, childId: child.id };
@@ -192,7 +275,7 @@ export interface CronOperator {
 /** Who holds an owner's record, for `bellwether cron list`: a session's harness and folder, or a workflow. */
 function ownerText(owner: ParentRecord): string {
   const holder = holderOf(owner);
-  return holder.kind === 'session' ? `${holder.harness} in ${owner.cwd}` : `workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `${holder.harness} in ${owner.cwd}` : otherHolder(holder);
 }
 
 export async function cronForOperator(operator: CronOperator, ask: { op: 'list' | 'remove' | 'resume'; job?: string; stopAgent?: boolean; by: string }): Promise<string> {

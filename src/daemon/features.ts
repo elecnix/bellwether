@@ -58,6 +58,8 @@ const PR_FAR_ENDS = 783;
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
+/** The pull request that let a job tick the session that set it, or a child (issue #809). */
+const PR_SCHEDULE_SELF = 812;
 /** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
 const PR_SCHEDULE_TICK = 649;
 
@@ -667,6 +669,11 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     'relay-depth': "The daemon on a child's machine writes a depth grant from the parent on another machine, once by its request id, and never lowers the ceiling its spawns check.",
   }, [770]),
+  // Each adapter reports the gateway its session's requests go through (issue #813).
+  ...brought('request', 6, '0.1.38', {
+    'gateway': "A session's adapter says which gateway its model requests go through now, as when pi changes model.",
+    'relay-gateways': "A parent's agent_list asks the daemon on a child's machine which gateway each child there reports.",
+  }, [815]),
   // A parent's agent_stop of a child on another machine asks that machine's
   // daemon for the departure check before it closes anything (issue #717). A
   // far daemon that predates it has no workflows to stop, so the parent skips it.
@@ -695,6 +702,13 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     cron: '`bellwether cron list`, `remove` and `resume` read and end every job on the machine, and resume a paused one, through the daemon, which tells the owner that a person acted.',
   }, [763]),
+  // A job may tick the session that set it, or one of its children, and end
+  // or replace that agent (issue #809). A daemon from before would start a
+  // spawning job instead, so the client refuses each argument by name.
+  ...brought('argument', 6, '0.1.38', {
+    'cron_add.target': 'A job ticks the session that set it, or one of its own children, instead of starting agents of its own.',
+    'cron_add.respawn': 'A target job starts one replacement once its agent has ended.',
+  }, [PR_SCHEDULE_SELF]),
 ];
 
 /**

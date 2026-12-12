@@ -28,6 +28,10 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/integrations/claude/transcript.ts',
   'src/integrations/secret-tools.ts',
   'src/integrations/tool-definitions.ts',
+  // Where this session's model requests go, which only the adapter can see (issue #813).
+  'src/core/gateway.ts',
+  'src/integrations/claude/gateway.ts',
+  'src/integrations/pi/gateway.ts',
   // The daemon's client and the protocol types it speaks.
   'src/daemon/client.ts',
   'src/daemon/protocol.ts',

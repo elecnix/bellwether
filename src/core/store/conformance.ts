@@ -648,6 +648,8 @@ export const CONFORMANCE: StoreCase[] = [
       assert.equal(changed?.coalesced, 2, 'the change ran against the record a second writer left');
       assert.deepEqual(harness.reopen().job('j1')?.hold, { ticks: 3, since: '2026-01-01T00:00:00.000Z', told: true }, 'and a hold survives the round trip');
       assert.equal(store.updateJob('missing', (job) => job), undefined);
+      assert.deepEqual(store.updateJobs(['j1', 'missing', 'j2'], (job) => ({ ...job, coalesced: 7 })).map((job) => job.id), ['j1', 'j2'], 'several jobs change in one call, and a missing one is skipped');
+      assert.equal(harness.reopen().job('j2')?.coalesced, 7);
       assert.equal(store.removeJob('j1'), true);
       assert.equal(store.removeJob('j1'), false, 'a second removal finds nothing');
       assert.equal(harness.reopen().job('j1'), undefined);

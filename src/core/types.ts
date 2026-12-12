@@ -1,3 +1,4 @@
+import type { GatewayReport } from './gateway.ts';
 import type { ToolSource } from './tool-source.ts';
 import type { SecretLedger } from './secrets.ts';
 import type { ModelSubstitution, TeleportEntry } from './teleport-plan.ts';
@@ -459,6 +460,8 @@ export interface ChildRoute {
   tier?: string;
   /** The absolute path of the key file the launcher ran under. */
   keyFile?: string;
+  /** The launcher's program name, kept when a gateway plugin claims it (issue #813). */
+  launcher?: string;
 }
 
 /**
@@ -488,6 +491,8 @@ export interface ChildRecord {
   model?: ModelPair & { source: 'caller' | 'parent' | 'session' | 'saved'; setting?: string; over?: string };
   /** The route the child was launched through, or absent for a bare start. A restart or resume that changes route rewrites it. */
   route?: ChildRoute;
+  /** The gateway its adapter reported when this session adopted it (issue #813). Written only by `src/core/incarnation.ts`. */
+  readonly gateway?: GatewayReport;
   /**
    * The model this child's last bare start named, because a harness resumes a
    * session on the model its own file saved unless its launch says otherwise.
@@ -1259,7 +1264,9 @@ export interface ParentRecord {
    * record written before workflows. src/core/workflows.ts alone writes
    * `workflow`, and every reader asks src/core/holder.ts which it is.
    */
-  readonly holder?: 'session' | 'workflow';
+  readonly holder?: 'session' | 'workflow' | 'schedule';
+  /** The job group, or the job, that holds the record, when `holder` is `schedule` (issue #809). */
+  readonly scheduleId?: string;
   /** The workflow that holds the record, when `holder` is `workflow`. */
   readonly workflowId?: string;
   /** The harness of the session that holds the record. A workflow's record has none. Read it through holderOf. */
@@ -1690,8 +1697,8 @@ export interface ScheduleNotice {
   /** The job's id, which is no child's id, so the notice names it under `job:<id>`. */
   job: string;
   name: string;
-  /** Held or paused by its ticks, or ended or resumed by a person at the shell (issue #630). */
-  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped';
+  /** A tick of a job the session set for itself, held or paused by its ticks, or ended or resumed by a person at the shell (issues #630, #809). */
+  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped' | 'tick';
 }
 
 /** What a resume on request tells the session that holds the child now (issue #596). */

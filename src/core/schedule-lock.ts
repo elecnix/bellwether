@@ -11,6 +11,19 @@ export const JOB_LOCK_WAIT_MS = 30_000;
 
 const HOLDERS: Record<string, string> = { ticked: 'its tick', ended: 'its end', 're-armed': 'its clock' };
 
+/** Run `work` under a group's lock, which covers a change to the agent its jobs share (issue #809). */
+export async function underGroupLock<T>(group: string, work: () => Promise<T>, options: { waitMs?: number; stepMs?: number } = {}): Promise<T> {
+  const deadline = Date.now() + (options.waitMs ?? JOB_LOCK_WAIT_MS);
+  for (;;) {
+    try {
+      return await withChildLock(`schedule-group:${group}`, 'the job group', 'ticked', work);
+    } catch (error) {
+      if (!(error instanceof ChildBusyError) || Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, options.stepMs ?? 25));
+    }
+  }
+}
+
 /** Run `work` under the job's lock, waiting up to `waitMs` for a holder to let go. */
 export async function underJobLock<T>(job: { id: string; name: string }, purpose: string, work: () => Promise<T>, options: { waitMs?: number; stepMs?: number } = {}): Promise<T> {
   const deadline = Date.now() + (options.waitMs ?? JOB_LOCK_WAIT_MS);

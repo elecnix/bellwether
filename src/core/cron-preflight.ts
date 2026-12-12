@@ -77,6 +77,8 @@ export interface CronPreflightInput {
   /** The owner's registry record, which the job's children hang from. */
   owner: ParentRecord;
   draft: JobDraft;
+  /** A target job without respawn starts nothing, so no spawn is checked. */
+  spawnless?: boolean;
   /** `replace: true`: the call replaces the owner's job of that name. */
   replace: boolean;
   now: number;
@@ -114,6 +116,8 @@ export async function cronPreflight(input: CronPreflightInput): Promise<CronPref
     if (held.length >= JOB_ACTIVE_LIMIT) throw new ScheduleRefused(`this session already holds ${JOB_ACTIVE_LIMIT} jobs that are active or paused (${held.map((job) => job.name).join(', ')}), so end one with cron_remove before adding another.`);
   }
   checkDraft(draft, now);
+  if (existing && existing.target !== draft.target) throw new ScheduleRefused(`job ${draft.name} targets ${existing.target ?? 'agents it starts itself'}, and a replace cannot change that. Remove the job with cron_remove, then add it again.`);
+  if (input.spawnless) return existing ? { existing } : {};
   if (existing?.current && movesAgent(existing.spawn, draft.spawn) && !(await input.agentEnded?.(existing))) {
     throw new ScheduleRefused(`job ${draft.name} still runs ${existing.current.childId} as a ${existing.spawn.kind} agent on ${existing.spawn.machine ?? LOCAL_HOST}, and this replace would move it to a ${draft.spawn.kind} agent on ${draft.spawn.machine ?? LOCAL_HOST}. Remove the job with cron_remove and stop_agent: true, then add it again. A replace that keeps the machine and the kind may change the schedule, the until, the brief, the tick text and the retire condition with the agent kept.`);
   }

@@ -1101,9 +1101,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const running = relayMessagesInFlight.get(id);
     if (running) return running;
     // A session this machine runs that a session on another machine linked with agent_peer: no relay record names it, and its book checks the token (issue #686).
+    let linkedRefusal: string | undefined;
     if (request.peer && request.type === 'relay-message') {
       const linked = deliverLinked(request.childId, request.peer, request.message);
-      if (linked) return Promise.resolve(linked);
+      if (linked?.delivered) return Promise.resolve(linked);
+      // A refused linked peer keeps its own reason, which names the link rather than a child's record.
+      linkedRefusal = linked?.reason;
     }
     const record = readRelayRecord(request.childId);
     // A second ask about a message this machine already pushed is answered
@@ -1113,16 +1116,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const pushed = record.pushed?.find((entry) => entry.id === id);
       if (pushed) return Promise.resolve({ delivered: true, via: pushed.via });
     }
-    if (!record || record.parentId !== request.parentId || record.retiredAt) return Promise.resolve({ delivered: false, unheld: true, reason: `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
+    // A record the parent's own list no longer names may be pruned away while
+    // the pair keeps messaging (issue #823). The child's own peer book stays,
+    // and its token decides the message the way the record's does.
+    const book = record ? undefined : readPeerBook(request.childId);
+    const held = !!record && record.parentId === request.parentId && !record.retiredAt;
+    const freed = !!record?.freed;
+    if (!held && !book) return Promise.resolve({ delivered: false, unheld: true, reason: linkedRefusal ?? `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
     // A freed child takes a message only from a peer whose token its record keeps (issue #262).
-    if (record.freed || request.peer) {
-      if (!request.peer) return Promise.resolve({ delivered: false, reason: `${record.name} was freed at ${record.freed?.at}, so a message to it needs the token of a pair it belongs to` });
+    if (!held || freed || request.peer) {
+      if (!request.peer) return Promise.resolve({ delivered: false, reason: `${record?.name ?? request.childId} was freed at ${record?.freed?.at}, so a message to it needs the token of a pair it belongs to` });
       try {
         verifyPeer(request.childId, request.peer.from, request.peer.token);
       } catch (error) {
-        return Promise.resolve({ delivered: false, reason: (error as Error).message });
+        return Promise.resolve({ delivered: false, reason: `child ${request.childId}: ${(error as Error).message}` });
       }
     }
+    // The book's own name stands in for a record the prune took.
+    const recipient = record ? { id: record.childId, name: record.name, kind: record.kind } : { id: request.childId, name: book?.freed?.name ?? request.childId, kind: book?.freed?.kind ?? 'agent' };
     const answering = (async (): Promise<RelayMessageAnswer> => {
       // A start's brief waits for the child's session first. It is kept on
       // the relay record only once that session is here, so the hello's
@@ -1131,7 +1142,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // Kept before the push, so a read that comes back at once finds it. A
       // peer's message is not kept: its read has no parent's record to land on.
       if (!request.peer) keepRelayMessage(request.childId, request.message);
-      const answer = await sessionInbox({ id: record.childId, name: record.name, kind: record.kind }, request.message, request.awaitSession ? sessionWaitMs : 0, request.hold === true);
+      const answer = await sessionInbox(recipient, request.message, request.awaitSession ? sessionWaitMs : 0, request.hold === true);
       if (answer.delivered) notePushed(request.childId, id, answer.via);
       // A held message stays on the record above, for the session's next hello.
       else if (!answer.held && !request.peer) keepRelayMessage(request.childId, undefined, id);

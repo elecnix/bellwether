@@ -2801,10 +2801,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           // that id reaches the adopter from the instant of the adoption (issue #600).
           const freedBook = request.session ? freedBookOfSession(request.session) : undefined;
           // The former parent, before the claim overwrites the record: the
-          // record's own parent, or the freeing's when the record is gone
-          // (issue #829).
+          // record's own parent, or, once the record is gone, the registry id
+          // its former-parent entry keeps (issue #829). The entry's address can
+          // be a child id of a nested parent, and the record names the registry
+          // id, so the entry is what tells the two apart.
           const before = request.session ? readRelayRecord(request.childId) : undefined;
-          const former = before?.parentId ?? freedBook?.freed?.by;
+          const formerEntry = freedBook?.peers.find((peer) => peer.relation === 'former-parent' && peer.registryId === request.parentId);
+          const former = before?.parentId ?? formerEntry?.registryId;
           const freed = request.session && !localParentOf(request.childId) ? freedBook?.address : undefined;
           const claimFor = (childId: string, deadHolder = false) => claimPane({ parentId: request.parentId, childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) }, new Date(), deadHolder ? { deadLocalHolder: true } : {});
           // A parent here that ended without retiring keeps the child alive to a session nobody can reach. This

@@ -298,7 +298,10 @@ export function unlinkPeer(owner: string, peer: string): PeerBook | undefined {
 export function forgetFormerParent(owner: string, parent: string): PeerBook | undefined {
   const book = readPeerBook(owner);
   if (!book) return undefined;
-  const kept = book.peers.filter((entry) => !(entry.address === parent && entry.relation === 'former-parent'));
+  // A session that is itself a child goes by its child id in the book, while
+  // the relay record and `relay-adopt` name its registry id, so both count
+  // (issue #829).
+  const kept = book.peers.filter((entry) => !(entry.relation === 'former-parent' && (entry.address === parent || entry.registryId === parent)));
   if (kept.length === book.peers.length) return book;
   book.peers = kept;
   return savePeerBook(book);

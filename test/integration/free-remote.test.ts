@@ -868,6 +868,35 @@ test('a former parent that adopts its freed child back ends the pair, and its ol
   assert.match(!refused.delivered ? refused.reason : '', /holds no address|does not match|no peer record/, JSON.stringify(refused));
 });
 
+test('a nested former parent that adopts its freed child back ends the pair, matched by its registry id (issue #829)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  // This parent is itself a child of another session, so its address in the
+  // child's book is that child id, while the relay record and relay-adopt name
+  // its registry id.
+  const nested = 'c0f1ee00c0f1ee00';
+  mutateParent(PARENT_ID, (record) => {
+    record.childId = nested;
+  });
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+  const entry = inHome(space.childHome, () => readPeerBook(CHILD_ID)?.peers.find((peer) => peer.relation === 'former-parent'));
+  assert.equal(entry?.address, nested, 'the child book keeps the parent by its child id');
+  assert.equal(entry?.registryId, PARENT_ID, 'and keeps its registry id beside it');
+  const token = readPeerBook(nested)?.peers.find((peer) => peer.address === CHILD_ID)?.token;
+  assert.ok(token, 'the freeing gives the nested parent the pair token');
+
+  const back = await space.parent.tool('agent_adopt', { target: `child-box:${PANE}` });
+  assert.match(back, /Adopted/, back);
+  const book = inHome(space.childHome, () => readPeerBook(CHILD_ID));
+  assert.ok(book?.freed, 'the freeing itself stays in the book');
+  assert.equal(book?.peers.some((peer) => peer.relation === 'former-parent' && (peer.address === nested || peer.registryId === PARENT_ID)), false, 'the nested former parent left the book by its registry id');
+
+  const refused = await space.links.message(space.host, PARENT_ID, CHILD_ID, { id: 'm-829-nested-old-pair', from: nested, text: 'From the old pair.', at: new Date().toISOString() }, { peer: { from: nested, token } });
+  assert.equal(refused.delivered, false, 'the ended pair still reached the child');
+  assert.match(!refused.delivered ? refused.reason : '', /holds no address|does not match|no peer record/, JSON.stringify(refused));
+});
+
 test('a message without a token to a child a third party adopted answers unheld, and never names a freeing that did not happen (issue #829)', async (t) => {
   const space = await room(t);
   const child = await farSession(t, space);

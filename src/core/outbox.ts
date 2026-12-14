@@ -15,6 +15,7 @@ import type { ChildRecord, OutboxEntry } from './types.ts';
 
 export { newChildId, newReceipt };
 export { isSuperseded } from './store/rules.ts';
+import { lastTurnOf } from './store/rules.ts';
 
 export class Outbox {
   /** Entries settled without a receipt since the last takeSettled. */
@@ -72,6 +73,11 @@ export class Outbox {
    */
   markRead(receipt: string, at = new Date().toISOString()): boolean {
     return store().markOutboxRead(this.id, receipt, at);
+  }
+
+  /** The newest turn this outbox took for a child in a pane (issue #772). */
+  lastTurn(childId: string, paneId: string): number | undefined {
+    return lastTurnOf(store().outbox(this.id), childId, paneId);
   }
 
   /** Drop every entry for a child, for one whose spawn failed. */

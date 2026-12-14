@@ -56,7 +56,7 @@ import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } f
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
-import { clearDrain } from '../core/daemon-record.ts';
+import { clearDrain, readDrain, writeDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, ChildRecord, DialogDecision, OutboxEntry, ParentRecord } from '../core/types.ts';
@@ -3378,19 +3378,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     socket.on('close', forget);
   });
 
+  // This daemon is the one process that sees a record a drain left honoured, so
+  // it removes that record for its own socket, and it does so before the socket
+  // answers. A client connects the moment the socket accepts, and one that
+  // arrives in between reads a drain this daemon has already honoured
+  // (issue #431). A record naming another socket stays.
+  const drained = readDrain(home);
+  clearDrain(home, options.socketPath);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.socketPath, () => {
       server.off('error', reject);
       resolve();
     });
+  }).catch((error: Error) => {
+    // This daemon never took the socket, so the record it cleared goes back for
+    // the next client.
+    if (drained && path.resolve(drained.socket) === path.resolve(options.socketPath)) writeDrain(drained, home);
+    throw error;
   });
   fs.chmodSync(options.socketPath, 0o600);
-  // This daemon is the one process that sees a record a drain left honoured, so
-  // it removes that record for its own socket. A client whose start lost the
-  // socket race to another client's daemon reaches no clearDrain of its own,
-  // and a record naming another socket stays (issue #431).
-  clearDrain(home, options.socketPath);
   links.start(acceptRelayed);
   // Each write this daemon makes to the registry, and each relay link it opens, drops or brings up, is a topology change (issue #332).
   const stopListening = onStoreChanged(topologyChanged);

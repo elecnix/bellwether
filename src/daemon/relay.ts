@@ -27,6 +27,13 @@ export interface RelayOutboxOptions {
 export interface RelaySubscriber {
   parentIds: Set<string>;
   /**
+   * The parents whose registry on that daemon's machine is live, which is the
+   * statement its subscribe gives (issue #819). Only those daemons may refuse a
+   * report for good. Undefined means a subscription from before the field: its
+   * answers count as they always did.
+   */
+  owns?: Set<string>;
+  /**
    * The protocol the pair speaks, which is the lower of what its relay-subscribe stated and what this
    * daemon serves (issue #414), so a request it cannot read is refused rather than misread.
    */
@@ -78,13 +85,13 @@ export class RelayOutbox {
   /**
    * A parent's daemon subscribed: send it every report that waits for its
    * parents, oldest first, and each new one from now on. Returns how many it
-   * sent, and a function that ends the subscription.
+   * sent, the subscription behind it, and a function that ends it.
    */
-  subscribe(subscriber: RelaySubscriber): { sent: number; stop: () => void } {
+  subscribe(subscriber: RelaySubscriber): { sent: number; stop: () => void; subscriber: RelaySubscriber } {
     this.subscribers.add(subscriber);
-    // A subscribe that only updates the child list registers and sends nothing:
-    // a report already handed over is idempotent, but a freeing is not (issue #428).
-    if (subscriber.drain === false) return { sent: 0, stop: () => this.subscribers.delete(subscriber) };
+    const stop = (): void => {
+      this.subscribers.delete(subscriber);
+    };
     const waiting = this.waiting(subscriber.parentIds).filter((entry) => {
       // One already on disk, from an older Bellwether or a hand, would cut this connection and every one after it.
       const tooLong = overLong(entry);
@@ -113,9 +120,13 @@ export class RelayOutbox {
       }
       return true;
     });
-    for (const entry of waiting) subscriber.send(toReport(entry));
-    if (waiting.length) this.log(`relay: sent ${waiting.length} waiting report(s) to a parent's daemon for ${[...subscriber.parentIds].join(', ')}`);
-    return { sent: waiting.length, stop: () => this.subscribers.delete(subscriber) };
+    // A subscribe that only updates the child list still hands over a plain
+    // report, which its receipt makes harmless, and no one-shot request, which
+    // a second delivery would repeat (issues #428, #819).
+    const handed = subscriber.drain === false ? waiting.filter(isPlainReport) : waiting;
+    for (const entry of handed) subscriber.send(toReport(entry));
+    if (handed.length) this.log(`relay: sent ${handed.length} waiting report(s) to a parent's daemon for ${[...subscriber.parentIds].join(', ')}${subscriber.drain === false ? ' on a child-list update' : ''}`);
+    return { sent: handed.length, stop, subscriber };
   }
 
   /** Whether a parent's daemon collects for this parent right now. */
@@ -124,8 +135,27 @@ export class RelayOutbox {
     return false;
   }
 
-  /** The parent's daemon took a report, or refused it. Either way it is not sent again. */
-  ack(receipt: string, refused?: string, answer?: string): void {
+  /**
+   * The parent's daemon took a report, or refused it. Only a daemon that says
+   * it serves the parent settles either answer: one from any other daemon, or
+   * from a daemon too old to say, leaves the entry waiting for the daemon that
+   * serves the parent, connected or not, so the child hears that its report
+   * waits rather than an answer no owner gave (issue #819). A daemon from
+   * before the owner field therefore cannot settle a call in either direction:
+   * its answer leaves the child waiting, which is the cost of the rule on
+   * those machines.
+   */
+  ack(receipt: string, refused?: string, answer?: string, owner?: boolean, from?: RelaySubscriber): void {
+    const entry = listForwards().find((candidate) => candidate.receipt === receipt);
+    const serves = owner ?? (from?.owns && entry ? from.owns.has(entry.parentId) : false);
+    if (serves !== true) {
+      this.log(`relay: a daemon that serves no parent ${refused ? 'refused' : 'took'} report ${receipt}: the entry waits for the daemon that serves it`);
+      return;
+    }
+    this.settle(receipt, refused, answer);
+  }
+
+  private settle(receipt: string, refused?: string, answer?: string): void {
     const entry = listForwards().find((candidate) => candidate.receipt === receipt);
     if (entry) {
       if (entry.retire) {
@@ -570,6 +600,14 @@ export class RelayOutbox {
   }
 }
 
+/** The fields that make an entry a one-shot request or an answer, whose second delivery would repeat it (issues #428, #819). */
+const ONE_SHOT = ['free', 'retire', 'teleport', 'peer', 'secretRequest', 'restartAnswer', 'retireAnswer', 'messageRead', 'secretTaken', 'secretDropped', 'secretEnded', 'depthRequest', 'verdict'] as const;
+
+/** A report with nothing but its text and status, which a receipt makes safe to deliver twice. */
+function isPlainReport(entry: ForwardEntry): boolean {
+  return ONE_SHOT.every((field) => entry[field] === undefined);
+}
+
 /**
  * Why a report cannot cross to the parent's machine, or undefined when it can.
  * It crosses as one protocol line, and the parent's daemon cuts a connection
@@ -597,7 +635,8 @@ export interface ForwardQueue {
   waiting(): ForwardEntry[];
   /** Whether a daemon of that parent's machine collects this machine's outbox now. */
   connected(parentId: string): boolean;
-  ack(receipt: string, refused?: string, answer?: string): void;
+  /** The fourth argument says the daemon that answered serves the parent, which its taking of the forward proved. */
+  ack(receipt: string, refused?: string, answer?: string, owner?: boolean): void;
 }
 
 /**
@@ -628,10 +667,10 @@ export async function forwardWaiting(queue: ForwardQueue, links: ForwardLink, lo
         const answer = await links.forward(host, toReport(entry));
         if (answer.unknown) continue;
         if (answer.refused) {
-          queue.ack(entry.receipt, answer.refused);
+          queue.ack(entry.receipt, answer.refused, undefined, true);
           log(`relay: machine ${host} refused report ${entry.receipt} from child ${entry.childId}: ${answer.refused}`);
         } else {
-          queue.ack(entry.receipt, undefined, answer.answer);
+          queue.ack(entry.receipt, undefined, answer.answer, true);
           sent += 1;
           log(`relay: machine ${host} took report ${entry.receipt} from child ${entry.childId} for parent ${entry.parentId}, over the link this machine holds there`);
         }

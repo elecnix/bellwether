@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { listMachines } from '../../src/core/machine.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { nameMachineHerdr } from '../fixtures/machine-herdr.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const CLI = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
@@ -71,6 +72,8 @@ test('doctor names a daemon that cannot run herdr, though herdr works in the she
   const { doctorEnv, daemonSocket, space } = await sshStarted(t);
   const daemon = await startDaemon({ socketPath: daemonSocket, home: space.home, idleMs: 60_000, pruneEveryMs: false });
   t.after(() => daemon.close());
+  // The machine names its herdr, so the listing reaches the point where it looks for the binary (issue #775).
+  nameMachineHerdr(t, { session: 'default' });
 
   // What the issue saw: the daemon's first herdr command fails, and the message names herdr.
   await assert.rejects(listMachines(), /no herdr found: HERDR_BIN_PATH is unset; the PATH this process inherited \(.*\) has none; the login shell .* has none on its PATH/);
@@ -87,6 +90,7 @@ test('the same daemon with HERDR_BIN_PATH set runs herdr, and doctor says where 
   process.env['HERDR_BIN_PATH'] = herdr;
   const daemon = await startDaemon({ socketPath: daemonSocket, home: space.home, idleMs: 60_000, pruneEveryMs: false });
   t.after(() => daemon.close());
+  nameMachineHerdr(t, { session: 'default' });
 
   assert.deepEqual(await listMachines(), [{ id: 'm1', label: 'far', target: 'far.example', session: 'default', sessionNamed: true, enabled: false }]);
 

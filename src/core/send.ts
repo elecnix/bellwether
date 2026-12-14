@@ -5,14 +5,19 @@
 // The message goes into the child's session when its harness has a way in and
 // its own Bellwether server or extension is connected to this daemon: a Claude
 // Code child's channel, or a pi or omp child's extension. Anything else is
-// typed into the child's pane through herdr's agent.prompt, as before. Either
-// way the child record keeps which path carried it and why.
+// typed into the child's pane through herdr's agent.prompt, as before, and
+// only into a pane that herdr reports idle with no dialog and no draft on
+// screen (issue #821). Either way the child record keeps which path carried
+// it and why.
 import { AuthorityRefused } from './authority.ts';
 import crypto from 'node:crypto';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
-import { BLANK_SCREEN, shownScreen } from './screen.ts';
+import { statusOf } from './pane-reuse.ts';
+import { detectModal } from './modal.ts';
+import { BLANK_SCREEN, shownScreen, type Screen } from './screen.ts';
 import { harnessFor } from './harnesses/index.ts';
 import { updateChild } from './registry.ts';
+import { quietAge } from './roster.ts';
 import { messageDropped, messageHeld, messageNeverSent, messagePushed, messageSending, messageTyped, messageUnanswered, phaseOf, preview, relayAnswerLost, toReplay, type NewMessage, type Typing } from './delivery.ts';
 import type { ChildMessage, ChildRecord } from './types.ts';
 import type { InboxMessage } from '../daemon/protocol.ts';
@@ -154,6 +159,14 @@ export interface MessageInput {
   detectWithinMs?: number;
   /** Ends a wait for herdr to list the harness. */
   signal?: AbortSignal;
+  /**
+   * Whether the pane fallback refuses a child herdr reports working or
+   * blocked (issue #821). agent_send sets it, because text typed into a
+   * running turn races it and can enter the session twice. A start's typed
+   * brief leaves it out: herdr may not list the harness yet, and a turn
+   * already running there is the session's own startup work.
+   */
+  expectIdle?: boolean;
 }
 
 /** The message as the record holds it now, or as it was written when the record has lost it. */
@@ -290,7 +303,10 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
 
 /**
  * The fallback: herdr types the message into the child's pane, where it
- * lands as if a person typed it, racing whatever draft sits there.
+ * lands as if a person typed it. Only a pane that an idle or done child holds
+ * takes it, with no dialog and no draft on screen (issue #821): text sent
+ * while a dialog waits enters the dialog's input, and the next key then acts
+ * on the answer with nobody having chosen it.
  */
 async function typeInto(input: MessageInput, id: string, at: string, reason: string): Promise<MessageOutcome> {
   const { herdr, child, parentId, text } = input;
@@ -301,6 +317,81 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
     });
     return kept ?? { id, at, path: 'keystrokes', reason, preview: preview(text) };
   };
+  const refuse = (why: string, text: string): never => {
+    typed({ refused: why });
+    throw new PaneRefused(text);
+  };
+  try {
+    // TODO(api): herdr reports a pane's status and the agent in it, but not
+    // whether a dialog is up or what its input box holds. A `pane.screen`
+    // field carrying the dialog and the box state would retire this read, as
+    // quitHarness in pane-reuse.ts asks for the same thing. A pane whose state
+    // Bellwether cannot read is never typed into, on either path: it cannot
+    // tell whether a dialog waits there (issue #821).
+    const screen = await herdr.paneRead({ paneId: child.paneId, source: 'visible', lines: 40 }, input.signal).catch(
+      (error: Error): Screen => refuse(`Bellwether could not read the pane, so nothing was typed: ${error.message}`, `Bellwether could not read ${child.name}'s screen in pane ${child.paneId}, so it cannot tell whether a dialog or a draft is on it, and nothing was typed: ${error.message}. Message ${id} is on the record as undelivered.`),
+    );
+    // The screen decides before the status: herdr can report a child working
+    // while a dialog waits in its pane, and the tool description promises the
+    // dialog and its keys in that case (issue #821).
+    const dialog = detectModal({ plain: screen.plain, content: screen.content });
+    if (dialog) {
+      const why = `the child is on a dialog, and nothing was typed: ${dialog}`;
+      // Pane feature: the parent's message found the child on a dialog, so the
+      // parent sees the question and chooses the keys that answer it. This path
+      // never answers a dialog itself.
+      if (!input.brief) {
+        const message = typed({ refused: why });
+        return { message, text: `${child.name} is on a dialog in pane ${child.paneId}, so nothing was typed. The dialog:\n${shownScreen(screen)}\n\nThe message was not sent. Reply with agent_send keys, for example ["enter"] or ["down","enter"].` };
+      }
+      refuse(why, `${child.name} is on a dialog in pane ${child.paneId}, so its brief was not typed. The dialog:\n${shownScreen(screen)}\n\nA start never answers a dialog, so nothing was typed.`);
+    }
+    // A draft is refused on either path: a message or a brief beside it would
+    // join a person's text.
+    if (screen.box?.state === 'DRAFT') {
+      refuse('its input box holds a draft nobody sent, so nothing was typed', `${child.name}'s input box in pane ${child.paneId} holds text nobody sent, so nothing was typed: a message beside a draft would join it. Read the pane with agent_read, and send once its box is empty. Message ${id} is on the record as undelivered.`);
+    }
+    if (input.expectIdle) {
+      // The record's status names the turn a watcher last heard about, and
+      // herdr's own answer may be newer, so a pane herdr does not list falls
+      // back to the record rather than to "idle".
+      const status = (await statusOf(herdr, child.paneId, input.signal).catch(() => undefined)) ?? child.lastStatus;
+      if (status === 'working') {
+        refuse(`herdr reports the child working, so nothing was typed`, `${child.name} is working in pane ${child.paneId}, so nothing was typed: a running turn is not one to cut into, and it has been quiet for ${quietAge(child.lastBusyAt, Date.now())}. Message ${id} is on the record as undelivered. Send it again once the turn ends.`);
+      }
+      // A child herdr reports `blocked`, or reports nothing about, has no pane
+      // this path may type into: the dialog itself was the case above.
+      if (status !== 'idle' && status !== 'done') {
+        refuse(`herdr reports the child ${status}, so nothing was typed`, `${child.name} is ${status}, so Bellwether cannot tell that its input box waits at the end of a turn, and nothing was typed. Read the pane with agent_read, and send once it reads idle. Message ${id} is on the record as undelivered.`);
+      }
+      // The rule is an idle child with an empty input box: a suggestion the
+      // harness drew faint (GHOST) is nobody's text, and a box Bellwether
+      // cannot read is no proof that the pane waits at a prompt. A start's
+      // brief leaves `expectIdle` out, because a pane it just opened may not
+      // show its box yet (issue #821).
+      if (screen.box?.state !== 'EMPTY' && screen.box?.state !== 'GHOST') {
+        refuse(`its screen shows no empty input box, so nothing was typed`, `${child.name}'s screen in pane ${child.paneId} shows no input box Bellwether can read as empty, and herdr reports it ${status}, so nothing was typed: only a child at rest with an empty input box takes a message. Read the pane with agent_read, and send once its box reads empty. Message ${id} is on the record as undelivered.`);
+      }
+    }
+    return await typeAfterGate(input, id, at, reason, typed);
+  } catch (error) {
+    // The gate already wrote its refusal on the record, and nothing reached
+    // herdr, so the message is undelivered rather than in doubt.
+    if (error instanceof PaneRefused) throw error;
+    if (error instanceof HerdrApiError && child.lastStatus === 'blocked') {
+      const refusedHere = typed({ refused: 'herdr refused the prompt, because the child is blocked on a dialog' });
+      // Pane feature: herdr refused the parent's prompt, so the parent sees the
+      // dialog that blocks the child and chooses the keys that answer it.
+      const dialog = shownScreen(await herdr.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }).catch(() => BLANK_SCREEN));
+      return { message: refusedHere, text: `herdr refused the prompt because ${child.name} is blocked. The dialog:\n${dialog}\n\nReply with agent_send keys, for example ["enter"] or ["down","enter"].` };
+    }
+    throw promptFailed(child, id, error as Error, typed);
+  }
+}
+
+/** herdr types the message, once the pane passed the gate above. */
+async function typeAfterGate(input: MessageInput, id: string, at: string, reason: string, typed: (how: Typing) => ChildMessage): Promise<MessageOutcome> {
+  const { herdr, child, text } = input;
   // herdr answers agent_not_found for a pane where it lists no agent. For a
   // run still starting that means "not yet", so the line goes once herdr
   // lists the harness, within the start's bound (issue #735).
@@ -314,30 +405,30 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
       await prompt();
     }
   };
-  try {
-    if (input.brief) {
-      // Pane feature: the parent that spawned this child asked for the brief
-      // to reach it, and the session path was not available, so herdr types
-      // the brief itself into the pane Bellwether just started. The person
-      // watching the pane reads the task rather than a path to a file.
-      await prompted(() => herdr.agentPrompt(child.paneId, text));
-    } else {
-      // TODO(api): a harness inbound path retires this for the harnesses that
-      // have none yet: a message request in Codex's and Cline's MCP clients, or
-      // OpenCode's and Kilo's session message API reached from the daemon.
-      await prompted(() => herdr.agentPrompt(child.paneId, text));
-    }
-    const message = typed({ typed: true });
-    return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${reason.replace(/\.$/, '')}.` };
-  } catch (error) {
-    if (error instanceof HerdrApiError && child.lastStatus === 'blocked') {
-      const refused = typed({ refused: 'herdr refused the prompt, because the child is blocked on a dialog' });
-      // Pane feature: herdr refused the parent's prompt, so the parent sees the
-      // dialog that blocks the child and chooses the keys that answer it.
-      const dialog = shownScreen(await herdr.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }).catch(() => BLANK_SCREEN));
-      return { message: refused, text: `herdr refused the prompt because ${child.name} is blocked. The dialog:\n${dialog}\n\nReply with agent_send keys, for example ["enter"] or ["down","enter"].` };
-    }
-    throw promptFailed(child, id, error as Error, typed);
+  if (input.brief) {
+    // Pane feature: the parent that spawned this child asked for the brief
+    // to reach it, and the session path was not available, so herdr types
+    // the brief itself into the pane Bellwether just started. The person
+    // watching the pane reads the task rather than a path to a file.
+    await prompted(() => herdr.agentPrompt(child.paneId, text));
+  } else {
+    // TODO(api): a harness inbound path retires this for the harnesses that
+    // have none yet: a message request in Codex's and Cline's MCP clients, or
+    // OpenCode's and Kilo's session message API reached from the daemon.
+    await prompted(() => herdr.agentPrompt(child.paneId, text));
+  }
+  const message = typed({ typed: true });
+  return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${reason.replace(/\.$/, '')}.` };
+}
+
+/**
+ * The pane fallback refused the message before herdr saw it, and the record
+ * already holds the reason as undelivered: herdr typed nothing (issue #821).
+ */
+export class PaneRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PaneRefused';
   }
 }
 

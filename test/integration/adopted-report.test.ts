@@ -21,6 +21,7 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,11 +52,11 @@ interface Room {
 async function room(t: test.TestContext): Promise<Room> {
   const { root, home } = isolate(t, 'bellwether-adopted-');
   const world = fakeWorld('w1');
-  world.add({ pane_id: CLAUDE_PANE, agent: 'claude', agent_status: 'idle', name: 'hand-claude', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: CLAUDE_SESSION } });
-  world.add({ pane_id: PI_PANE, agent: 'pi', agent_status: 'idle', name: 'hand-pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: `/sessions/--work--/2026-11-27T00-00-00-000Z_${PI_SESSION}.jsonl` } });
-  world.add({ pane_id: BARE_PANE, agent: 'claude', agent_status: 'idle', name: 'bare-claude', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'no-adapter-session' } });
-  world.add({ pane_id: BARE_PI_PANE, agent: 'pi', agent_status: 'idle', name: 'bare-pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: BARE_PI_SESSION } });
-  world.add({ pane_id: CODEX_PANE, agent: 'codex', agent_status: 'idle', name: 'hand-codex' });
+  world.add({ pane_id: CLAUDE_PANE, agent: 'claude', agent_status: 'idle', name: 'hand-claude', screen: CLAUDE_EMPTY, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: CLAUDE_SESSION } });
+  world.add({ pane_id: PI_PANE, agent: 'pi', agent_status: 'idle', name: 'hand-pi', screen: CLAUDE_EMPTY, agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: `/sessions/--work--/2026-11-27T00-00-00-000Z_${PI_SESSION}.jsonl` } });
+  world.add({ pane_id: BARE_PANE, agent: 'claude', agent_status: 'idle', name: 'bare-claude', screen: CLAUDE_EMPTY, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'no-adapter-session' } });
+  world.add({ pane_id: BARE_PI_PANE, agent: 'pi', agent_status: 'idle', name: 'bare-pi', screen: CLAUDE_EMPTY, agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: BARE_PI_SESSION } });
+  world.add({ pane_id: CODEX_PANE, agent: 'codex', agent_status: 'idle', name: 'hand-codex', screen: CLAUDE_EMPTY });
   const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
   world.emit = (frame) => fake.send(frame);
   process.env['HERDR_SOCKET_PATH'] = fake.socketPath;
@@ -618,7 +619,7 @@ test('adopting a pi session with no Bellwether adapter gives the start line that
 test('a session herdr reported without its harness session gets no start line, and the reply and the record say why (issue #149)', async (t) => {
   const space = await room(t);
   const world = fakeWorld('w1');
-  world.add({ pane_id: 'w1:pC', agent: 'claude', agent_status: 'idle', name: 'no-session' });
+  world.add({ pane_id: 'w1:pC', agent: 'claude', agent_status: 'idle', name: 'no-session', screen: CLAUDE_EMPTY });
   const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
   t.after(() => fake.stop());
   const saved = process.env['HERDR_SOCKET_PATH'];

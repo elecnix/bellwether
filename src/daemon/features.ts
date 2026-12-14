@@ -10,9 +10,8 @@
 // from 0.1.5 on lists what it serves in its hello, which this table only
 // stands in for when a daemon is older than that.
 //
-// A change in behavior that adds nothing to the wire has no entry here: its
-// release note is a file of its own under release-notes/<version>/, which no
-// daemon reads (scripts/release-notes.ts, issue #182).
+// A change in behavior that adds nothing to the wire has no entry here: it is
+// written in the draft GitHub release for its version, which no daemon reads.
 
 import { descriptors, type HarnessDescriptor } from '../core/harnesses/kinds.ts';
 
@@ -30,16 +29,15 @@ export interface Feature {
   /** The first release that served it. */
   version: string;
   /**
-   * One sentence for a person reading the release notes: what the feature
-   * lets someone do. The release pull request lists it under its version,
-   * so it passes the same Vale rules as the docs.
+   * One sentence for a person reading the release: what the feature lets
+   * someone do.
    */
   summary: string;
   /**
    * The pull requests that brought it. The release script stops on a pull
-   * request merged since the last release that no entry and no note under
-   * release-notes/ names, so a feature from 0.1.8 on names its own, or its
-   * pull request adds a note.
+   * request merged since the last release that neither the draft release body
+   * links nor an entry under that version names, so a wire change records its
+   * own pull requests here.
    */
   prs?: readonly number[];
 }
@@ -54,10 +52,14 @@ const PR_SLACK_BOT = 604;
 const PR_INBOX_SPAWNER = 621;
 /** The pull request that has a far child judged on its own machine (issue #693). Set when it opens. */
 const PR_FAR_JUDGE = 768;
+/** The pull request that has the far judge tell a far child's dialogs and the end of its pane, and say when a far daemon stops answering (issue #762). */
+const PR_FAR_ENDS = 783;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
+/** The pull request that let a job tick the session that set it, or a child (issue #809). */
+const PR_SCHEDULE_SELF = 812;
 /** The pull request that made a scheduled job's tick message its agent or spawn a new one (issue #629). */
 const PR_SCHEDULE_TICK = 649;
 
@@ -622,6 +624,20 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.36', {
     'relay-report.verdict': "The machine a child runs on judges its turns, and the parent on another machine hears one stuck event per call and one idle event per turn, with the turn's outcome, from that machine alone.",
   }, [PR_FAR_JUDGE]),
+  // The same machine also reads the dialog a far child waits on and the end of
+  // its pane, and tells each as a verdict (issue #762). A parent's daemon that
+  // reads `covers` in the machine's `judging` entry holds no herdr
+  // subscription there, and types an answer through `relay-answer`. An older
+  // daemon there says nothing of it, and the parent keeps its subscription.
+  ...brought('argument', 6, '0.1.38', {
+    'relay-report.ends': "The machine a child runs on reads the child's dialogs and the end of its pane, and the parent on another machine hears each as a blocked or exited event from that machine, with no herdr subscription of its own there.",
+  }, [PR_FAR_ENDS]),
+  ...brought('request', 6, '0.1.38', {
+    'relay-ping': "The daemon on a far child's machine answers a ping, so the parent's daemon can tell a daemon that halted from a machine that is merely quiet.",
+  }, [PR_FAR_ENDS]),
+  ...brought('request', 6, '0.1.38', {
+    'relay-answer': "The daemon on a far child's machine types the answer to a startup question into its own pane, when the parent's daemon asks.",
+  }, [PR_FAR_ENDS]),
   ...brought('request', 6, '0.1.36', {
     'relay-thresholds': "agent_patch's watch field hands a far child's new thresholds to the machine that judges it, which uses them from its next look.",
   }, [PR_FAR_JUDGE]),
@@ -653,6 +669,24 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     'relay-depth': "The daemon on a child's machine writes a depth grant from the parent on another machine, once by its request id, and never lowers the ceiling its spawns check.",
   }, [770]),
+  // Each adapter reports the gateway its session's requests go through (issue #813).
+  ...brought('request', 6, '0.1.38', {
+    'gateway': "A session's adapter says which gateway its model requests go through now, as when pi changes model.",
+    'relay-gateways': "A parent's agent_list asks the daemon on a child's machine which gateway each child there reports.",
+  }, [815]),
+  // A child that crosses machines takes its own child list with it (issue
+  // #817). A daemon that predates the request answers unknown_type, and the
+  // crossing of a child that has children is refused before anything moves.
+  ...brought('request', 6, '0.1.38', {
+    'crossing-tree': "A teleport or a move of a child that has children of its own hands their list and relay records to the destination.",
+  }, [818]),
+  // Only the daemon that serves a parent may refuse a far child's report for
+  // good (issue #819). A daemon that predates the fields answers as it always
+  // did, which is the one pairing the owner rule cannot settle.
+  ...brought('argument', 6, '0.1.38', {
+    'relay-subscribe.owner': "A parent's daemon names the parents whose registry it serves, so the machine that keeps the child learns which daemon may refuse its report.",
+    'relay-ack.owner': 'A daemon answering a relayed report says whether it serves the parent, so a refusal from the machine the parent left leaves the entry waiting for the daemon that serves it.',
+  }, [820]),
   // A parent's agent_stop of a child on another machine asks that machine's
   // daemon for the departure check before it closes anything (issue #717). A
   // far daemon that predates it has no workflows to stop, so the parent skips it.
@@ -681,6 +715,13 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.36', {
     cron: '`bellwether cron list`, `remove` and `resume` read and end every job on the machine, and resume a paused one, through the daemon, which tells the owner that a person acted.',
   }, [763]),
+  // A job may tick the session that set it, or one of its children, and end
+  // or replace that agent (issue #809). A daemon from before would start a
+  // spawning job instead, so the client refuses each argument by name.
+  ...brought('argument', 6, '0.1.38', {
+    'cron_add.target': 'A job ticks the session that set it, or one of its own children, instead of starting agents of its own.',
+    'cron_add.respawn': 'A target job starts one replacement once its agent has ended.',
+  }, [PR_SCHEDULE_SELF]),
 ];
 
 /**

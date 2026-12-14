@@ -24,7 +24,7 @@
 import { heldByAdoption, refusal as authorityRefusal } from './authority.ts';
 import { unreadBrief } from './brief-history.ts';
 import { withChildLock } from './child-lock.ts';
-import { holderOf, requireSession, sessionIfWhole } from './holder.ts';
+import { holderOf, requireSession, sessionIfWhole, otherHolder } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { localMachineId } from './machine-identity.ts';
 import { isMoving } from './move-plan.ts';
@@ -121,7 +121,7 @@ export function sessionName(record: ParentRecord): string {
   const known = own?.name ?? record.agentName;
   if (known) return known;
   const holder = holderOf(record);
-  return holder.kind === 'session' ? `${holder.harness} session ${record.id}` : `workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `${holder.harness} session ${record.id}` : otherHolder(holder);
 }
 
 

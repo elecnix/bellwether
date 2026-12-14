@@ -23,6 +23,7 @@ import { RelayOutbox } from '../../src/daemon/relay.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
+import { nameMachineHerdr } from '../fixtures/machine-herdr.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { tree } from '../fixtures/tree.ts';
 
@@ -189,6 +190,8 @@ async function fleetAndDoctor(t: test.TestContext, away: Away, args: string[] | 
   const herdr = await startFakeHerdr();
   t.after(() => herdr.stop());
   w.herdrSocket = herdr.socketPath;
+  // A machine with saved machines names its herdr in its machine file (issue #775).
+  nameMachineHerdr(t, { socket: herdr.socketPath });
   // The daemon the relay starts on child-box dials this case's fake herdr, never the operator's.
   const machinesFile = path.join(w.ssh.dir, 'machines.json');
   const machinesOnDisk = JSON.parse(fs.readFileSync(machinesFile, 'utf8')) as Record<string, { env?: Record<string, string> }>;
@@ -289,6 +292,8 @@ test('an unknown --unreachable level is refused by name, before any check runs',
   const herdr = await startFakeHerdr();
   t.after(() => herdr.stop());
   w.herdrSocket = herdr.socketPath;
+  // A machine with saved machines names its herdr in its machine file (issue #775).
+  nameMachineHerdr(t, { socket: herdr.socketPath });
   const result = await doctor(w, ['--unreachable', 'sometimes']);
   assert.notEqual(result.status, 0, result.stdout);
   assert.match(result.stderr, /--unreachable/);

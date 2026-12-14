@@ -7,6 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { herdrBinary } from './herdr-bin.ts';
 import { HerdrClient, type HerdrConnection, type HerdrDialer } from './herdr-client.ts';
+import { readMachineConfig } from './machine-file.ts';
 import { runRemoteBellwether, shellQuote } from './ssh.ts';
 
 /** The host a child runs on when no machine was named: this machine's herdr. */
@@ -118,8 +119,29 @@ export type MachineResolver = (selector: string) => Promise<MachineProfile>;
 /** Every saved herdr machine, as `herdr machine list --json` prints them. */
 export type MachineLister = () => Promise<MachineProfile[]>;
 
-/** Run `herdr machine list --json` with the herdr that locateHerdr finds, rather than whichever `herdr` this process's PATH holds (issue #186). */
+/**
+ * This machine's Bellwether names no herdr, so it has no saved machines
+ * (issue #775). herdr keeps them in its client state under the user's home,
+ * and only the machine file says that this user's herdr is the daemon's: a
+ * daemon under a scratch home, with no machine file, would otherwise read the
+ * operator's own list.
+ */
+export class NoMachineHerdr extends Error {
+  readonly file: string;
+  constructor(file: string) {
+    super(`Bellwether on this machine names no herdr in ${file}, so it has no saved herdr machines to reach another machine through. Run \`bellwether machine herdr --session NAME\` to name this machine's herdr.`);
+    this.name = 'NoMachineHerdr';
+    this.file = file;
+  }
+}
+
+/**
+ * Run `herdr machine list --json` with the herdr that locateHerdr finds, rather than whichever `herdr` this process's PATH holds (issue #186).
+ * It asks herdr only when the machine file names this machine's herdr, and then with this process's own environment (issue #775).
+ */
 export const listMachines: MachineLister = async () => {
+  const machine = readMachineConfig();
+  if (!machine.herdr) throw new NoMachineHerdr(machine.file);
   const herdr = await herdrBinary();
   return new Promise((resolve, reject) => {
     execFile(herdr, ['machine', 'list', '--json'], { timeout: 10_000 }, (error, stdout) => {

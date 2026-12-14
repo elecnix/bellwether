@@ -7,6 +7,7 @@
 // The child gets no address to call back on, because the parent's daemon
 // connects to it. Reading the child's last message goes over that same
 // connection, which the daemon's relay links hold.
+import type { GatewayReport } from './gateway.ts';
 import { DEFAULT_INACTIVE_MS } from './inactivity.ts';
 import { heldByAdoption, reclaimsFarRecord } from './authority.ts';
 import { harnessFor } from './harnesses/index.ts';
@@ -89,8 +90,10 @@ export interface RemoteOps {
   cleanup(child: ChildRecord): Promise<void>;
   /** The child's last assistant message, read on its own machine, or undefined when it has none. */
   lastMessage(child: ChildRecord): Promise<string | undefined>;
+  /** The gateway each of these children's sessions on a machine reports (issue #813). */
+  gateways?(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>>;
   /** Ask the pane's machine to record an adoption, or say who already watches the pane there. Absent when the session holds no relay. */
-  claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string } }>;
+  claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string }; gateway?: GatewayReport }>;
   /** Ask the child's machine to restart the child there. Absent when the session holds no relay. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
   /** Ask the machine that holds a knowledge entry to resume it as a consultation there (issue #501). Absent when the session holds no relay. */
@@ -191,8 +194,10 @@ export function installedThere(registration: Pick<RemoteRegistration, 'version' 
 /** Reads a remote child's transcript over the connection its machine already has open. */
 export interface RemoteReader {
   lastMessage(child: ChildRecord): Promise<string | undefined>;
+  /** Ask a machine which gateways its children's sessions report, over the same connection. */
+  gateways?(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>>;
   /** Record an adoption on the pane's machine, over the same connection. */
-  adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string } }>;
+  adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string }; gateway?: GatewayReport }>;
   /** Restart a child on its own machine, over the same connection. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
   /** Resume a knowledge entry as a consultation on the machine that holds it (issue #501). */
@@ -321,6 +326,10 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     async lastMessage(child) {
       if (!reader) throw new Error(`this session holds no connection to machine ${child.host}`);
       return reader.lastMessage(child);
+    },
+    async gateways(host, childIds, timeoutMs) {
+      if (!reader?.gateways) throw new Error(`this session holds no connection to machine ${host}`);
+      return reader.gateways(host, childIds, timeoutMs);
     },
     async claim(host, claim) {
       if (!reader?.adopt) throw new Error(`this session holds no connection to machine ${host}`);

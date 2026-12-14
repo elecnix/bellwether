@@ -5,7 +5,7 @@
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
 import { binariesLines } from './core/machine-binaries.ts';
-import { placementLines } from './core/herdr-link.ts';
+import { ownPaneFields, placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
@@ -74,7 +74,7 @@ import { describeIntegrations, integrationOf, listIntegrations } from './core/he
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
 import { dropStagedCross, movedSessionLines } from './core/parent-crossing.ts';
 import { runRemoteBellwether } from './core/ssh.ts';
-import { resolveMachine } from './core/machine.ts';
+import { NoMachineHerdr, resolveMachine } from './core/machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
@@ -660,7 +660,7 @@ function unreadMachine(failure: Error | undefined): string {
  * for it does, and the relay's own line carries the detail once it printed
  * one (issue #511).
  */
-async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, warned: Set<string>, lister: MachineLister = listMachines): Promise<number> {
+async function checkMoves(socket: string, unreachable: UnreachableLevel, warned: Set<string>, lister: MachineLister = listMachines): Promise<number> {
   let failures = 0;
   const budgetMs = MOVE_CHECK_BUDGET_MS;
   const signal = AbortSignal.timeout(budgetMs);
@@ -668,14 +668,16 @@ async function checkMoves(herdrSocket: string, unreachable: UnreachableLevel, wa
   try {
     hosts = await within(knownHosts(lister), signal, budgetMs);
   } catch (error) {
-    console.log(`  info  move: the saved herdr machines could not be listed (${(error as Error).message}), so only this machine is checked`);
+    // A machine file that names no herdr is a finding about this machine, not a failed listing (issue #775).
+    if (error instanceof NoMachineHerdr) console.log(`  info  move: ${error.message} Until then only this machine is checked.`);
+    else console.log(`  info  move: the saved herdr machines could not be listed (${(error as Error).message}), so only this machine is checked`);
     hosts = [LOCAL_HOST];
   }
   const children = listParents().flatMap((parent) => parent.children).filter((child): child is ChildRecord & { harness: MovableHarness } => !child.exitedAt && harnessNamed(child.harness)?.movable === true);
   const endpointFor = moveEndpoints(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal });
   const probes = new Map<string, ProbeResult | Error>();
   // herdr's integrations on each machine, from the integration.list call a move makes there, beside the probe.
-  const clientFor = machineClients(new HerdrClient({ socketPath: herdrSocket }), resolveMachine, { probe: sshFarSessionProbe(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal }) });
+  const clientFor = machineClients(new HerdrClient({ socketPath: socket }), resolveMachine, { probe: sshFarSessionProbe(undefined, { timeoutMs: MOVE_CHECK_CALL_MS, signal }) });
   const integrations = new Map<string, Map<string, string> | Error>();
   const readIntegrations = async (host: string): Promise<void> => {
     try {
@@ -943,7 +945,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
   { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
   { verb: 'move-probe', text: '  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH' },
-  { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon   the machine side of a parent session\'s crossing (issue #383): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
+  { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon|crossing-tree   the machine side of a parent session\'s crossing (issue #383) and of a child\'s own list (issue #817): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
 ];
 
 const HELP_REGISTRY: HelpLine[] = [
@@ -1137,7 +1139,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
     paneId: parent.paneId,
     workspaceId: parent.workspaceId,
     depth: parent.depth,
-    herdrSocket: resolveSocketPath({ socketPath: str(flags, 'socket'), session: str(flags, 'session') }),
+    ...ownPaneFields(resolveSocketPath({ socketPath: str(flags, 'socket'), session: str(flags, 'session') })),
   }, { log: (message) => console.error('[bellwether]', message) });
 
   if (command === 'watch') {
@@ -1251,8 +1253,8 @@ async function resumeCommand(target: string | undefined, flags: Flags): Promise<
   if (!target) throw new Error('resume needs a session: its registry id, its session id or the pane it last ran in. `bellwether doctor` lists each session whose pane is gone.');
   try {
     // Without a flag, the daemon resumes in the session its machine file names (issue #504).
-    const herdrSocket = str(flags, 'herdr-socket') || str(flags, 'session') ? resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }) : undefined;
-    console.log(await daemonResume({ target, ...(herdrSocket ? { herdrSocket } : {}), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
+    const ownSocket = str(flags, 'herdr-socket') || str(flags, 'session') ? resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }) : undefined;
+    console.log(await daemonResume({ target, ...ownPaneFields(ownSocket), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
     return 0;
   } catch (error) {
     console.error(`bellwether resume: ${(error as Error).message}`);
@@ -1371,7 +1373,7 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
             ...(from ? { from } : {}),
             ...(paneId ? { paneId } : {}),
             ...(childId ? { childId } : {}),
-            herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }),
+            ...ownPaneFields(resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') })),
             ...(label ? { label } : {}),
           },
           { log: (message) => console.error('[bellwether]', message) },
@@ -1428,7 +1430,7 @@ async function adoptCommand(argv: string[]): Promise<number> {
       ...(process.env['HERDR_WORKSPACE_ID'] ? { workspaceId: process.env['HERDR_WORKSPACE_ID'] } : {}),
       ...(str(flags, 'name') ? { name: str(flags, 'name') as string } : {}),
       ...(str(flags, 'machine') ? { machine: str(flags, 'machine') as string } : {}),
-      herdrSocket: resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }),
+      ...ownPaneFields(resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') })),
     });
     console.log(text);
     return 0;
@@ -1504,7 +1506,7 @@ async function claudeHook(argv: string[]): Promise<number> {
       paneId: process.env['HERDR_PANE_ID'],
       workspaceId: process.env['HERDR_WORKSPACE_ID'],
       depth: Number.parseInt(process.env['BELLWETHER_DEPTH'] ?? '0', 10) || 0,
-      herdrSocket: resolveSocketPath(),
+      ...ownPaneFields(resolveSocketPath()),
       childId,
     }, { spawn: false, timeoutMs: 5_000, ...(process.env['BELLWETHER_DAEMON_SOCKET'] ? { socketPath: process.env['BELLWETHER_DAEMON_SOCKET'] } : {}), log: (message) => console.error('[bellwether]', message) });
     await daemon.tool(PROMPT_NOTICE, { ...dialog, source: 'claude-code' });
@@ -1726,7 +1728,7 @@ async function moveVerb(verb: MoveVerb): Promise<number> {
 }
 
 /** The machine side of a parent session's crossing, which the source's daemon runs here over SSH (issue #383). */
-const CROSSING_VERBS = ['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon'] as const;
+const CROSSING_VERBS = ['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon', 'crossing-tree'] as const;
 type CrossingVerb = (typeof CROSSING_VERBS)[number];
 
 export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): Promise<unknown> {
@@ -1769,6 +1771,9 @@ export async function serveCrossingVerb(verb: CrossingVerb, request: unknown): P
       const record = readParent(String(body['parentId'] ?? ''));
       return { state: record ? (record.releasedAt ? 'released' : 'live') : 'none' };
     }
+    case 'crossing-tree':
+      // The daemon runs the step, because the registry it changes is the daemon's.
+      return JSON.parse(await daemonCrossing({ type: 'crossing-tree', request: body['request'] }) || '{}');
     case 'crossing-abandon':
       dropStagedCross(String(body['parentId'] ?? ''));
       return { dropped: true };

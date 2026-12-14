@@ -77,7 +77,7 @@ test('two jobs of one owner cannot share a name, and a name is short and plain',
   assert.equal(addJob(store, draft({ name: 'five', schedule: { every: '5m' } }), AT).nextDueAt, '2026-12-04T15:05:00.000Z');
   assert.throws(() => addJob(store, draft({ name: 'never', schedule: { cron: '0 0 31 2 *', zone: 'UTC' }, until: '2026-12-20T00:00:00.000Z' }), AT), /never comes due before/);
   assert.throws(() => addJob(store, draft({ name: 'often', schedule: { cron: '* * * * *', zone: 'UTC' } }), AT), /under five minutes/);
-  assert.throws(() => addJob(store, draft({ name: 'long', until: '2027-06-01T00:00:00.000Z' }), AT), /more than 30 days/);
+  assert.equal(addJob(store, draft({ name: 'long', until: '2027-06-01T00:00:00.000Z' }), AT).until, '2027-06-01T00:00:00.000Z', 'a dated end may be any future date (issue #809)');
 });
 
 test('a tick appends its history, moves the next due time past the tick, and keeps the last fifty', () => {

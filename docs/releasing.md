@@ -10,15 +10,17 @@ npm run release -- 0.1.5    # tap, pin, site
 
 The run goes through these steps in order:
 
-1. The script opens a pull request that moves the version, and merges it once CI passes.
+0. Before the run, write the version's notes in a draft GitHub release titled `v<version>`. The body links each pull request it describes by its full URL.
+1. The script reads that draft and puts its body in a pull request that moves the version. It merges the pull request once CI passes.
 2. A tarball of the merged commit gets installed twice, to prove it installs.
 3. Then the tag `v<version>` goes out at that commit.
 4. Next, the `release` workflow stages the tagged commit on npm, with provenance. That run also builds the Claude Code plugin's tree from that commit and publishes it to the `plugin` branch, tagged `plugin-v<version>`.
-5. Once the account owner approves the staged version, npm serves it.
-6. The Homebrew formula moves to it. Then an install from `plugin-v<version>`, with no `node_modules`, has to start the plugin's server before the Claude Code marketplace pin moves to that tag.
-7. Last, the documentation site shows the version.
+5. Once the npm and plugin jobs pass, the workflow publishes the draft GitHub release from the body of the merged release pull request. It refuses when the draft and the pull request differ.
+6. Once the account owner approves the staged version, npm serves it.
+7. The Homebrew formula moves to it. Then an install from `plugin-v<version>`, with no `node_modules`, has to start the plugin's server before the Claude Code marketplace pin moves to that tag.
+8. Last, the documentation site shows the version.
 
-A release ends only once npm serves the version and the tag `plugin-v<version>` exists. Its `plugin.json` must declare the version, and an install from it must start the plugin's server. The marketplace pin must name that tag and its commit, and the site must show the version. [The plugin branch](#the-plugin-branch) gives the plugin's part.
+A release ends only once npm serves the version, the tag `plugin-v<version>` exists and GitHub publishes the release. Its `plugin.json` must declare the version, and an install from it must start the plugin's server. The marketplace pin must name that tag and its commit, and the site must show the version. [The plugin branch](#the-plugin-branch) gives the plugin's part.
 
 ## Running it over SSH
 
@@ -37,6 +39,8 @@ The trust allows `npm stage publish` and no direct publish, as npm advises, so e
 The workflow starts when a tag that matches `v*` reaches GitHub. A `plugin-v*` tag doesn't match it. It refuses a tag whose version differs from `package.json` or `.claude-plugin/plugin.json`, and a tagged commit that `origin/main` doesn't carry.
 
 The workflow then runs `npm ci` and stages the version with npm 12, because trusted publishing needs npm 11.5.1 or later. When npm already serves the version, the workflow stages nothing and passes, so a rerun after the approval is safe. Last, it reads `npm view` every 10 seconds for up to a minute. A staged version that npm doesn't serve yet still ends the run green, with a notice that gives the approval page, the stage line from npm's output, and the rerun to start after the approval.
+
+The `github-release` job runs after the npm and plugin jobs. `scripts/release-publish.ts` finds the merged pull request whose head is `release/<version>` and whose merge commit is the tagged commit. It reads the draft release and requires the same tag, the title `v<version>` and a nonempty body. When the draft body and the pull request body differ only in line endings or trailing blank space, it publishes the pull request body. Any other difference refuses by name, and the release stays a draft.
 
 Renaming the workflow file stops every publish until the trust on npmjs.com specifies the new file.
 
@@ -70,7 +74,7 @@ Each run reads where the release stands, then takes it to the end:
 
 3. While a pull request from `release/<version>` is open, the script waits for its CI with `gh monitor`. Once every check passes, it squash-merges. A failing check stops it and leaves the pull request open.
 
-4. With none of those in place, the script refuses a checkout with uncommitted changes, and an `origin/main` whose last `ci` run didn't pass. Next, it creates the `release-<version>` worktree from `origin/main` and runs `npm ci`. It then stops on any pull request merged since the last release that has no line, as [Each merged pull request needs a line](#each-merged-pull-request-needs-a-line) describes. After that it checks that Vale runs and that the vendored prose styles are complete, then runs typecheck, the three test tiers and `doctor`. The integration tier builds the plugin's tree from `src/` and starts its server from a copy with no `node_modules`, so a change that breaks the plugin fails there. Then it bumps the version in `package.json` and `package-lock.json` and pushes `release/<version>` with a pull request. From there, it continues as in step 3.
+4. With none of those in place, the script first reads the draft GitHub release and refuses a missing draft, a published release, a tag or title other than `v<version>`, and an empty body. It also refuses an open `release/*` pull request, so one reviewed body waits at a time. Then it refuses a checkout with uncommitted changes, and an `origin/main` whose last `ci` run didn't pass. Next, it creates the `release-<version>` worktree from `origin/main` and runs `npm ci`. It stops on any pull request merged since the last release that the draft body does not link, as [Each merged pull request needs a link](#each-merged-pull-request-needs-a-link) describes. After that it checks that Vale runs and that the vendored prose styles are complete, then runs typecheck, the three test tiers and `doctor`. The integration tier builds the plugin's tree from `src/` and starts its server from a copy with no `node_modules`, so a change that breaks the plugin fails there. Then it bumps the version in `package.json` and `package-lock.json` and pushes `release/<version>` with a pull request whose body is the draft body. From there, it continues as in step 3.
 
    The prose gate in the unit tier needs Vale and the styles that `.vale.ini` applies. Git holds the styles under `.github/vale/styles`, so a new worktree has them and nothing downloads a rule. `scripts/check-vale-styles.sh` checks the copy before the tests start. When Vale doesn't run or a style directory has no rules, the run stops there, and its error says what to install or restore.
 
@@ -115,20 +119,28 @@ Compare extracted trees instead of hashes. Unpack the registry's tarball beside 
 
 The formula's `sha256` is the hash of the tarball npm serves, because `brew install` fetches that URL. A hash from a local pack would point at an artifact the registry does not have.
 
-## The release pull request's description
+## The release body comes from a draft GitHub release
 
-`prBody` in `scripts/release.ts` writes the description of the release pull request from four parts, in this order:
+A version's notes live in its draft GitHub release, not in this repository. Before the release run, create that draft:
 
-1. The version it moves to, and the release before it.
-2. A list headed "What <version> changes", with one line for each note under `release-notes/<version>/`. Each line gives the note's text and the pull requests that brought it, in the order they merged.
-3. A list headed "What <version> adds to the protocol", with one line for each entry of `FEATURES` whose `version` is the version released. Tools come first, then requests, notices and arguments. A harness entry with `since` counts as the argument `agent_spawn.kind=<kind>`, so a new harness appears in its release.
-4. Whether the daemon protocol moves, with the steps for a protocol change when it does.
+```sh
+gh release create v0.1.38 --draft --title v0.1.38 --notes-file notes.md
+```
 
-A reader learns what the release does before what it adds to the wire. When a list would be empty, the description says so in one line. The script reads the notes and the table from the `release-<version>` worktree, so the lists match the commit it releases.
+Describe the change in the body: what someone can now do, and what now happens. Link each pull request the body describes by its full URL:
 
-Each note and each entry's `summary` is one paragraph, and the line repeats it. `npm run check:prose` lints the description for every version a note or the table names, so a note that fails Vale fails the `prose` job before it can fail a release. `test/unit/release.test.ts` fails when the description for a version leaves out an entry recorded under it.
+```markdown
+- A parent can now do an example thing.
+  ([#123](https://github.com/elecnix/bellwether/pull/123))
+```
 
-## Each merged pull request needs a line
+At the start, the script reads the draft once, when it opens the release pull request, and copies that body verbatim into the pull request. Reviewers then read that description as the text that publishes. A generated section never joins the body. When the workflow publishes, it reads the draft again and refuses when the two differ, apart from line endings and trailing blank space. If you edit the draft after the pull request opens, update the pull request body too.
+
+A missing draft stops the run, and so does a published release, a tag or title other than `v<version>`, and an empty body. Every refusal specifies the release and says that it pushed and published nothing. The script never falls back to pull request titles or commit subjects, so an empty release cannot publish by accident.
+
+A `pr-body` prose check reads that description, as it reads any other. Its findings arrive in a comment on the pull request and do not block the merge. Vale's `prose` job checks the pages under `docs/`, not the release body.
+
+## Each merged pull request needs a link
 
 The 0.1.7 description listed four wire entries but left out three changes a person would want to read about:
 
@@ -138,63 +150,39 @@ The 0.1.7 description listed four wire entries but left out three changes a pers
 
 None of them was a wire feature, so nothing prompted an entry ([#157](https://github.com/elecnix/bellwether/issues/157)).
 
-Before its gates, the script lists the pull requests merged into `origin/main` since the commit that set `package.json` to the previous release. Main takes squash merges, so the number at the end of each first-parent subject names the pull request. Each one's labels come from `gh pr view`. The release stops when a pull request has neither of these:
+Before its gates, the script lists the pull requests merged into `origin/main` since the commit that set `package.json` to the previous release. Main takes squash merges, so the number at the end of each first-parent subject names the pull request. Each one's labels come from `gh pr view`. The release stops when a pull request has none of these:
 
-- a note under `release-notes/<version>/` for a change in what Bellwether does, or the `prs` of a `FEATURES` entry for a tool, request, notice or argument;
+- a link to it in the draft release body, in the full form `https://github.com/elecnix/bellwether/pull/<number>`;
+- the `prs` of a `FEATURES` entry for a tool, request, notice or argument under this version;
 - the `release-note: none` label, for a change a person would not read about. Examples are a test fix, a typo, a dependency bump and a fix to the release tooling.
 
-The error lists each such pull request with its title and how to add either one. It stops before any push or tag, so notes go in through a pull request of their own, never mid-release.
+The error lists each such pull request with its title, and gives the draft command that adds its link and the label command. It stops before any push or tag.
 
 ### A pull request that merges during the gates
 
-GitHub squash-merges the release branch into `origin/main` as main stands at that moment. A pull request that merged while the gates ran goes out in the release, although the check before the gates never saw it ([#211](https://github.com/elecnix/bellwether/issues/211)). So the script checks again before it pushes the tag. It lists the pull requests from the previous release commit up to the release commit, and reads the notes and `FEATURES` on `origin/main` as it stands then. When one of them has neither a line nor the label, the release stops before the tag. Add a note under `release-notes/<version>/` whose front matter names that pull request, or give it the label, then run the script again.
+GitHub squash-merges the release branch into `origin/main` as main stands at that moment. A pull request that merged while the gates ran goes out in the release, although the check before the gates never saw it ([#211](https://github.com/elecnix/bellwether/issues/211)). So the script checks again before it pushes the tag. It lists the pull requests from the previous release commit up to the release commit, and reads the release pull request body, which the workflow publishes. When one pull request has no link there and no `FEATURES` entry, the release stops before the tag.
 
-### A note under a published version
+Link that pull request in both the draft release and the release pull request body, or give it the `release-note: none` label. A wire change can instead name its pull request in `FEATURES`. Then run the script again.
 
-Both checks also stop on a note added since the previous release under that version or an older one, when that version's release commit doesn't carry the change. npm already serves that version, so no release would list the note, and a label on its pull request would hide it. The error lists each such file with the reason. Move it under the version you release.
+### A draft edited after review
 
-A note stays under its version when its front matter lists each pull request it describes, and the commit that set that version has all of them as ancestors. [#206](https://github.com/elecnix/bellwether/pull/206) moved the notes that 0.1.7 to 0.1.9 had published into files after 0.1.9, and each of those lists pull requests that merged before its version's release. The check reads that ancestry from git, never from a date, because a squash merge keeps its author's date and a rebase moves it.
-
-A note with no `prs:` belongs to the pull request that added it. That pull request merged after the previous release, so leaving the front matter out never gets a note past the check.
+Editing the draft after the release pull request opens does not change the reviewed body. The `github-release` job compares the two bodies before it publishes, and it specifies the draft and the pull request when they differ. It publishes nothing, and the release stays a draft. Restore one body from the other, then rerun the workflow.
 
 ### A pull request that deletes another's record
 
 Suppose a commit has the current `main` as its parent but contains the tree of an older checkout. Its squash merge writes that older tree over `main`, which deletes every pull request merged since then. Nothing in CI fails. Each deleted feature took its tests with it, and what remains still compiles. `e16cc52`, the squash of [#289](https://github.com/elecnix/bellwether/pull/289), deleted three merged pull requests this way ([#296](https://github.com/elecnix/bellwether/issues/296)).
 
-The `merged-work` check fails a pull request whose diff against its merge base deletes a file under `release-notes/` or removes an entry from `FEATURES`. That diff starts at the merge base, so a branch behind `main` passes, and a note the pull request added itself never shows as deleted. Run `npm run check:merged-work -- --base origin/main` to get the same answer locally.
+The `merged-work` check fails a pull request whose diff against its merge base removes an entry from `FEATURES`. That diff starts at the merge base, so a branch behind `main` passes, and an entry the pull request added itself never shows as removed. Run `npm run check:merged-work -- --base origin/main` to get the same answer locally.
 
 To remove merged work on purpose, a person applies the `removes-merged-work` label and writes the reason in the description.
 
-The check reads only these two records. A reverted code change with no note or entry passes it, as does a deletion of something that has neither. It runs only on a pull request, so a commit pushed or merged outside one never meets it.
-
-## A note is a file of its own
-
-A change in behavior adds one file, `release-notes/<version>/<name>.md`, in its own pull request. Its one paragraph says what someone can now do, or what now happens. Name it after the change, in lowercase letters, digits, dots and hyphens:
-
-```markdown
-Doctor gives each SSH call of its move check 6 s, and reports a machine that does not answer in time as unknown.
-```
-
-The note doesn't need the pull request's number, which doesn't exist while you write it. Main takes squash merges, so the commit that adds the file ends with `(#N)`, and the release reads the number from that commit. A later edit to the file keeps it on the pull request that added it.
-
-A note that a later pull request adds, for a change that merged without one, names that change in front matter. Otherwise the release would credit the note to the later pull request:
-
-```markdown
----
-prs: [181]
----
-A spawn counts a brief taken once the child's model begins a turn on it or reads it.
-```
-
-Front matter also covers a note for several pull requests, and a note moved to another version's directory, because git records a move as a rename rather than an addition.
-
-Until 0.1.9, every note was a line in one array in `src/daemon/features.ts`. Each pull request appended to its end, so two pull requests open together conflicted on adjacent lines. One pull request merged `main` three times in twenty minutes for that reason, and each merge cost a full CI run ([#182](https://github.com/elecnix/bellwether/issues/182)). Each pull request now adds a file of its own, and git merges them without a conflict. `test/unit/release-notes.test.ts` shows both against a real repository. The entries already recorded moved to files that name their pull requests in front matter.
+The check reads the `FEATURES` table. A reverted code change with no entry passes it, as does a deletion of something that has none. It runs only on a pull request, so a commit pushed or merged outside one never meets it.
 
 ## A release that changes the daemon protocol
 
 Changing `DAEMON_PROTOCOL` in `src/daemon/protocol.ts` needs a new entry in `PROTOCOL_HISTORY` beside it. The entry says whether the change breaks the protocol before it. A daemon serves every protocol back to the newest breaking entry, so a change that only adds doesn't drop any session.
 
-`npm run release` compares the value with the published `latest`, and flags a change in the release pull request and in the line it prints before the tag push. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it and the release pull request lists it under its version.
+`npm run release` compares the value with the published `latest`, and prints a notice before the tag push when it moves. Prefer an additive change, which doesn't need a new number. A new request or tool still gets an entry in `src/daemon/features.ts`, with the protocol and release that bring it, the pull request, and a one-sentence summary, so a newer session can name it when an older daemon refuses it. The draft release body also links its pull request, like any other change.
 
 The tag stages a release as soon as it reaches GitHub, and the owner's approval publishes it. Before the owner approves it, the releasing agent does this:
 

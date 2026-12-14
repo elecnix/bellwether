@@ -36,6 +36,40 @@ export function ownPaneHerdr(hello: { herdrSocket?: string }): string | undefine
   return hello.herdrSocket;
 }
 
+/** The shape of anything that may name a session's own pane's herdr: a hello, a request, a record. */
+export interface OwnPane {
+  herdrSocket?: string;
+}
+
+/** What names a session's own pane: a socket path, or a hello, a request or a record that may carry one. */
+export type OwnPaneSource = string | OwnPane | undefined;
+
+/**
+ * The third question, the write side of the second: the fields that write
+ * down which herdr a session's own pane is in, into a hello, a request or a
+ * record, so that ownPaneHerdr and the children's rule read it back. A socket
+ * path always writes the field; a hello or a record writes it only when it
+ * names one. Every writer takes the fields from here, so no module outside
+ * this one names the field to read it or to decide by it.
+ */
+export function ownPaneFields(source: string): { herdrSocket: string };
+export function ownPaneFields(source: OwnPaneSource): { herdrSocket?: string };
+export function ownPaneFields(source: OwnPaneSource): { herdrSocket?: string } {
+  if (typeof source === 'string') return { herdrSocket: source };
+  const socket = source ? ownPaneHerdr(source) : undefined;
+  return socket ? { herdrSocket: socket } : {};
+}
+
+/**
+ * The herdr a workflow's holder reports as its own pane's. A holder has no
+ * pane: its record keeps the herdr chosen for its owner's children when the
+ * workflow started, and a record from before that keeps none, so its owner's
+ * own pane stands in.
+ */
+export function workflowHolderPane(holder: { herdrSocket?: string }, owner: { herdrSocket?: string } | undefined): string | undefined {
+  return ownPaneHerdr(holder) ?? (owner ? ownPaneHerdr(owner) : undefined);
+}
+
 /** Why the herdr was chosen, which a spawn's reply and doctor say when it differs from the hello's. */
 export type LinkSource = 'children' | 'hello' | 'machine-file';
 

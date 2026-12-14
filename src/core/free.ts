@@ -22,7 +22,7 @@ import { firstPlacement } from './placement.ts';
 import { firstTurn } from './turn.ts';
 import { withChildLock } from './child-lock.ts';
 import { unreadBrief } from './brief-history.ts';
-import { holderOf, sessionIfWhole } from './holder.ts';
+import { holderOf, sessionIfWhole, otherHolder } from './holder.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
@@ -292,7 +292,7 @@ function ownName(record: ParentRecord): string {
   const own = record.childId ? localParentOf(record.childId)?.child.name : undefined;
   if (own) return own;
   const holder = holderOf(record);
-  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : `workflow ${holder.workflowId}`;
+  return holder.kind === 'session' ? `${holder.harness} session ${holder.session}` : otherHolder(holder);
 }
 
 
@@ -694,6 +694,14 @@ export interface PeerHooks {
  */
 export const PEER_FANOUT_MS = 15_000;
 
+/**
+ * A far daemon's refusal, worded so a reader does not take it for this
+ * machine's own: "this machine" is the one the message crossed to (issue #823).
+ */
+function farWording(reason: string, host: string): string {
+  return reason.replace(/^this machine holds no running child/, `machine ${host} holds no running child`);
+}
+
 /** Who sends a peer message: the sender's address, its registry id here, and its name. */
 export interface PeerSelf {
   address: string;
@@ -813,7 +821,7 @@ export async function peerSend(hooks: PeerHooks, self: PeerSelf, to: string, tex
       answer = await hooks.relayPeer(entry.host as string, self.registryId, entry.address, message, { from: self.address, token: entry.token });
     }
     // A peer's pane is not the sender's to type into, so a message the session did not take stops here.
-    if (!answer?.delivered) throw new Error(`${entry.name}'s session did not take the message: ${answer?.reason ?? 'no session answered'}. Nothing was typed, because a peer's pane is not yours.`);
+    if (!answer?.delivered) throw new Error(`${entry.name}'s session did not take the message: ${answer?.reason ? farWording(answer.reason, how) : 'no session answered'}. Nothing was typed, because a peer's pane is not yours.`);
     if (answer.unanswered) return `Sent to ${entry.name}: pushed to ${entry.name}'s session as message ${id}, which ${answer.unanswered.replace(/^its session /, '')}. Nothing was typed.`;
     return `Sent to ${entry.name}: ${entry.name}'s session took it as message ${id}${answer.via && answer.via !== 'session' ? `, through ${answer.via}` : ''}${how !== LOCAL_HOST ? ` on machine ${how}` : ''}.`;
   }
@@ -847,7 +855,7 @@ async function linkedSend(hooks: PeerHooks, self: PeerSelf, entry: PeerEntry, me
     if (!hooks.relayPeer) throw new Error(`${entry.name} runs on machine ${host}, and this session holds no relay link to reach it. Nothing was sent.`);
     answer = await hooks.relayPeer(host, self.registryId, entry.address, message, { from: self.address, token: entry.token });
   }
-  if (!answer.delivered) throw new Error(`${entry.name} did not get the message: ${answer.reason.replace(/[.\s]+$/, '')}. Nothing was typed, because a peer's pane is not yours.`);
+  if (!answer.delivered) throw new Error(`${entry.name} did not get the message: ${farWording(answer.reason, host).replace(/[.\s]+$/, '')}. Nothing was typed, because a peer's pane is not yours.`);
   return `Sent to ${entry.name} (${entry.address}) as message ${message.id}${host === LOCAL_HOST ? '' : ` on machine ${host}`}: it reaches that session as an event at its next turn.`;
 }
 

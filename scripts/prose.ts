@@ -24,13 +24,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runsAsScript } from './entry.ts';
-import { prBody } from './release.ts';
-import { FEATURES } from '../src/daemon/features.ts';
-import { readNotes } from './release-notes.ts';
-
-// Each note as its file states it. A note that names no pull request lists
-// without a number here; the release reads it from the commit that added it.
-const BEHAVIORS = readNotes(path.resolve(import.meta.dirname, '..'));
 
 /** What the lint passes to Vale. A directory covers every page under it. */
 export const PROSE_PATHS = ['README.md', 'AGENTS.md', 'docs'] as const;
@@ -182,10 +175,11 @@ export function vale(root: string, args: string[], run: ValeRun = spawnVale): Va
 
 /**
  * Every alert at warning level or above, one per line, in the pages and in
- * each release description, and which runs did not finish. One run that did
- * not finish never stops the runs that follow it: an alert the gate can
- * still read is reported, and the pages it could not read are named apart
- * (issue #527).
+ * the signature cases, and which runs did not finish. One run that did not
+ * finish never stops the runs that follow it: an alert the gate can still
+ * read is reported, and the pages it could not read are named apart (issue
+ * #527). The release pull request's body is drafted in GitHub and checked by
+ * the pr-body job, so this gate reads no release description.
  */
 export function lint(root: string, run: ValeRun = spawnVale): { alerts: string[]; unfinished: string[] } {
   const alerts: string[] = [];
@@ -199,7 +193,6 @@ export function lint(root: string, run: ValeRun = spawnVale): { alerts: string[]
     }
   };
   collect(() => vale(root, ['--output=line', '--minAlertLevel=warning', ...PROSE_PATHS], run).stdout.split('\n').filter(Boolean));
-  collect(() => releaseBodyAlerts(root, run));
   collect(() => signatureFindings(root, undefined, run));
   return { alerts, unfinished };
 }
@@ -255,35 +248,6 @@ export function signatureFindings(root: string, config = path.join(root, '.vale.
   }
 }
 
-/** Each form the release pull request's description takes, by the file name its alerts carry. */
-export const RELEASE_BODIES: Record<string, string> = {
-  'release-body-protocol-moves.md': prBody('0.1.5', '0.1.4', { from: 3, to: 4 }, FEATURES, BEHAVIORS),
-  'release-body-protocol-stays.md': prBody('0.1.6', '0.1.5', undefined, FEATURES, BEHAVIORS),
-  'release-body-first-release.md': prBody('0.1.0', undefined, undefined, FEATURES, BEHAVIORS),
-  // One body per release that features.ts or a note names, so every summary passes Vale.
-  ...Object.fromEntries([...new Set([...FEATURES, ...BEHAVIORS].map((entry) => entry.version))].map((version) => [`release-body-features-${version}.md`, prBody(version, undefined, undefined, FEATURES, BEHAVIORS)])),
-};
-
-/**
- * The alerts at warning level or above in each release description, checked
- * as the pr-body check checks one: a copy named *.md, with the repository's
- * .vale.ini and no global configuration.
- */
-export function releaseBodyAlerts(root: string, run: ValeRun = spawnVale): string[] {
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-release-body-'));
-  try {
-    const files = Object.entries(RELEASE_BODIES).map(([name, body]) => {
-      const file = path.join(scratch, name);
-      fs.writeFileSync(file, body);
-      return file;
-    });
-    const { stdout } = vale(root, ['--no-global', `--config=${path.join(root, '.vale.ini')}`, '--output=line', '--minAlertLevel=warning', ...files], run);
-    return stdout.split('\n').filter(Boolean).map((line) => line.split(scratch + path.sep).join('scripts/release.ts prBody: '));
-  } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
-  }
-}
-
 /** The pages Vale read with the repository's configuration, and the tracked pages it did not read. */
 export function coverage(root: string, run: ValeRun = spawnVale): { checked: string[]; missing: string[] } {
   const ini = fs.readFileSync(path.join(root, '.vale.ini'), 'utf8');
@@ -319,10 +283,10 @@ function main(mode: string | undefined): number {
     // finish is still its own failure, and says nothing about the prose.
     if (unfinished.length > 0) throw new ValeUnfinished(unfinished);
     if (alerts.length > 0) {
-      console.error(`vale: ${alerts.length} alerts at warning level or above in ${PROSE_PATHS.join(', ')} and the release descriptions. Fix the prose; the level stays at warning.`);
+      console.error(`vale: ${alerts.length} alerts at warning level or above in ${PROSE_PATHS.join(', ')} or the signature cases. Fix the prose; the level stays at warning.`);
       return 1;
     }
-    console.log(`vale: no alerts in ${PROSE_PATHS.join(', ')} or in the ${Object.keys(RELEASE_BODIES).length} release descriptions, and the ${Object.keys(SIGNATURE_CASES).length} signature cases hold.`);
+    console.log(`vale: no alerts in ${PROSE_PATHS.join(', ')}, and the ${Object.keys(SIGNATURE_CASES).length} signature cases hold.`);
     return 0;
   }
   if (mode === 'coverage') {

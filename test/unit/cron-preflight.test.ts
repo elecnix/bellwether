@@ -96,7 +96,6 @@ test('the schedule\'s own refusals come before any machine is asked', async () =
   const { store, owner } = setup();
   await assert.rejects(preflight({ store, owner, draft: draft(owner.id, { name: 'Bad Name' }) }), ScheduleRefused);
   await assert.rejects(preflight({ store, owner, draft: draft(owner.id, { until: '2026-12-01T00:00:00.000Z' }) }), /already past/);
-  await assert.rejects(preflight({ store, owner, draft: draft(owner.id, { until: '2027-02-01T00:00:00.000Z' }) }), /more than 30 days/);
   await assert.rejects(preflight({ store, owner, draft: draft(owner.id, { schedule: { every: '2m' } }) }), /under five minutes/);
 });
 

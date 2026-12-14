@@ -18,6 +18,7 @@
 //      session still there, and leave a stopped one stopped as it was.
 //   6. Commit the copy, point the record, and so the relay, at the new host,
 //      and append the outcome to the policy's log.
+import { handTree, treeRefusals, type TreeDeps } from './child-tree.ts';
 import { noticeTaken, withMessagesOf } from './delivery.ts';
 import { authorityFor } from './authority.ts';
 import crypto from 'node:crypto';
@@ -38,10 +39,11 @@ import { holdsSession, resumeChild, sessionOf, type HarnessSession, type NoticeO
 import type { Inbox } from './send.ts';
 import type { ImportResult, ProbeResult, SessionBundle, WrittenFile } from './session-state.ts';
 import { harnessOf, herdrLink, type RegisterRemote } from './spawn.ts';
-import type { FarRoute } from './routes.ts';
+import { resolveRouteOn, routeOfAnyArgv, routesFor, type FarRoute } from './routes.ts';
+import { foregroundArgvOf } from './start-check.ts';
 import { processInfoOf } from './start-check.ts';
 import { teleportState, type TeleportRefusalInput, type TeleportState } from './teleport-plan.ts';
-import type { ChildRecord, Crossing } from './types.ts';
+import type { ChildRecord, ChildRoute, Crossing } from './types.ts';
 import { crossingFailed, relocated, runEnds, viewOf } from './incarnation.ts';
 import { placementLost } from './placement.ts';
 import { transcriptLeft } from './turn.ts';
@@ -109,6 +111,8 @@ export interface CarryDeps {
   resolveRemoteRoute?: FarRoute;
   /** Remove what a registration wrote on a machine the child left. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
+  /** The way to move the child list of a child that has children of its own (issue #817). */
+  tree?: TreeDeps;
   log?: (line: string) => void;
   /** How long the startup dialogs may take. Tests shorten it. */
   startupTimeoutMs?: number;
@@ -133,6 +137,8 @@ export interface CarryPlaces {
   state: TeleportState;
   /** The model change the carry made, when the destination does not offer the pair the session ran on. */
   model?: ModelChange;
+  /** The route the child runs on, which the destination starts it on too. */
+  route?: ChildRoute;
 }
 
 /** What agent_move and agent_teleport each decide on their own. */
@@ -264,15 +270,33 @@ async function probeOrRefuse(endpoint: ReturnType<EndpointFor>, request: Paramet
  * installed there.
  */
 export async function routeOnTarget(deps: Pick<CarryDeps, 'resolveRemoteRoute'>, child: Pick<ChildRecord, 'name' | 'kind' | 'route'>, target: string, verb: 'move' | 'teleport'): Promise<string | undefined> {
-  if (!child.route || target === LOCAL_HOST) return undefined;
+  if (!child.route) return undefined;
   const past = verb === 'move' ? 'moved' : 'teleported';
-  if (!deps.resolveRemoteRoute) return `${child.name} runs on route ${child.route.name}, which machine ${target} would resolve against its own routes file, and this daemon holds no connection to that machine to ask it.`;
+  if (target !== LOCAL_HOST && !deps.resolveRemoteRoute) return `${child.name} runs on route ${child.route.name}, which machine ${target} would resolve against its own routes file, and this daemon holds no connection to that machine to ask it.`;
   try {
-    await deps.resolveRemoteRoute(target, { name: child.name, kind: child.kind, via: child.route.name, ...(child.route.tier ? { model: child.route.tier } : {}), ...(child.route.keyFile ? { keyFile: child.route.keyFile } : {}), verb: past });
+    await resolveRouteOn(target, { name: child.name, kind: child.kind, via: child.route.name, ...(child.route.tier ? { model: child.route.tier } : {}), ...(child.route.keyFile ? { keyFile: child.route.keyFile } : {}), verb: past }, deps.resolveRemoteRoute);
     return undefined;
   } catch (error) {
     return (error as Error).message;
   }
+}
+
+/**
+ * The route a live child's pane runs under when its record names none, such as
+ * one adopted or started by hand (issue #814). The machine that runs it reads
+ * the launcher off the foreground command line against its own routes file, as
+ * a restart does. Without this, the destination would start the child bare.
+ */
+async function runningRoute(deps: Pick<CarryDeps, 'clientFor' | 'endpointFor'>, child: ChildRecord, source: string): Promise<ChildRoute | undefined> {
+  if (!child.paneId) return undefined;
+  const reply = await deps
+    .clientFor(source)
+    .then((client) => client.request('pane.process_info', { pane_id: child.paneId }))
+    .catch(() => undefined);
+  const argv = foregroundArgvOf(reply);
+  if (!argv.length) return undefined;
+  if (source === LOCAL_HOST) return routeOfAnyArgv(argv, routesFor(undefined));
+  return deps.endpointFor(source).probe({ harnesses: [], routeArgv: argv }).then((probe) => probe.route).catch(() => undefined);
 }
 
 export async function carryChild(deps: CarryDeps, parentId: string, request: CarryRequest, policy: CarryPolicy, preflight?: (checked: CarryPreflight) => void): Promise<CarryResult> {
@@ -293,6 +317,17 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
   return withChildLock(found.id, `${found.name} (child ${found.id})`, `${verb} to ${target}`, async () => {
     // Read the record again under the lock: a resume or a move that held it may have changed it.
     const child = readParent(parentId)?.children.find((entry) => entry.id === found.id) ?? found;
+    // The record says which route the child runs on before anything is decided, so
+    // the destination starts it on that route and a rollback does too (issue #814).
+    if (!child.route && teleportState(child) === 'live') {
+      const running = await runningRoute(deps, child, source);
+      if (running) {
+        child.route = running;
+        updateChild(parentId, child.id, (record) => {
+          record.route = running;
+        });
+      }
+    }
     const original: ChildRecord = structuredClone(child);
     const askedAt = new Date();
     const state = teleportState(child);
@@ -393,6 +428,10 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     // A workflow stays on its owner's machine (docs/design/workflows.md).
     const workflows = workflowsLeftBehind(child.name, where(source), sourceInfo?.workflows ?? []);
     if (workflows) refusals.push(workflows);
+    // A child with children of its own takes their list with it (issue #817).
+    const treeMove = { childId: child.id, ...(child.session ? { session: child.session.value } : {}), source, target };
+    const tree = deps.tree && unreachable.length === 0 ? await treeRefusals(deps.tree, treeMove, child.name) : undefined;
+    for (const text of tree?.refusals ?? []) if (!(request.acceptLoss && text.includes('pass accept_loss'))) refusals.push({ check: 'children', text });
     // Every reason arrives at once, in one fixed order, so a person fixes the
     // list once rather than meeting the next refusal on the next try.
     if (refusals.length) throw policy.refused(child.name, target, refusalText(refusals));
@@ -432,7 +471,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       bytes = result.bytes;
     };
     const settle = { childId: child.id, files: () => [...written.values()] };
-    const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}) });
+    const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}), ...(child.route ? { route: child.route } : {}) });
 
     // The mark keeps a resume, a restart and the watcher off the child while it
     // crosses, and tells a daemon that starts after this one stopped how far the
@@ -518,6 +557,8 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       started = resumed.child;
       notice = resumed.notice;
       stage = 'started';
+      // 5. The child list follows the session, or the whole carry is undone (issue #817).
+      if (deps.tree && tree?.children.length) await handTree(deps.tree, treeMove);
     } catch (error) {
       const failure = (error as Error).message;
       const plan = rollbackPlan(stage);

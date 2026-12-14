@@ -8,6 +8,7 @@
 // machine's daemon to record the adoption over the relay connection it holds.
 // That daemon knows both its own parents and the claims of parents on other
 // machines, so it decides whether someone already watches the pane.
+import type { GatewayReport } from './gateway.ts';
 import { socketOfClient } from './herdr-link.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { LOCAL_HOST, farSessionOf, machineNames } from './machine.ts';
@@ -75,6 +76,8 @@ export interface AdoptOptions {
    * report yet (issue #149).
    */
   sessionReach?: (paneId: string) => SessionReach;
+  /** The gateway the adapter connected from a pane on this machine reports (issue #813). */
+  sessionGateway?: (paneId: string) => GatewayReport | undefined;
   /** The handle to use for the child. Defaults to the agent's herdr name. */
   name?: string;
   /**
@@ -171,10 +174,10 @@ export function resumableAdoption(parent: Pick<ParentRecord, 'children'>, host: 
  * again. The turns the pane finished while nobody watched are not news, so
  * the next event is the end of the next turn, as at the adoption.
  */
-export function backInPane(entry: ChildRecord, pane: Pick<HerdrPane, 'paneId' | 'agentStatus' | 'completionSeq' | 'tabId' | 'workspaceId' | 'cwd'>, now = new Date().toISOString()): void {
+export function backInPane(entry: ChildRecord, pane: Pick<HerdrPane, 'paneId' | 'agentStatus' | 'completionSeq' | 'tabId' | 'workspaceId' | 'cwd'>, now = new Date().toISOString(), gateway?: GatewayReport): void {
   // Every field of the run before goes. herdr sees the harness run now, so
   // the start-window check has nothing left to find.
-  runStarts(entry, { paneId: pane.paneId, ...(pane.tabId ? { tabId: pane.tabId } : {}), ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.agentStatus, resumedAt: now, seenAt: now });
+  runStarts(entry, { paneId: pane.paneId, ...(pane.tabId ? { tabId: pane.tabId } : {}), ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.agentStatus, resumedAt: now, seenAt: now, gateway });
   clearRetirement(entry);
   // The process in the pane is not one Bellwether started, so runStarts, given no
   // launchedAt, leaves the parent holding the child by adoption again (issue #256).
@@ -380,6 +383,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   let messages: boolean | undefined;
   let farNext: NextStart | undefined;
   let farTaken: TakenFrom | undefined;
+  let farGateway: GatewayReport | undefined;
   let inDoubt: string | undefined;
   if (host === LOCAL_HOST) {
     reach = options.sessionReach?.(pane.paneId);
@@ -392,7 +396,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     if (decision.kind === 'take' && holder?.where === 'away') removeRelayRecord(holder.record.childId);
   } else {
     if (!options.claim) throw new Error(`This session holds no relay connection to machine ${host}, so it cannot ask that machine who watches pane ${pane.paneId}.`);
-    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom } | undefined;
+    let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom; gateway?: GatewayReport } | undefined;
     try {
       answer = await options.claim(host, { parentId: parent.id, childId: id, name, kind: pane.agent, paneId: pane.paneId, ...(pane.agentSessionId ? { session: pane.agentSessionId } : {}) });
     } catch (error) {
@@ -408,6 +412,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       id = answer.childId;
       reach = answer.session;
       messages = answer.messages;
+      farGateway = answer.gateway;
       farNext = answer.nextStart;
       farTaken = answer.takenFrom;
     }
@@ -431,7 +436,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     const from = earlier.paneId !== pane.paneId ? earlier.paneId : undefined;
     updateChild(parent.id, earlier.id, (entry) => {
       // The session runs in this pane now, wherever it ran before.
-      backInPane(entry, pane, now);
+      backInPane(entry, pane, now, host === LOCAL_HOST ? options.sessionGateway?.(pane.paneId) : farGateway);
       entry.name = name;
       if (doubt) adoptionInDoubt(entry, doubt);
       if (reach === 'none' && next) entry.noAdapter = noAdapterEntry(host, now, next);
@@ -458,7 +463,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     name,
     kind,
     harness,
-    ...firstRun({ paneId: pane.paneId, tabId: pane.tabId, host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: pane.cwd, session: pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? 'path' : 'id', value: pane.agentSessionId } : undefined, status: pane.agentStatus }),
+    ...firstRun({ paneId: pane.paneId, tabId: pane.tabId, host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: pane.cwd, session: pane.agentSessionId ? { kind: pane.agentSessionId.includes('/') ? 'path' : 'id', value: pane.agentSessionId } : undefined, status: pane.agentStatus, gateway: host === LOCAL_HOST ? options.sessionGateway?.(pane.paneId) : farGateway }),
     // Bellwether did not make the pane's workspace, so the child never owns it.
     ...firstPlacement({ at: now, workspaceId: pane.workspaceId }),
     ...acquired('adopt', doubt),

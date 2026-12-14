@@ -110,7 +110,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_send',
-    description: "Send a child a message. A claude, pi or omp child on this machine gets it in its session, through its own Bellwether channel or extension, as a message rather than typing: an idle child starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call, the same moment typed input would reach it. Any other child, a child on another machine, and a child whose Bellwether session does not take the message within 5 s get it typed into their pane through herdr's agent.prompt instead. The reply says which path carried it and why, and agent_list shows each message's path and whether the child's model has read it; a child that exits before reading a session message gets an exit event that names the message. herdr refuses a blocked child, so for one this returns the dialog and takes keys to answer it instead. A name that belongs to a peer, an agent one of you freed, takes text to that peer's session, and never to a pane; the reply opens by saying it is a peer, not your child, and gives the freeing and the address. Keys go nowhere for a peer, because keys go into a pane that is not yours. A live child of the same name takes the call.",
+    description: "Send a child a message. A claude, pi or omp child on this machine gets it in its session, through its own Bellwether channel or extension, as a message rather than typing: an idle child starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call, the same moment typed input would reach it. Any other child, a child on another machine, and a child whose Bellwether session does not take the message within 5 s get it typed into their pane through herdr's agent.prompt instead, and only when the pane is a session at rest: herdr reports the child idle or done, its input box reads EMPTY or a suggestion the harness drew faint, and a dialog doesn't wait on screen. The reply says which path carried it and why, and agent_list shows each message's path and whether the child's model has read it; a child that exits before reading a session message gets an exit event that names the message. A dialog on screen, such as a blocked child's permission question or Claude Code's account-mismatch question, comes back in the reply with the keys a call may send, and nothing is typed, because this call never answers a dialog and the screen decides before the child's status. A child herdr reports working or blocked with no dialog, one whose input box holds a draft, and a pane whose screen or input box cannot be read each refuse the message, which the reply gives as undelivered. A name that belongs to a peer, an agent one of you freed, takes text to that peer's session, and never to a pane; the reply opens by saying it is a peer, not your child, and gives the freeing and the address. Keys go nowhere for a peer, because keys go into a pane that is not yours. A live child of the same name takes the call.",
     schema: {
       type: 'object',
       properties: {
@@ -239,6 +239,7 @@ export const parentTools: ToolDefinition[] = [
     schema: {
       type: 'object',
       properties: {
+        child: { type: 'string', description: 'A child of this session by name, id or pane, and nothing else: one that matches no child refuses the call. Use it or target.' },
         target: { type: 'string', description: 'What to restart: a child name, id or pane, a parent session id or pane, or a live agent no registry holds by its pane id, its herdr name or its session id. Omit it to restart this session.' },
         wait_seconds: { type: 'number', description: 'How long to wait for the target\'s turn to end before refusing. Defaults to 30, and is held under 45 so the call can still answer. A pane no registry holds is restarted when the wait runs out, and the reply says its turn was cut.' },
         via: { type: 'string', description: 'Restart the target through this route from the routes file of the machine it runs on, or none to restart it bare, on the same session either way. A target on another machine resolves the route there, against its own file. Omit it to keep the route it runs on. A parent session that leaves a route starts bare, with a model of its own, because a harness resumes a session on the model its own file saved.' },
@@ -510,7 +511,7 @@ function spawnProperties(): Record<string, unknown> {
 export const cronTools: ToolDefinition[] = [
   {
     name: CRON_ADD_TOOL,
-    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until at most 30 days ahead, and fires at most every five minutes. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
+    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until, a time or never, and fires at most every five minutes. With target \"self\" the job ticks this session, and with a child's name or id it ticks that child of yours. Every job a session sets for itself shares one agent. A target job ends once its agent ends, unless you pass respawn: true, which starts one replacement and needs brief, kind and cwd. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
     schema: {
       type: 'object',
       properties: {
@@ -518,14 +519,16 @@ export const cronTools: ToolDefinition[] = [
         cron: { type: 'string', description: 'A five-field cron expression, such as "0 7 * * 1-5". Give cron or every.' },
         zone: { type: 'string', description: 'The time zone cron reads, such as America/Toronto. UTC when absent.' },
         every: { type: 'string', description: 'An interval, such as "15m", "2h" or "1d", at least five minutes. Give cron or every.' },
-        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, at most 30 days ahead.' },
+        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, any future date, or never.' },
+        target: { type: 'string', description: '"self" to tick this session, or the name or id of one of your own children to tick it. Leave it out for a job that starts its own agents.' },
+        respawn: { type: 'boolean', description: 'For a target job: once the target has ended, start one replacement at the next tick. A job for self resumes this session when its transcript is there, and otherwise starts from the brief.' },
         brief: { type: 'string', description: 'The task each new agent starts with, as agent_spawn\'s prompt.' },
         tick_text: { type: 'string', description: 'What each tick message asks of a running agent, such as "Triage what arrived since the last tick."' },
         retire_when: { type: 'string', description: 'The condition under which the agent retires itself, which its brief and each tick message give it.' },
         ...spawnProperties(),
         replace: { type: 'boolean', description: 'Replace this session\'s job of the same name: the same id, its agent kept, the new schedule, until, brief, tick text and retire condition, and a paused job resumed.' },
       },
-      required: ['name', 'until', 'brief', 'tick_text', 'retire_when', 'kind', 'cwd'],
+      required: ['name', 'until', 'tick_text', 'retire_when'],
     },
   },
   {

@@ -133,6 +133,12 @@ export interface WatcherOptions {
   /** How long after its start a child herdr has not seen run is checked for a harness that already ended. */
   startConfirmMs?: number;
   /**
+   * Answer the startup question a child on another machine is on, by a relay
+   * request that the daemon there types (issue #762). The parent's daemon
+   * supplies it. Without it, such a dialog reaches the parent as a blocked event.
+   */
+  answerFar?: (child: ChildRecord) => Promise<DialogDecision[]>;
+  /**
    * An event about an agent or a closed pane that names no child of this parent.
    * The parent's own session may have moved there, so the service reads its pane
    * back from herdr (issue #479).
@@ -224,6 +230,7 @@ export class Watcher {
   private readonly remoteLastMessage: ((child: ChildRecord) => Promise<string | undefined>) | undefined;
   private readonly startConfirmMs: number;
   private readonly ownPaneEvent: (() => void) | undefined;
+  private readonly answerFar: ((child: ChildRecord) => Promise<DialogDecision[]>) | undefined;
   /** Children whose start was checked once in this process, so the check never repeats. */
   private readonly startChecked = new Set<string>();
   /** Retirements in flight, so an exit event and a start never clean the same child at once. */
@@ -255,6 +262,8 @@ export class Watcher {
    * holds their events until the machine answers again.
    */
   private readonly away = new Map<string, { since: string; error: string }>();
+  /** Each machine this holder is not observing, with the far children there and whether it already said so (issue #762). */
+  private readonly outages = new Map<string, { since: string; children: string[]; told: boolean }>();
   private ticker: NodeJS.Timeout | undefined;
   /** The classifier pass that runs now, and the one that waits for it. */
   private evaluating: Promise<void> | undefined;
@@ -296,6 +305,7 @@ export class Watcher {
     this.remoteLastMessage = options.remoteLastMessage;
     this.startConfirmMs = options.startConfirmMs ?? START_CONFIRM_MS;
     this.ownPaneEvent = options.ownPaneEvent;
+    this.answerFar = options.answerFar;
     this.outbox = Outbox.load(this.parentId);
   }
 
@@ -310,6 +320,7 @@ export class Watcher {
     this.spoolOffset = position.units;
     this.spoolBytes = position.bytes;
     this.controller = new AbortController();
+    this.outages.clear();
     // A pass left over from before the stop belongs to the controller that just went away.
     this.reconciling = undefined;
     this.reconcileAgain = false;
@@ -428,6 +439,49 @@ export class Watcher {
     return state ? { ...state } : undefined;
   }
 
+  /**
+   * Tell this holder once when a machine whose far children it no longer
+   * watches stops answering, and once when it answers again (issue #762). The
+   * notice is the watcher's, not the connection's: it names every far child
+   * left unobserved there, because dropping the subscription made the far
+   * daemon the only judge they have. A timeout never brings the subscription
+   * back, which would put two judges on one child; the next far verdict, or a
+   * new hello, is what hands judging on.
+   */
+  private noticeOutages(record: ParentRecord | undefined): void {
+    if (!record) return;
+    const far = groupByHost(record.children.filter((child) => watched(child) && farEnds(child)));
+    for (const host of [...this.outages.keys()]) if (!far.has(host)) this.outages.delete(host);
+    for (const [host, children] of far) {
+      const state = this.relayState?.(host);
+      if (!state) continue;
+      // A link that never answered is not an outage the watcher can place in time; the child's own start or inactivity notice covers it.
+      if (state.lastConnectedAt === undefined) continue;
+      if (state.status !== 'connected') {
+        const outage = this.outages.get(host) ?? { since: state.since, children: [], told: false };
+        outage.children = children.map((child) => childLabel(child));
+        this.outages.set(host, outage);
+        if (outage.told) continue;
+        const heard = state.lastConnectedAt ? `It last answered at ${state.lastConnectedAt}` : 'It has not answered yet';
+        const why = state.lastError ?? endingOf(state)?.text ?? `the connection is ${state.status}`;
+        this.noticeMachine(host, 'unreachable', new Date(this.now()).toISOString(), `${why}. ${heard}, and since ${outage.since} these far children there have no judge observing them: ${outage.children.join(', ')}. They are unobserved, not exited. Bellwether reads them again when the machine answers, and every verdict that waited there arrives then, each once.`);
+        outage.told = true;
+        continue;
+      }
+      const outage = this.outages.get(host);
+      if (!outage) continue;
+      this.outages.delete(host);
+      if (outage.told) this.noticeMachine(host, 'reachable', new Date(this.now()).toISOString(), `Machine ${host} answers again after being unobserved since ${outage.since}. Its far children there are observed again: ${outage.children.join(', ')}. Every verdict that waited there now arrives, each once.`);
+    }
+  }
+
+  private noticeMachine(host: string, event: 'unreachable' | 'reachable', at: string, text: string): void {
+    this.outbox.offer({ childId: `machine:${host}`, name: `machine ${host}`, kind: 'relay', paneId: '', event, text, at });
+    this.outbox.prune();
+    this.outbox.save(this.parentId);
+    this.publish();
+  }
+
   /** A host's herdr stopped answering. Its children stay as they were: a dropped link is not an exit. */
   private lostHost(host: string, error: unknown): void {
     if (host === LOCAL_HOST || this.away.has(host)) return;
@@ -534,7 +588,8 @@ export class Watcher {
     const signal = controller?.signal;
     if (!controller || !signal) return;
     const record = readParent(this.parentId);
-    const byHost = groupByHost((record?.children ?? []).filter(watched));
+    // A child whose own machine judges it, answers its dialogs and tells its end needs no subscription on that machine's herdr (issue #762).
+    const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child)));
     // A host whose last child left needs no subscription.
     for (const [host, link] of this.links) {
       if (byHost.has(host)) continue;
@@ -1293,6 +1348,10 @@ export class Watcher {
         this.states.delete(child.id);
         continue;
       }
+      // A child whose own machine judges it, answers its dialogs and tells its
+      // end is read from that machine's verdicts alone (issue #762): this
+      // watcher holds no connection to that machine's herdr for it.
+      if (farEnds(child)) continue;
       // A machine the watcher cannot reach says nothing new about its children.
       const away = this.away.has(hostOf(child));
       if (!away && (await this.endedBeforeSeen(child))) continue;
@@ -1509,11 +1568,19 @@ export class Watcher {
     const dialog = dialogs && this.answers(child) ? detectDialog(screen, dialogs) : undefined;
     if (!dialogs || !dialog || this.gaveUp.has(child.id)) return false;
     if (this.answering.has(child.id)) return true;
+    // A child on another machine whose daemon covers its dialogs is answered by a relay request that daemon types (issue #762).
+    const far = farEnds(child);
+    if (far && !this.answerFar) return false;
     this.answering.add(child.id);
-    this.log(`${child.name} is on ${dialogName(dialog, dialogs)}; answering it`);
+    this.log(`${child.name} is on ${dialogName(dialog, dialogs)}; answering it${far ? ` through machine ${hostOf(child)}` : ''}`);
     void (async () => {
       // Each decision goes on the record as its Enter goes out, ahead of the idle event it causes.
       const onDecision = (decision: DialogDecision): void => recordDecisions(this.parentId, child.id, [decision]);
+      if (far && this.answerFar) {
+        // The decisions come back with the answer, once the far daemon has typed it.
+        recordDecisions(this.parentId, child.id, await this.answerFar(child));
+        return;
+      }
       const watch = await watchStartup(await this.clientFor(hostOf(child), child.paneHerdr), child.paneId, this.controller?.signal, { dialogs, by: 'watcher', onDecision });
       try {
         await watch.answer();
@@ -2039,6 +2106,18 @@ export class Watcher {
     const state = held && held.paneId === child.paneId ? held : seedFor(child, now, { crossed: held !== undefined });
     const call = verdict.call ? { id: verdict.call.id, tool: verdict.call.tool, since: Date.parse(verdict.call.since), ...(verdict.call.detail ? { detail: verdict.call.detail } : {}) } : undefined;
     const quietSince = verdict.quietSince ? Date.parse(verdict.quietSince) : now;
+    if (verdict.event === 'exited') {
+      // The child's own machine read the pane end (issue #762). It speaks only under the epoch this record holds, as its other verdicts do. An exit already recorded starts the retirement again, which runs one pass at a time and ends at the record's outcome.
+      const epoch = verdict.epoch ?? 1;
+      if (epoch <= (child.farReleased ?? 0) || epoch < (child.judgedFar?.epoch ?? 1)) return;
+      const end = verdict.end;
+      if (!end || (verdict.paneId && verdict.paneId !== child.paneId)) return;
+      this.markExited(child, end.code, end.harnessEnded ? 'in-pane' : undefined, end.how, { ...(end.session ? { session: end.session } : {}), ...(end.reason ? { reason: end.reason } : {}) });
+      this.dropLink(hostOf(child));
+      void this.reconcileAndSubscribe();
+      this.publish();
+      return;
+    }
     if (verdict.event === 'judging') {
       // No event for the parent: from here on that machine's verdicts speak
       // for this pane. A second announcement for the pane, from a daemon there
@@ -2053,14 +2132,28 @@ export class Watcher {
       const held = child.judgedFar?.paneId === pane ? child.judgedFar : undefined;
       if (held && (held.epoch ?? 1) > epoch) return;
       const after = held?.after === undefined ? verdict.completionSeq : verdict.completionSeq === undefined ? held.after : Math.max(held.after, verdict.completionSeq);
-      if (!held || held.after !== after || (held.epoch ?? 1) !== epoch) updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after, epoch));
+      // The coverage an earlier announcement of this epoch gave is never taken back by a copy that crossed without it.
+      const covers = verdict.covers ?? (held && (held.epoch ?? 1) === epoch ? held.covers : undefined);
+      if (!held || held.after !== after || (held.epoch ?? 1) !== epoch || (held.covers ?? []).join() !== (covers ?? []).join()) {
+        updateChild(this.parentId, child.id, (entry) => judgedFarFrom(entry, pane, held?.since ?? report.at, after, epoch, covers));
+        // A machine that now covers the pane's dialogs and end leaves this watcher no subscription to keep there, once the turns before the hand-over are told.
+        if (covers?.length) void this.reconcileAndSubscribe();
+      }
       return;
     }
     if (verdict.event === 'released') {
       // That machine can no longer judge the child, so this watcher judges it
       // again from its next turn (FarJudge.tla, OneJudge).
       const epoch = verdict.epoch ?? 1;
-      if (epoch > (child.farReleased ?? 0)) updateChild(this.parentId, child.id, (entry) => judgedFarEnded(entry, epoch));
+      if (epoch > (child.farReleased ?? 0)) {
+        const covered = farEnds(child);
+        updateChild(this.parentId, child.id, (entry) => judgedFarEnded(entry, epoch));
+        // The statuses this watcher stopped reading are read again, from a snapshot, with a subscription it opens now.
+        if (covered) {
+          this.states.delete(child.id);
+          void this.reconcileAndSubscribe();
+        }
+      }
       return;
     }
     if (verdict.event === 'mute') {
@@ -2084,7 +2177,11 @@ export class Watcher {
     // (FarJudge.tla, Heard).
     const epoch = verdict.epoch ?? 1;
     if (epoch <= (child.farReleased ?? 0) || epoch < (child.judgedFar?.epoch ?? 1)) return;
-    if (verdict.event === 'stuck') {
+    if (verdict.event === 'blocked') {
+      // The dialog the child waits on, read from the screen on its own machine (issue #762). A startup question this watcher answers goes back as a relay request, and the parent types nothing; any other dialog reaches the parent as it is, and Bellwether answers none of them.
+      if (this.answerStartupDialog(child, verdict.screen ?? '')) return;
+      this.offer(child, 'blocked', this.describeBlocked(child, verdict.line));
+    } else if (verdict.event === 'stuck') {
       // That machine wrote the call before it sent the verdict, and this record keeps it too, so a copy never tells one call twice.
       if (call && child.stuckCall === call.id) return;
       if (call) updateChild(this.parentId, child.id, (entry) => stuckCallTold(entry, call.id));
@@ -2231,7 +2328,9 @@ export class Watcher {
     if (this.stopped) return;
     this.tailSpool();
     const record = readParent(this.parentId);
-    const byHost = groupByHost((record?.children ?? []).filter(watched));
+    this.noticeOutages(record);
+    // A child whose own machine judges it, answers its dialogs and tells its end needs no subscription on that machine's herdr (issue #762).
+    const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child)));
     // A new child, or one that left, changes the set of panes to watch. The
     // tick reads only the local registry, so the steady state stays at zero
     // herdr calls.
@@ -2622,6 +2721,23 @@ function groupByHost(children: ChildRecord[]): Map<string, ChildRecord[]> {
     groups.set(host, group);
   }
   return groups;
+}
+
+/**
+ * Whether the child's own machine judges its turns, reads its dialogs and
+ * tells its end, so this watcher holds no subscription on that machine's herdr
+ * for it (issue #762). The machine said so for the pane the child runs in, and
+ * every turn up to the one it counts after is told here already, so no turn
+ * ends unheard between the two. A child in the middle of a change, or one a
+ * parent no longer watches, stays with this watcher's own reads.
+ */
+export function farEnds(child: ChildRecord): boolean {
+  const judged = child.judgedFar;
+  if (hostOf(child) === LOCAL_HOST || !judged || judged.paneId !== child.paneId) return false;
+  if (!judged.covers?.includes('exited') || !judged.covers.includes('blocked')) return false;
+  if (child.exitedAt || child.adoptInDoubt || child.restartInDoubt || isMoving(child) || closingNow(child)) return false;
+  const told = child.turnNotified?.paneId === child.paneId ? child.turnNotified.seq : 0;
+  return told >= (judged.after ?? 0);
 }
 
 /** The set of panes the subscription must cover, as one comparable string. */

@@ -101,6 +101,7 @@ function sessionOfParent(record: ParentRecord, held: SessionHolder): HarnessSess
 function crossingSession(record: ParentRecord): SessionHolder {
   const holder = holderIfWhole(record);
   if (holder?.kind === 'workflow') throw new ParentCrossRefused(`record ${record.id} belongs to the workflow ${holder.workflowId}, which runs no session to move; a workflow stays on the machine that started it. Nothing moved.`);
+  if (holder?.kind === 'schedule') throw new ParentCrossRefused(`record ${record.id} belongs to the scheduled job ${holder.scheduleId}, which runs no session to move. Nothing moved.`);
   if (!holder) throw new ParentCrossRefused(`session ${record.id} names no harness session, so there is nothing to move. Nothing moved.`);
   return holder;
 }
@@ -197,6 +198,37 @@ function mark(record: ParentRecord, change: Partial<NonNullable<ParentRecord['cr
 /** The state a record's mark says the crossing reached, as doctor reads it. */
 export function crossingStageOf(record: ParentRecord): string | undefined {
   return record.crossing?.stage;
+}
+
+/** A relay record for each live child of this record that runs on this machine, so its reports wait here (the model's HRelay). */
+export function relayLocalChildren(record: ParentRecord): void {
+  for (const child of record.children) {
+    if (child.exitedAt || hostOf(child) !== LOCAL_HOST) continue;
+    const existing = readRelayRecord(child.id);
+    saveRelayRecord({
+      schema: existing?.schema ?? 1,
+      childId: child.id,
+      name: child.name,
+      kind: child.kind,
+      parentId: record.id,
+      ...(child.cwd ? { cwd: child.cwd } : {}),
+      registeredAt: existing?.registeredAt ?? new Date().toISOString(),
+      ...(child.paneId ? { paneId: child.paneId } : {}),
+    });
+  }
+}
+
+/** Put the files a list carries where this machine's daemon reads them. A report this machine already spooled stays after the carried ones. */
+export function landCrossFiles(list: CrossList): void {
+  const parentId = list.parentId;
+  for (const file of list.files) {
+    const target = file.role === 'spool' ? spoolPath(parentId) : file.role === 'outbox' ? outboxPath(parentId) : file.role === 'archive' ? path.join(exitedDir(parentId), path.basename(file.rel)) : path.join(bellwetherHome(), 'peers', path.basename(file.rel));
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    let data = Buffer.from(file.data, 'base64');
+    if (file.role === 'spool' && fs.existsSync(target)) data = Buffer.concat([data, fs.readFileSync(target)]);
+    if (file.role === 'outbox' && !data.length) continue;
+    fs.writeFileSync(target, data, { mode: file.mode });
+  }
 }
 
 /**
@@ -347,20 +379,7 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
 
   // 5. Each child this machine holds gets a relay record, so its reports wait
   // here for the destination to collect (the model's HRelay).
-  for (const child of (readParent(parentId) ?? record).children) {
-    if (child.exitedAt || hostOf(child) !== LOCAL_HOST) continue;
-    const existing = readRelayRecord(child.id);
-    saveRelayRecord({
-      schema: existing?.schema ?? 1,
-      childId: child.id,
-      name: child.name,
-      kind: child.kind,
-      parentId,
-      ...(child.cwd ? { cwd: child.cwd } : {}),
-      registeredAt: existing?.registeredAt ?? new Date().toISOString(),
-      ...(child.paneId ? { paneId: child.paneId } : {}),
-    });
-  }
+  relayLocalChildren(readParent(parentId) ?? record);
   stage = 'relayed';
 
   // 6. Stop this session, so it never runs on two machines. The record still
@@ -500,11 +519,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   delete record.releasedTo;
   delete record.parentCrossingFailed;
   // The staged files land where this machine's daemon reads them.
-  for (const file of list.files) {
-    const target = file.role === 'spool' ? spoolPath(parentId) : file.role === 'outbox' ? outboxPath(parentId) : file.role === 'archive' ? path.join(exitedDir(parentId), path.basename(file.rel)) : path.join(bellwetherHome(), 'peers', path.basename(file.rel));
-    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(target, Buffer.from(file.data, 'base64'), { mode: file.mode });
-  }
+  landCrossFiles(list);
   saveParent(record);
   // The session resumes here, from the copy the source verified.
   const client = await deps.clientFor(LOCAL_HOST);
@@ -527,7 +542,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
 }
 
 /** Tell each child machine which machine serves the tree now, and commit once all were told (DTell, DCommit). */
-async function tellMachines(deps: ParentCrossDeps, parentId: string, host: string): Promise<{ told: string[]; untold: string[] }> {
+export async function tellMachines(deps: Pick<ParentCrossDeps, 'far' | 'log'>, parentId: string, host: string): Promise<{ told: string[]; untold: string[] }> {
   const record = readParent(parentId);
   const machines = record?.crossing?.machines ?? [];
   const told: string[] = [];

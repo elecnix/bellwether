@@ -1,6 +1,8 @@
 // The daemon protocol: one request per line, JSON, on a local socket. The
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
+import type { TreeRequest } from '../core/child-tree.ts';
+import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import type { HerdrLocation } from '../core/herdr-bin.ts';
 import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, OutboxEntry, RelayHostState, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
 import type { AncestryAnswer } from '../core/ancestry.ts';
@@ -211,6 +213,8 @@ export interface ParentHello {
   herdrSocket: string;
   /** The child id a spawn handed this session, when it is a Bellwether child. */
   childId?: string;
+  /** The gateway this session's process sends its model requests through (issue #813). Added without a protocol bump. */
+  gateway?: GatewayReport | undefined;
   /** The ceiling the spawn put in the session's environment. Added without a protocol bump. */
   maxDepth?: number;
   /** The parent id the session's environment names, BELLWETHER_PARENT, which gives it parent_report. Added without a protocol bump. */
@@ -256,6 +260,19 @@ export interface ServedTool {
   name: string;
   description: string;
   schema: Record<string, unknown>;
+}
+
+/** A session's gateway changed, as when its model did (issue #813). No gateway means it cannot be confirmed. */
+export interface GatewayRequest {
+  type: 'gateway';
+  gateway?: GatewayReport | undefined;
+}
+
+/** From a parent's daemon on another machine: the gateway each of these children's sessions here reports (issue #813). */
+export interface RelayGatewaysRequest {
+  type: 'relay-gateways';
+  id: string;
+  childIds: string[];
 }
 
 export interface HelloRequest {
@@ -411,6 +428,15 @@ export interface RelaySubscribeRequest {
    */
   drain?: boolean;
   /**
+   * The parents this daemon serves here: the ids whose registry on this
+   * machine is live, not the tombstone a crossing leaves. A refusal from a
+   * daemon that serves no parent leaves a report waiting for the daemon that
+   * does (issue #819). A daemon from before the field leaves it out, and the
+   * machine takes its refusals as it always did, which is the one pairing the
+   * owner rule cannot settle.
+   */
+  owner?: string[];
+  /**
    * What this parent's daemon takes from the machine beyond reports, by
    * feature name. `relay-report.verdict` says it takes the verdicts that
    * machine reaches about its children (issue #693). A daemon from before
@@ -452,6 +478,13 @@ export interface RelayAckRequest {
   refused?: string;
   /** What the parent's daemon answered a request it took, such as a retirement (issue #227), for the child that asked. */
   answer?: string;
+  /**
+   * Whether the daemon giving this answer holds the parent's live registry
+   * now, so its refusal counts (issue #819). A daemon that answers without the
+   * field serves a release from before the rule, and its refusal counts as it
+   * always did.
+   */
+  owner?: boolean;
 }
 
 /** Read a harness session's last assistant message from this machine's transcript. */
@@ -667,6 +700,27 @@ export interface RelayThresholdsRequest {
 }
 
 /**
+ * A parent's daemon answers the startup question a far child is on (issue
+ * #762): the daemon on the child's machine types the answer into the pane it
+ * judges the child in, and replies with the decisions it made. The parent's
+ * daemon decided that the question is Bellwether's to answer and keeps what
+ * it types on its own record. A daemon that predates the request answers
+ * unknown_type, and the parent leaves the dialog as a blocked event.
+ */
+/** A parent's daemon asks the daemon on a child's machine whether it still answers (issue #762). */
+export interface RelayPingRequest {
+  type: 'relay-ping';
+  id: string;
+}
+
+export interface RelayAnswerRequest {
+  type: 'relay-answer';
+  id: string;
+  parentId: string;
+  childId: string;
+}
+
+/**
  * The answer to a `relay-free` that asks for `mirrors`: `freed`, with the
  * mirror records the freeing dropped here. Each names the session's own
  * registry id on this machine and the child id it dropped there (issue #397).
@@ -821,6 +875,8 @@ export interface RelayAdoptAnswer {
    * nothing about messages.
    */
   messages?: boolean;
+  /** The gateway the adapter connected from that pane reports (issue #813). */
+  gateway?: GatewayReport;
   /**
    * For a session with no adapter: how that machine says its next start gives
    * the session one, as the line the person starts it with, or why there is
@@ -1195,6 +1251,17 @@ export interface CrossingTellRequest {
 }
 
 /**
+ * One step of moving the child list of a child that crosses machines (issue
+ * #817, child-tree.ts). Added without a protocol bump: a daemon that predates
+ * it answers unknown_type, and the carry is refused.
+ */
+export interface CrossingTreeRequest {
+  type: 'crossing-tree';
+  id: string;
+  request: TreeRequest;
+}
+
+/**
  * From a parent's daemon on another machine: make (or find) a secret request
  * for a child here, and answer with the recipient key its adapter made. Added
  * without a protocol bump: a daemon that predates it answers unknown_type, and
@@ -1272,7 +1339,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1283,6 +1350,7 @@ export type DaemonRequest = ObserveRequest | HelloRequest | CallRequest | Receip
 export const REQUEST_TYPES = [
   'observe',
   'hello',
+  'gateway',
   'call',
   'receipt',
   'bye',
@@ -1312,6 +1380,8 @@ export const REQUEST_TYPES = [
   'relay-free',
   'relay-peer',
   'relay-thresholds',
+  'relay-answer',
+  'relay-ping',
   'relay-give',
   'relay-secret-open',
   'relay-secret',
@@ -1319,10 +1389,12 @@ export const REQUEST_TYPES = [
   'crossing-copy',
   'crossing-take',
   'crossing-tell',
+  'crossing-tree',
   'watch-ack',
   'relay-watch',
   'relay-depth',
   'relay-departure',
+  'relay-gateways',
   'watch-remove',
   'cron',
   'relay-register',
@@ -1886,6 +1958,16 @@ export function parseRequest(line: string): DaemonRequest {
       const caller = parseCaller(value['caller']);
       return caller ? { type: 'call', id, tool, args, caller } : { type: 'call', id, tool, args };
     }
+    case 'gateway': {
+      const gateway = parseGatewayReport(value['gateway']);
+      return { type: 'gateway', ...(gateway ? { gateway } : {}) };
+    }
+    case 'relay-gateways': {
+      const id = text(value['id']);
+      const childIds = Array.isArray(value['childIds']) ? value['childIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+      if (!id) throw new ProtocolError('invalid_relay_gateways', 'a relay-gateways request needs an id');
+      return { type: 'relay-gateways', id, childIds };
+    }
     case 'receipt': {
       const receipts = Array.isArray(value['receipts']) ? value['receipts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       return { type: 'receipt', receipts };
@@ -1949,6 +2031,11 @@ export function parseRequest(line: string): DaemonRequest {
       const herdrSocket = text(adopt['herdrSocket']);
       return { type: 'adopt', id, adopt: { childId, target, ...(paneId ? { paneId } : {}), ...(workspaceId ? { workspaceId } : {}), ...(name ? { name } : {}), ...(machine ? { machine } : {}), ...(herdrSocket ? { herdrSocket } : {}) } };
     }
+    case 'relay-ping': {
+      const id = text(value['id']);
+      if (!id) throw new ProtocolError('invalid_ping', 'a relay ping needs an id');
+      return { type: 'relay-ping', id };
+    }
     case 'relay-subscribe': {
       const protocol = value['protocol'];
       // The pair speaks the lower of the two protocols, negotiated here (issue #414): a subscribe
@@ -1959,16 +2046,18 @@ export function parseRequest(line: string): DaemonRequest {
         throw new ProtocolError('protocol_mismatch', `the relay subscribe spoke protocol ${String(protocol)}, and the relay begins at protocol ${MIN_RELAY_PROTOCOL}`);
       }
       const parentIds = Array.isArray(value['parentIds']) ? value['parentIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+      const owner = Array.isArray(value['owner']) ? value['owner'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : undefined;
       const children = relayChildren(value['children']);
       const takes = Array.isArray(value['takes']) ? value['takes'].filter((entry): entry is string => typeof entry === 'string') : undefined;
-      return { type: 'relay-subscribe', protocol, parentIds, ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}), ...(takes ? { takes } : {}) };
+      return { type: 'relay-subscribe', protocol, parentIds, ...(owner ? { owner } : {}), ...(children ? { children } : {}), ...(value['drain'] === false ? { drain: false } : {}), ...(takes ? { takes } : {}) };
     }
     case 'relay-ack': {
       const receipt = text(value['receipt']);
       if (!receipt) throw new ProtocolError('invalid_ack', 'a relay acknowledgement needs a receipt');
       const refused = text(value['refused']);
       const answer = text(value['answer']);
-      return { type: 'relay-ack', receipt, ...(refused ? { refused } : {}), ...(answer ? { answer } : {}) };
+      const owner = typeof value['owner'] === 'boolean' ? value['owner'] : undefined;
+      return { type: 'relay-ack', receipt, ...(refused ? { refused } : {}), ...(answer ? { answer } : {}), ...(owner !== undefined ? { owner } : {}) };
     }
     case 'relay-forward': {
       const id = text(value['id']);
@@ -2039,6 +2128,13 @@ export function parseRequest(line: string): DaemonRequest {
       const stuckMs = positiveMs(value['stuckMs']);
       const inactiveMs = positiveMs(value['inactiveMs']);
       return { type: 'relay-thresholds', id, parentId, childId, ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) };
+    }
+    case 'relay-answer': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      if (!id || !parentId || !childId) throw new ProtocolError('invalid_relay_answer', 'a relay-answer request needs an id, a parent id and a child id');
+      return { type: 'relay-answer', id, parentId, childId };
     }
     case 'relay-peer': {
       const id = text(value['id']);
@@ -2231,6 +2327,12 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId) throw new ProtocolError('invalid_crossing', 'a crossing-take request needs an id and a parentId');
       return { type: 'crossing-take', id, parentId };
     }
+    case 'crossing-tree': {
+      const id = text(value['id']);
+      const request = value['request'] as TreeRequest | undefined;
+      if (!id || !request || typeof request !== 'object' || !['inspect', 'hand', 'restore', 'join', 'drop'].includes(request.op)) throw new ProtocolError('invalid_crossing', 'a crossing-tree request needs an id and a step');
+      return { type: 'crossing-tree', id, request };
+    }
     case 'crossing-tell': {
       const id = text(value['id']);
       const parentId = text(value['parentId']);
@@ -2417,6 +2519,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const optional = (key: string): string | undefined => (typeof parent[key] === 'string' && parent[key] ? (parent[key] as string) : undefined);
   const maxDepth = typeof parent['maxDepth'] === 'number' && Number.isInteger(parent['maxDepth']) ? parent['maxDepth'] : undefined;
   const accepts = Array.isArray(parent['accepts']) ? parent['accepts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
+  const gateway = parseGatewayReport(parent['gateway']);
   const channel = parent['channel'] === null ? null : optional('channel');
   const channels = Array.isArray(parent['channels']) ? [...new Set(parent['channels'].filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim()))] : undefined;
   return {
@@ -2424,7 +2527,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}) },
   };
 }
 

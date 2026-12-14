@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -113,7 +114,7 @@ function searchingScript(prefix: string): (request: RecordedModelRequest) => Scr
 
 /** A daemon, a plugin directory with the fake plugin, and a scripted endpoint, all under one root. */
 async function setup(t: test.TestContext, prefix: string, searching = false): Promise<{ root: string; home: string; socket: string; plugins: string; models: Awaited<ReturnType<typeof startScriptedModels>> }> {
-  const root = fs.mkdtempSync(path.join('/tmp', 'bw-lab-tools-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-lab-tools-'));
   const home = path.join(root, 'home');
   const plugins = path.join(root, 'plugins');
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });

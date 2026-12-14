@@ -38,9 +38,12 @@ export async function bundleEntries(dist: string): Promise<void> {
     format: 'esm',
     platform: 'node',
     target: 'node22.18',
-    // An installed copy is read by a person diagnosing a session, so the names survive the minifier.
-    minify: true,
-    keepNames: true,
+    // An installed copy is read by a person diagnosing a session, so identifiers
+    // keep their names. `keepNames` would restore mangled ones with one call per
+    // function at load, and in the channel server those calls left so little
+    // room under its memory budget that a few more functions crossed it.
+    minifyWhitespace: true,
+    minifySyntax: true,
     legalComments: 'none',
     logLevel: 'warning',
   });

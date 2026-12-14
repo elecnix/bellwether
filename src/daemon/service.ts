@@ -2,7 +2,8 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
-import { childrenClient } from '../core/herdr-link.ts';
+import type { GatewayReport } from '../core/gateway.ts';
+import { childrenClient, ownPaneFields, ownPaneHerdr } from '../core/herdr-link.ts';
 import type { ActivityBook } from '../core/turn-clock.ts';
 import { HerdrClient } from '../core/herdr-client.ts';
 import { localMachineId } from '../core/machine-identity.ts';
@@ -92,6 +93,9 @@ export interface ServiceDeps {
   inbox?: Inbox;
   /** Whether a Bellwether adapter from a pane on this machine is connected, so an adoption can say whether the session can report. */
   sessionReach?: (paneId: string) => SessionReach;
+  /** The gateway the adapters connected from a pane report, and a child's (issue #813). */
+  sessionGateway?: (paneId: string) => GatewayReport | undefined;
+  childGateway?: (childId: string) => GatewayReport | undefined;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
   /** The way to a child's adapter for a secret, on this machine or through the relay. */
@@ -141,15 +145,15 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   const kept = existing && existing.childId === parent.childId ? existing.maxDepth : undefined;
   const ceiling = parent.maxDepth === undefined || parent.depth === 0 ? undefined : Math.max(parent.maxDepth, kept ?? 0, grantedCeiling(parent.childId) ?? 0);
   const identity = { ...(parent.childId ? { childId: parent.childId } : {}), ...(ceiling === undefined ? {} : { maxDepth: ceiling }) };
-  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, herdrSocket: parent.herdrSocket, depth: parent.depth, ...identity }));
+  const record = existing ?? saveParent(emptyParent(parent.harness, parent.session, parent.cwd, { host: parent.host, machineId: localMachineId(), paneId: parent.paneId, workspaceId: parent.workspaceId, ...ownPaneFields(parent), depth: parent.depth, ...identity }));
   // A record an older release wrote carries no machine id, and this hello proves the session runs here (issue #309).
   if (record.machineId === undefined) mutateParent(record.id, (parentRecord) => { parentRecord.machineId = localMachineId(); });
   // A session resumed under a new spawn carries the child id and ceiling that spawn gave it.
   if (existing && Object.entries(identity).some(([key, value]) => existing[key as keyof typeof identity] !== value)) saveParent(Object.assign(existing, identity));
   // The session's own pane lives in the herdr its hello names. Its children live where src/core/herdr-link.ts
   // says, which is that herdr unless live children of this session already sit in another (issue #504).
-  const ownPane = new HerdrClient({ socketPath: parent.herdrSocket });
-  const client = childrenClient(record.id, parent.herdrSocket);
+  const ownPane = new HerdrClient({ socketPath: ownPaneHerdr(parent) });
+  const client = childrenClient(record.id, ownPaneHerdr(parent));
   // A parent's own pane, followed by the session id herdr reports (issue #479).
   // The passes that call it arrive in bursts, so one runs at a time and a later
   // one asks for a single more pass once it ends.
@@ -186,7 +190,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // While this session's own restart waits for a quiet turn end, its events
   // stay unread in the outbox: each one would start another turn (issue #188).
   let holding = false;
-  const watcher = new Watcher({ client, clientFor, parentId: record.id, ...(deps.activity ? { activity: deps.activity } : {}), onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.watches ? { removeWatches: async (child: ChildRecord) => void (await (deps.watches as WatchService).removeOwned({ childId: child.id }, `the retirement of ${child.name}`)) } : {}), ...(deps.endJobs ? { endJobs: deps.endJobs } : {}), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask) } : {}) });
+  const watcher = new Watcher({ client, clientFor, parentId: record.id, ...(deps.activity ? { activity: deps.activity } : {}), onEntries: (entries) => (holding ? undefined : handler?.(entries)), ownPaneEvent: () => void followPane(), cleanupRemote: (child) => remote.cleanup(child), reclaimRemote: (child) => reclaimRemote(remote, record.id, child), confirmRemote: (child) => askStartedHold(remote, record.id, child), childrenChanged: () => deps.links?.sync(), relayState, sameMachine: deps.links ? (a: string, b: string) => (deps.links as NonNullable<typeof deps.links>).sameMachine(a, b) : undefined, remoteLastMessage: (child) => remote.lastMessage(child), ...(deps.watches ? { removeWatches: async (child: ChildRecord) => void (await (deps.watches as WatchService).removeOwned({ childId: child.id }, `the retirement of ${child.name}`)) } : {}), ...(deps.endJobs ? { endJobs: deps.endJobs } : {}), ...(deps.links ? { retireFar: (host: string, ask: RelayRetireAsk) => (deps.links as NonNullable<typeof deps.links>).retire(host, ask), answerFar: (child: ChildRecord) => (deps.links as NonNullable<typeof deps.links>).answer(hostOf(child), { parentId: record.id, childId: child.id }) } : {}) });
   // A remote child's reports and reads both go over the connection the daemon holds to its machine.
   // A restart the caller asked for runs after the tool answered, and stops
   // with the service. One act per target, so a second request joins the first.
@@ -211,7 +215,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
+  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionGateway ? { sessionGateway: deps.sessionGateway } : {}), ...(deps.childGateway ? { childGateway: deps.childGateway } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by
@@ -233,7 +237,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // Finish a restart a daemon stopped part of the way through.
   armPendingRestarts(client, record, restart);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
-  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
+  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
   // Every teleport this parent asked for on a child that works waits here, wherever the child runs (issue #398).
   // And one a child on another machine asked for itself over the relay: its own session is on that machine's daemon (issue #226).
   for (const child of readParent(record.id)?.children ?? []) {
@@ -262,7 +266,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     }
   }
   // Finish or undo a move or a teleport a stopped daemon left half done (issue #226).
-  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), log: deps.log }, record.id).then((done) => {
+  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log }, record.id).then((done) => {
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);
   });
   // A session whose restart failed is connected again, so it came back by hand.

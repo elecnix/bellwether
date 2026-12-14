@@ -30,6 +30,25 @@ The child's record keeps each change under `modelChanges`, and each teleport ent
 
 On a route, the launcher picks the model at the destination, so Bellwether refuses `model_map` for a child that runs through one.
 
+## The route a child runs on
+
+A child keeps its launcher route across a teleport. At the destination, the harness starts behind the launcher that the local routes file defines for that route. You can read the route on the child record, on the teleport entry and in the notice.
+
+Bellwether refuses before it touches the child when that file lacks the route, and the refusal gives its name. This applies to a teleport back to this machine too. For a record without a route, Bellwether reads the launcher of the live pane, so a child that a person started behind a launcher keeps it.
+
+## A child that has children
+
+A child that spawned or adopted its own children takes their list with it, and each keeps its child id.
+
+- The session starts at the destination.
+- The source writes a relay record for each child it runs, and releases its copy of the list.
+- The destination takes the list, and each child machine learns where to send reports.
+- A child that already runs at the destination counts as local there.
+
+The destination must contact each machine that runs one of those children, the source included when the source runs one. When it can't, Bellwether refuses before anything moves, and gives the machine and the child.
+
+A failed handover gives the list back to the source, and the child starts there again. A source on an older Bellwether can't say whether the child has children. Bellwether then refuses unless you pass `accept_loss`. A move does the same.
+
 ## What Bellwether does
 
 Bellwether performs three steps and no others.

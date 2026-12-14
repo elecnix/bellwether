@@ -89,7 +89,7 @@ Wherever the child runs, the timing matches: a busy child takes the message afte
 
 Until the child's model reads the message, its text stays on the child's relay record on that machine. A session that reconnects to that daemon takes it again. The read then waits in that machine's relay outbox, as a report does, and the parent's daemon takes it once and acknowledges it. `agent_list` shows the message as read from then on.
 
-When the child's session there does not take the message, the daemon on that machine types it into the child's pane, and the record gives the reason. That daemon reads the pane with its own herdr, and it types only into a child at rest. herdr reports the child `idle` or `done`, and a dialog does not wait on the screen. The input box reads EMPTY or GHOST. One process, the daemon on the machine that runs the pane, reads it and types there. The parent's daemon never does.
+When the child's session there does not take the message, the daemon on that machine types it into the child's pane, and the record gives the reason. That daemon reads the pane with its own herdr, and it types only into a child at rest. herdr reports the child `idle` or `done`, and a dialog does not wait on the screen. The input box reads EMPTY or GHOST. For a message that crosses the relay, the daemon on the machine that runs the pane reads it and types there. The parent's daemon types nothing for that message.
 
 The message remains undelivered, and Bellwether types nothing, when that machine cannot gate the pane:
 

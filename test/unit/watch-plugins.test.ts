@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { findPlugin, listPlugins, readPresets, redactSecrets, resolveSecret, validateParams, WatchRefused } from '../../src/core/watch-plugins.ts';
-import { writePlugin } from '../fixtures/fake-plugin.ts';
+import { writePlugin, type PluginOverrides } from '../fixtures/fake-plugin.ts';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 function roots(): { packaged: string; local: string; presets: string } {
@@ -74,6 +74,26 @@ test('a manifest is checked field by field, and its name matches its directory',
   assert.equal(findPlugin('example-aliased-plugin-name-tools', dirs).manifest.alias, 'exa');
   writePlugin(dirs.local, 'watch', { tools: { reply } });
   assert.match(refusal(() => findPlugin('watch', dirs)), /takes the prefix watch_/);
+});
+
+test('a manifest may set a memory ceiling in MiB, and a plugin without one has none', () => {
+  const dirs = roots();
+  writePlugin(dirs.local, 'example-plain');
+  assert.equal(findPlugin('example-plain', dirs).manifest.memoryMb, undefined, 'an installed plugin sees no change');
+  writePlugin(dirs.local, 'example-capped', { memoryMb: 256 });
+  assert.equal(findPlugin('example-capped', dirs).manifest.memoryMb, 256);
+  for (const memoryMb of [0, 8, 1.5, 70_000, '256']) {
+    writePlugin(dirs.local, 'example-badcap', { memoryMb: memoryMb as number });
+    assert.match(refusal(() => findPlugin('example-badcap', dirs)), /memoryMb is a whole number of MiB from 16 to 65536/, `memoryMb ${memoryMb}`);
+  }
+});
+
+test('a manifest key this release does not know is kept by name, so the supervisor can warn of it', () => {
+  const dirs = roots();
+  writePlugin(dirs.local, 'example-known');
+  assert.deepEqual(findPlugin('example-known', dirs).manifest.unknownKeys, []);
+  writePlugin(dirs.local, 'example-newer', { futureKey: 1, laterKey: 'x' } as PluginOverrides);
+  assert.deepEqual(findPlugin('example-newer', dirs).manifest.unknownKeys, ['futureKey', 'laterKey']);
 });
 
 test('parameters follow the schema, with no extra field and bounded strings, and never reach the command line', () => {

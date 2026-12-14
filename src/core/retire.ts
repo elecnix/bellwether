@@ -13,6 +13,11 @@
 // on the child record, and appends one line to retire.log. Each step checks the
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
+import { store } from './store/index.ts';
+import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowDepart, type WorkflowStopper } from './workflow-departure.ts';
+import { toolPath } from './tool-path.ts';
+import { machineConfigPath } from './machine-file.ts';
+import { holderOf, otherHolder } from './holder.ts';
 import { refusal } from './authority.ts';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -64,6 +69,11 @@ export interface Safety {
    * nothing is at risk either.
    */
   noOwnCommit?: true;
+  /**
+   * A program the proof needed and could not run, as gh off a service unit's
+   * PATH (issue #551). The work may well be safe; the proof could not ask.
+   */
+  missingTool?: 'gh' | 'git';
 }
 
 /**
@@ -87,6 +97,11 @@ export interface RetireOps {
    * branch with no commit of its own proves nothing (issue #599).
    */
   safety(facts: { repo: string; worktree?: string; branch: string; defaultBranch?: string }): Promise<Safety>;
+  /**
+   * An open pull request from the branch, which the stop after a job's until
+   * leaves alone (issue #631). Optional, because only that stop asks.
+   */
+  openPullRequest?(repo: string, worktree: string, branch: string): Promise<number | undefined>;
   /** Whether a directory exists at the path. */
   dirExists(dir: string): boolean;
   /** The processes whose working directory is inside the path, or undefined when that cannot be told. */
@@ -258,6 +273,12 @@ export interface RetireRequestOptions {
   /** Tell the watcher of the registry the child left to forget it. */
   forgotten?: (ownerId: string, childId: string) => void;
   log?: (message: string) => void;
+  /** What the caller said happens to the workflows this session owns: only `stop`. */
+  workflows?: string;
+  /** The daemon's engine, which stops a departing owner's workflows once every check passed. */
+  stopWorkflows?: WorkflowStopper;
+  /** The daemon's hold on the owner, so no workflow starts for it between this check and the retirement's write. */
+  departWorkflows?: WorkflowDepart;
 }
 
 export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, reason?: string, worktree?: string, options: RetireRequestOptions = {}): Promise<string> {
@@ -284,7 +305,17 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
   // the work below writes anything: a retired parent must not leave children
   // pointing at a session that is gone.
   const disposal = disposalFor(parent, child, options);
-  return recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(disposal ? { before: () => disposal() } : {}) });
+  // So does a session that owns running workflows: they stop once every check
+  // passed, and a refusal leaves them running.
+  const stopping = workflowsStopping(child, reason, options);
+  const before = disposal || stopping ? async () => [stopping ? await stopping() : '', disposal ? await disposal() : ''].filter(Boolean).join('\n') : undefined;
+  // No workflow starts for this owner from the check above until the intent is written or the request is refused.
+  const release = options.departWorkflows?.(ownerIdsOfSession(child.session?.value, [child.id], options.ownRecords?.(child) ?? []));
+  try {
+    return await recordRequest(parent.id, child, dir, ops, reason, { ours, left: leftHere(child), tail: farTail(far, parent.id), far, ...(before ? { before } : {}) });
+  } finally {
+    release?.();
+  }
 }
 
 /**
@@ -292,6 +323,24 @@ export async function requestRetirement(caller: CallerIdentity, ops: RetireOps, 
  * worktree checks have passed. It throws before anything is written when the
  * child holds children and the caller named no legal disposition.
  */
+/**
+ * The workflows a retiring session owns, and the act that stops them once the
+ * worktree checks have passed. It throws before anything is written when one
+ * runs and the caller did not name `workflows: "stop"`.
+ */
+function workflowsStopping(child: ChildRecord, reason: string | undefined, options: RetireRequestOptions): (() => Promise<string>) | undefined {
+  const running = runningWorkflowsOfSession(store(), child.session?.value, [child.id], options.ownRecords?.(child) ?? []);
+  const refused = workflowDepartureRefusal(child.name, running, options.workflows, RETIRE_TOOL);
+  if (refused) throw new RetireRefused(refused);
+  if (!running.length) return undefined;
+  const stop = options.stopWorkflows;
+  if (!stop) throw new RetireRefused(`${child.name} owns running workflows (${namedWorkflows(running)}), and this daemon has no engine to stop them. Nothing was written.`);
+  return async () => {
+    await stop(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
+    return stoppedLine(running);
+  };
+}
+
 function disposalFor(holder: ParentRecord, child: ChildRecord, options: RetireRequestOptions): (() => Promise<string>) | undefined {
   const own = options.ownRecords?.(child).map((id) => readParent(id)).filter((record): record is ParentRecord => record !== undefined);
   const ask: DispositionAsk = {
@@ -830,6 +879,11 @@ export interface ReapDeps {
    * way and runs again repeats it safely.
    */
   removeWatches?: (child: ChildRecord) => Promise<void>;
+  /**
+   * End the scheduled jobs the retiring session owns (issue #631). An end
+   * finds the job ended the second time, so a repeated pass is safe.
+   */
+  endJobs?: (child: ChildRecord) => Promise<void>;
 }
 
 /** What a parent's daemon asks the daemon on a child's far machine to retire, by the directory its record holds (issue #242). */
@@ -880,6 +934,8 @@ async function reapLocked(parentId: string, childId: string, deps: ReapDeps, log
   if (!child) return { outcome: 'skipped' };
   // Its watches go first: they belong to the session, which has exited and asked to go, whatever becomes of its worktree.
   if (deps.removeWatches) await deps.removeWatches(child).catch((error: Error) => log(`retire ${child.name}: its watches were not removed: ${error.message}`));
+  // Its jobs end the same way, whatever becomes of its worktree.
+  if (deps.endJobs) await deps.endJobs(child).catch((error: Error) => log(`retire ${child.name}: its jobs were not ended: ${error.message}`));
 
   const refuse = (reason: string): ReapResult => {
     finish(parentId, child, 'refused', reason);
@@ -1208,6 +1264,7 @@ async function retireWorktree(intent: WorktreeTarget, hooks: WorktreeHooks, deps
   const branchLeft = intent.stage !== 'branch-deleted' && (await ops.branchExists(intent.repo, intent.branch));
   if (branchLeft) {
     const safety = await ops.safety({ repo: intent.repo, worktree: worktreeDone ? undefined : intent.worktree, branch: intent.branch, defaultBranch: intent.defaultBranch });
+    if (!safety.safe && safety.missingTool) return refuse(`condition 3 (work is safe): ${safety.how}. Name ${safety.missingTool} in ${machineConfigPath()} as "binaries": {"${safety.missingTool}": "/path/to/${safety.missingTool}"}, or put it on the PATH of the daemon's service unit, and the next pass proves the work again; \`bellwether doctor\` shows where the daemon looked`);
     if (!safety.safe) return refuse(`condition 3 (work is safe): ${safety.how}. ${safety.noOwnCommit ? 'If the worktree holds nothing you want, remove it and the branch by hand.' : 'Push the branch or merge it, then remove the worktree and the branch by hand.'}`);
     proof = safety.how;
     head = safety.sha ? { sha: safety.sha, branch: intent.branch, ...(safety.pr !== undefined ? { pr: safety.pr } : {}) } : undefined;
@@ -1273,9 +1330,15 @@ export function liveChildrenIn(dir: string, except: string): { parent: ParentRec
   );
 }
 
+/** Who holds a child's record, in a refusal: the session, or the workflow that started it as a step. */
+function heldBy(parent: ParentRecord): string {
+  const holder = holderOf(parent);
+  return holder.kind === 'session' ? `the ${holder.harness} session ${holder.session}` : `the ${otherHolder(holder)}`;
+}
+
 /** The live children standing in a directory, by name, id, pane and parent session, for a refusal. */
 function describeStanding(standing: { parent: ParentRecord; child: ChildRecord }[]): string {
-  const names = standing.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of the ${parent.harness} session ${parent.session})${child.cwd ? ` at ${child.cwd}` : ''}`);
+  const names = standing.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of ${heldBy(parent)})${child.cwd ? ` at ${child.cwd}` : ''}`);
   return `live child${standing.length === 1 ? '' : 'ren'} ${names.join(', ')} still ${standing.length === 1 ? 'stands' : 'stand'}`;
 }
 
@@ -1291,7 +1354,7 @@ function standingIn(dir: string, except: string): string {
   const relayed = listRelayRecords().filter((record) => record.childId !== except && !record.retiredAt && record.cwd && inside(realpath(record.cwd), root));
   if (!here.length && !relayed.length) return '';
   const names = [
-    ...here.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of the ${parent.harness} session ${parent.session})${child.cwd ? ` at ${child.cwd}` : ''}`),
+    ...here.map(({ parent, child }) => `${child.name} (child ${child.id} in pane ${child.paneId}, of ${heldBy(parent)})${child.cwd ? ` at ${child.cwd}` : ''}`),
     ...relayed.map((record) => `${record.name} (child ${record.childId}, of parent ${record.parentId} on another machine) at ${record.cwd}`),
   ];
   const count = names.length;
@@ -1333,7 +1396,7 @@ export type Runner = (command: string, args: string[], cwd?: string) => Promise<
 export const runCommand: Runner = (command, args, cwd) =>
   new Promise((resolve) => {
     execFile(
-      command,
+      command === 'gh' || command === 'git' ? toolPath(command) : command,
       args,
       { cwd, timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } },
       (error, stdout, stderr) => {
@@ -1342,6 +1405,20 @@ export const runCommand: Runner = (command, args, cwd) =>
       },
     );
   });
+
+/** A run whose program could not start at all, as execFile reports a missing binary. */
+function notRunnable(result: Run): boolean {
+  return result.code === 127 && /ENOENT|not found/.test(result.stderr);
+}
+
+function firstLine(result: Run): string {
+  return (result.stderr || result.stdout).trim().split('\n')[0] ?? '';
+}
+
+/** The clause a proof gives when gh could not run (issue #551). */
+function ghMissing(why: string, branch: string): string {
+  return `gh is not installed where this daemon can find it (${why}), so Bellwether could not look for a merged pull request on branch ${branch}`;
+}
 
 function realpath(dir: string): string {
   try {
@@ -1406,9 +1483,10 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
     return false;
   };
 
-  /** The pull requests whose head is the tip, or none when gh cannot list them. */
-  const prsWithTip = async (branch: string, sha: string, cwd: string): Promise<{ number: number; state: string }[]> => {
+  /** The pull requests whose head is the tip, none when gh cannot list them, or why gh could not run at all. */
+  const prsWithTip = async (branch: string, sha: string, cwd: string): Promise<{ number: number; state: string }[] | { missing: string }> => {
     const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], cwd);
+    if (notRunnable(listed)) return { missing: firstLine(listed) };
     if (listed.code !== 0) return [];
     try {
       return (JSON.parse(listed.stdout) as { number: number; state: string; headRefOid: string }[]).filter((entry) => entry.headRefOid === sha);
@@ -1480,7 +1558,9 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
         if (ancestor.code === 0) {
           if (await ownCommitIn(repo, branch, sha, base)) return { safe: true, how: `branch ${branch} is merged into ${base}`, sha };
           const unmoved = `branch ${branch} has no commit of its own: its tip ${sha.slice(0, 12)} is a commit of ${base}, and no commit on its reflog was made on it, so being inside ${base} proves nothing about its work`;
-          const merged = (await prsWithTip(branch, sha, worktree && fs.existsSync(worktree) ? worktree : repo)).find((entry) => entry.state === 'MERGED');
+          const listed = await prsWithTip(branch, sha, worktree && fs.existsSync(worktree) ? worktree : repo);
+          if ('missing' in listed) return { safe: false, how: `${unmoved}, and ${ghMissing(listed.missing, branch)}`, sha, noOwnCommit: true, missingTool: 'gh' };
+          const merged = listed.find((entry) => entry.state === 'MERGED');
           if (merged) return { safe: true, how: `branch ${branch} is pushed and pull request #${merged.number} is merged`, sha, pr: merged.number };
           return { safe: false, how: unmoved, sha, noOwnCommit: true };
         }
@@ -1492,6 +1572,7 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const offRemote = Number.isNaN(unpushed) ? `git could not count the commits of branch ${branch} that sit on no remote` : `branch ${branch} has ${unpushed} commit(s) on no remote`;
       // Proof 3: a merged pull request whose head is the tip, as a squash merge leaves it.
       const pr = await run('gh', ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '20'], worktree && fs.existsSync(worktree) ? worktree : repo);
+      if (notRunnable(pr)) return { safe: false, how: `${offRemote}, and ${ghMissing(firstLine(pr), branch)}`, missingTool: 'gh' };
       if (pr.code !== 0) return { safe: false, how: `${offRemote}, is not merged into ${base ?? 'a default branch'}, and gh could not list its pull requests (${(pr.stderr || pr.stdout).trim().split('\n')[0]})` };
       let prs: { number: number; state: string; headRefOid: string }[] = [];
       try {
@@ -1507,6 +1588,15 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
       const closed = pushed.find((entry) => entry.state === 'CLOSED');
       if (closed) return { safe: false, how: `${offRemote}, and pull request #${closed.number} was closed without merging` };
       return { safe: false, how: `${offRemote}, is not merged into ${base ?? 'a default branch'}, and no merged pull request has its tip ${sha.slice(0, 12)}, so its work may exist nowhere else` };
+    },
+    async openPullRequest(repo, worktree, branch) {
+      const listed = await run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number', '--limit', '1'], fs.existsSync(worktree) ? worktree : repo);
+      if (listed.code !== 0) return undefined;
+      try {
+        return (JSON.parse(listed.stdout) as { number: number }[])[0]?.number;
+      } catch {
+        return undefined;
+      }
     },
     dirExists(dir) {
       return fs.existsSync(dir);

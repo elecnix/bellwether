@@ -30,7 +30,7 @@ const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
  * @typedef {Record<string, any> & { type: string }} Frame
  * @typedef {Record<string, unknown> & { type: string, id: string }} Step
  * @typedef {{ id: string, steps: Step[], at: string }} Kept
- * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[], askedAgain?: boolean }} Pairing
+ * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[], inbox?: string, askedAgain?: boolean }} Pairing
  */
 
 /** A host as a card's origin gives it: the machine name up to its first dot. */
@@ -290,10 +290,17 @@ export class InboxSpawner {
     return this.machineId ? [{ host: this.self, id: this.machineId }] : [];
   }
 
-  /** The machine ids a hello lists: the ones declared now that the pairing approved. */
+  /** The host label the pairing approved this machine's id under, which is not the name it answers to after a rename. */
+  approvedSelf(/** @type {Pairing} */ pairing) {
+    return (pairing.machines ?? []).find((one) => one.id === this.machineId)?.host;
+  }
+
+  /** The machine ids a hello lists: this machine's, under the label its pairing approved. macOS renames a host on a
+   * Bonjour collision, and the inbox matches a start by the id whatever the host is called today, so the label decides
+   * nothing but which pairing row holds it. */
   helloMachines(/** @type {Pairing} */ pairing) {
-    const approved = pairing.machines ?? [];
-    return this.machines().filter((one) => approved.some((yes) => yes.host === one.host && yes.id === one.id));
+    const label = this.approvedSelf(pairing);
+    return this.machineId && label !== undefined ? [{ host: label, id: this.machineId }] : [];
   }
 
   /** The machines changed: say hello again, on a new socket, when the hosts the hello would list differ. */
@@ -311,9 +318,31 @@ export class InboxSpawner {
     return kept && typeof kept.token === 'string' && typeof kept.url === 'string' && typeof kept.id === 'string' && Array.isArray(kept.hosts) ? kept : undefined;
   }
 
-  /** The hosts a hello lists: the ones declared now that the pairing approved. */
+  /** The hosts a hello lists: the ones declared now that the pairing approved. The label this machine's id was
+   * approved under comes first, so a rename leaves the hello with one host to serve and names that host as its own. */
   helloHosts(/** @type {Pairing} */ pairing) {
-    return this.declared().filter((host) => pairing.hosts.includes(host));
+    const label = this.approvedSelf(pairing);
+    const declared = label === undefined ? this.declared() : [label, ...this.declared()];
+    return [...new Set(declared)].filter((host) => pairing.hosts.includes(host));
+  }
+
+  /** The id the inbox at `url` answers with, so a pairing can tell the same inbox at another address from another one. */
+  async inboxId(/** @type {string} */ url) {
+    try {
+      const got = await this.fetch(`${url}/v1/info`, { signal: this.o.signal });
+      const body = /** @type {{ id?: unknown }} */ (await got.json());
+      return got.ok && typeof body.id === 'string' ? body.id : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the inbox at `url` is the one this pairing was made with. A restart can move the address that server.json
+   * holds between a loopback name and the machine's LAN one, and the id keeps the pairing through it. A pairing made
+   * before the id was kept answers no, so it pairs once and keeps the id from then on. */
+  async sameInbox(/** @type {Pairing} */ pairing, /** @type {string} */ url) {
+    if (!pairing.inbox) return false;
+    return (await this.inboxId(url)) === pairing.inbox;
   }
 
   /** Serve until the signal aborts. */
@@ -328,7 +357,14 @@ export class InboxSpawner {
         continue;
       }
       let pairing = this.pairing();
-      if (!pairing || pairing.url !== inbox.url) {
+      if (pairing && pairing.url !== inbox.url) {
+        if (await this.sameInbox(pairing, inbox.url)) {
+          pairing = { ...pairing, url: inbox.url };
+          writePrivate(this.pairingFile, pairing);
+          this.log(`the inbox answers at ${inbox.url}`);
+        } else pairing = undefined;
+      }
+      if (!pairing) {
         pairing = await this.pair(inbox.url);
         if (!pairing) continue;
       }
@@ -394,8 +430,9 @@ export class InboxSpawner {
           return undefined;
         }
         if (got.token) {
+          const inbox = await this.inboxId(url);
           /** @type {Pairing} */
-          const pairing = { url, token: got.token, id: `bellwether-${slug(this.self).replace(/\./g, '-').slice(0, 40)}-${crypto.randomBytes(6).toString('hex')}`, hosts, machines, ...(this.machinesAskedAgain ? { askedAgain: true } : {}) };
+          const pairing = { url, token: got.token, id: `bellwether-${slug(this.self).replace(/\./g, '-').slice(0, 40)}-${crypto.randomBytes(6).toString('hex')}`, hosts, machines, ...(inbox ? { inbox } : {}), ...(this.machinesAskedAgain ? { askedAgain: true } : {}) };
           this.machinesAskedAgain = false;
           writePrivate(this.pairingFile, pairing);
           this.log(`paired with ${url} for ${hosts.join(', ')}`);

@@ -6,7 +6,7 @@ import type { StartupDialogSet } from '../startup-dialogs.ts';
 import type { ToolSource } from '../tool-source.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { ChildRecord, ChildSession, ModelPair } from '../types.ts';
-import type { OpenCall, SessionWork, TurnError } from '../transcript.ts';
+import type { SessionWork, TurnError } from '../transcript.ts';
 import type { HarnessDescriptor } from './kinds.ts';
 
 /** A harness session, as herdr names it: an id, or the path of its file. */
@@ -272,6 +272,12 @@ export interface Conversation {
   /** The provider and model a session file says the child runs on. */
   modelOf?(file: string): ModelPair | undefined;
   /**
+   * The signing handle a harness injects at the start of a session's
+   * transcript, or undefined when it injects none (issue #798). Only a
+   * harness that declares this read gets a handle on its child record.
+   */
+  signingHandle?(file: string): string | undefined;
+  /**
    * The model a session file says its last turn ran on, as the harness names
    * it, for the notice a restart leaves. Undefined when the file does not say.
    */
@@ -296,14 +302,6 @@ export interface Conversation {
    * marker behind when it was killed (issue #573).
    */
   sessionWork?(file: string): SessionWork | undefined;
-  /**
-   * The tool call the session is inside, read from a transcript file: a call
-   * the harness wrote with no result after it (issue #592). Undefined when the
-   * file cannot be read, and when the session is in no call. A harness that
-   * keeps no such record leaves this out, and then the watcher judges a quiet
-   * child by its screen alone, as it did before.
-   */
-  openCall?(file: string): OpenCall | undefined;
 }
 
 /**
@@ -316,7 +314,15 @@ export interface Conversation {
 export interface Classification {
   status: 'herdr';
   dialogs: { from: 'extension' | 'hook' } | { from: 'screen'; marker: string };
-  activity: 'transcript' | 'store' | 'screen';
+  /**
+   * Where the turn clock reads a turn's activity (issue #693). `events`: the
+   * harness's own adapter sends each turn start, call, result and turn end to
+   * the daemon, and its transcript stands in until it does. `transcript`: the
+   * watcher reads the same facts from the transcript, from a byte cursor.
+   * `store`: a stamp the harness's store moves at each step. `screen`: none of
+   * these, so a changed screen is the only sign, under a `TODO(api)`.
+   */
+  activity: 'events' | 'transcript' | 'store' | 'screen';
 }
 
 /**

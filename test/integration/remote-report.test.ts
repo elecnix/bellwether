@@ -860,7 +860,8 @@ test('a relay record whose reports still wait outlives relay-cleanup, and goes w
   assert.equal(cleanup.status, 0, cleanup.stderr);
   assert.match(cleanup.stdout, /recordKept/);
   assert.ok(inHome(w.childHome, () => readRelayRecord('c-gone'))?.retiredAt, 'kept, and marked retired, while its report waits');
-  inHome(w.childHome, () => new RelayOutbox().ack('rp-last'));
+  // The daemon serving the parent answers, which the owner flag states (issue #819).
+  inHome(w.childHome, () => new RelayOutbox().ack('rp-last', undefined, undefined, true));
   assert.equal(inHome(w.childHome, () => readRelayRecord('c-gone')), undefined, 'gone with its last report');
 });
 

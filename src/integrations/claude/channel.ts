@@ -14,6 +14,7 @@
 // shows the model received it.
 //
 // stdout carries the MCP protocol, so every log line goes to stderr.
+import { claudeGateway } from './gateway.ts';
 import os from 'node:os';
 import { DaemonClient } from '../../daemon/client.ts';
 import { resolveSocketPath } from '../../core/herdr-client.ts';
@@ -431,6 +432,7 @@ ready = (async () => {
   try {
     daemon = await DaemonClient.start({
       harness: 'claude-code',
+      gateway: claudeGateway({ env: process.env, argv: processArgv(process.ppid), cwd }),
       session,
       cwd,
       host: hostName() || os.hostname(),

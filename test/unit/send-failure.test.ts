@@ -11,6 +11,9 @@ import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core
 import { messageChild, notListedYet } from '../../src/core/send.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 
+/** A pane with no dialog and no box: the gate reads it before herdr types (issue #821). */
+const READY_SCREEN = async () => ({ styled: true, lines: [], plain: '', content: '', box: undefined });
+
 function codexChild(parentId: string): ChildRecord {
   const at = new Date().toISOString();
   const child: ChildRecord = { id: 'child-coder', name: 'coder', kind: 'codex', harness: 'codex', paneId: 'w7R:p2', host: LOCAL_HOST, origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1 };
@@ -22,7 +25,7 @@ test('a message whose herdr socket refuses the connection is recorded as undeliv
   const parentId = saveParent(emptyParent('pi', 'send-unreachable', '/work', {})).id;
   const child = codexChild(parentId);
   const refused = Object.assign(new Error('connect ECONNREFUSED /run/herdr.sock'), { code: 'ECONNREFUSED' });
-  const herdr = { agentPrompt: async () => Promise.reject(refused) } as unknown as HerdrClient;
+  const herdr = { paneRead: READY_SCREEN, agentPrompt: async () => Promise.reject(refused) } as unknown as HerdrClient;
   await assert.rejects(messageChild({ herdr, parentId, from: 'your parent', child, text: 'Run the tests again.' }), /^Error: herdr was not reachable, so nothing was typed into coder's pane: connect ECONNREFUSED \/run\/herdr\.sock\. Message m-[0-9a-f]{8} is on the record as undelivered, and sending it again enters it once\.$/);
   const [message] = readParent(parentId)?.children[0]?.messages ?? [];
   assert.equal(message?.path, 'keystrokes');
@@ -33,7 +36,7 @@ test('a message whose herdr socket refuses the connection is recorded as undeliv
 test('a message whose herdr request times out is recorded as possibly typed (issue #234)', async () => {
   const parentId = saveParent(emptyParent('pi', 'send-timeout', '/work', {})).id;
   const child = codexChild(parentId);
-  const herdr = { agentPrompt: async () => Promise.reject(new Error('herdr agent.prompt timed out after 12000ms')) } as unknown as HerdrClient;
+  const herdr = { paneRead: READY_SCREEN, agentPrompt: async () => Promise.reject(new Error('herdr agent.prompt timed out after 12000ms')) } as unknown as HerdrClient;
   await assert.rejects(messageChild({ herdr, parentId, from: 'your parent', child, text: 'Run the tests again.' }), /^Error: herdr may have typed message m-[0-9a-f]{8} into coder's pane: its agent\.prompt failed after the request left, with herdr agent\.prompt timed out after 12000ms\./);
   const [message] = readParent(parentId)?.children[0]?.messages ?? [];
   assert.equal(message?.typedInDoubt, 'herdr agent.prompt timed out after 12000ms');
@@ -43,7 +46,7 @@ test('a message whose herdr request times out is recorded as possibly typed (iss
 test('a message herdr refuses because it sees no agent in the pane is a refusal, never a message in doubt (herdr 0.9.5 answers agent_not_found)', async () => {
   const parentId = saveParent(emptyParent('pi', 'send-no-agent', '/work', {})).id;
   const child = codexChild(parentId);
-  const herdr = { agentPrompt: async (target: string) => Promise.reject(new HerdrApiError('agent_not_found', `agent target ${target} not found`)) } as unknown as HerdrClient;
+  const herdr = { paneRead: READY_SCREEN, agentPrompt: async (target: string) => Promise.reject(new HerdrApiError('agent_not_found', `agent target ${target} not found`)) } as unknown as HerdrClient;
   await assert.rejects(messageChild({ herdr, parentId, from: 'your parent', child, text: 'Run the tests again.' }), /^AgentNotInPane: herdr sees no agent in coder's pane w7R:p2, so nothing was typed: herdr agent target w7R:p2 not found\. Message m-[0-9a-f]{8} is on the record as undelivered\.$/);
   const [message] = readParent(parentId)?.children[0]?.messages ?? [];
   assert.equal(message?.path, 'keystrokes');

@@ -8,8 +8,9 @@
 import { agentKinds } from '../core/harnesses/kinds.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import {
-  FREE_TOOL, GIVE_TOOL, GRANT_DEPTH_TOOL, KNOWLEDGE_WRITE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
-  SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WATCH_TOOL,
+  AGENT_PATCH_TOOL, FREE_TOOL, GIVE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
+  SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL,
+  CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL, CRON_SPAWN_ARGS,
 } from '../core/tool-names.ts';
 
 const MACHINE_DESCRIPTION = 'A saved herdr machine, by label or id as `herdr machine list` shows it. Omit it for this machine. A claude or pi child on another machine is registered there over SSH, and this machine\'s Bellwether daemon keeps an SSH connection open to it to collect its parent_report and read its transcript, so the machine needs Bellwether installed. That machine never connects back.';
@@ -45,7 +46,7 @@ export const parentTools: ToolDefinition[] = [
         cwd: { type: 'string', description: 'The directory to start the child in. Use an absolute path, ideally a git worktree of its own. Required for an opencode child, whose brief goes inside it.' },
         prompt: { type: 'string', description: 'The first message the child receives, or with resume the message for the earlier child. The whole prompt, not a path. Line breaks and any length are fine. Bellwether keeps it in a private file, and a claude, pi or omp child gets it as a message in its session once its harness runs, typed into its pane when that session does not take it; the reply says which path carried it, and a harness that exits before taking it fails the spawn.' },
         model: { type: 'string', description: 'The model to pass to the child harness, or with via a tier of that route. A pi child needs provider with it; with neither, a pi child runs on the provider and model of this session. A tier passed without via is refused, and the refusal names the route that has it. A bare opencode child takes provider/model, which goes in its configuration as the default model.' },
-        via: { type: 'string', description: 'Start the child through a route: a launcher wrapper that the routes file (~/.config/bellwether/routes.json, or BELLWETHER_ROUTES) of the machine the child runs on defines, which runs the harness and routes it. Only the name crosses to another machine, which resolves it against its own file, so an operator installs the route there and a name that machine lacks is refused with the routes it does have. model then names one of the route\'s tiers, and the route\'s default tier applies without one. Pass none for a bare start. With resume, a route moves the child onto it and none takes it off, on the same session; omit it to keep the route the child ran on.' },
+        via: { type: 'string', description: 'Start the child through a route: a launcher wrapper that the routes file (~/.config/bellwether/routes.json, or BELLWETHER_ROUTES) of the machine the child runs on defines, which runs the harness and routes it. Only the name crosses to another machine, which resolves it against its own file, so an operator installs the route there and a name that machine lacks is refused with the routes it does have. model then names one of the route\'s tiers, and the route\'s default tier applies without one. Pass none for a bare start. With resume, a route moves the child onto it and none takes it off, on the same session; omit it to keep the route the child ran on. A knowledge entry resumed as a consultation starts on the route its card records, and via overrides that, so none takes the consultation off the route its session last ran on.' },
         key_file: { type: 'string', description: 'A file that holds the key the route\'s launcher runs under, such as another tenant\'s. Needs via. The machine that runs the child resolves the path and checks that the file exists there and is not empty. The record keeps the path that machine found, and the pane\'s shell reads the file when the launch runs, so the key never appears on a command line.' },
         provider: { type: 'string', description: 'The pi provider for model. Pass both or neither.' },
         args: { type: 'array', items: { type: 'string' }, description: 'Extra arguments for the child harness, passed through unchanged and appended last.' },
@@ -54,7 +55,7 @@ export const parentTools: ToolDefinition[] = [
         add_channels: { type: 'array', items: { type: 'string' }, description: 'Channel entries this launch adds to the child\'s line beside the list its own machine holds, in the form its harness loads: server:<name> or plugin:<name>@<marketplace> for Claude Code, extension:<source> for pi. Only the names cross: the machine that runs the child resolves each one against its own settings, and a name that machine cannot load stops the spawn before the tab opens, naming the entry and what to install there. A child on this machine takes them as they are, with no check. The record keeps them, so every later restart keeps them on the line.' },
         owns_worktree: { type: 'boolean', description: 'The parent\'s claim that the directory in cwd is the worktree it made for this child, so retirement removes that worktree and its branch once the child is gone, and only when it can prove the work merged, is on a remote branch or in a merged pull request. Without it, retirement leaves the directory alone: it existed before the child did, so it may be another session\'s worktree or the repository\'s shared checkout, and the stop or the request says so. A child that makes a worktree of its own names it as worktree on request_retirement instead.' },
         stuck_minutes: { type: 'number', description: 'How long the child may be quiet before it counts as stuck. Defaults to 10.' },
-        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440, and agent_watch changes it later. It cannot be turned off.' },
+        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told. Defaults to 5. Clamped to between 1 and 1440, and the watch field of agent_patch changes it later. It cannot be turned off.' },
         max_depth: { type: 'number', description: 'The deepest generation the child\'s own descendants may reach: with 2, your child may spawn children but they may not. Defaults to 2. From the session at the top of the tree, it also sets the tree\'s ceiling, which no grant goes past, and it gates this call: the child itself, one level down, must fit under it, so max_depth 0 refuses the spawn. From any other session, it is held to your own ceiling. A child in a workspace of its own counts the same depth as any other.' },
         machine: { type: 'string', description: `${MACHINE_DESCRIPTION} With resume, a known child always goes back to its own machine.` },
         workspace: { type: 'string', description: 'The herdr workspace for the child\'s tab. "new" creates a workspace for the child, on the child\'s machine, and starts the child in its first tab; the child\'s own children then open there too, so its subtree stays out of your workspace, and Bellwether closes that workspace once nothing is left in it. An existing workspace\'s id or label puts the child there, on the child\'s machine, and Bellwether never closes it; a name that matches nothing is refused. With resume, it opens the resumed child\'s tab in that workspace, refuses a name that matches nothing there, and never makes a second workspace under the same label; a child still alive in another workspace is refused, because a message cannot move it. Omit it to open the child in your own workspace, as before.' },
@@ -64,7 +65,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_adopt',
-    description: "Make a running agent that this session did not start into its child, such as one herdr-spawn.sh or a person started, on this machine or on a saved herdr machine. Bellwether then watches it like a spawned child, and its status changes start your turns. Refuses an unknown machine, a pane with no agent herdr recognizes, a pane another session already watches (on another machine, that machine's daemon answers who), and a machine whose Bellwether predates remote adoption. While the connection to that machine is down, agent_list shows the child unreachable, not exited, and it comes back when the connection does, with no second adoption. Whether the adopted child can answer depends on what its session loaded when it started. A session that holds a Bellwether server or extension, such as pi with Bellwether's package or Claude Code with Bellwether's plugin or a user-level server, gains parent_report over the connection it already holds, and its reports reach you, on this machine or another; that machine needs Bellwether 0.1.7 or later. A session that loaded none cannot call parent_report, and nothing Bellwether can do while it runs changes that: you get its status changes, and agent_send types into its pane. It can report from its shell with `bellwether report --child <child id> --status done --text <what it did>`, and the reply gives that and the line that gives its next start an adapter: agent_spawn with resume once the person quits its harness, or the harness's own resume line in its pane, which stays this child. The record keeps both, agent_list prints them, and the record keeps noAdapter until an adapter says hello from its pane or the child reports. Bellwether refuses a harness whose session can hold no adapter unless Bellwether starts it, such as one that reads its server from a configuration a spawn writes, because that child could never answer. Bellwether never answers a dialog in an adopted child's pane, because its session started under settings Bellwether did not choose and its pane is not this session's to type into: when it stops at a question, even one Bellwether answers for a child it spawned, you get a blocked event that names the question, and the answer is yours, through agent_send keys.",
+    description: "Make a running agent that this session did not start into its child, such as one herdr-spawn.sh or a person started, on this machine or on a saved herdr machine. Bellwether then watches it like a spawned child, and its status changes start your turns. Refuses an unknown machine, a pane with no agent herdr recognizes, a pane another session already watches (on another machine, that machine's daemon answers who), and a machine whose Bellwether predates remote adoption. While the connection to that machine is down, agent_list shows the child unreachable, not exited, and it comes back when the connection does, with no second adoption. A peer this session freed comes back as the same child, under its own id, with the history its knowledge entry keeps, but only when the pane runs the harness session the freeing recorded: another session at the same name or pane is refused with both sessions named, and a freeing with no session leaves its id unused. The adoption writes the child's launch files again, so a restart after it works, and it ends the pair's peer link on both sides. A free once it is healthy is the same call as before. Whether the adopted child can answer depends on what its session loaded when it started. A session that holds a Bellwether server or extension, such as pi with Bellwether's package or Claude Code with Bellwether's plugin or a user-level server, gains parent_report over the connection it already holds, and its reports reach you, on this machine or another; that machine needs Bellwether 0.1.7 or later. A session that loaded none cannot call parent_report, and nothing Bellwether can do while it runs changes that: you get its status changes, and agent_send types into its pane. It can report from its shell with `bellwether report --child <child id> --status done --text <what it did>`, and the reply gives that and the line that gives its next start an adapter: agent_spawn with resume once the person quits its harness, or the harness's own resume line in its pane, which stays this child. The record keeps both, agent_list prints them, and the record keeps noAdapter until an adapter says hello from its pane or the child reports. Bellwether refuses a harness whose session can hold no adapter unless Bellwether starts it, such as one that reads its server from a configuration a spawn writes, because that child could never answer. Bellwether never answers a dialog in an adopted child's pane, because its session started under settings Bellwether did not choose and its pane is not this session's to type into: when it stops at a question, even one Bellwether answers for a child it spawned, you get a blocked event that names the question, and the answer is yours, through agent_send keys.",
     schema: {
       type: 'object',
       properties: {
@@ -96,19 +97,6 @@ export const parentTools: ToolDefinition[] = [
     },
   },
   {
-    name: WATCH_TOOL,
-    description: 'Change how closely Bellwether watches a live child, with no restart: the stuck threshold and the inactivity threshold. A turn end is not what these set. The idle event already follows herdr\'s turn signal about 5 s after each turn ends, so a parent hears every turn boundary already, and a child that stops on a dialog gives a blocked event after 3 s. The thresholds are the backstops for a turn that raises no event: stuck for a child that went quiet in the middle of one, and inactive for a child whose screen moved in no way at all. The default is 10 minutes and 5 minutes. Lower them on a child you need to hear from soon after it goes quiet, one child at a time: with a dozen children, tight thresholds wake you for every quiet spell, and the child that matters is lost among them. Neither threshold can be turned off: the inactivity one has a floor of 1 min and a cap of 1440 min, and the stuck one a floor of 1 s. The child record keeps both, so agent_list names the children watched this way and a daemon that starts again keeps them. Called with no threshold, it reports the current ones.',
-    schema: {
-      type: 'object',
-      properties: {
-        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
-        stuck_minutes: { type: 'number', description: 'How long the child may be quiet in the middle of a turn before you are told it is stuck, in minutes. It has a floor of 1 s, and there is no way to switch it off. Omit it to keep the current value.' },
-        inactive_minutes: { type: 'number', description: 'How long the child may show no activity of any kind, blocked included, before you are told, in minutes. Clamped to between 1 and 1440, and it cannot be turned off. Omit it to keep the current value.' },
-      },
-      required: ['child'],
-    },
-  },
-  {
     name: 'agent_read',
     description: 'Read a child: its last assistant message by default, or its screen when you pass lines.',
     schema: {
@@ -122,7 +110,7 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: 'agent_send',
-    description: "Send a child a message. A claude, pi or omp child on this machine gets it in its session, through its own Bellwether channel or extension, as a message rather than typing: an idle child starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call, the same moment typed input would reach it. Any other child, a child on another machine, and a child whose Bellwether session does not take the message within 5 s get it typed into their pane through herdr's agent.prompt instead. The reply says which path carried it and why, and agent_list shows each message's path and whether the child's model has read it; a child that exits before reading a session message gets an exit event that names the message. herdr refuses a blocked child, so for one this returns the dialog and takes keys to answer it instead. A name that belongs to a peer, an agent one of you freed, takes text to that peer's session, and never to a pane; the reply opens by saying it is a peer, not your child, and gives the freeing and the address. Keys go nowhere for a peer, because keys go into a pane that is not yours. A live child of the same name takes the call.",
+    description: "Send a child a message. A claude, pi or omp child on this machine gets it in its session, through its own Bellwether channel or extension, as a message rather than typing: an idle child starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call, the same moment typed input would reach it. Any other child, a child on another machine, and a child whose Bellwether session does not take the message within 5 s get it typed into their pane through herdr's agent.prompt instead, and only when the pane is a session at rest: herdr reports the child idle or done, its input box reads EMPTY or a suggestion the harness drew faint, and a dialog doesn't wait on screen. The reply says which path carried it and why, and agent_list shows each message's path and whether the child's model has read it; a child that exits before reading a session message gets an exit event that names the message. A dialog on screen, such as a blocked child's permission question or Claude Code's account-mismatch question, comes back in the reply with the keys a call may send, and nothing is typed, because this call never answers a dialog and the screen decides before the child's status. A child herdr reports working or blocked with no dialog, one whose input box holds a draft, and a pane whose screen or input box cannot be read each refuse the message, which the reply gives as undelivered. A name that belongs to a peer, an agent one of you freed, takes text to that peer's session, and never to a pane; the reply opens by saying it is a peer, not your child, and gives the freeing and the address. Keys go nowhere for a peer, because keys go into a pane that is not yours. A live child of the same name takes the call.",
     schema: {
       type: 'object',
       properties: {
@@ -131,20 +119,6 @@ export const parentTools: ToolDefinition[] = [
         keys: { type: 'array', items: { type: 'string' }, description: 'Key presses to send instead of a prompt, named as ctrl+c or enter.' },
       },
       required: ['child'],
-    },
-  },
-  {
-    name: GRANT_DEPTH_TOOL,
-    description: `Answer a child's ${REQUEST_DEPTH_TOOL}, which reaches you as a report: grant levels to raise its ceiling to its depth plus levels, or pass 0 to refuse, with no reason needed. Either way the child is told. A grant past your own ceiling goes on to your own parent with a line saying who asks and why, and lands when that parent grants; nobody can grant past the ceiling the top of the tree was given. Every grant goes on the child's record, with who granted it, when, how far and why, and agent_list shows it.`,
-    schema: {
-      type: 'object',
-      properties: {
-        child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
-        levels: { type: 'number', description: 'How many generations below the child to allow: 1 lets it spawn children, 2 lets those spawn too. 0 refuses.' },
-        request: { type: 'string', description: 'The request id the report named. Defaults to the child\'s newest open request.' },
-        reason: { type: 'string', description: 'Why, for the record, when you grant without a request. Defaults to the child\'s own reason.' },
-      },
-      required: ['child', 'levels'],
     },
   },
   {
@@ -190,6 +164,7 @@ export const parentTools: ToolDefinition[] = [
         child: { type: 'string', description: 'The child\'s name, its pane id, or the id agent_spawn returned.' },
         force: { type: 'boolean', description: 'Close the tab even while the child is working or blocked.' },
         children: { type: 'string', description: 'Required when the child spawned children of its own: what happens to them. "adopted" takes them as your own children, "adopted:<peer address>" hands them to a peer, and "freed" frees them. Closing a child that holds children with neither is refused, with nothing written.' },
+        workflows: { type: 'string', description: 'Required when the child owns workflows that still run: "stop" stops each one, with its steps, before the child closes. A stop that leaves it out is refused, with the workflows named and nothing written.' },
         orphan_cards: { type: 'boolean', description: 'Close the child even while the person still owes it an answer, or it has not read the answer they gave. Without it, the stop is refused and names each card the child posted, so the person can answer first.' },
       },
       required: ['child'],
@@ -260,10 +235,11 @@ export const parentTools: ToolDefinition[] = [
   },
   {
     name: RESTART_TOOL,
-    description: 'Restart an agent in place of its session: a child by name, id or pane, another session by its parent id, session id or pane, or yourself when you omit the target. The daemon keeps the pane the session already has whenever the harness can leave it cleanly, so the tab, its place and its label stay, and otherwise closes the old pane and opens a new tab. Either way it runs the same harness on the same session in the same directory, so the conversation continues and no pane is left over. A live agent no registry holds restarts too, from herdr\'s own answer for its pane: the harness herdr names and the session it names, in that same pane and tab. It records no child for it, so the session reports to nobody after it, as before. It refuses that pane when herdr names no session for it, when the harness\'s entry names no keys that quit it or no flag that reopens a session, when the session has no file on this machine, when that file names another session, and when the input box holds a draft. A turn a working pane is still in is cut when the wait runs out, and the reply says so; an idle pane loses nothing. It sends the harness quit keys only with herdr reporting it idle or done, no dialog on screen and an empty input box, and it never closes a pane a person opened: an adopted child whose pane cannot be quit is refused with the reason. Text somebody typed and never sent stops the restart whichever start opened the pane, and the refusal gives the way out: send the text or clear it first, or stop the child and resume the session in a tab of its own. The reply says whether it kept the pane or opened a tab, and why. A child keeps its child id, so its history, receipts and retire state continue. Restarting yourself returns first: the daemon acts once your turn ends, so finish your reply and say where you will land. A parent session, by id or as yourself, takes via and model as a child does, and its record keeps the route and the model it started on; a restart that changes either leaves a notice for the new session, which it reads in its channel and never in its pane. add_channels and remove_channels change the channels its launch line names, for a Claude Code or pi target: the record keeps the change, so later restarts load it too, and the reply names the line. Every session Bellwether starts or restarts also loads the user-level list on the machine that runs it, which `bellwether channels` edits there; a target on another machine resolves both list and change against that machine. It refuses a child with no session to name, one on another machine, a parent pane that now holds another session, and a target that is still mid-turn when the wait runs out.',
+    description: 'Restart an agent in place of its session: a child by name, id or pane, another session by its parent id, session id or pane, or yourself when you omit the target. The daemon keeps the pane the session already has whenever the harness can leave it cleanly, so the tab, its place and its label stay, and otherwise closes the old pane and opens a new tab. Either way it runs the same harness on the same session in the same directory, so the conversation continues and no pane is left over. A live agent no registry holds restarts too, from herdr\'s own answer for its pane: the harness herdr names and the session it names, in that same pane and tab. It records no child for it, so the session reports to nobody after it, as before. It refuses that pane when herdr names no session for it, when the harness\'s entry names no keys that quit it or no flag that reopens a session, when the session has no file on this machine, when that file names another session, and when the input box holds a draft. A turn a working pane is still in is cut when the wait runs out, and the reply says so; an idle pane loses nothing. It sends the harness quit keys only with herdr reporting it idle or done, no dialog on screen and an empty input box, and it never closes a pane a person opened: an adopted child whose pane cannot be quit is refused with the reason. Text somebody typed and never sent stops the restart whichever start opened the pane, and the refusal gives the way out: send the text or clear it first, or stop the child and resume the session in a tab of its own. The reply says whether it kept the pane or opened a tab, and why. A child keeps its child id, so its history, receipts and retire state continue. Restarting yourself returns first: the daemon acts once your turn ends, so finish your reply and say where you will land. A parent session, by id or as yourself, takes via and model as a child does, and its record keeps the route and the model it started on; a restart that changes either leaves a notice for the new session, which it reads in its channel and never in its pane. add_channels and remove_channels change the channels its launch line names, for a Claude Code or pi target: the record keeps the change, so later restarts load it too, and the reply names the line. Every session Bellwether starts or restarts also loads the user-level list on the machine that runs it, which `bellwether channels` edits there; a target on another machine resolves both list and change against that machine. A peer on another machine is its own to restart and to move between a route and a bare start: ask it with peer_send, and it runs agent_restart there with via none to leave its route or via a route to take one. It refuses a child with no session to name, one on another machine, a parent pane that now holds another session, and a target that is still mid-turn when the wait runs out.',
     schema: {
       type: 'object',
       properties: {
+        child: { type: 'string', description: 'A child of this session by name, id or pane, and nothing else: one that matches no child refuses the call. Use it or target.' },
         target: { type: 'string', description: 'What to restart: a child name, id or pane, a parent session id or pane, or a live agent no registry holds by its pane id, its herdr name or its session id. Omit it to restart this session.' },
         wait_seconds: { type: 'number', description: 'How long to wait for the target\'s turn to end before refusing. Defaults to 30, and is held under 45 so the call can still answer. A pane no registry holds is restarted when the wait runs out, and the reply says its turn was cut.' },
         via: { type: 'string', description: 'Restart the target through this route from the routes file of the machine it runs on, or none to restart it bare, on the same session either way. A target on another machine resolves the route there, against its own file. Omit it to keep the route it runs on. A parent session that leaves a route starts bare, with a model of its own, because a harness resumes a session on the model its own file saved.' },
@@ -330,23 +306,98 @@ export const secretParentTools: ToolDefinition[] = [
 ];
 
 /**
- * The tool every session gets: an agent writes the paragraph that tells a
- * reader when to resume it, and a parent may write one for a child it holds.
+ * The tool every session gets: one call patches an agent's metadata, its own
+ * or a child's (issue #593, docs/design/agent-metadata.md). It took over
+ * agent_grant_depth, agent_watch and knowledge_write, whose calls from an
+ * adapter older than 0.1.36 the daemon translates into it.
  */
-export const knowledgeTools: ToolDefinition[] = [
+export const patchTools: ToolDefinition[] = [
   {
-    name: KNOWLEDGE_WRITE_TOOL,
-    description: 'Write the knowledge entry a reader finds months after this session has gone. Give four parts, and Bellwether joins them into one paragraph of at most 600 characters: worked_on says what you worked on in one clause, can_answer what you can tell a reader without reading the tree now, would_reread what you would read again before answering, and do_not_resume when a reader should skip you, which is the part that saves them the most. Name what you know, never a status report: a list of pull requests, a checklist or a status line is refused, because months from now it says nothing. A credential is refused, and no pattern finds a private repository name, so the entry stays on this machine with mode 0600: never quote one from it into a pull request, a ticket or a commit. A parent may name a child to write its paragraph, and the entry then says its parent wrote it. Writing again replaces the paragraph, and nothing else rewrites it.',
+    name: AGENT_PATCH_TOOL,
+    description: "Patch an agent's metadata: a child's depth ceiling, how closely Bellwether watches a child, and the knowledge paragraph a reader finds months after a session has gone, yours or a child's. Name only the fields you change: an omitted field keeps its value, and a field sent as null loses it, where the schema allows null. Every field is checked before any is written, so a refusal changes nothing. Omit agent to patch this session itself, which is how a session writes its own knowledge paragraph; a session never raises its own depth or sets its own watch thresholds, which are its parent's to write. Called with no field, it reports the agent's depth, knowledge and watch, and changes nothing. A child on another machine takes watch here, while its depth and its paragraph are that machine's.",
     schema: {
       type: 'object',
       properties: {
-        worked_on: { type: 'string', description: 'What this session worked on, in one clause, such as "the relay between two machines".' },
-        can_answer: { type: 'string', description: 'What you can answer from memory, without reading the tree now, such as "why a link waits for a drain".' },
-        would_reread: { type: 'string', description: 'What you would read again before answering, such as "src/daemon/relay-links.ts", or why nothing needs reading.' },
-        do_not_resume: { type: 'string', description: 'When a reader should not resume you, such as "for a change to the CLI". Required, because it is the cheapest thing a reader can learn.' },
-        child: { type: 'string', description: 'A child of this session, by its name, its id or its pane, when a parent writes the paragraph for it. Omit it to write your own entry.' },
+        agent: { type: 'string', description: "The child to patch: the name you gave it, its id or its pane. Omit it to patch this session's own metadata, which is how a session writes its own knowledge paragraph." },
+        depth: {
+          type: 'object',
+          description: "The child's depth ceiling, as a parent's grant: levels above the child's own depth, or 0 to refuse an open request. A child's agent_request_depth reaches you as a report naming the levels to grant. A patch that gives this field without agent is refused, because a ceiling is a parent's grant to its child. This field takes no null: a ceiling never comes down. A grant past the caller's own ceiling goes on to the caller's parent, and takes effect when that parent grants; nobody grants past the ceiling the top of the tree was given. The child is told either way, and agent_list shows each grant with who made it, when and why.",
+          properties: {
+            levels: { type: 'integer', minimum: 0, description: 'How many generations below the child to allow: 1 lets it spawn children, 2 lets those spawn too. 0 refuses the open request.' },
+            request: { type: 'string', description: "The depth request id that the child's report gave. Defaults to the child's newest open request." },
+            reason: { type: 'string', description: "Why, for the record, when you grant without a request. Defaults to the child's own reason." },
+          },
+          required: ['levels'],
+          additionalProperties: false,
+        },
+        knowledge: {
+          type: ['object', 'null'],
+          description: 'The paragraph a reader finds months after this session has gone, in four parts that Bellwether joins into one of at most 600 characters. Omit it to keep the paragraph you have. Send null to clear it. When you send it, send all four parts, because the four join into one paragraph and Bellwether checks the whole of it. Name what you know, never a status report: a list of pull requests, a checklist or a status line is refused, and so is a credential. The entry stays on this machine with mode 0600, so never quote a private repository name from it into a pull request, a ticket or a commit. A parent that names a child writes the paragraph as the parent\'s words, and the entry says so.',
+          properties: {
+            worked_on: { type: 'string', description: 'What the session worked on, in one clause, such as "the relay between two machines".' },
+            can_answer: { type: 'string', description: 'What it can tell a reader without reading the tree now, such as "why a link waits for a drain".' },
+            would_reread: { type: 'string', description: 'What it would read again before answering, such as "src/daemon/relay-links.ts", or why no reading is needed.' },
+            do_not_resume: { type: 'string', description: 'When a reader should skip it, such as "for a change to the CLI". Required, because it is the cheapest thing for a reader to learn.' },
+          },
+          required: ['worked_on', 'can_answer', 'would_reread', 'do_not_resume'],
+          additionalProperties: false,
+        },
+        watch: {
+          type: ['object', 'null'],
+          description: "How closely Bellwether watches a child, with no restart: the stuck threshold and the inactivity threshold. A turn end is not what these set: the idle event already follows herdr's turn signal about 5 s after each turn ends, and a dialog gives a blocked event after 3 s. These are the backstops for a turn that raises no event. Lower them on a child you need to hear from soon after it goes quiet, one child at a time: with a dozen children, tight thresholds wake you for every quiet spell. A patch that gives this field without agent is refused, because the watcher reads them from your parent's record of you. Send null to restore both defaults.",
+          properties: {
+            stuck_minutes: { type: ['number', 'null'], description: 'How long the child may be quiet in the middle of a turn before you are told it is stuck. The floor is a sixtieth of a minute (0.0167, one second): a smaller value counts as the floor, and it cannot be switched off. Omit it to keep the threshold the child has. Send null to restore the default of 10 minutes.' },
+            inactive_minutes: { type: ['number', 'null'], description: 'How long the child may show no activity of any kind, blocked included, before you are told. Clamped between 1 and 1440 minutes, and it cannot be switched off. Omit it to keep the threshold the child has. Send null to restore the default of 5 minutes.' },
+          },
+          additionalProperties: false,
+        },
       },
-      required: ['worked_on', 'can_answer', 'would_reread', 'do_not_resume'],
+      additionalProperties: false,
+    },
+  },
+];
+
+/**
+ * The workflow tools every session gets (docs/design/workflows.md): a script
+ * the daemon runs starts each step as an ordinary child, and the session that
+ * started it hears of its end once, with the script's result.
+ */
+export const workflowTools: ToolDefinition[] = [
+  {
+    name: WORKFLOW_START_TOOL,
+    description: "Start a workflow: a script the daemon runs in a process of its own, which starts each step as an ordinary child agent and resumes after a crash or a daemon restart without starting a finished step again. The script is the body of an async function. It calls agent(prompt, { harness, machine, isolation, cwd, via, model }), where machine names a saved herdr machine and defaults to this one, isolation takes 'worktree', and which resolves to the step's report or null; parallel(items, fn); pipeline(items, ...stages); phase(name); log(text); and hints(). It reads args and budget, and has no clock, randomness, file system or network. The reply gives the workflow's id; its end arrives as one event with the script's return value. Caps come from this machine's workflows.json, and the request can only lower them. A step cannot start a workflow.",
+    schema: {
+      type: 'object',
+      properties: {
+        script: { type: 'string', description: 'The body of an async function, as JavaScript.' },
+        args: { description: 'A JSON value the script reads as args.' },
+        cwd: { type: 'string', description: "The directory steps start in. This session's directory by default." },
+        label: { type: 'string', description: 'A name for the workflow, which workflow_list and workflow_stop accept in place of its id.' },
+        max_steps: { type: 'number', description: 'Steps the workflow may start in all, retries included. At most the machine cap.' },
+        max_concurrent: { type: 'number', description: 'Steps that may run at once. At most the machine cap.' },
+        wall_minutes: { type: 'number', description: 'Minutes from the start during which the workflow may start a step. At most the machine cap.' },
+      },
+      required: ['script'],
+    },
+  },
+  {
+    name: WORKFLOW_LIST_TOOL,
+    description: "List this session's workflows, each with its state, phase, the steps it started against its budget and each running step's id for agent_read. Name one workflow to read its journal as well.",
+    schema: {
+      type: 'object',
+      properties: { workflow: { type: 'string', description: 'One workflow, by id or label, to read its journal.' } },
+    },
+  },
+  {
+    name: WORKFLOW_STOP_TOOL,
+    description: 'Stop a workflow: its runner first, then each step it started. Its end arrives as one event, as when it finishes.',
+    schema: {
+      type: 'object',
+      properties: {
+        workflow: { type: 'string', description: 'The workflow, by id or label.' },
+        reason: { type: 'string', description: 'Why, which the end event repeats.' },
+      },
+      required: ['workflow'],
     },
   },
 ];
@@ -449,6 +500,56 @@ export const secretChildTools: ToolDefinition[] = [
   },
 ];
 
+/** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
+/** agent_spawn's own schema for each spawn argument a job takes, so the two never drift apart. */
+function spawnProperties(): Record<string, unknown> {
+  const spawn = parentTools.find((tool) => tool.name === 'agent_spawn');
+  const properties = ((spawn?.schema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {});
+  return Object.fromEntries(CRON_SPAWN_ARGS.map(({ arg }) => [arg, properties[arg]]));
+}
+
+export const cronTools: ToolDefinition[] = [
+  {
+    name: CRON_ADD_TOOL,
+    description: "Schedule a job: on each due time, the daemon on this machine messages the job's agent while it runs, or starts the next one once the last has ended, with the brief, the tick text and the retire condition you give. The job's agents are your children, and their reports reach this session. The spawn arguments are agent_spawn's, checked the same way now, before anything is written. A job needs an until, a time or never, and fires at most every five minutes. With target \"self\" the job ticks this session, and with a child's name or id it ticks that child of yours. Every job a session sets for itself shares one agent. A target job ends once its agent ends, unless you pass respawn: true, which starts one replacement and needs brief, kind and cwd. A name this session already uses is refused unless you pass replace: true, which keeps the job's agent and resumes a paused job. A replace that would move a running agent to another machine or harness is refused: remove the job with stop_agent first.",
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The job name, 1 to 32 lowercase letters, digits and dashes, unique among this session\'s jobs. Each tick\'s agent is named <name>-<tick>.' },
+        cron: { type: 'string', description: 'A five-field cron expression, such as "0 7 * * 1-5". Give cron or every.' },
+        zone: { type: 'string', description: 'The time zone cron reads, such as America/Toronto. UTC when absent.' },
+        every: { type: 'string', description: 'An interval, such as "15m", "2h" or "1d", at least five minutes. Give cron or every.' },
+        until: { type: 'string', description: 'When the job ends, as an ISO time such as 2026-12-31T23:59:00Z, any future date, or never.' },
+        target: { type: 'string', description: '"self" to tick this session, or the name or id of one of your own children to tick it. Leave it out for a job that starts its own agents.' },
+        respawn: { type: 'boolean', description: 'For a target job: once the target has ended, start one replacement at the next tick. A job for self resumes this session when its transcript is there, and otherwise starts from the brief.' },
+        brief: { type: 'string', description: 'The task each new agent starts with, as agent_spawn\'s prompt.' },
+        tick_text: { type: 'string', description: 'What each tick message asks of a running agent, such as "Triage what arrived since the last tick."' },
+        retire_when: { type: 'string', description: 'The condition under which the agent retires itself, which its brief and each tick message give it.' },
+        ...spawnProperties(),
+        replace: { type: 'boolean', description: 'Replace this session\'s job of the same name: the same id, its agent kept, the new schedule, until, brief, tick text and retire condition, and a paused job resumed.' },
+      },
+      required: ['name', 'until', 'tick_text', 'retire_when'],
+    },
+  },
+  {
+    name: CRON_LIST_TOOL,
+    description: "This session's scheduled jobs: each one's schedule, next due time, until and state, its current agent with what the registry says about it, the last tick's action and evidence, the ticks it coalesced and its spawns in a row without a report. A paused job says why, with its last three agents, and how to resume it.",
+    schema: { type: 'object', properties: {} },
+  },
+  {
+    name: CRON_REMOVE_TOOL,
+    description: "End one of this session's scheduled jobs at once: no tick fires for it again, and its current agent, while it runs, gets one last message saying so. With stop_agent: true the agent is also stopped and retired, as agent_stop without force does. The ended job stays readable in cron_list.",
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The job to end, by name or id.' },
+        stop_agent: { type: 'boolean', description: 'Also stop the job\'s current agent, as agent_stop without force does: an agent in a turn or on a dialog keeps running.' },
+      },
+      required: ['name'],
+    },
+  },
+];
+
 /** The tool a child Bellwether spawned gets, when its environment carries BELLWETHER_CHILD. */
 export const retireTools: ToolDefinition[] = [
   {
@@ -460,6 +561,7 @@ export const retireTools: ToolDefinition[] = [
         reason: { type: 'string', description: 'Why the work is finished, kept on your record and in the retire log.' },
         worktree: { type: 'string', description: 'The absolute path of a worktree you made yourself, when the one you stand in is not yours to retire: a child spawned in the repository\'s shared checkout keeps that directory, and names the worktree it made instead. Omit it to retire the worktree its spawn declared, or the one you stand in when its spawn declared that.' },
         children: { type: 'string', description: 'Required when this session spawned children of its own: what happens to them. "freed" frees each one, and "adopted:<target>" hands them to a parent record that outlives this retirement, where the target is "adopted" for your own parent (their grandparent), the grandparent\'s registry id, or a peer address you hold. A retirement that names neither is refused, with nothing written.' },
+        workflows: { type: 'string', description: 'Required when this session owns workflows that still run: "stop" stops each one, with its steps, once every other check passed. A retirement that leaves it out is refused, with the workflows named and nothing written.' },
         orphan_cards: { type: 'boolean', description: 'Retire even while the person still owes this session an answer, or this session has not read the answer they gave: the cards it posted would have no session to reach, and the reply names each one. Without it, the request is refused and names them, so the person can answer first or the cards can be closed.' },
       },
     },
@@ -472,7 +574,7 @@ export const retireTools: ToolDefinition[] = [
  * session with a child id gets the retirement request.
  */
 export function toolsFor(env: { parent?: string; child?: string }): ToolDefinition[] {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...workflowTools, ...(env.parent || env.child ? childTools : []), ...(env.child ? [...secretChildTools, ...retireTools] : [])];
 }
 
 /** Who a session is, as its hello tells the daemon: the parent its environment names, and the child id its spawn gave it. */
@@ -520,9 +622,9 @@ export class UnknownTool extends Error {
 
 /** Every tool this install has, by name. */
 export function toolNames(): string[] {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...workflowTools, ...childTools, ...secretChildTools, ...retireTools].map((tool) => tool.name);
 }
 
 export function toolSchema(name: string): Record<string, unknown> | undefined {
-  return [...parentTools, ...secretParentTools, ...knowledgeTools, ...watchTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
+  return [...parentTools, ...secretParentTools, ...patchTools, ...watchTools, ...cronTools, ...workflowTools, ...childTools, ...secretChildTools, ...retireTools].find((tool) => tool.name === name)?.schema;
 }

@@ -79,7 +79,7 @@ test('a daemon start records the exit of a child whose session is not connected,
   await inHome(async (space) => {
     const herdr = await startFakeHerdr();
     try {
-      const parent = emptyParent('pi', 'quiet-start', space.home);
+      const parent = emptyParent('pi', 'quiet-start', space.home, { herdrSocket: herdr.socketPath });
       parent.children.push(child('6f3c94c336057eea', 'expert-tahr-20', 'w4V:p1'));
       saveParent(parent);
       const daemon = await startDaemon({ socketPath: space.socket, home: space.home, herdr: () => new HerdrClient({ socketPath: herdr.socketPath }) });
@@ -119,7 +119,7 @@ test('a child whose pane herdr still lists stays live', async () => {
   await inHome(async (space) => {
     const herdr = await startFakeHerdr({ respond: panesFrom(['w74:p36']) });
     try {
-      const parent = emptyParent('pi', 'quiet-present', space.home);
+      const parent = emptyParent('pi', 'quiet-present', space.home, { herdrSocket: herdr.socketPath });
       parent.children.push(child('b1f0e094964a4063', 'pr-179', 'w74:p36'));
       saveParent(parent);
       const daemon = await startDaemon({ socketPath: space.socket, home: space.home, herdr: () => new HerdrClient({ socketPath: herdr.socketPath }) });
@@ -141,7 +141,7 @@ test('a record younger than the pane it names is left alone', async () => {
   await inHome(async (space) => {
     const herdr = await startFakeHerdr();
     try {
-      const parent = emptyParent('pi', 'quiet-young', space.home);
+      const parent = emptyParent('pi', 'quiet-young', space.home, { herdrSocket: herdr.socketPath });
       parent.children.push(child('aaaa1111', 'just-started', 'w5:p1', { startedAt: new Date().toISOString() }));
       saveParent(parent);
       const daemon = await startDaemon({ socketPath: space.socket, home: space.home, herdr: () => new HerdrClient({ socketPath: herdr.socketPath }) });
@@ -162,7 +162,7 @@ test('a child changing machines, a restart in doubt and a child on another machi
   await inHome(async (space) => {
     const herdr = await startFakeHerdr();
     try {
-      const parent = emptyParent('pi', 'quiet-in-doubt', space.home);
+      const parent = emptyParent('pi', 'quiet-in-doubt', space.home, { herdrSocket: herdr.socketPath });
       parent.children.push(
         child('bbbb2222', 'moving', 'w6:p1', { moving: { from: 'local', to: 'child-box', since: new Date(Date.now() - 1_000).toISOString(), until: new Date(Date.now() + 60_000).toISOString(), verb: 'move', state: 'live' } }),
         child('cccc3333', 'restarting', 'w6:p2', { restartInDoubt: { host: 'child-box', requestId: 'r1', at: new Date(Date.now() - 1_000).toISOString(), oldPane: 'w6:p2', error: 'the relay dropped', launch: {} } }),
@@ -187,7 +187,7 @@ test('a child changing machines, a restart in doubt and a child on another machi
 
 test('a record a resume rewrote while the pass asked herdr is left to that resume', async () => {
   await inHome(async (space) => {
-    const parent = emptyParent('pi', 'quiet-resumed', space.home);
+    const parent = emptyParent('pi', 'quiet-resumed', space.home, { herdrSocket: path.join(space.home, 'herdr-of-its-hello.sock') });
     parent.children.push(child('eeee5555', 'resumed', 'w4V:p1'));
     saveParent(parent);
     let rewrote = false;

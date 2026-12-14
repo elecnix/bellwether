@@ -5,6 +5,7 @@
 // against one `pane.list` for this machine, at the daemon's start and again
 // each time a session's last connection closes, and records the exit the
 // record would otherwise keep reading as a live child.
+import { localChildrenHerdr } from './herdr-link.ts';
 import type { HerdrClient } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { listParents } from './registry.ts';
@@ -13,8 +14,13 @@ import type { ChildRecord } from './types.ts';
 import { Watcher, herdrPanes, type MissingExit } from './watcher.ts';
 
 export interface QuietReconcileOptions {
-  /** This machine's herdr. Its pane list is the only answer this pass reads. */
-  client: HerdrClient;
+  /**
+   * The herdr at a socket a parent's record names. Each parent's children live
+   * in the herdr of that parent's last hello, so its pane list is the only
+   * answer this pass reads for them, never the session the machine file
+   * records (#751).
+   */
+  clientAt: (socket: string) => HerdrClient;
   /**
    * Whether a session is connected for a parent now, asked again with no await
    * between that answer and the records it lets this pass write.
@@ -42,22 +48,36 @@ export interface QuietReconcileOptions {
 export async function reconcileQuietParents(options: QuietReconcileOptions): Promise<MissingExit[]> {
   const quiet = listParents().filter((parent) => !options.connected(parent.id) && parent.children.some(localLive));
   if (!quiet.length) return [];
-  let live: Set<string>;
-  try {
-    live = await herdrPanes(options.client);
-  } catch (error) {
-    options.log?.(`could not list this machine's panes to record the exits of an unconnected session's children: ${(error as Error).message}`);
-    return [];
-  }
+  // One pane list per herdr, shared by the parents that said hello from it.
+  const lists = new Map<string, Promise<Set<string> | undefined>>();
+  const panesAt = (socket: string): Promise<Set<string> | undefined> => {
+    let list = lists.get(socket);
+    if (!list) {
+      list = herdrPanes(options.clientAt(socket)).catch((error: unknown) => {
+        options.log?.(`could not list the panes of herdr ${socket} to record the exits of an unconnected session's children: ${(error as Error).message}`);
+        return undefined;
+      });
+      lists.set(socket, list);
+    }
+    return list;
+  };
   const exits: MissingExit[] = [];
   for (const parent of quiet) {
+    // The herdr that holds this parent's children here, by the one rule (src/core/herdr-link.ts).
+    const held = localChildrenHerdr(parent);
+    if ('none' in held) {
+      options.log?.(`the exits of session ${parent.id}'s children here wait: ${held.none}`);
+      continue;
+    }
+    const live = await panesAt(held.socket);
+    if (!live) continue;
     // Asked and acted on with no await between them, so a session that greets
     // meanwhile either reads the entry with its hello or was connected first
     // and is skipped. The watcher built here records the exit and is never
     // started, so it subscribes to nothing.
     if (options.connected(parent.id)) continue;
     const watcher = new Watcher({
-      client: options.client,
+      client: options.clientAt(held.socket),
       parentId: parent.id,
       onEntries: () => {},
       ...(options.log ? { log: options.log } : {}),

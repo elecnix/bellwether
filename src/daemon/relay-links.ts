@@ -12,18 +12,21 @@
 // parent last held every report that waited there. `bellwether doctor` and
 // the daemon log both show it, and a parent's reads of a remote child's
 // transcript go over the same connection.
+import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
+import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import { departuresOf } from '../core/departures.ts';
 import { LOCAL_HOST, MachineNames, hostOf, resolveMachine, type MachineResolver } from '../core/machine.ts';
 import { store } from '../core/store/index.ts';
-import { listParents, updateChild } from '../core/registry.ts';
+import { listParents, readParent, updateChild } from '../core/registry.ts';
 import { adoptionClaim } from '../core/adopt.ts';
 import { EXIT_255_NOTE, ONLY_A_WARNING, farErrorLine, relayBridgeArgv, releaseAdvice } from '../core/ssh.ts';
 import { hasAgent } from '../core/ssh-agent.ts';
 import { endingOf } from '../core/link-ending.ts';
-import type { ChildRecord } from '../core/types.ts';
+import type { ChildRecord, DialogDecision } from '../core/types.ts';
 import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_RELAY_PROTOCOL, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type RelayMessageAnswer, type RelayAdoptAnswer, type RelayHostState, type RelayReport, type RelayForwardAnswer, nextStartOf } from './protocol.ts';
 import { featureNamed } from './features.ts';
 import { BRIEF_SESSION_WAIT_MS, type InboxAnswer, type InboxOptions } from '../core/send.ts';
@@ -37,6 +40,8 @@ import type { RelayConsultAnswer, RelayConsultAsk } from '../core/knowledge-resu
 import type { RelayRestartAgainAsk, RelayRestartAnswer, RelayRestartAsk, RelayRestartChild } from '../core/restart.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
+import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
+import type { DepartureAnswer, DepartureAsk, OwnedWorkflow } from '../core/workflow-departure.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
 import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
@@ -81,11 +86,26 @@ export interface RelayLinksOptions {
 export const CLOSE_GRACE_MS = 2_000;
 
 export type AcceptRelayed = (host: string, report: RelayReport) => RelayOutcome | Promise<RelayOutcome>;
-export type RelayOutcome = { refused?: string; answer?: string };
+export type RelayOutcome = {
+  refused?: string;
+  answer?: string;
+  /**
+   * The session this entry names moved away, and this machine holds only the
+   * tombstone: no answer goes back, so the daemon that serves the session now,
+   * connected through a relay record of its own, answers it (issue #819).
+   */
+  ignored?: string;
+  /**
+   * Whether this machine holds the parent's live registry, so its refusal
+   * counts for the child. The far daemon holds a refusal from any other
+   * machine until one that serves the parent answers (issue #819).
+   */
+  owner?: boolean;
+};
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-answer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth' | 'relay-departure' | 'relay-gateways';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -112,8 +132,12 @@ interface Link {
   /** The protocol error the far end sent, which explains the close that follows. */
   farError?: string;
   timer?: NodeJS.Timeout;
-  /** Writes the heartbeat while the connection is up. */
+  /** Writes the heartbeat, or the ping, while the connection is up. */
   heartbeat?: NodeJS.Timeout;
+  /** The ping this build sent and the far daemon has not answered yet (issue #762). */
+  pingAwaiting?: string;
+  /** Pings in a row this connection went unanswered, which ends it when they reach three. */
+  pingMissed: number;
   /** Whether the far end answered the relay on this attempt, so a failure before it can say what to update. */
   answered: boolean;
   /**
@@ -191,6 +215,12 @@ export class RelayLinks {
   private readonly heartbeatMs: number;
   private readonly env: NodeJS.ProcessEnv;
   private readonly links = new Map<string, Link>();
+  /**
+   * Each link this daemon closed because no live work needed it, keyed as
+   * `links` is, until a spawn opens it again or the daemon stops. Only memory
+   * holds it: a daemon that restarted closed nothing yet (issue #699).
+   */
+  private readonly closed = new Map<string, RelayHostState>();
   /** Hosts a read holds open, though no child there needs a connection. */
   private readonly pins = new Map<string, number>();
   /** The names herdr has given this daemon's machines, so every spelling of one compares as one machine (issue #396). */
@@ -211,11 +241,11 @@ export class RelayLinks {
 
   constructor(options: RelayLinksOptions = {}) {
     this.resolve = options.resolve ?? resolveMachine;
-    this.ssh = options.ssh ?? 'ssh';
+    this.ssh = options.ssh ?? toolPath('ssh');
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.initialDelayMs = options.initialDelayMs ?? 1_000;
-    this.maxDelayMs = options.maxDelayMs ?? 5 * 60_000;
+    this.maxDelayMs = options.maxDelayMs ?? RELAY_MAX_DELAY_MS;
     this.readTimeoutMs = options.readTimeoutMs ?? 15_000;
     this.heartbeatMs = options.heartbeatMs ?? 15_000;
     this.env = options.env ?? process.env;
@@ -259,6 +289,7 @@ export class RelayLinks {
     this.stopped = true;
     for (const link of this.links.values()) this.close(link, 'the daemon is stopping');
     this.links.clear();
+    this.closed.clear();
   }
 
   /** The machines this daemon holds a connection to now (issue #310). */
@@ -285,8 +316,15 @@ export class RelayLinks {
   }
 
   /** The state of every connection, for doctor and the log. */
-  states(): RelayHostState[] {
-    return [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] })).sort((a, b) => a.host.localeCompare(b.host));
+  /**
+   * Every open link's state. With `closed`, each link this daemon closed for no
+   * live work follows, so a reader that asks hears why a machine has no
+   * connection; a watcher and an observer read the open ones (issue #699).
+   */
+  states(options: { closed?: boolean } = {}): RelayHostState[] {
+    const open = [...this.links.values()].map((link) => ({ ...link.state, children: [...link.state.children] }));
+    const closed = options.closed ? [...this.closed.values()].map((entry) => ({ ...entry, children: [] })) : [];
+    return [...open, ...closed].sort((a, b) => a.host.localeCompare(b.host));
   }
 
   /**
@@ -360,6 +398,7 @@ export class RelayLinks {
       // Ended rather than killed: an acknowledgement written just before, such as the last one a drain waited for, still reaches the far daemon.
       this.close(link, 'no child there needs it', true);
       this.links.delete(key);
+      this.closed.set(key, closedState(link.state, this.iso()));
       this.statusChanged();
       this.log(`relay: closed the connection to machine ${link.host}, which runs no child this daemon waits for`);
     }
@@ -410,6 +449,15 @@ export class RelayLinks {
     return text.trim() ? text : undefined;
   }
 
+  /** The gateway each of these children's sessions on that machine reports (issue #813). */
+  async gateways(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>> {
+    const answer = JSON.parse(await this.ask(host, 'relay-gateways', (id) => ({ type: 'relay-gateways', id, childIds }), timeoutMs)) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(answer).flatMap(([childId, value]) => {
+      const report = parseGatewayReport(value);
+      return report ? [[childId, report]] : [];
+    }));
+  }
+
   /**
    * Ask the daemon on the pane's machine to record this parent's adoption of
    * the pane, over the open connection. That daemon answers who watches the
@@ -424,8 +472,9 @@ export class RelayLinks {
     if (typeof answer.childId !== 'string' || !answer.childId) throw new Error(`machine ${host} answered the adoption without a child id`);
     const nextStart = nextStartOf(answer.nextStart);
     const taken = answer.takenFrom;
+    const gateway = parseGatewayReport(answer.gateway);
     const takenFrom = taken && typeof taken.parentId === 'string' && typeof taken.childId === 'string' && typeof taken.why === 'string' ? { parentId: taken.parentId, childId: taken.childId, why: taken.why } : undefined;
-    return { childId: answer.childId, held: answer.held === true, ...(answer.session === 'tools' || answer.session === 'older' || answer.session === 'none' ? { session: answer.session } : {}), ...(typeof answer.messages === 'boolean' ? { messages: answer.messages } : {}), ...(nextStart ? { nextStart } : {}), ...(takenFrom ? { takenFrom } : {}) };
+    return { childId: answer.childId, held: answer.held === true, ...(answer.session === 'tools' || answer.session === 'older' || answer.session === 'none' ? { session: answer.session } : {}), ...(typeof answer.messages === 'boolean' ? { messages: answer.messages } : {}), ...(nextStart ? { nextStart } : {}), ...(takenFrom ? { takenFrom } : {}), ...(gateway ? { gateway } : {}) };
   }
 
   /**
@@ -627,6 +676,30 @@ export class RelayLinks {
   }
 
   /**
+   * Hand a child's thresholds to the daemon on its machine, which judges it
+   * there (issue #693). A daemon there that predates the request is refused
+   * by name, and the parent keeps judging the child by its own record.
+   */
+  async thresholds(host: string, ask: { parentId: string; childId: string; stuckMs?: number; inactiveMs?: number }): Promise<void> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine is judged here');
+    await this.ask(host, 'relay-thresholds', (id) => ({ type: 'relay-thresholds', id, ...ask }));
+  }
+
+  /**
+   * Ask the daemon on a far child's machine to answer the startup question the
+   * child is on, in the pane it judges the child in (issue #762). The reply
+   * carries the decisions it made, which the parent records. A daemon there
+   * that predates the request is refused by name, and the dialog reaches the
+   * parent as a blocked event.
+   */
+  async answer(host: string, ask: { parentId: string; childId: string }): Promise<DialogDecision[]> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine is answered from here');
+    const text = await this.ask(host, 'relay-answer', (id) => ({ type: 'relay-answer', id, ...ask }));
+    const parsed: unknown = text ? JSON.parse(text) : [];
+    return Array.isArray(parsed) ? (parsed as DialogDecision[]) : [];
+  }
+
+  /**
    * Ask the daemon on a running session's machine to write that session's side
    * of a peer link (issue #686). A daemon there that predates the request is
    * refused by name, with the release that brings it, and nothing changes.
@@ -670,6 +743,49 @@ export class RelayLinks {
     return this.ask(host, 'relay-watch', (id) => ({ type: 'relay-watch', id, parentId, childId, args }));
   }
 
+  /**
+   * Send a depth grant to the machine a child runs on (issue #610). A daemon
+   * there that predates the request is refused by name, and a refusal there
+   * comes back as an answer, so only a lost answer throws anything else.
+   */
+  async depth(host: string, ask: FarDepthAsk): Promise<FarDepthAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine takes its grant here');
+    const text = await this.ask(host, 'relay-depth', (id) => ({ type: 'relay-depth', id, ...ask }));
+    let answer: Partial<{ ceiling: unknown; refused: unknown }>;
+    try {
+      answer = JSON.parse(text) as typeof answer;
+    } catch {
+      throw new Error(`machine ${host} answered the depth grant with ${JSON.stringify(text.slice(0, 120))}`);
+    }
+    if (typeof answer.refused === 'string') return { refused: answer.refused };
+    if (typeof answer.ceiling !== 'number') throw new Error(`machine ${host} answered the depth grant with ${JSON.stringify(text.slice(0, 120))}`);
+    return { ceiling: answer.ceiling };
+  }
+
+  /**
+   * Ask the daemon on a far child's machine whether the child may depart: it
+   * refuses while the child owns running workflows and the caller named no
+   * disposition, and it stops them when the caller named one (issue #717). A
+   * daemon there that predates the request throws FarPredates, and the caller
+   * skips the check, because that daemon has no workflows.
+   */
+  async departure(host: string, ask: DepartureAsk): Promise<DepartureAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine departs here');
+    const text = await this.ask(host, 'relay-departure', (id) => ({ type: 'relay-departure', id, ...ask }));
+    let answer: Partial<{ clear: unknown; phase: unknown; wouldStop: unknown; stopped: unknown; refused: unknown }>;
+    try {
+      answer = JSON.parse(text) as typeof answer;
+    } catch {
+      throw new Error(`machine ${host} answered the departure check with ${JSON.stringify(text.slice(0, 120))}`);
+    }
+    if (typeof answer.refused === 'string') return { refused: answer.refused };
+    if (answer.clear === true && (answer.phase === 'check' || answer.phase === 'stop' || answer.phase === 'release')) {
+      const list = answer.phase === 'check' ? answer.wouldStop : answer.phase === 'stop' ? answer.stopped : [];
+      if (Array.isArray(list)) return answer.phase === 'check' ? { clear: true, phase: 'check', wouldStop: list as OwnedWorkflow[] } : answer.phase === 'stop' ? { clear: true, phase: 'stop', stopped: list as OwnedWorkflow[] } : { clear: true, phase: 'release' };
+    }
+    throw new Error(`machine ${host} answered the departure check with ${JSON.stringify(text.slice(0, 120))}`);
+  }
+
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
   private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string): Promise<string> {
     // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
@@ -689,7 +805,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-answer' ? 'an answer to a dialog' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : type === 'relay-departure' ? 'a departure check' : type === 'relay-gateways' ? 'a question about gateways' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -853,6 +969,8 @@ export class RelayLinks {
     const key = this.names.identity(host);
     const shown = this.names.label(key) ?? host;
     const remembered = this.memoryFor(key, shown);
+    // Live work opens the link again, and its close is no longer what holds there (issue #699).
+    this.closed.delete(key);
     const link: Link = {
       key,
       host: shown,
@@ -865,6 +983,7 @@ export class RelayLinks {
       drainedFor: [],
       subscribed: false,
       answered: false,
+      pingMissed: 0,
       offer: this.offerProtocol,
       drain: true,
       drainAskedAt: 0,
@@ -886,6 +1005,8 @@ export class RelayLinks {
     link.farError = undefined;
     link.subscribed = false;
     link.answered = false;
+    link.pingAwaiting = undefined;
+    link.pingMissed = 0;
     link.refusedTypes.clear();
     delete link.state.nextAttemptAt;
     this.resolve(link.host)
@@ -966,6 +1087,8 @@ export class RelayLinks {
     if (link.closing || this.stopped) return;
     const was = link.state.status;
     link.state.attempts += 1;
+    // The attempt's own time has a field of its own, in this link's memory only, and `lastConnectedAt` keeps the last hello (issue #514).
+    link.state.lastAttemptAt = this.iso();
     // The two endings get a field each, so a stop is never read as a fault and a fault never hides behind a stop.
     if (ended.kind === 'error') link.state.lastError = ended.reason;
     else {
@@ -977,7 +1100,7 @@ export class RelayLinks {
       link.state.status = 'reconnecting';
       link.state.since = this.iso();
     }
-    const delay = Math.min(this.maxDelayMs, this.initialDelayMs * 2 ** Math.min(link.state.attempts - 1, 20));
+    const delay = reconnectDelay(link.state.attempts, this.initialDelayMs, this.maxDelayMs);
     link.state.nextAttemptAt = new Date(this.now() + delay).toISOString();
     this.log(`relay: ${was === 'connected' ? 'lost' : 'could not reach'} machine ${link.host}, retry in ${Math.max(1, Math.round(delay / 1000))} s: ${ended.reason}`);
     this.remember(link);
@@ -992,7 +1115,12 @@ export class RelayLinks {
     if (drain) link.drainAskedAt = this.now();
     // A subscribe that an older daemon refuses is sent again at the lower protocol on the same connection (issue #414), so the next one repeats what this one asked for.
     link.drain = drain;
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }) }));
+    // The parents this machine serves, whose records here are live: only their refusals may end a child's call (issue #819).
+    const owner = link.parentIds.filter((parentId) => {
+      const record = readParent(parentId);
+      return record !== undefined && record.releasedAt === undefined;
+    });
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];
@@ -1048,7 +1176,6 @@ export class RelayLinks {
       }
       link.subscribed = true;
       link.answered = true;
-      this.startHeartbeat(link);
       // A hello replaces the record's relay state rather than merging into it (issue #445). An ending from
       // before this hello, a failure or a stop, is not something this link knows any more: the far end just
       // answered, and a reader that saw the old ending beside `connected` would read a machine that works as
@@ -1075,6 +1202,8 @@ export class RelayLinks {
         ...(features?.length ? { farFeatures: features } : {}),
       };
       if (was !== 'connected') this.log(`relay: connected to machine ${link.host} as ${link.state.target}, which runs ${runsOn(reply)}, where ${reply.waiting} report(s) wait`);
+      // The heartbeat needs what this hello named, so it starts after the state it replaces (issue #762).
+      this.startHeartbeat(link);
       this.remember(link);
       // Any change a person can read is a topology change, so an observer's snapshot never presents a state older than this hello.
       if (before !== JSON.stringify(link.state)) this.statusChanged();
@@ -1090,7 +1219,14 @@ export class RelayLinks {
     if (reply.type === 'relay-report') {
       const report = reply.report;
       const acking = (link.acking ??= new Set());
-      const ack = this.take(link.host, report).then((outcome) => this.write(link, formatRequest({ type: 'relay-ack', receipt: report.receipt, ...(outcome.refused ? { refused: outcome.refused } : {}), ...(outcome.answer ? { answer: outcome.answer } : {}) })));
+      const ack = this.take(link.host, report).then((outcome) => {
+        // A daemon that no longer serves the session answers nothing, so the child's call waits for the daemon that does (issue #819).
+        if (outcome.ignored !== undefined) {
+          this.log(`relay: left report ${report.receipt} from child ${report.childId} unanswered: ${outcome.ignored}`);
+          return;
+        }
+        this.write(link, formatRequest({ type: 'relay-ack', receipt: report.receipt, ...(outcome.refused ? { refused: outcome.refused } : {}), ...(outcome.answer ? { answer: outcome.answer } : {}), ...(outcome.owner !== undefined ? { owner: outcome.owner } : {}) }));
+      });
       acking.add(ack);
       void ack.finally(() => acking.delete(ack));
       return;
@@ -1104,6 +1240,12 @@ export class RelayLinks {
         // The drain may have been the last thing an exited child's host was kept open for.
         this.sync();
       });
+      return;
+    }
+    if (reply.type === 'result' && link.pingAwaiting !== undefined && reply.id === link.pingAwaiting) {
+      // The far daemon answered the ping, so it is running and its socket carries requests.
+      link.pingAwaiting = undefined;
+      link.pingMissed = 0;
       return;
     }
     if (reply.type === 'result') {
@@ -1192,19 +1334,40 @@ export class RelayLinks {
   }
 
   /**
-   * Write a blank line at the heartbeat interval. Every daemon on protocol 4
-   * skips a blank line, so the heartbeat needs no protocol change, and the
-   * bridge counts it as a sign the parent is still there.
+   * Write a line at the heartbeat interval, and require an answer from the far
+   * daemon once it serves ends (issue #762). A blank line is enough for an
+   * older bridge, which counts it as a sign the parent is still there. A far
+   * daemon that serves ends answers a `relay-ping`, and three in a row without
+   * an answer end the connection: a daemon that is stopped leaves ssh and its
+   * socket open, so only a request it answers proves it still runs.
    */
   private startHeartbeat(link: Link): void {
     this.stopHeartbeat(link);
-    link.heartbeat = setInterval(() => this.write(link, '\n'), this.heartbeatMs);
+    const pings = link.state.farFeatures?.includes(RELAY_VERDICT_ENDS) === true;
+    link.heartbeat = setInterval(() => (pings ? this.ping(link) : this.write(link, '\n')), this.heartbeatMs);
     link.heartbeat.unref?.();
+  }
+
+  private ping(link: Link): void {
+    if (link.pingAwaiting !== undefined) {
+      link.pingMissed += 1;
+      if (link.pingMissed >= 3) {
+        const reason = `the daemon on machine ${link.host} stopped answering relay-ping: ${link.pingMissed} answers missed over ${link.pingMissed} heartbeats of ${this.heartbeatMs} ms`;
+        this.log(`relay: ${reason}`);
+        link.process?.kill('SIGTERM');
+        this.lost(link, link.process, { kind: 'error', reason });
+      }
+      return;
+    }
+    const id = `ping${++this.sequence}`;
+    link.pingAwaiting = id;
+    this.write(link, formatRequest({ type: 'relay-ping', id }));
   }
 
   private stopHeartbeat(link: Link): void {
     if (link.heartbeat) clearInterval(link.heartbeat);
     link.heartbeat = undefined;
+    link.pingAwaiting = undefined;
   }
 
   /**
@@ -1240,6 +1403,7 @@ export class RelayLinks {
   }
 
   private remember(link: Link): void {
+    // The attempt time stays out: it is what this daemon is doing now, and a later daemon has not tried until it does (issue #514).
     const { lastDrainAt, lastConnectedAt, lastError, lastStoppedAt, lastStopReason, target } = link.state;
     this.memory[link.host] = { ...(target ? { target } : {}), ...(lastDrainAt ? { lastDrainAt } : {}), ...(lastConnectedAt ? { lastConnectedAt } : {}), ...(lastError ? { lastError } : {}), ...(lastStoppedAt ? { lastStoppedAt } : {}), ...(lastStopReason ? { lastStopReason } : {}) };
     // One machine keeps one entry, under the name a person reads now (issue #445). An entry under a spelling
@@ -1267,6 +1431,42 @@ function channelAsk(child: RelayRestartChild): boolean {
   return Boolean(child.channelChange?.add?.length || child.channelChange?.remove?.length || child.channelPlan?.added?.length || child.channelPlan?.removed?.length);
 }
 
+/** Why a link with no live work closed, as relay-status says it (issue #699). */
+export const NO_LIVE_WORK = 'no live work: no child of a parent here runs there, every report there was drained since the last exit, no freed or linked peer is there, and no read waits on it';
+
+/**
+ * What relay-status gives for a link this daemon closed for no live work: when
+ * it closed, why, and the last connection and drain, which stay true after the
+ * close. An attempt, an error or a far build belongs to the connection that
+ * ended, so none of them carries over.
+ */
+function closedState(state: RelayHostState, at: string): RelayHostState {
+  return {
+    host: state.host,
+    ...(state.target ? { target: state.target } : {}),
+    status: 'closed',
+    since: at,
+    closedAt: at,
+    closedReason: NO_LIVE_WORK,
+    attempts: 0,
+    children: [],
+    ...(state.lastConnectedAt ? { lastConnectedAt: state.lastConnectedAt } : {}),
+    ...(state.lastDrainAt ? { lastDrainAt: state.lastDrainAt } : {}),
+  };
+}
+
+/**
+ * The longest a link waits between two attempts. A machine that is off costs
+ * nothing to try, and one that has come back waits out the whole delay, so the
+ * cap stays at a minute (issue #528).
+ */
+export const RELAY_MAX_DELAY_MS = 60_000;
+
+/** How long a link waits before the attempt after `attempts` ended ones: doubling from the first delay, up to the cap. */
+export function reconnectDelay(attempts: number, initialMs: number, maxMs: number = RELAY_MAX_DELAY_MS): number {
+  return Math.min(maxMs, initialMs * 2 ** Math.min(Math.max(attempts, 1) - 1, 20));
+}
+
 /** One sentence that says a far daemon is too old for a request, and which release brings it. */
 export function predates(state: Pick<RelayHostState, 'host' | 'farVersion' | 'farBuild'>, request: string): string {
   const since = featureNamed(request)?.version;
@@ -1290,6 +1490,7 @@ export interface RelayMemory {
   /** The SSH target the host resolved to, which a hand-over reads ssh's configuration for (issue #245). */
   target?: string;
   lastDrainAt?: string;
+  /** When a far daemon last answered the relay. A failed attempt never writes it, and it outlives the daemon (issue #514). */
   lastConnectedAt?: string;
   /** Why the newest connection failed, when it failed rather than stopped. */
   lastError?: string;

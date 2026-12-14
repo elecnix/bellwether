@@ -6,6 +6,7 @@
 // whether it started with an agent, in its lock and on each relay attempt; a
 // hand-over reads each relay host's `ssh -G` to say which relays will fail.
 // Nothing here talks to an agent or writes under ~/.ssh.
+import { toolPath } from './tool-path.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,7 +63,7 @@ export function keySource(config: SshKeyConfig, exists: (file: string) => boolea
 /** Read one target's key source with `ssh -G`, which resolves the configuration without connecting. Undefined when ssh cannot say. */
 export function probeKeySource(target: string, options: { ssh?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<KeySource | undefined> {
   return new Promise((resolve) => {
-    execFile(options.ssh ?? 'ssh', ['-G', target], { env: options.env ?? process.env, timeout: options.timeoutMs ?? 5_000, encoding: 'utf8' }, (error, stdout) => {
+    execFile(options.ssh ?? toolPath('ssh'), ['-G', target], { env: options.env ?? process.env, timeout: options.timeoutMs ?? 5_000, encoding: 'utf8' }, (error, stdout) => {
       if (error) return resolve(undefined);
       resolve(keySource(parseSshConfig(stdout, options.env?.['HOME'] ?? os.homedir())));
     });

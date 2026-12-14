@@ -20,6 +20,7 @@ import { archiveChild } from './exited.ts';
 import { keepsBriefs } from './brief-history.ts';
 import { sameSession } from './pane-fate.ts';
 import { readParent, removeChild } from './registry.ts';
+import { sessionOf } from './holder.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 
 /** Whether a parent session runs, and the evidence for that answer. */
@@ -37,13 +38,16 @@ export interface HolderView {
  * alive, because a wrong answer the other way takes a child from a session that
  * still supervises it.
  */
-export function holderLife(parent: Pick<ParentRecord, 'id' | 'session' | 'paneId' | 'releasedAt' | 'restartRequestedAt' | 'crossing'>, view: HolderView): HolderLife {
+export function holderLife(parent: Pick<ParentRecord, 'id' | 'paneId' | 'releasedAt' | 'restartRequestedAt' | 'crossing'> & Parameters<typeof sessionOf>[0], view: HolderView): HolderLife {
+  // A workflow's record has no session for herdr to list: src/core/workflows.ts says when the workflow ends, never herdr.
+  const holder = sessionOf(parent);
+  if (!holder) return { alive: true, why: `a workflow holds the record ${parent.id}, and only its end frees its steps` };
   if (view.connected) return { alive: true, why: `session ${parent.id} is connected to this machine's daemon` };
   if (parent.releasedAt) return { alive: true, why: `another machine serves the record of session ${parent.id}` };
   if (parent.restartRequestedAt) return { alive: true, why: `session ${parent.id} waits on a restart it asked for` };
   if (parent.crossing) return { alive: true, why: `session ${parent.id} is crossing to another machine` };
   if (!view.agents) return { alive: true, why: `herdr could not be read to see whether session ${parent.id} runs` };
-  const running = view.agents.find((pane) => sameSession(pane.agentSessionId, parent.session));
+  const running = view.agents.find((pane) => sameSession(pane.agentSessionId, holder.session));
   if (running) return { alive: true, why: `herdr lists session ${parent.id} in pane ${running.paneId}` };
   const own = parent.paneId ? view.agents.find((pane) => pane.paneId === parent.paneId) : undefined;
   if (own && !own.agentSessionId) return { alive: true, why: `herdr lists an agent in pane ${own.paneId}, the pane of session ${parent.id}, without naming its session` };

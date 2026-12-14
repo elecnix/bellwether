@@ -21,7 +21,7 @@ export const TOOL_PART = /^[a-z0-9_-]{1,48}$/;
 /** A plugin's alias, which takes the place of its name in the namespace. */
 export const PLUGIN_ALIAS = /^[a-z0-9-]{1,32}$/;
 /** The prefixes Bellwether's own tools use, which no namespace may take. */
-export const BUILT_IN_PREFIXES = ['agent_', 'watch_', 'secret_', 'peer_', 'plugin_', 'parent_'] as const;
+export const BUILT_IN_PREFIXES = ['agent_', 'watch_', 'secret_', 'peer_', 'plugin_', 'parent_', 'cron_'] as const;
 /** The deepest a tool schema may nest. */
 export const SCHEMA_DEPTH_MAX = 4;
 /** How long a call waits for its result unless the tool sets less. */

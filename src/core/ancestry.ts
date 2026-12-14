@@ -9,7 +9,9 @@
 // ANCESTRY_SCHEMA. test/unit/ancestry.test.ts fails on a renamed field.
 import path from 'node:path';
 import { kindOfHarness } from './harnesses/index.ts';
+import { holderIfWhole } from './holder.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
+
 
 /** The layout of the answer. A reader checks it before trusting the fields. */
 export const ANCESTRY_SCHEMA = 1;
@@ -36,7 +38,7 @@ export type MatchRule = 'single' | 'alive' | 'latest-start' | 'child-id';
 export interface AncestryLevel {
   /** `<harness>:<session>`, in the notation the query takes, or null while the harness has not reported a session. */
   agent: string | null;
-  /** The harness, such as `claude-code` or `pi`, or the child's kind for another harness. */
+  /** The harness, such as `claude-code` or `pi`, or the child's kind for another harness. `workflow` for a workflow's record, which runs no session. */
   harness: string;
   /** The harness session id. For a pi session, the id inside its file name. */
   session: string | null;
@@ -146,7 +148,10 @@ export function ancestry(query: string, parents: readonly ParentRecord[], livene
     const byChild = child ? parents.filter((parent) => parent.childId === child.id) : [];
     if (byChild.length) return byChild.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))[0];
     if (!session) return undefined;
-    return parents.find((parent) => parent.session === session && (!prefix || prefixOf(parent.harness) === prefix));
+    return parents.find((parent) => {
+      const holder = holderIfWhole(parent);
+      return holder?.kind === 'session' && holder.session === session && (!prefix || prefixOf(holder.harness) === prefix);
+    });
   };
 
   const judge = (child: ChildRecord | undefined, own: ParentRecord | undefined, container: ParentRecord | undefined): Pick<AncestryLevel, 'alive' | 'evidence' | 'since'> => {
@@ -178,9 +183,12 @@ export function ancestry(query: string, parents: readonly ParentRecord[], livene
   const level = (choice: ReturnType<typeof choose>, own: ParentRecord | undefined): AncestryLevel => {
     const child = choice?.winner.child;
     const container = choice?.winner.parent;
-    const harness = own?.harness ?? child?.harness ?? 'unknown';
-    const session = own?.session ?? (child?.session ? sessionIdOf(child.session.value) : null);
-    const prefix = prefixOf(own?.harness ?? child?.kind ?? harness);
+    // A workflow's record is a level of its own: its harness reads `workflow`, and it has no session.
+    const holder = own ? holderIfWhole(own) : undefined;
+    const ownSession = holder?.kind === 'session' ? holder : undefined;
+    const harness = ownSession?.harness ?? (holder?.kind === 'workflow' ? 'workflow' : undefined) ?? child?.harness ?? 'unknown';
+    const session = ownSession?.session ?? (child?.session ? sessionIdOf(child.session.value) : null);
+    const prefix = prefixOf(ownSession?.harness ?? child?.kind ?? harness);
     return {
       agent: session ? `${prefix}:${session}` : null,
       harness,
@@ -213,7 +221,9 @@ export function ancestry(query: string, parents: readonly ParentRecord[], livene
     const up = choice.winner.parent;
     if (seen.has(up.id)) break;
     seen.add(up.id);
-    const upCandidates = up.childId ? held.filter(({ child }) => child.id === up.childId) : held.filter(({ child }) => sessionMatches(child, prefixOf(up.harness), up.session));
+    const upHolder = holderIfWhole(up);
+    // A workflow's record is nobody's child, so the chain stops above it.
+    const upCandidates = up.childId ? held.filter(({ child }) => child.id === up.childId) : upHolder?.kind === 'session' ? held.filter(({ child }) => sessionMatches(child, prefixOf(upHolder.harness), upHolder.session)) : [];
     choice = choose(upCandidates);
     chain.push(level(choice, up));
     top = choice ? top : up.childId || up.depth > 0 ? 'outside' : 'root';

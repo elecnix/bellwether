@@ -17,6 +17,8 @@ interface Script {
   /** How many of the branch's commits sit on no remote branch. */
   unpushed?: number;
   prs?: { number: number; state: string; headRefOid: string }[];
+  /** gh cannot be run at all, as when the daemon's PATH lacks it (issue #551). */
+  ghMissing?: boolean;
 }
 
 /** A runner that answers git and gh from the script and records every argument list. */
@@ -25,6 +27,7 @@ function scripted(script: Script): { run: Runner; calls: string[][] } {
   const run: Runner = async (command, args) => {
     calls.push([command, ...args]);
     const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
+    if (command === 'gh' && script.ghMissing) return { code: 127, stdout: '', stderr: 'spawn gh ENOENT' };
     if (command === 'gh') return ok(JSON.stringify(script.prs ?? []));
     const verb = args.slice(1);
     if (verb[0] === 'rev-parse') return ok(`${TIP}\n`);
@@ -101,4 +104,12 @@ test('removal never passes --force to git', async () => {
   await realRetireOps({ run, proc: undefined }).removeWorktree(REPO, '/work/x/feat');
   assert.deepEqual(calls[0], ['git', `--git-dir=${REPO}`, 'worktree', 'remove', '/work/x/feat']);
   assert.ok(calls.every((call) => !call.includes('--force') && !call.includes('-f')), JSON.stringify(calls));
+});
+
+test('a gh the daemon cannot run says so, and does not call the work unsafe (issue #551)', async () => {
+  const { safety } = await ask({ unpushed: 2, ghMissing: true });
+  assert.equal(safety.safe, false);
+  assert.equal(safety.missingTool, 'gh');
+  assert.match(safety.how, /gh is not installed where this daemon can find it \(spawn gh ENOENT\), so Bellwether could not look for a merged pull request on branch feat/);
+  assert.doesNotMatch(safety.how, /may exist nowhere else|is not merged/);
 });

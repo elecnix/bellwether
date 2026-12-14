@@ -54,7 +54,7 @@ function checkFor(agents: HerdrPane[] | undefined, connected: string[] = []): Ho
 }
 
 test('a holder is alive with a connection, a pane herdr lists for its session, or an agent there whose session herdr has not named', () => {
-  const parent = { id: 'claude-code-gone', session: 'gone', paneId: 'w1:p9' };
+  const parent = { id: 'claude-code-gone', harness: 'claude-code' as const, session: 'gone', paneId: 'w1:p9' };
   assert.equal(holderLife(parent, { connected: true, agents: [] }).alive, true);
   assert.equal(holderLife(parent, { connected: false, agents: [pane({ paneId: 'w2:p3', agentSessionId: 'gone' })] }).alive, true);
   assert.equal(holderLife(parent, { connected: false, agents: [pane({ paneId: 'w1:p9', agentSessionId: undefined })] }).alive, true);
@@ -62,7 +62,7 @@ test('a holder is alive with a connection, a pane herdr lists for its session, o
 });
 
 test('a holder is dead when no connection is open, herdr lists no pane for its session, and its own pane runs another session', () => {
-  const parent = { id: 'claude-code-gone', session: 'gone', paneId: 'w1:p9' };
+  const parent = { id: 'claude-code-gone', harness: 'claude-code' as const, session: 'gone', paneId: 'w1:p9' };
   const life = holderLife(parent, { connected: false, agents: [pane({ paneId: 'w1:p9', agentSessionId: 'someone-else' })] });
   assert.equal(life.alive, false);
   assert.match(life.why, /herdr lists no pane that runs session claude-code-gone/);

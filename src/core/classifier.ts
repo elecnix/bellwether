@@ -51,6 +51,12 @@ export interface ClassifierState {
   lastBusyAt: number;
   /** Set once an event fired for the current quiet period, so it fires once. */
   firedStuckSince?: number;
+  /**
+   * The id of the tool call a stuck event already named. One call is told once
+   * however long it stays open, and the record keeps the id, so a daemon that
+   * starts again does not tell it twice (issue #693).
+   */
+  firedStuckCall?: string;
   /** Set once the blocked event fired, so the dialog is reported once. */
   firedBlocked?: boolean;
   /**
@@ -108,8 +114,25 @@ export interface ClassifierState {
 export interface Observation {
   status: AgentStatus;
   completionSeq?: number;
-  /** True when the child produced output or its transcript grew since the last look. */
+  /**
+   * True when the child moved since the last look, for a harness whose only
+   * record is its screen or a store stamp. A harness that keeps a turn record
+   * gives `movedAt` instead, and never this.
+   */
   busy?: boolean;
+  /**
+   * The last moment the turn produced something, from the harness's own
+   * record: a turn start, a model message, a call or a result (issue #693).
+   * A redraw is none of these, so it moves nothing.
+   */
+  movedAt?: number;
+  /**
+   * The call the turn has been inside longest, from the harness's own record:
+   * its id, its tool, what it names, and when it started. One open past the
+   * stuck threshold is stuck, whatever herdr's status, because the record
+   * shows the call has not returned (issue #512).
+   */
+  call?: ActivityCall;
   /** The one-line name of a dialog the child waits on, while it is open. */
   prompt?: string;
   /**
@@ -125,6 +148,14 @@ export interface Observation {
    * that rests at its prompt (issue #636).
    */
   unreachable?: boolean;
+}
+
+/** A call the harness's record shows open. */
+export interface ActivityCall {
+  id: string;
+  tool: string;
+  detail?: string;
+  since: number;
 }
 
 export interface InitialSeed {
@@ -143,6 +174,8 @@ export interface InitialSeed {
   reportPending?: boolean;
   /** The pane the state counts turns in. */
   paneId?: string;
+  /** The call a stuck event already named, from the registry. */
+  stuckCall?: string;
   /** A pane the child crossed into and has not worked in yet, with herdr's number there. */
   fresh?: boolean;
   base?: number;
@@ -166,6 +199,7 @@ export function initialState(status: AgentStatus, now: number, seed: InitialSeed
     ...(seed.reportedFor === undefined ? {} : { reportedFor: seed.reportedFor }),
     ...(seed.reportPending ? { reportPending: true } : {}),
     ...(seed.paneId === undefined ? {} : { paneId: seed.paneId }),
+    ...(seed.stuckCall === undefined ? {} : { firedStuckCall: seed.stuckCall }),
     ...(seed.fresh ? { fresh: true } : {}),
     ...(seed.base === undefined ? {} : { base: seed.base }),
   };
@@ -207,7 +241,7 @@ export function seedFor(child: ChildRecord, now: number, options: { crossed?: bo
   // notice went out for, so that spell has sent one, and the next comes a
   // threshold later rather than repeating what the parent already heard.
   const notices = child.inactiveNotices ?? (Number.isFinite(fired) ? 1 : 0);
-  const common = { activityAt: Number.isFinite(activityAt) ? activityAt : now, firedInactiveFor: Number.isFinite(fired) ? fired : undefined, inactiveNotices: notices, inactiveKind: child.inactiveKind, paneId: child.paneId };
+  const common = { activityAt: Number.isFinite(activityAt) ? activityAt : now, firedInactiveFor: Number.isFinite(fired) ? fired : undefined, inactiveNotices: notices, inactiveKind: child.inactiveKind, paneId: child.paneId, ...(child.stuckCall ? { stuckCall: child.stuckCall } : {}) };
   const notified = child.turnNotified && child.turnNotified.paneId === child.paneId ? child.turnNotified.seq : undefined;
   if (notified !== undefined) {
     return initialState(child.lastStatus, now, { ...common, completionSeq: seqHere(child) ?? notified, reportedFor: notified, reportPending: child.reportPending });
@@ -218,19 +252,6 @@ export function seedFor(child: ChildRecord, now: number, options: { crossed?: bo
   // A final report waiting for a turn in an earlier pane covers nothing here.
   const seq = baseline ? baseline.seq : seqHere(child);
   return initialState(child.lastStatus, now, { ...common, completionSeq: seq, reportedFor: seq, base: seq, fresh: !baseline?.worked });
-}
-
-/**
- * Whether a pass should read the child's session for the call it is inside: it
- * is working, no dialog is up, it moved in no way, and it has been quiet past
- * the shorter of its stuck and inactivity thresholds, which is when one of
- * those two notices is due. The read costs a transcript parse, so the watcher
- * asks this first and a busy child costs nothing (issue #592).
- */
-export function callReadDue(state: ClassifierState, observation: Observation, now: number, limits: SettleLimits): boolean {
-  if (observation.status !== 'working' && observation.status !== 'unknown') return false;
-  if (observation.busy || observation.prompt !== undefined || state.prompt !== undefined) return false;
-  return now - state.lastBusyAt >= Math.min(limits.stuckMs, limits.inactiveMs ?? DEFAULT_INACTIVE_MS);
 }
 
 export function isReady(status: AgentStatus): boolean {
@@ -267,10 +288,20 @@ export function advance(state: ClassifierState, observation: Observation, now: n
   if (observation.status !== state.status || seqMoved || observation.busy) {
     next.lastActivityAt = now;
   }
+  // What the turn produced, at the moment the record says it did. The look
+  // may come much later, and a quiet that started then is no shorter.
+  if (observation.movedAt !== undefined && observation.movedAt > next.lastBusyAt) {
+    next.lastBusyAt = observation.movedAt;
+    if (observation.movedAt > next.lastActivityAt) next.lastActivityAt = observation.movedAt;
+    next.firedStuckSince = undefined;
+  }
   if (observation.status !== state.status) {
     next.status = observation.status;
     next.statusSince = now;
     next.firedStuckSince = undefined;
+    // A turn that starts resets the clock: the quiet before it was the child
+    // waiting at its prompt, and it is never charged to the turn (issue #623).
+    if (observation.status === 'working') next.lastBusyAt = now;
     // A dialog that stays open across the change is the same block. Claude
     // Code's hook can name it before herdr moves the child from working to idle.
     if (state.prompt === undefined || observation.prompt === undefined) next.firedBlocked = undefined;
@@ -339,12 +370,24 @@ export function advance(state: ClassifierState, observation: Observation, now: n
   if (isReady(next.status) && next.completionSeq === undefined && state.status !== next.status && now - next.statusSince >= limits.idleMs) {
     return { state: { ...next, completionSeq: 1, reportedFor: 1 }, event: 'idle' };
   }
+  // One call the harness's record shows open past the stuck threshold is
+  // stuck, whatever herdr's status says: herdr reports such a child working,
+  // and its spinner keeps the screen moving, so neither tells a call that
+  // never returns from a long healthy one (issue #512). The record does. The
+  // call is told once, by its id.
+  const call = observation.call;
+  if (call && (next.status === 'working' || next.status === 'unknown') && next.firedStuckCall !== call.id && now - call.since >= limits.stuckMs) {
+    const spell = next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor ? 0 : (next.inactiveNotices ?? 0);
+    const due = now - next.lastBusyAt >= inactiveDueAfter(Math.min(limits.inactiveMs ?? DEFAULT_INACTIVE_MS, limits.stuckMs), spell);
+    const spoken = due ? { firedInactiveFor: next.lastActivityAt, inactiveNotices: spell + 1, lastInactiveAt: next.lastBusyAt, inactiveKind: 'call' as const } : {};
+    return { state: { ...next, firedStuckCall: call.id, firedStuckSince: next.lastBusyAt, ...spoken }, event: 'stuck' };
+  }
   // Only a child herdr has no status for can be stuck. A child herdr reports
   // working is mid-turn, and calling that stuck interrupted a live turn on
   // 2026-12-07: its parent read the event and released it. Work that goes
   // quiet reaches its parent through the inactivity notice below, which names
   // what the child is doing. Growth since the last look already moves the clock.
-  if (next.status === 'unknown' && !observation.inCall && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
+  if (next.status === 'unknown' && !observation.inCall && call === undefined && next.firedStuckSince !== next.lastBusyAt && now - next.lastBusyAt >= limits.stuckMs) {
     // A stuck event is a notice about the same quiet, so when one comes due in
     // this pass the stuck event stands for it: the outbox holds one entry per
     // child, and a second offer would drop the one that says more.
@@ -373,7 +416,7 @@ export function advance(state: ClassifierState, observation: Observation, now: n
   // be, and a daemon's ticks do not turn that into news.
   if (!(observation.unreachable === true || next.status === 'working' || next.status === 'unknown' || next.status === 'blocked')) return { state: next };
   const spell = next.firedInactiveFor === undefined || next.lastActivityAt > next.firedInactiveFor ? 0 : (next.inactiveNotices ?? 0);
-  const callClock = observation.inCall === true && now - next.lastBusyAt >= limits.stuckMs;
+  const callClock = (observation.inCall === true || call !== undefined) && now - next.lastBusyAt >= limits.stuckMs;
   const anchor = callClock ? next.lastBusyAt : next.lastActivityAt;
   const kind = callClock ? 'call' : 'activity';
   // Inside a call the spell counts from the earlier of the two thresholds, so

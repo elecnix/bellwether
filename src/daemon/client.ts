@@ -1,6 +1,7 @@
 // The daemon client: one connection per session, started on demand. A tool
 // call, a receipt and an event all cross the same socket, and a reconnect
 // replays the events the session missed while it was away.
+import type { GatewayReport } from '../core/gateway.ts';
 import fs from 'node:fs';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -606,6 +607,14 @@ export class DaemonClient {
       return;
     }
     this.write(line);
+  }
+
+  /** Tell the daemon where this session's model requests go now (issue #813). A later hello says the same. */
+  setGateway(gateway: GatewayReport | undefined): void {
+    if (JSON.stringify(gateway) === JSON.stringify(this.parent.gateway)) return;
+    (this.parent as { gateway?: GatewayReport }).gateway = gateway;
+    const feature = featureNamed('gateway');
+    if (this.connection && this.offer && feature && serves(this.offer, feature)) this.write(formatRequest({ type: 'gateway', ...(gateway ? { gateway } : {}) }));
   }
 
   receipts(receipts: string[]): void {
@@ -1285,6 +1294,9 @@ export async function handOverDaemon(home: string, socketPath: string, options: 
     const old = readLock(home);
     // What this client says about itself, and what the new daemon says, are the lines a reader follows the hand-over by.
     if (options.reason) writeDaemonLog(`handing over: ${options.reason}`, home);
+    // The next daemon watches the herdr session this one watched, when no machine file names one yet (issue #504).
+    // Loaded on demand, so an adapter that never hands a daemon over never pays for the machine file's writer.
+    (await import('../core/machine-seed.ts')).seedFromRunningDaemon(old, { home, log: (message) => writeDaemonLog(message, home) });
     await askOnce(socketPath, formatRequest({ type: 'drain' }), START_TIMEOUT_MS).catch(() => undefined);
     await waitForRelease(home, socketPath, timeoutMs);
     const note = (message: string): void => {
@@ -1587,6 +1599,15 @@ export function daemonWatchRemove(watch: string, options: ConnectOptions = {}): 
 }
 
 /**
+ * List, end or resume the machine's scheduled jobs through this machine's
+ * daemon, for `bellwether cron`, starting the daemon first as a report does.
+ * A daemon that predates the request is refused by name.
+ */
+export function daemonCron(ask: { op: 'list' | 'remove' | 'resume'; job?: string; stopAgent?: boolean; by: string }, options: ConnectOptions = {}): Promise<string> {
+  return askDaemonOnce({ type: 'cron', id: 'cr1', ...ask }, 'cron', options);
+}
+
+/**
  * Record a child of a parent on another machine through this machine's daemon,
  * the relay record's only writer, for `bellwether relay-register` (issue
  * #486). It starts the daemon first, and a daemon that predates the request is
@@ -1884,8 +1905,8 @@ export class NoDaemonToObserve extends Error {
 }
 
 /** The state of every connection the daemon on a socket holds to a remote host. */
-export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_MS): Promise<RelayHostState[]> {
-  const reply = await askOnce(socketPath, formatRequest({ type: 'relay-status', id: 's1' }), timeoutMs);
+export async function relayStatus(socketPath: string, timeoutMs = START_TIMEOUT_MS, options: { closed?: boolean } = {}): Promise<RelayHostState[]> {
+  const reply = await askOnce(socketPath, formatRequest({ type: 'relay-status', id: 's1', ...(options.closed ? { closed: true as const } : {}) }), timeoutMs);
   if (reply.type === 'relay-status') return reply.hosts;
   if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
   throw new Error(`the daemon answered ${reply.type} to a relay status request`);
@@ -1947,6 +1968,9 @@ export async function stopDaemon(socketPath: string): Promise<boolean> {
 
 /** Ask the daemon on a socket to drain, and wait until it stops answering and lets go of its lock. */
 async function drainSocket(socketPath: string): Promise<void> {
+  const home = path.dirname(socketPath);
+  // The next daemon watches the herdr session this one watched, when no machine file names one yet (issue #504).
+  (await import('../core/machine-seed.ts')).seedFromRunningDaemon(readLock(home), { home, log: (message) => writeDaemonLog(message, home) });
   await askOnce(socketPath, formatRequest({ type: 'drain' }), START_TIMEOUT_MS).catch(() => undefined);
   await waitForRelease(path.dirname(socketPath), socketPath, HANDOVER_TIMEOUT_MS);
 }

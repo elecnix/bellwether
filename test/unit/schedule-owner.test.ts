@@ -17,6 +17,7 @@ const NOT_A_JOB: Record<string, string> = {
   'src/core/depth.ts mine': 'a depth request on a child record, whose state is the request family\'s (src/core/depth.ts)',
   'src/core/depth.ts request': 'a depth request, not a job',
   'src/core/secrets.ts request': 'a secret request, not a job',
+  'src/core/secrets.ts grant': 'a secret grant\'s end, not a job\'s',
   'src/core/topology.ts TopologyChild': 'a type name read for the state of the child it describes',
   'src/core/watch-protocol.ts this': 'the bytes a frame parser has not read yet, not a job\'s pending spawn',
   'src/daemon/relay-links.ts link': 'a relay link\'s state, not a job\'s',

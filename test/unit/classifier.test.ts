@@ -322,3 +322,70 @@ test('an open prompt is not stuck however long it waits', () => {
   assert.ok(!seen.includes('stuck'));
   assert.equal(seen.filter((event) => event === 'blocked').length, 1);
 });
+
+// Issue #693: the classifier reads a turn's activity from the harness's own
+// record. `movedAt` is the last moment the turn produced something, and `call`
+// is the call the turn has been inside longest. Neither comes from the screen.
+const call = (since: number) => ({ id: 'call-1', tool: 'bash', detail: 'jobs attach 4', since });
+
+test('#512: one call open past the stuck threshold under working raises one stuck, for that call', () => {
+  let state = initialState('working', 0);
+  for (let now = 0; now < limits.stuckMs; now += 60_000) {
+    const step = advance(state, { status: 'working', call: call(0), movedAt: 0 }, now, { ...limits, inactiveMs: limits.stuckMs * 10 });
+    assert.equal(step.event, undefined, `nothing before the threshold, at ${now}`);
+    state = step.state;
+  }
+  const fired = advance(state, { status: 'working', call: call(0), movedAt: 0 }, limits.stuckMs, { ...limits, inactiveMs: limits.stuckMs * 10 });
+  assert.equal(fired.event, 'stuck');
+  assert.equal(fired.state.firedStuckCall, 'call-1');
+  // The same call is told once, however long it stays open.
+  assert.notEqual(advance(fired.state, { status: 'working', call: call(0), movedAt: 0 }, limits.stuckMs * 5, { ...limits, inactiveMs: limits.stuckMs * 10 }).event, 'stuck');
+  // A call told before a restart is not told again.
+  const seeded = { ...initialState('working', limits.stuckMs * 2), firedStuckCall: 'call-1' };
+  assert.notEqual(advance(seeded, { status: 'working', call: call(0), movedAt: 0 }, limits.stuckMs * 3, limits).event, 'stuck');
+});
+
+test('#512: the same call ending before the threshold raises nothing', () => {
+  const quiet = { ...limits, inactiveMs: limits.stuckMs * 10 };
+  const inside = advance(initialState('working', 0), { status: 'working', call: call(0), movedAt: 0 }, limits.stuckMs - 1, quiet);
+  assert.equal(inside.event, undefined);
+  const ended = advance(inside.state, { status: 'working', movedAt: limits.stuckMs - 1 }, limits.stuckMs, quiet);
+  assert.equal(ended.event, undefined);
+  assert.equal(advance(ended.state, { status: 'working', movedAt: limits.stuckMs - 1 }, limits.stuckMs + 60_000, quiet).event, undefined);
+});
+
+test('#623: a turn that starts after ten idle minutes is not stuck inside its first threshold', () => {
+  const idle = advance(initialState('idle', 0, { completionSeq: 1, reportedFor: 1 }), { status: 'idle', completionSeq: 1 }, 0, limits).state;
+  const tenMinutes = 10 * 60_000;
+  const started = advance(idle, { status: 'working', completionSeq: 1 }, tenMinutes, limits);
+  assert.equal(started.event, undefined);
+  assert.equal(started.state.lastBusyAt, tenMinutes, 'the start of a turn resets the activity clock');
+  // herdr loses the status inside the turn: the quiet counts from the turn's start, not from before it.
+  assert.equal(advance(started.state, { status: 'unknown', completionSeq: 1 }, tenMinutes + limits.stuckMs - 1, limits).event === 'stuck', false);
+});
+
+test('#526: a watch that wakes a child after longer than the stuck threshold raises no stuck', () => {
+  // The child ended its turn to sleep on its watch: it is idle, and the wake is a new turn.
+  const asleep = advance(initialState('done', 0, { completionSeq: 3, reportedFor: 3 }), { status: 'done', completionSeq: 3 }, 0, limits).state;
+  const woken = advance(asleep, { status: 'working', completionSeq: 3 }, limits.stuckMs * 3, limits);
+  assert.equal(woken.event, undefined);
+  assert.notEqual(advance(woken.state, { status: 'working', completionSeq: 3 }, limits.stuckMs * 3 + 1_000, limits).event, 'stuck');
+});
+
+test('#584: only what the turn produced moves the clock, so a working child with nothing new reaches inactive', () => {
+  const quiet = { ...limits, inactiveMs: 5 * 60_000 };
+  let state = initialState('working', 0);
+  let event;
+  for (let now = 1_000; now <= quiet.inactiveMs; now += 1_000) {
+    ({ state, event } = advance(state, { status: 'working', movedAt: 0 }, now, quiet));
+    if (event) break;
+  }
+  assert.equal(event, 'inactive');
+  assert.equal(state.lastActivityAt, 0);
+});
+
+test('#693: a turn that produced something moves the clock to that moment, not to the look', () => {
+  const state = advance(initialState('working', 0), { status: 'working', movedAt: 30_000 }, 90_000, limits).state;
+  assert.equal(state.lastBusyAt, 30_000);
+  assert.equal(state.lastActivityAt, 30_000);
+});

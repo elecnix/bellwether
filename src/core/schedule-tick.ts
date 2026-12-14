@@ -7,12 +7,16 @@
 // registry nor a connection gives an answer. Everything this module changes it
 // changes through the transitions in src/core/schedules.ts, which is the only
 // writer of a job record.
+import type { StopVerdict } from './schedule-end.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { processInfoOf, type ProcessInfo } from './start-check.ts';
 import { ancestry, type Liveness } from './ancestry.ts';
-import { holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, clearUnread, recordSpawn, adoptPending, clearPending, pausesAfter, HOLD_NOTICE_TICKS, HOLD_NOTICE_MS, PENDING_SETTLE_MS } from './schedules.ts';
+import { endJob, followGroup, groupJobs, pauseGroup, holdStreak, coalescedBehind, nextTickNumber, markPending, markUnread, clearUnread, recordSpawn, adoptPending, clearPending, pausesAfter, HOLD_NOTICE_TICKS, HOLD_NOTICE_MS, PENDING_SETTLE_MS } from './schedules.ts';
 import type { ChildMessage, ChildRecord, ParentRecord } from './types.ts';
-import type { JobAction, JobCurrent, JobRecord, TickWindow } from './schedule-types.ts';
+import type { JobAction, JobCurrent, JobRecord, JobSelf, TickWindow } from './schedule-types.ts';
+import { ensureScheduleHolder, holderRetired } from './schedule-holder.ts';
+import { localChildrenHerdr } from './herdr-link.ts';
+import { underGroupLock } from './schedule-lock.ts';
 import { wordOf } from './delivery.ts';
 import { AgentNotInPane } from './send.ts';
 import { herdrView, paneHolding, type HerdrView } from './pane-fate.ts';
@@ -36,6 +40,18 @@ export interface TickOutcome {
 
 /** What a tick needs of the daemon, so a test hands it its own. */
 export interface TickDeps {
+  /**
+   * Why the job's spawn would be refused its route now, or undefined when it
+   * names none or the route still resolves: a route removed after cron_add
+   * holds the job rather than failing a start each tick (issue #630).
+   */
+  routeRefusal?: (job: JobRecord, name: string) => Promise<string | undefined>;
+  /**
+   * Stop a job's agent an hour after the job's until, through the retirement
+   * path and its proofs, never forced (issue #631). A check that refuses
+   * leaves the agent running and names itself.
+   */
+  stopAgent?: (owner: ParentRecord, child: ChildRecord) => Promise<StopVerdict>;
   store: Store;
   now: () => number;
   log?: (line: string) => void;
@@ -43,10 +59,18 @@ export interface TickDeps {
   parents: () => readonly ParentRecord[];
   /** The sessions connected to the daemon and the parents whose watcher runs, as `ancestry` takes them. */
   liveness: () => Liveness;
-  /** The herdr on a machine, for the one look the ambiguous case takes. */
-  clientFor: (host: string) => Promise<HerdrClient>;
+  /**
+   * The herdr that holds the owner's children on a machine, for the one look
+   * the ambiguous case takes: on this machine, the herdr of the owner's last
+   * hello, so one owner's children never sit in two sessions here.
+   */
+  clientFor: (host: string, owner: ParentRecord) => Promise<HerdrClient>;
   /** A child the prune moved out of a parent's record, which counts as exited. */
   archived: (owner: string, childId: string) => ChildRecord | undefined;
+  /** Whether the transcript of the session that set a job is still on this machine, so a replacement can resume it. */
+  transcriptExists?: (self: JobSelf) => boolean;
+  /** Whether a tick message the job put in a session's spool still waits for its model. */
+  tickUnread?: (registryId: string, job: JobRecord) => boolean;
   /** Start the child a tick chose, and answer its id and session. Throws with the reason the start failed. */
   spawn: (request: SpawnRequest) => Promise<{ childId: string; session?: string }>;
   /** Push one tick message into the child's session, under the id the job already keeps. */
@@ -57,15 +81,21 @@ export interface TickDeps {
 
 export interface SpawnRequest {
   job: JobRecord;
+  /** The record the child starts under, which is the job's owner unless the job's agent had another. */
   owner: ParentRecord;
   tick: number;
   name: string;
+  /** The session to resume, when the transcript of the one that set the job is still there. */
+  resume?: JobSelf;
 }
 
 export interface SendRequest {
   job: JobRecord;
   owner: ParentRecord;
-  child: ChildRecord;
+  /** The child the message goes to; absent for a session that is no Bellwether child. */
+  child?: ChildRecord;
+  /** A `self` job's agent reads its tick from its own spool (issue #809). */
+  registryId?: string;
   text: string;
   id: string;
 }
@@ -74,7 +104,7 @@ export interface OwnerNotice {
   job: JobRecord;
   /** The child the notice is about, when it has one. */
   childId?: string;
-  kind: 'held' | 'paused';
+  kind: 'held' | 'paused' | 'ended' | 'resumed' | 'stopped';
   text: string;
   receipt: string;
 }
@@ -104,6 +134,12 @@ export function currentChild(owner: ParentRecord, job: JobRecord): ChildRecord |
   return owner.children.find((child) => child.id === job.current?.childId);
 }
 
+/** The record that lists the job's current agent: its holder, else the job's owner. */
+export function holderRecordOf(deps: TickDeps, job: JobRecord, owner: ParentRecord | undefined): ParentRecord | undefined {
+  const id = job.current?.holder;
+  return id ? deps.parents().find((record) => record.id === id) : owner;
+}
+
 /** Whether the child that ended sent a report after the tick that started it, which the crash loop counts. */
 export function reportedSince(current: JobCurrent, child: ChildRecord): boolean {
   const report = child.lastReport;
@@ -115,9 +151,12 @@ export function reportedSince(current: JobCurrent, child: ChildRecord): boolean 
  * "Liveness, made exact"). The record alone never proves the agent runs, and a
  * pane alone does not either, so the ambiguous evidence takes one look at herdr.
  */
-export async function readLiveness(deps: TickDeps, owner: ParentRecord, job: JobRecord): Promise<Verdict> {
-  const child = currentChild(owner, job);
+export async function readLiveness(deps: TickDeps, jobOwner: ParentRecord | undefined, job: JobRecord, look = true): Promise<Verdict> {
   if (!job.current) return { act: 'spawn', evidence: 'no agent yet' };
+  if (job.current.root) return rootLiveness(deps, job, look);
+  const owner = holderRecordOf(deps, job, jobOwner);
+  if (!owner) return { act: 'hold', evidence: 'this machine holds no record of the session that holds its agent' };
+  const child = currentChild(owner, job);
   if (!child) {
     const archived = deps.archived(owner.id, job.current.childId);
     if (archived) return { act: 'spawn', evidence: 'archived: its record left the registry' };
@@ -137,7 +176,28 @@ export async function readLiveness(deps: TickDeps, owner: ParentRecord, job: Job
   if (level.evidence === 'exited') return { act: 'spawn', evidence: `exited at ${child.exitedAt ?? level.since ?? 'unknown'}`, ...ended };
   if (level.evidence === 'stale') return { act: 'hold', evidence: answer.staleReason ?? 'the daemon did not answer', child };
   // `unwatched`, `disconnected` and anything else: ask herdr once, on the child's machine.
-  return askHerdr(deps, child, ended);
+  // cron_list reads without that look, which stays the tick's.
+  if (!look) return { act: 'hold', evidence: `${level.evidence}: the registry alone cannot tell, and the next tick asks herdr`, child };
+  return askHerdr(deps, owner, child, ended);
+}
+
+/** What the one look at herdr reads: a child's record, or the same facts about a session no parent holds. */
+type Looked = Pick<ChildRecord, 'id' | 'name' | 'kind' | 'paneId' | 'host' | 'session'>;
+
+/** A session no parent holds: its own connection, else one look at herdr for the pane its record names. */
+async function rootLiveness(deps: TickDeps, job: JobRecord, look: boolean): Promise<Verdict> {
+  const id = job.current?.childId as string;
+  const liveness = deps.liveness();
+  if ('stale' in liveness) return { act: 'hold', evidence: 'the daemon did not answer' };
+  if (liveness.connected.some((entry) => entry.parentId === id && !entry.childId)) return { act: 'deliver', evidence: 'connected' };
+  if (liveness.watched.includes(id)) return { act: 'deliver', evidence: 'watched' };
+  if (!look) return { act: 'hold', evidence: 'unwatched: the registry alone cannot tell, and the next tick asks herdr' };
+  const record = deps.parents().find((entry) => entry.id === id);
+  if (!record || !job.self) return { act: 'hold', evidence: 'this machine holds no record of the session, so nothing can say whether it runs' };
+  const asked = { id, name: 'the session', kind: job.self.kind, paneId: record.paneId ?? '', host: LOCAL_HOST, session: { kind: job.self.session.includes('/') ? 'path' : 'id', value: job.self.session } } as Looked;
+  const verdict = await askHerdr(deps, record, asked, { reported: true });
+  const { child: _child, ...rest } = verdict;
+  return rest;
 }
 
 function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
@@ -164,7 +224,7 @@ function connectedHere(deps: TickDeps, child: ChildRecord): boolean {
  *   and no pane holds the session: ended, spawn.
  * - Anything else, a herdr that does not answer included: hold.
  */
-async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: ChildRecord; reported: boolean }): Promise<Verdict> {
+async function askHerdr(deps: TickDeps, owner: ParentRecord, child: Looked, ended: { child?: ChildRecord; reported: boolean }): Promise<Verdict> {
   const session = child.session?.value;
   const where = hostOf(child) === LOCAL_HOST ? 'this machine' : hostOf(child);
   const held = (evidence: string): Verdict => ({ act: 'hold', evidence, child: ended.child });
@@ -172,7 +232,7 @@ async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: Chil
   let client: HerdrClient;
   let view: HerdrView | undefined;
   try {
-    client = await deps.clientFor(hostOf(child));
+    client = await deps.clientFor(hostOf(child), owner);
     view = await herdrView(client);
   } catch (error) {
     return held(`herdr on ${where} could not be asked: ${(error as Error).message}`);
@@ -207,7 +267,7 @@ async function askHerdr(deps: TickDeps, child: ChildRecord, ended: { child: Chil
  * is either the same child after /clear or /new, or another agent in a pane id
  * herdr reused, and the session alone cannot tell them apart, so the tick holds.
  */
-function otherSession(child: ChildRecord, pane: HerdrPane, record: ChildRecord): Verdict {
+function otherSession(child: Looked, pane: HerdrPane, record: ChildRecord | undefined): Verdict {
   const named = child.session?.value ? `, where the record names ${child.session.value}` : '';
   return { act: 'hold', evidence: `pane ${pane.paneId} runs ${pane.agent} under session ${pane.agentSessionId}${named}`, child: record };
 }
@@ -219,30 +279,56 @@ function otherSession(child: ChildRecord, pane: HerdrPane, record: ChildRecord):
  * it is about to send.
  */
 export async function runJobTick(deps: TickDeps, job: JobRecord, window: TickWindow): Promise<TickOutcome> {
+  if (!job.group) return tickJob(deps, job, window);
+  // One agent serves every job of the group, so one lock covers reading it and replacing it.
+  return underGroupLock(job.group, async () => {
+    const current = followGroup(deps.store, job.id) ?? job;
+    if (current.state !== 'active') return { action: 'noop', evidence: `the job is ${current.state}, so its tick starts nothing` };
+    return tickJob(deps, current, window);
+  });
+}
+
+/** Whether a job starts an agent once its own has ended: every job without a target, and a target job with respawn. */
+export function replaces(job: JobRecord): boolean {
+  return !job.target || job.respawn === true;
+}
+
+async function tickJob(deps: TickDeps, job: JobRecord, window: TickWindow): Promise<TickOutcome> {
   const now = deps.now();
   const owner = deps.parents().find((record) => record.id === job.owner);
-  if (!owner) return { action: 'held', evidence: 'this machine holds no record of the owner session, so nothing can start or be sent' };
+  if (!owner && !job.target) return { action: 'held', evidence: 'this machine holds no record of the owner session, so nothing can start or be sent' };
 
-  // Step 2: an earlier tick wrote its mark and never recorded its child.
-  if (job.pending) {
-    const adopted = await adoptStopped(deps, job, owner, now);
+  // Step 2: an earlier tick, of this job or of its group, wrote its mark and never recorded its child.
+  const marked = job.group ? groupJobs(deps.store, job.group).find((each) => each.state === 'active' && each.pending) : job.pending ? job : undefined;
+  if (marked) {
+    const adopted = await adoptStopped(deps, marked, owner, now);
     if (adopted) return adopted;
     job = deps.store.job(job.id) ?? job;
   }
 
   const verdict = await readLiveness(deps, owner, job);
+  const holder = holderRecordOf(deps, job, owner);
   if (verdict.act === 'hold') return holdTick(deps, job, now, verdict.child, verdict.evidence, (streak) => heldNotice(job, verdict.child, streak, verdict.evidence));
-  if (verdict.act === 'deliver' && verdict.child) {
+  if (verdict.act === 'deliver') {
     const child = verdict.child;
-    const delivered = await deliverTick(deps, job, owner, child, window, now, verdict.evidence);
+    const delivered = await deliverTick(deps, job, holder ?? (owner as ParentRecord), child, window, now, verdict.evidence);
     if (!('refused' in delivered)) return delivered;
     // A delivery that could not go holds like any other, so the streak counts it and its notice reaches the owner once.
     const { refused, ...held } = delivered;
-    const notice = refused instanceof AgentNotInPane ? (streak: { ticks: number; since: string }) => agentlessNotice(job, child, streak, refused.message) : (streak: { ticks: number; since: string }) => heldNotice(job, child, streak, held.evidence ?? refused.message);
+    const notice = refused instanceof AgentNotInPane && child ? (streak: { ticks: number; since: string }) => agentlessNotice(job, child, streak, refused.message) : (streak: { ticks: number; since: string }) => heldNotice(job, child, streak, held.evidence ?? refused.message);
     return holdTick(deps, job, now, child, held.evidence ?? refused.message, notice);
   }
-  const ended = job.current ? { reported: verdict.reported ?? false } : undefined;
+  if (!replaces(job)) return endWithItsAgent(deps, job, now, verdict.evidence);
+  // An agent the job did not start is no replacement, so its end does not count toward the pause.
+  const ended = job.current ? { reported: job.current.tick === 0 || (verdict.reported ?? false) } : undefined;
   return spawnTick(deps, job, owner, ended, now, verdict.evidence);
+}
+
+/** Without respawn, proof that the target ended ends the job. */
+function endWithItsAgent(deps: TickDeps, job: JobRecord, now: number, evidence: string): TickOutcome {
+  endJob(deps.store, job.id, 'agent-ended', now);
+  deps.notify({ job, ...(job.current ? { childId: job.current.childId } : {}), kind: 'ended', text: `Job ${job.name} (${job.id}) ended: its agent has ended (${evidence}), and the job has no respawn.`, receipt: `schedule-ended:${job.id}:agent` });
+  return { action: 'noop', evidence: `its agent ended, and the job has no respawn: ${evidence}` };
 }
 
 /** A tick that holds: the evidence, and the owner's notice once the streak reaches its threshold. */
@@ -255,14 +341,15 @@ function holdTick(deps: TickDeps, job: JobRecord, now: number, child: ChildRecor
 }
 
 /** The child a stopped tick started, when its mark still stands; `wait` while the window gives that spawn time to write its record. */
-async function adoptStopped(deps: TickDeps, job: JobRecord, owner: ParentRecord, now: number): Promise<TickOutcome | undefined> {
+async function adoptStopped(deps: TickDeps, job: JobRecord, owner: ParentRecord | undefined, now: number): Promise<TickOutcome | undefined> {
   const pending = job.pending;
   if (!pending) return undefined;
   const name = childName(job, pending.tick);
   const startedAt = Date.parse(pending.startedAt);
-  const found = owner.children.find((child) => child.name === name && Date.parse(child.startedAt) >= startedAt);
-  if (found) {
-    adoptPending(deps.store, job.id, { childId: found.id, ...(found.session ? { session: found.session.value } : {}), spawnedAt: found.startedAt, tick: pending.tick });
+  const holder = pending.holder ? deps.parents().find((record) => record.id === pending.holder) : owner;
+  const found = holder?.children.find((child) => (child.name === name || child.id === pending.childId) && Date.parse(child.startedAt) >= startedAt);
+  if (found && holder) {
+    adoptPending(deps.store, job.id, { childId: found.id, ...(found.session ? { session: found.session.value } : {}), spawnedAt: found.startedAt, tick: pending.tick, ...(holder.id === job.owner ? {} : { holder: holder.id }) }, now);
     deps.log?.(`schedule: job ${job.name} adopted ${found.name} (${found.id}), the child tick ${pending.tick} started before the daemon recorded it`);
     return { action: 'adopted', childId: found.id, evidence: `tick ${pending.tick} started it and the record never named it` };
   }
@@ -272,24 +359,33 @@ async function adoptStopped(deps: TickDeps, job: JobRecord, owner: ParentRecord,
   return undefined;
 }
 
+/** The registry id of the session whose spool a `self` job's ticks go to, when its agent has one. */
+export function selfRegistry(parents: readonly ParentRecord[], job: JobRecord): string | undefined {
+  if (!job.group || !job.current) return undefined;
+  return job.current.root ? job.current.childId : parents.find((record) => record.childId === job.current?.childId)?.id;
+}
+
 /** Step 4, alive: one message, or nothing while the last one still waits unread. */
-async function deliverTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, child: ChildRecord, window: TickWindow, now: number, evidence: string): Promise<TickOutcome | (TickOutcome & { refused: Error })> {
-  const previous = job.unreadTick ? (child.messages ?? []).find((message) => message.id === job.unreadTick) : undefined;
-  if (previous && stillUnread(previous, child, now)) {
-    return { action: 'coalesced', childId: child.id, evidence: `the tick message ${previous.id} is ${wordOf(previous)}` };
+async function deliverTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, child: ChildRecord | undefined, window: TickWindow, now: number, evidence: string): Promise<TickOutcome | (TickOutcome & { refused: Error })> {
+  const withChild = child ? { childId: child.id } : {};
+  const registryId = selfRegistry(deps.parents(), job);
+  if (registryId && job.unreadTick && deps.tickUnread?.(registryId, job)) return { action: 'coalesced', ...withChild, evidence: `the tick message ${job.unreadTick} is unread` };
+  const previous = !registryId && job.unreadTick ? (child?.messages ?? []).find((message) => message.id === job.unreadTick) : undefined;
+  if (previous && child && stillUnread(previous, child, now)) {
+    return { action: 'coalesced', ...withChild, evidence: `the tick message ${previous.id} is ${wordOf(previous)}` };
   }
   const id = tickMessageId(job, nextTickNumber(job));
   const text = tickText({ job, window, now, behind: coalescedBehind(job) });
   // The job keeps the id before the message exists, so a tick that stops between the two sends rather than coalescing behind nothing.
   markUnread(deps.store, job.id, id);
   try {
-    const word = await deps.send({ job, owner, child, text, id });
-    return { action: 'delivered', childId: child.id, evidence: `${evidence}, and the message went as ${word}` };
+    const word = await deps.send({ job, owner, ...(child ? { child } : {}), ...(registryId ? { registryId } : {}), text, id });
+    return { action: 'delivered', ...withChild, evidence: `${evidence}, and the message went as ${word}` };
   } catch (error) {
     // A message the record calls undelivered never left, so the job stops naming it as unread.
-    const kept = deps.parents().find((record) => record.id === owner.id)?.children.find((entry) => entry.id === child.id)?.messages?.find((message) => message.id === id);
+    const kept = deps.parents().find((record) => record.id === owner.id)?.children.find((entry) => entry.id === child?.id)?.messages?.find((message) => message.id === id);
     if (kept && wordOf(kept) === 'undelivered') clearUnread(deps.store, job.id, id);
-    return { action: 'held', childId: child.id, evidence: `its message could not go: ${(error as Error).message}`, refused: error as Error };
+    return { action: 'held', ...withChild, evidence: `its message could not go: ${(error as Error).message}`, refused: error as Error };
   }
 }
 
@@ -304,8 +400,24 @@ export function stillUnread(message: ChildMessage, child: ChildRecord, now: numb
   return UNREAD.has(word);
 }
 
+/**
+ * The record a replacement starts under: the session that held the
+ * predecessor, while its record stands and has not retired, and otherwise the
+ * job's own record. A job with no target keeps its owner.
+ */
+function replacementHolder(deps: TickDeps, job: JobRecord, owner: ParentRecord | undefined, now: number): ParentRecord {
+  if (!job.target) return owner as ParentRecord;
+  const parents = deps.parents();
+  const held = job.current?.root ? undefined : holderRecordOf(deps, job, owner);
+  if (held && !holderRetired(held, parents)) return held;
+  const from = held ?? parents.find((record) => record.id === job.current?.childId) ?? owner;
+  // The holder's hello is the herdr its predecessor's holder would place a child in (herdr-link.ts).
+  const link = from ? localChildrenHerdr(from) : undefined;
+  return ensureScheduleHolder(deps.store, job, { cwd: job.spawn.cwd, host: from?.host ?? LOCAL_HOST, depth: held?.depth ?? from?.depth ?? 0, ...(link && 'socket' in link ? { herdr: link.socket } : {}) }, now);
+}
+
 /** Step 4, ended: the mark, the child, then the record that names it and clears the mark. */
-async function spawnTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, ended: { reported: boolean } | undefined, now: number, evidence: string): Promise<TickOutcome> {
+async function spawnTick(deps: TickDeps, job: JobRecord, owner: ParentRecord | undefined, ended: { reported: boolean } | undefined, now: number, evidence: string): Promise<TickOutcome> {
   // A job the clock read before another writer ended or paused it starts nothing (model step Pause, and EndedNoSpawn).
   const live = deps.store.job(job.id);
   if (!live || live.state !== 'active') return { action: 'noop', evidence: `the job is ${live?.state ?? 'gone'}, so its tick starts nothing` };
@@ -318,14 +430,23 @@ async function spawnTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, en
       text: pausedNotice(job, count),
       receipt: pausedReceipt(job),
     });
+    pauseGroup(deps.store, job.id);
     return { action: 'paused', evidence: `three spawns in a row ended without a parent_report, the last being ${job.current?.childId ?? 'none'}` };
   }
   const tick = nextTickNumber(job);
   const name = childName(job, tick);
-  markPending(deps.store, job.id, { tick, startedAt: new Date(now).toISOString() });
+  // Before the mark, so a route that is gone starts nothing and leaves nothing to adopt.
+  const refusal = await deps.routeRefusal?.(job, name);
+  if (refusal) return holdTick(deps, job, now, undefined, `its route does not resolve: ${refusal.replace(/[.\s]+$/, '')}`, (streak) => routeNotice(job, streak, refusal));
+  const holder = replacementHolder(deps, job, owner, now);
+  const resume = job.self && deps.transcriptExists?.(job.self) ? job.self : undefined;
+  // A resume of a child this record still lists keeps that child's id and name.
+  const kept = resume ? holder.children.find((child) => child.id === job.current?.childId && child.session?.value === resume.session) : undefined;
+  const elsewhere = holder.id === job.owner ? {} : { holder: holder.id };
+  markPending(deps.store, job.id, { tick, startedAt: new Date(now).toISOString(), ...elsewhere, ...(kept ? { childId: kept.id } : {}) });
   let started: { childId: string; session?: string };
   try {
-    started = await deps.spawn({ job, owner, tick, name });
+    started = await deps.spawn({ job, owner: holder, tick, name, ...(resume ? { resume } : {}) });
   } catch (error) {
     // The mark stays, so the next tick adopts a child this start did leave running, or clears it after the window.
     return { action: 'failed', evidence: `the start of ${name} failed: ${(error as Error).message}` };
@@ -333,8 +454,9 @@ async function spawnTick(deps: TickDeps, job: JobRecord, owner: ParentRecord, en
   recordSpawn(
     deps.store,
     job.id,
-    { childId: started.childId, ...(started.session ? { session: started.session } : {}), spawnedAt: new Date(now).toISOString(), tick },
+    { childId: started.childId, ...(started.session ? { session: started.session } : {}), spawnedAt: new Date(now).toISOString(), tick, ...elsewhere },
     ended ?? { reported: true },
+    now,
   );
   return { action: 'spawned', childId: started.childId, evidence };
 }
@@ -401,10 +523,20 @@ export function jobBrief(job: JobRecord, tick: number): string {
     job.brief,
     '',
     `You were started by the scheduled job ${job.name}, tick ${tick}.`,
+    ...(job.self ? [`You replace the session ${job.self.session}, which set this job. search_agent finds what it knew.`] : []),
     'Further ticks arrive as messages while you run.',
     `Retire when ${job.retireWhen}: call request_retirement, then close your tab.`,
     'If you make a worktree, name it as worktree on request_retirement.',
-    `The job ends at ${job.until}.`,
+    job.until === 'never' ? 'The job has no end: it ticks until cron_remove ends it.' : `The job ends at ${job.until}. Then you get one last message, and an hour later Bellwether stops you, unless your worktree holds uncommitted or unpushed work or an open pull request.`,
+  ].join('\n');
+}
+
+/** What a resumed session reads first: why it is back, and what comes next. */
+export function resumeNotice(job: JobRecord, tick: number): string {
+  return [
+    `The scheduled job ${job.name} resumed you at tick ${tick}, because the agent that ran it had ended.`,
+    'Further ticks arrive as events while you run. cron_list shows the jobs, and you may change or remove them.',
+    `Retire when ${job.retireWhen}: call request_retirement, then close your tab.`,
   ].join('\n');
 }
 
@@ -425,7 +557,38 @@ export function heldNotice(job: JobRecord, child: ChildRecord | undefined, strea
 export function agentlessNotice(job: JobRecord, child: ChildRecord, streak: { ticks: number; since: string }, refusal: string): string {
   return [
     `Job ${job.name} (${job.id}) held on ${streak.ticks} ticks in a row, since ${streak.since}: herdr lists pane ${child.paneId} with no agent, so nothing can be sent to it (${refusal.replace(/[.\s]+$/, '')}).`,
-    `A pane still starting clears by itself at the next tick. When you know ${child.name} (${child.id}) is healthy, restart it with agent_restart, or stop it with agent_stop so the next tick starts another.`,
+    `A pane still starting clears by itself at the next tick. When you know ${child.name} (${child.id}) is healthy, restart it with agent_restart, or end the job with cron_remove and stop_agent: true.`,
+  ].join(' ');
+}
+
+/**
+ * The last message a job's running agent gets when the job ends, under the id
+ * the job keeps for it, so a repeat names the same message.
+ */
+export function lastMessage(job: JobRecord, why: string): string {
+  return [
+    `The scheduled job ${job.name} has ended: ${why}.`,
+    'No more tick messages come, and no agent starts after you.',
+    'Finish or hand over what you are doing, report it with parent_report, then call request_retirement and close your tab.',
+  ].join(' ');
+}
+
+/** The id of a job's last message to its agent. */
+export function lastMessageId(job: JobRecord): string {
+  return `${job.id}-end`;
+}
+
+/** What the owner reads when a person ended or resumed its job from the shell. */
+export function operatorNotice(job: JobRecord, act: 'ended' | 'resumed', detail: string): string {
+  const verb = act === 'ended' ? `ended it with \`bellwether cron remove ${job.id}\`` : `resumed it with \`bellwether cron resume ${job.name}\``;
+  return `Job ${job.name} (${job.id}): a person on this machine ${verb}. ${detail}`;
+}
+
+/** What the owner reads when the route its job's spawn names no longer resolves. */
+export function routeNotice(job: JobRecord, streak: { ticks: number; since: string }, refusal: string): string {
+  return [
+    `Job ${job.name} (${job.id}) held on ${streak.ticks} ticks in a row, since ${streak.since}: its agent cannot start, because ${refusal.replace(/[.\s]+$/, '')}.`,
+    `Put the route back, or call cron_add with the name ${job.name}, replace: true and another via.`,
   ].join(' ');
 }
 
@@ -433,7 +596,7 @@ export function agentlessNotice(job: JobRecord, child: ChildRecord, streak: { ti
 export function pausedNotice(job: JobRecord, count: number): string {
   return [
     `Job ${job.name} (${job.id}) paused: ${count} spawns in a row ended without a parent_report, so a fourth would cost another agent that says nothing.`,
-    'It starts nothing until a person runs `bellwether cron resume`, or the owner calls cron_add again with the same name. `bellwether doctor` shows the job as paused.',
+    `It starts nothing until you call cron_add with the name ${job.name} and replace: true, or a person runs \`bellwether cron resume ${job.name}\`. cron_list and \`bellwether doctor\` show the job as paused.`,
   ].join(' ');
 }
 

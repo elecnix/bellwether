@@ -213,7 +213,7 @@ test('a route on the destination resolves there, and a destination that cannot a
   );
   // With no connection to ask, the carry refuses by naming the machine, rather than assuming this machine's file applies there.
   assert.match((await routeOnTarget({}, worker, 'hawthorne', 'teleport')) ?? '', /this daemon holds no connection to that machine to ask it/);
-  // A child on this machine, or one with no route, needs no answer from anywhere.
-  assert.equal(await routeOnTarget({}, worker, LOCAL_HOST, 'move'), undefined);
+  // This machine answers from its own routes file (issue #814), and a child with no route needs no answer from anywhere.
+  assert.match((await routeOnTarget({}, worker, LOCAL_HOST, 'move')) ?? '', /example-router names a route/);
   assert.equal(await routeOnTarget({}, { name: 'worker', kind: 'claude' }, 'hawthorne', 'move'), undefined);
 });

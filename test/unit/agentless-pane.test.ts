@@ -42,7 +42,11 @@ function herdrWithoutAgent(front: Front): Stub {
     paneList: async () => [pane],
     agentList: async () => [],
     workspaceList: async () => [],
+    // An agent the stub cannot name: agent.get answers as herdr does for a
+    // pane it lists with no agent, and the screen has nothing on it (issue #821).
+    paneRead: async () => ({ styled: true, lines: [], plain: '', content: '', box: { state: 'EMPTY', text: '' } }),
     request: async (method: string, params: Record<string, unknown>) => {
+      if (method === 'agent.get') throw new HerdrApiError('agent_not_found', `agent target ${String(params['target'])} not found`);
       if (method !== 'pane.process_info') throw new Error(`the stub has no ${method}`);
       return { type: 'pane_process_info', process_info: { pane_id: params['pane_id'], shell_pid: 900_000, foreground_process_group_id: front === 'shell' ? 900_000 : 900_001 } };
     },

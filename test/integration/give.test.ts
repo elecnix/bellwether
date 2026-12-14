@@ -7,18 +7,20 @@
 // report there. A return hands it back, once, with its reason.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { promptPath } from '../../src/core/paths.ts';
+import { addObserver } from '../../src/core/observers.ts';
 import { emptyParent, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { store } from '../../src/core/store/index.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient, postReport } from '../../src/daemon/client.ts';
-import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
+import { formatRequest, type InboxMessage, type ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
@@ -128,6 +130,9 @@ interface Room {
 async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
   const { root, home } = isolate(t, 'bellwether-give-');
   const world = fakeWorld('w1');
+  const session = `parent-${path.basename(root)}`;
+  // The parent runs in a pane of its own, as every session does, so herdr lists it there (issue #622).
+  world.add({ pane_id: 'w1:p0', agent: 'claude', agent_status: 'idle', name: 'parent', agent_session: { agent: 'claude', kind: 'id', source: 'herdr', value: session } });
   for (const kid of kids) world.add({ pane_id: kid.pane, agent: 'claude', agent_status: 'idle', name: kid.name, agent_session: { agent: 'claude', kind: 'id', source: 'herdr', value: kid.session } });
   const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
   world.emit = (frame) => fake.send(frame);
@@ -136,7 +141,6 @@ async function room(t: test.TestContext, kids: Kid[]): Promise<Room> {
   const socketPath = path.join(home, 'daemon.sock');
   const watchers = new Map<string, Watcher>();
   const daemon = await startDaemon({ socketPath, home, pruneEveryMs: false, messageAckMs: 2_000, factory: factory(near, watchers) });
-  const session = `parent-${path.basename(root)}`;
   const parentIdHere = saveParent(emptyParent('claude-code', session, root, { paneId: 'w1:p0', workspaceId: 'w1', host: LOCAL_HOST })).id;
   for (const kid of kids) upsertChild(parentIdHere, record(kid));
   const parent = await DaemonClient.connect({ harness: 'claude-code', session, cwd: root, host: os.hostname(), paneId: 'w1:p0', depth: 0, herdrSocket: fake.socketPath }, { socketPath, home, spawn: false });
@@ -285,6 +289,35 @@ test('an adopted pane with no adapter takes its notice typed into its pane, the 
   const keys = await until('the typed notice', () => typed(space.fake).find((line) => /new parent/.test(line)));
   assert.match(keys, new RegExp(HANDMADE.pane));
   assert.match(keys, /nanny/);
+});
+
+/**
+ * Run the daemon's pane pass once, to the end: an observer's first answer
+ * comes only after the daemon has followed every session's pane.
+ */
+async function followPanesOnce(socketPath: string): Promise<void> {
+  const name = `pass-${Math.random().toString(36).slice(2, 8)}`;
+  const { token } = addObserver(name);
+  const socket = net.createConnection(socketPath);
+  await new Promise<void>((resolve, reject) => {
+    socket.once('connect', () => resolve());
+    socket.once('error', reject);
+  });
+  const answered = new Promise<void>((resolve) => socket.once('data', () => resolve()));
+  socket.write(formatRequest({ type: 'observe', observer: name, token } as never));
+  await answered;
+  socket.destroy();
+}
+
+test('a giver whose connection dropped takes its child back, because herdr still lists its pane (issue #622)', async (t) => {
+  const space = await room(t, [WRITER, NANNY]);
+  await space.parent.tool('agent_give', { child: 'writer', to: 'nanny' });
+  // An adapter that reconnects leaves the session running in its pane with no connection for a moment.
+  await space.parent.close();
+  await followPanesOnce(space.socketPath);
+  assert.equal(readParent(space.parentId)?.paneEnd, undefined, 'herdr lists the giver in its pane, so the pass leaves it running');
+  const back = await kid(space, NANNY.id).client.tool('agent_return', { child: 'writer', reason: 'it needs the orchestrator to pick a title' });
+  assert.match(back, /writer/);
 });
 
 test('a return hands the child back to the session that gave it, once, and only with a reason', async (t) => {

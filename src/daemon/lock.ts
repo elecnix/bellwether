@@ -46,6 +46,19 @@ export interface LockRecord {
    * ~/.ssh/config. A lock from before 0.1.10 has none (issue #245).
    */
   sshAgent?: boolean;
+  /**
+   * The herdr socket the daemon watched when it started, from the machine
+   * file, or the empty string for a daemon that started with none. A hand-over
+   * seeds the file from it. A lock from before this field has none, and the
+   * hand-over then reads the old daemon's environment (issue #504).
+   */
+  herdr?: string;
+  /**
+   * Where the daemon found gh, git and ssh at its start, or why it found one
+   * nowhere, so doctor reports what the daemon sees rather than what its own
+   * shell sees (issue #551). A lock from before 0.1.36 has none.
+   */
+  binaries?: Record<string, { path: string; via: string } | { error: string }>;
 }
 
 /**
@@ -137,6 +150,8 @@ export function readLock(home: string): LockRecord | undefined {
     if (typeof record.build === 'string' && record.build) read.build = record.build;
     if (record.foreground === true) read.foreground = true;
     if (typeof record.sshAgent === 'boolean') read.sshAgent = record.sshAgent;
+    if (typeof record.herdr === 'string') read.herdr = record.herdr;
+    if (record.binaries && typeof record.binaries === 'object' && !Array.isArray(record.binaries)) read.binaries = record.binaries as NonNullable<LockRecord['binaries']>;
     const starter = record.starter as Partial<DaemonStarter> | undefined;
     if (starter && typeof starter.pid === 'number' && Number.isInteger(starter.pid) && starter.pid > 0 && typeof starter.cwd === 'string' && typeof starter.command === 'string') {
       read.starter = { pid: starter.pid, cwd: starter.cwd, command: starter.command, ...(typeof starter.ppid === 'number' && Number.isInteger(starter.ppid) ? { ppid: starter.ppid } : {}), ...(typeof starter.harness === 'string' && starter.harness ? { harness: starter.harness } : {}), ...(typeof starter.session === 'string' && starter.session ? { session: starter.session } : {}) };
@@ -193,6 +208,30 @@ export function acquire(home: string, socketPath: string, pid = process.pid, ali
   const held = readLock(home);
   if (held && alive(held.pid)) return { kind: 'held', record: held };
   throw new Error('the daemon lock could not be taken');
+}
+
+/** Record the herdr socket a daemon watches in the lock it holds, through a rename, so a reader sees the old record or the new one (issue #504). */
+export function recordLockHerdr(home: string, herdr: string, pid = process.pid): void {
+  recordLockFields(home, { herdr }, pid);
+}
+
+/** Record where the daemon found gh, git and ssh, the same way (issue #551). */
+export function recordLockBinaries(home: string, binaries: NonNullable<LockRecord['binaries']>, pid = process.pid): void {
+  recordLockFields(home, { binaries }, pid);
+}
+
+function recordLockFields(home: string, fields: Partial<LockRecord>, pid: number): void {
+  const held = readLock(home);
+  if (!held || held.pid !== pid) return;
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(fs.readFileSync(lockPath(home), 'utf8')) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const temp = `${lockPath(home)}.${pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify({ ...raw, ...fields })}\n`, { mode: 0o600 });
+  fs.renameSync(temp, lockPath(home));
 }
 
 /** Remove the lock when this process owns it. */

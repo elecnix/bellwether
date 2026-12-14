@@ -65,6 +65,7 @@ function fakeFar(options: FarOptions = {}): CrossingFar & { calls: Calls } {
   const calls: Calls = { order: [], taken: [], abandoned: [], told: [], lists: [] };
   return {
     calls,
+    tree: async () => ({}),
     reach: async (_target, hosts) => {
       calls.order.push('reach');
       return { unreachable: options.unreachable ?? hosts.filter(() => false), ...(options.running ? { running: options.running } : {}) };

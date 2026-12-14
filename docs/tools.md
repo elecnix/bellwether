@@ -192,7 +192,7 @@ Even a `claude`, `pi` or `omp` child can receive a message in its pane. That hap
 - No Bellwether session of the child holds a connection to this daemon.
 - The child is an adopted session whose adapter takes no message, and the reason names that adapter.
 
-A child on another machine takes the same paths. When no session there holds the message, the daemon on that machine types it into the child's pane after the gate below, and the parent's daemon never types into another machine's pane. When that machine cannot gate, the message stays undelivered and the reply names the machine. [remote-machines.md](remote-machines.md#messages-to-a-child-there) gives the cases.
+A child on another machine takes the same paths. When no session there holds the message, the daemon on that machine types it into the child's pane after the gate below. The parent's daemon leaves that pane to it. When that machine cannot gate, the message remains undelivered and the reply gives the machine. [remote-machines.md](remote-machines.md#messages-to-a-child-there) gives the cases.
 
 The reply gives the reason for the pane fallback. Each message takes exactly one of the two paths.
 

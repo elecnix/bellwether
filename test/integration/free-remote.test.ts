@@ -798,3 +798,26 @@ test('a former parent\'s message to a freed peer that the far machine no longer 
   assert.doesNotMatch(refused, /this machine holds/, refused);
   assert.equal(child.messages.filter((message) => message.text === 'Anyone there?').length, 0, 'the message never arrived');
 });
+
+test('a freed peer takes its pair\'s message when the record on its machine survives and names another parent (issue #829)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+
+  // The record survives the freeing, and a later adoption on that machine
+  // writes its parent there, as a claim on the pane does. The pair's book is
+  // then the only part that still names the pair, and its token is what the
+  // message carries.
+  const other = parentId('claude-code', 'another-session-there');
+  inHome(space.childHome, () => {
+    const record = readRelayRecord(CHILD_ID);
+    assert.ok(record?.freed, 'the freeing is on the record');
+    saveRelayRecord({ ...record, parentId: other });
+  });
+
+  const sent = await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still the far build?' });
+  assert.match(sent, /first-mate's session took it/, sent);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still the far build?'));
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});

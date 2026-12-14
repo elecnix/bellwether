@@ -1118,10 +1118,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     // A record the parent's own list no longer names may be pruned away while
     // the pair keeps messaging (issue #823). The child's own peer book stays,
-    // and its token decides the message the way the record's does.
-    const book = record ? undefined : readPeerBook(request.childId);
+    // and its token decides the message the way the record's does. A record a
+    // freeing left behind, or one that names another parent, is no better
+    // proof that this machine holds the child for the caller (issue #829), so
+    // the book decides there too.
     const held = !!record && record.parentId === request.parentId && !record.retiredAt;
     const freed = !!record?.freed;
+    const foreign = !!record && record.parentId !== request.parentId;
+    const book = !record || freed || foreign ? readPeerBook(request.childId) : undefined;
     if (!held && !book) return Promise.resolve({ delivered: false, unheld: true, reason: linkedRefusal ?? `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
     // A freed child takes a message only from a peer whose token its record keeps (issue #262).
     if (!held || freed || request.peer) {

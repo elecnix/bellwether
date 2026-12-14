@@ -12,7 +12,8 @@ import { watchPidPath, watchStateDir, watchStderrPath } from '../../src/core/pat
 import { store } from '../../src/core/store/index.ts';
 import { addWatch, removeWatch } from '../../src/core/watches.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
-import { WatchSupervisor, endOrphan, processStartTime } from '../../src/daemon/watch-supervisor.ts';
+import { processStartTime } from '../../src/daemon/process-keeper.ts';
+import { WatchSupervisor, endOrphan } from '../../src/daemon/watch-supervisor.ts';
 import { fakePluginCommand, writePlugin, type PluginOverrides } from '../fixtures/fake-plugin.ts';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
@@ -87,6 +88,44 @@ test('a crash raises a health event, waits, and starts again from the committed 
     assert.match(health[0]?.text ?? '', /exited with code 3 without saying done; the supervisor starts it again in 50 ms/);
     await waitFor('the return to running', () => store().watch(id)?.watchState === 'running');
     assert.equal(store().watch(id)?.pluginRestarts, 1);
+  } finally {
+    await supervisor.stopAll();
+  }
+});
+
+test('a plugin past the memory ceiling its manifest sets is ended as a crash, and the others run on', async () => {
+  const { roots } = setup({ memoryMb: 64 });
+  writePlugin(roots.local, 'example-uncapped', { runnable: true });
+  const supervisor = new WatchSupervisor({ roots, backoffStartMs: 60_000, memoryCheckMs: 100 });
+  const greedy = watch({ items: items('g1'), allocateMb: 160 });
+  const plain = watch({ items: items('p1'), allocateMb: 96 }, { plugin: 'example-uncapped' });
+  try {
+    supervisor.start(greedy);
+    supervisor.start(plain);
+    await waitFor('the greedy plugin ended for its memory', () => store().watchEvents(OWNER, { watchId: greedy }).some((event) => event.kind === 'health' && /MiB ceiling/.test(event.text)));
+    const health = store().watchEvents(OWNER, { watchId: greedy }).filter((event) => event.kind === 'health');
+    assert.match(health.at(-1)?.text ?? '', /used \d+ MiB, over the 64 MiB ceiling its manifest sets; the supervisor starts it again in 60 s/);
+    assert.equal(store().watch(greedy)?.watchState, 'degraded');
+    assert.equal(supervisor.isRunning(greedy), false);
+    await waitFor('the plain plugin allocating', () => trace(plain).includes('allocated 96 MiB'));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(supervisor.isRunning(plain), true, 'a plugin whose manifest sets no ceiling has none');
+  } finally {
+    await supervisor.stopAll();
+  }
+});
+
+test('a manifest key the daemon does not know raises one warning that names it, and the plugin still runs', async () => {
+  const { roots } = setup({ futureKey: true } as PluginOverrides);
+  const supervisor = new WatchSupervisor({ roots });
+  const id = watch({ items: items('k1') });
+  try {
+    supervisor.start(id);
+    await waitFor('the event', () => ids(id).length === 1);
+    const warnings = store().watchEvents(OWNER, { watchId: id }).filter((event) => event.kind === 'health' && /futureKey/.test(event.text));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]?.text ?? '', /manifest sets futureKey, which this daemon \(Bellwether [0-9.]+\) does not know and ignores; a newer release may use it/);
+    assert.equal(store().watch(id)?.watchState, 'running');
   } finally {
     await supervisor.stopAll();
   }

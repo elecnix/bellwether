@@ -1,4 +1,4 @@
-// agent_watch changes how closely the watcher follows a live child: its stuck
+// The watch field of agent_patch changes how closely the watcher follows a live child: its stuck
 // and inactivity thresholds. The change goes on the child record, the next
 // classifier pass reads it, and nothing restarts. A watcher that starts again,
 // as a restarted daemon's does, reads the same record. The clock is fake and
@@ -79,20 +79,20 @@ async function twoChildren(): Promise<{ parentId: string; stub: ReturnType<typeo
 
 const child = (parentId: string, id: string): ChildRecord | undefined => readParent(parentId)?.children.find((entry) => entry.id === id);
 
-test('every session gets agent_watch, and the feature table names it', () => {
-  assert.ok(toolsFor({}).some((tool) => tool.name === 'agent_watch'));
-  assert.ok(FEATURES.some((feature) => feature.name === 'agent_watch' && feature.kind === 'tool'));
+test('every session gets agent_patch, and the feature table names it', () => {
+  assert.ok(toolsFor({}).some((tool) => tool.name === 'agent_patch'));
+  assert.ok(FEATURES.some((feature) => feature.name === 'agent_patch' && feature.kind === 'tool'));
   assert.ok(FEATURES.some((feature) => feature.name === 'agent_adopt.inactive_minutes' && feature.kind === 'argument'));
 });
 
-test('agent_watch on a live child changes its thresholds at the next pass, and leaves its sibling at the default', async () => {
+test('the watch field of agent_patch on a live child changes its thresholds at the next pass, and leaves its sibling at the default', async () => {
   const { parentId, stub, close, plain, ctx } = await twoChildren();
   const base = Math.max(Date.parse(close.lastBusyAt), Date.parse(plain.lastBusyAt));
   const clock = { now: base };
   const watcher = watcherFor(parentId, stub, clock);
   await evaluate(watcher);
 
-  const reply = await runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close', inactive_minutes: 1, stuck_minutes: 3 });
+  const reply = await runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close', watch: { inactive_minutes: 1, stuck_minutes: 3 } });
   assert.match(reply, /close/);
   assert.match(reply, /inactive after 1 min/);
   assert.match(reply, /stuck after 3 min/);
@@ -113,11 +113,11 @@ test('agent_watch on a live child changes its thresholds at the next pass, and l
   assert.equal(eventsFor(watcher, plain.id, 'inactive').length, 1, 'the plain child is reported at the default five minutes');
 });
 
-test('the thresholds agent_watch set survive a restarted watcher, because the record holds them', async () => {
+test('the thresholds the watch field set survive a restarted watcher, because the record holds them', async () => {
   const { parentId, stub, close, plain, ctx } = await twoChildren();
   const base = Math.max(Date.parse(close.lastBusyAt), Date.parse(plain.lastBusyAt));
   const clock = { now: base };
-  await runBellwetherTool(ctx(watcherFor(parentId, stub, clock)), 'agent_watch', { child: close.id, inactive_minutes: 2 });
+  await runBellwetherTool(ctx(watcherFor(parentId, stub, clock)), 'agent_patch', { agent: close.id, watch: { inactive_minutes: 2 } });
 
   // A new watcher on the same home, as a daemon that started again builds.
   const restarted = watcherFor(parentId, stub, clock);
@@ -131,41 +131,41 @@ test('the thresholds agent_watch set survive a restarted watcher, because the re
 test('agent_list names each child watched with thresholds other than the defaults', async () => {
   const { parentId, stub, ctx } = await twoChildren();
   const watcher = watcherFor(parentId, stub, { now: Date.now() });
-  await runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close', inactive_minutes: 1 });
+  await runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close', watch: { inactive_minutes: 1 } });
   const list = await runBellwetherTool(ctx(watcher), 'agent_list', {});
   assert.match(list, /Watch thresholds other than the defaults/);
   assert.match(list, /close: stuck after 10 min, inactive after 1 min/);
   assert.doesNotMatch(list, /plain: stuck after/);
 });
 
-test('agent_watch keeps the one-minute floor, and states it', async () => {
+test('the watch field of agent_patch keeps the one-minute floor, and states it', async () => {
   const { parentId, stub, close, ctx } = await twoChildren();
   const watcher = watcherFor(parentId, stub, { now: Date.now() });
-  const reply = await runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close', inactive_minutes: 0 });
+  const reply = await runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close', watch: { inactive_minutes: 0 } });
   assert.equal(child(parentId, close.id)?.inactiveMs, MINUTE);
   assert.match(reply, /floor/);
-  const huge = await runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close', inactive_minutes: 1_000_000 });
+  const huge = await runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close', watch: { inactive_minutes: 1_000_000 } });
   assert.equal(child(parentId, close.id)?.inactiveMs, 24 * 60 * MINUTE);
   assert.match(huge, /1440 min/);
 });
 
-test('agent_watch with no threshold reports the current ones and changes nothing', async () => {
+test('the watch field of agent_patch with no threshold reports the current ones and changes nothing', async () => {
   const { parentId, stub, close, ctx } = await twoChildren();
   const watcher = watcherFor(parentId, stub, { now: Date.now() });
   const before = child(parentId, close.id);
-  const reply = await runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close' });
+  const reply = await runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close' });
   assert.match(reply, /stuck after 10 min, inactive after 5 min/);
   assert.deepEqual(child(parentId, close.id), before);
 });
 
-test('agent_watch refuses a value that is not a finite number of minutes, and changes nothing', async () => {
+test('the watch field of agent_patch refuses a value that is not a finite number of minutes, and changes nothing', async () => {
   const { parentId, stub, close, ctx } = await twoChildren();
   const watcher = watcherFor(parentId, stub, { now: Date.now() });
-  await assert.rejects(runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close', inactive_minutes: 'soon' }), /inactive_minutes/);
-  await assert.rejects(runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'close', stuck_minutes: Number.NaN }), /stuck_minutes/);
+  await assert.rejects(runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close', watch: { inactive_minutes: 'soon' } }), /inactive_minutes/);
+  await assert.rejects(runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'close', watch: { stuck_minutes: Number.NaN } }), /stuck_minutes/);
   assert.equal(child(parentId, close.id)?.inactiveMs, 5 * MINUTE);
   assert.equal(child(parentId, close.id)?.stuckMs, undefined);
-  await assert.rejects(runBellwetherTool(ctx(watcher), 'agent_watch', { child: 'nobody', inactive_minutes: 1 }), /No child of this session matches "nobody"/);
+  await assert.rejects(runBellwetherTool(ctx(watcher), 'agent_patch', { agent: 'nobody', watch: { inactive_minutes: 1 } }), /No child of this session matches "nobody"/);
 });
 
 test('an adoption sets the inactivity threshold, and takes the default when it says nothing', async () => {

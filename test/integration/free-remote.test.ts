@@ -19,6 +19,7 @@ import { spoolPath } from '../../src/core/paths.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
 import { emptyParent, listParents, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, listRelayRecords, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { RELAY_RECORD_IDLE_MS, pruneRelayRecords } from '../../src/core/relay-prune.ts';
 import { authorityLines } from '../../src/core/authority.ts';
 import { claimantOf, decideClaim } from '../../src/core/pane-claims.ts';
 import { claudeProjectDir, sessionFrom } from '../../src/core/transcript.ts';
@@ -81,7 +82,7 @@ function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near:
     let handler: ((entries: OutboxEntry[]) => void) | undefined;
     const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: (entries) => handler?.(entries), tickMs: 50, limits: { idleMs: 150, blockedMs: 150, stuckMs: 600_000, inactiveMs: 600_000 }, relayState: (host) => links.state(host) });
     watcher.start();
-    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), freed: (owner, childId) => { if (owner === id) watcher.forget(childId); }, ...(deps.inbox ? { inbox: deps.inbox } : {}) };
+    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, knownHosts: async () => [LOCAL_HOST, 'child-box'], remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), freed: (owner, childId) => { if (owner === id) watcher.forget(childId); }, ...(deps.inbox ? { inbox: deps.inbox } : {}) };
     return {
       tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
       markRead: (receipts) => receipts.forEach((receipt) => watcher.markRead(receipt)),
@@ -375,6 +376,20 @@ test('freeing a child on another machine writes its record there, and the relay 
   await assert.rejects(child.client.tool('parent_report', { status: 'done', text: 'done' }), /freed/);
   await until('the far session\'s tool list without parent_report', () => !child.client.tools().some((tool) => tool.name === 'parent_report'));
   assert.ok(space.events.filter((entry) => entry.childId === CHILD_ID).every((entry) => entry.event === 'peer-message'), 'no event but the peer\'s message reached the parent');
+});
+
+test('a child freed on another machine raises its own ceiling there, where its spawns are checked (issue #796)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await assert.rejects(child.client.tool('agent_patch', { depth: { levels: 3 } }), /Field depth, from this session about itself: refused/, 'a child with a parent asks its parent');
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing on the far machine', () => inHome(space.childHome, () => readRelayRecord(CHILD_ID))?.freed);
+  assert.match(await child.client.tool('agent_patch', {}), /depth: ceiling 2, at depth 1/, 'the freed child keeps the ceiling it had');
+
+  assert.match(await child.client.tool('agent_patch', { depth: { levels: 3, reason: 'the far build needs a child' } }), /depth ceiling raised to 4/);
+  const own = inHome(space.childHome, () => listParents().find((record) => record.childId === CHILD_ID));
+  assert.equal(own?.maxDepth, 4, 'the ceiling a spawn there checks');
+  assert.equal(own?.depthGrants?.[0]?.reason, 'the far build needs a child');
 });
 
 test('a pair freed across machines, with an adoption claim on the parent\'s pane, still exchanges a peer message', async (t) => {
@@ -721,4 +736,65 @@ test('a freeing whose child machine cannot be reached refuses, names that machin
   const kept = inHome(space.childHome, () => readRelayRecord(CHILD_ID));
   assert.equal(kept?.parentId, PARENT_ID, 'the child\'s machine still names its parent');
   assert.equal(kept?.freed, undefined, 'and records no freeing');
+});
+
+/** The local child the case for issue #823 frees beside the far one, so the local path is checked in the same room. */
+const NEAR = { id: 'beadfeedbeadfeed', name: 'deckhand', pane: 'w1:p8', session: '7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d' };
+
+test('a former parent reaches its freed peer on another machine after that machine pruned the pair\'s relay record, and a freed peer here still takes its message (issue #823)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+
+  // The far machine's prune removes a freed pair's relay record once the pair
+  // has been quiet past its bound while no link held it. The pair's peer book
+  // stays, and so does the peer's session there.
+  const removed = inHome(space.childHome, () => pruneRelayRecords({ connected: new Set(), agents: [], linked: () => false, now: () => Date.now() + RELAY_RECORD_IDLE_MS + 60_000 }));
+  assert.deepEqual(removed.map((each) => each.childId), [CHILD_ID], 'the prune took the freed pair\'s relay record');
+  assert.ok(inHome(space.childHome, () => readPeerBook(CHILD_ID))?.peers.some((peer) => peer.address === PARENT_ID), 'the pair\'s peer book stays on the far machine');
+
+  // search_agent finds the peer on the far machine and offers peer_send.
+  const found = await space.parent.tool('search_agent', { query: CHILD_ID });
+  assert.match(found, new RegExp(`reach: your peer ${NAME} at address ${CHILD_ID}; peer_send takes it`), found);
+
+  // The former parent's message reaches the peer on the machine search_agent named.
+  const sent = await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Your answer, from the parent.' });
+  assert.match(sent, /first-mate's session took it .*on machine child-box/, sent);
+  await until('the parent\'s message on the far machine', () => child.messages.find((message) => message.text === 'Your answer, from the parent.'));
+  assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+
+  // A freed peer on the parent's own machine still takes a message through its session here.
+  const at = new Date(Date.now() - 60_000).toISOString();
+  upsertChild(PARENT_ID, { id: NEAR.id, name: NEAR.name, kind: 'claude', harness: 'claude-code', paneId: NEAR.pane, tabId: 'w1:t8', host: LOCAL_HOST, origin: 'spawn', cwd: '/work', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: sessionFrom({ value: NEAR.session }), lastReport: { status: 'progress', text: 'Read the brief.', at, seq: 1 } });
+  const near = await DaemonClient.connect({ harness: 'claude-code', session: NEAR.session, cwd: '/work', host: 'parent-box', paneId: NEAR.pane, depth: 1, herdrSocket: space.parentHello.herdrSocket, childId: NEAR.id, reportsTo: PARENT_ID, accepts: ['message', 'tools'] }, { socketPath: space.socketPath, home: space.parentHome, spawn: false });
+  t.after(() => near.close());
+  const nearMessages: InboxMessage[] = [];
+  near.onMessage((message) => {
+    nearMessages.push(message);
+    near.messageAck(message.id, 'queued', { via: 'claude-channel' });
+  });
+  assert.match(await space.parent.tool('agent_free', { child: NEAR.name }), new RegExp(`address ${NEAR.id}`));
+  const local = await space.parent.tool('peer_send', { to: NEAR.id, text: 'And one for the deckhand.' });
+  assert.match(local, /deckhand's session took it as message m-[0-9a-f]+/, local);
+  await until('the message on this machine', () => nearMessages.find((message) => message.text === 'And one for the deckhand.'));
+});
+
+test('a former parent\'s message to a freed peer that the far machine no longer holds names that machine in its refusal (issue #823)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+  // The far machine lost both the relay record and the pair's book, so nothing there can check the token.
+  inHome(space.childHome, () => {
+    pruneRelayRecords({ connected: new Set(), agents: [], linked: () => false, now: () => Date.now() + RELAY_RECORD_IDLE_MS + 60_000 });
+    fs.rmSync(path.join(space.childHome, 'peers', `${CHILD_ID}.json`), { force: true });
+  });
+  const refused = await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Anyone there?' }).then(
+    (text) => assert.fail(`the message reported success with nothing on the far machine to take it: ${text}`),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /machine child-box holds no running child/, refused);
+  assert.doesNotMatch(refused, /this machine holds/, refused);
+  assert.equal(child.messages.filter((message) => message.text === 'Anyone there?').length, 0, 'the message never arrived');
 });

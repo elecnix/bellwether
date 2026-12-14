@@ -107,9 +107,9 @@ export function offerInto(entries: OutboxEntry[], next: OutboxEntry, settle: (en
   // A peer's message and a give's notice carry text no later state repeats, so no newer entry replaces them.
   // A resume's notice says who brought the child back, which no later state repeats either, and so does a job's notice to its owner (issue #629).
   // A child that cannot report says what it lost, which no later state repeats (issue #552).
-  const keeps = next.event === 'peer-message' || next.event === 'given' || next.event === 'resumed' || next.event === 'schedule' || next.event === 'mute';
+  const keeps = next.event === 'peer-message' || next.event === 'given' || next.event === 'resumed' || next.event === 'schedule' || next.event === 'mute' || next.event === 'workflow' || next.event === 'unreachable' || next.event === 'reachable';
   for (const existing of keeps ? [] : entries) {
-    if (existing.childId !== next.childId || existing.read || existing.event === 'report' || existing.event === 'peer-message' || existing.event === 'schedule' || existing.event === 'mute') continue;
+    if (existing.childId !== next.childId || existing.read || existing.event === 'report' || existing.event === 'peer-message' || existing.event === 'schedule' || existing.event === 'mute' || existing.event === 'workflow') continue;
     settle(existing, next.receipt);
   }
   entries.push(next);
@@ -235,6 +235,7 @@ export function matchesKnowledge(entry: KnowledgeEntry, terms: readonly string[]
     entry.description?.doNotResume ?? '',
     ...entry.names,
     ...entry.childIds,
+    entry.handle ?? '',
     entry.card.kind,
     entry.card.session,
     entry.card.host,
@@ -269,7 +270,7 @@ export function findKnowledge(entries: readonly KnowledgeEntry[], target: string
   if (exact) return exact;
   const session = sessionIdentity(target);
   const named = entries.filter((entry) => entry.card.session === target || entry.card.session === session);
-  const matches = named.length ? named : entries.filter((entry) => entry.names.includes(target) || entry.childIds.includes(target));
+  const matches = named.length ? named : entries.filter((entry) => entry.names.includes(target) || entry.childIds.includes(target) || entry.handle === target);
   return [...matches].sort(compareKnowledge)[0];
 }
 

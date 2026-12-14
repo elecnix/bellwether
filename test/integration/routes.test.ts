@@ -285,7 +285,7 @@ test('the record carries the route and the key file path, and the key itself app
   assert.doesNotMatch(JSON.stringify(r.fake.requests), new RegExp(KEY_VALUE), 'no herdr request carries the key');
   assert.doesNotMatch(homeContents(), new RegExp(KEY_VALUE), 'nothing Bellwether wrote holds the key');
   const listed = await r.tool('agent_list', {});
-  assert.match(listed, /^name\tkind\troute\tstate/);
+  assert.match(listed, /^name\tkind\tvia\troute\tstate/);
   assert.match(listed, /^tenant\tclaude\texample-router:example-deep \(key file\)\t/m);
 });
 

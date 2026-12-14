@@ -32,6 +32,7 @@ import { startDaemon, type ParentService, type ServiceFactory } from '../../src/
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { CLAUDE_EMPTY, paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
@@ -66,6 +67,8 @@ function farHerdr(kind: string): (request: RecordedRequest) => { result: unknown
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [info] } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [info] } } };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent_status: 'idle' }] } };
+    // A harness at rest draws its prompt, so the fallback has a box to read (issue #821).
+    if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, CLAUDE_EMPTY, PANE) };
     return undefined;
   };
 }

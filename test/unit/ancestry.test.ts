@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ANCESTRY_SCHEMA, ancestry, parseAgent, type AncestryAnswer, type AncestryLevel } from '../../src/core/ancestry.ts';
 import { emptyParent } from '../../src/core/registry.ts';
-import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
+import type { ChildRecord, Harness, ParentRecord } from '../../src/core/types.ts';
 import { runEnds } from '../../src/core/incarnation.ts';
 
 const T0 = '2026-11-01T10:00:00.000Z';
@@ -31,7 +31,7 @@ function child(id: string, kind: string, session: string | undefined, extra: Par
   };
 }
 
-function parent(harness: ParentRecord['harness'], session: string, children: ChildRecord[], extra: Partial<ParentRecord> = {}): ParentRecord {
+function parent(harness: Harness, session: string, children: ChildRecord[], extra: Partial<ParentRecord> = {}): ParentRecord {
   return { ...emptyParent(harness, session, '/work', { host: 'local', ...extra }), children };
 }
 

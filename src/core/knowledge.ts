@@ -20,7 +20,7 @@ import { sessionIdentity } from './session-identity.ts';
  * to write is an entry that never exists. A child reads it as part of its task,
  * and it stays short: a brief is long already.
  */
-export const KNOWLEDGE_BRIEF_LINE = 'Before you report done, call knowledge_write with the four parts it asks for: what you worked on, what you can answer from memory, what you would read again, and when a reader should not resume you. Months from now it is what tells a person whether to resume this session.';
+export const KNOWLEDGE_BRIEF_LINE = 'Before you report done, call agent_patch with a knowledge field of the four parts it asks for: what you worked on, what you can answer from memory, what you would read again, and when a reader should not resume you. Months from now it is what tells a person whether to resume this session.';
 
 /** The most an agent may write in its four parts together. */
 export const KNOWLEDGE_DESCRIPTION_MAX = 600;
@@ -77,8 +77,11 @@ export interface KnowledgeCard {
   /** The repository and branch, which place the session for a reader. */
   repo?: string;
   branch?: string;
-  /** The launcher route and the model pair, when the record knew them. */
+  /** The launcher route the session last started on, when the record knew it. */
   route?: string;
+  /** The tier the route's launcher was given, so a resume on that route keeps it rather than the route's default. */
+  routeTier?: string;
+  /** The model pair, when the record knew them. */
   model?: { provider: string; model: string };
 }
 
@@ -164,6 +167,12 @@ export interface KnowledgeEntry {
   names: string[];
   /** Every child id it answered to, newest first. */
   childIds: string[];
+  /**
+   * The handle the session signs with, read only from its transcript's
+   * injected identity line (issue #798). A search matches it as a name and as
+   * an exact id.
+   */
+  handle?: string;
   description?: KnowledgeDescription;
   /** The end of the last working turn, which is the recency a search sorts by. */
   knownAsOf?: string;
@@ -234,6 +243,11 @@ export function rememberName(entry: KnowledgeEntry, name: string): void {
 /** Record that the agent answered to this child id. */
 export function rememberChildId(entry: KnowledgeEntry, childId: string): void {
   rememberInto(entry.childIds, childId);
+}
+
+/** Record the handle the session signs with, when its transcript injected one. */
+export function rememberHandle(entry: KnowledgeEntry, handle: string | undefined): void {
+  if (handle) entry.handle = handle;
 }
 
 /**

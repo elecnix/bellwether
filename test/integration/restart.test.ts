@@ -17,7 +17,10 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome, parentId as registryId } from '../../src/core/paths.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
-import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { learnChild } from '../../src/core/knowledge-lineage.ts';
+import { addPeer } from '../../src/core/peers.ts';
+import { store } from '../../src/core/store/index.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -286,22 +289,6 @@ test('a restart keeps the route its pane runs under when the record names none',
   const typed = String(rig.world.panes.get('w1:p3')?.typed);
   assert.match(typed, /example-router --yes --model example-front claude /, 'the new harness goes through the launcher the pane ran under');
   assert.deepEqual(children(id)[0]?.route, { name: 'example-router', tier: 'example-front' }, 'and the record keeps it for the next restart');
-});
-
-test('a restart whose only model is a route tier takes the route instead of starting bare', async (t) => {
-  const { root } = isolate(t, 'bellwether-restart-');
-  writeRoutes(root);
-  const rig = await herdr(t);
-  const id = parent('restart-tier-model');
-  // The record kept the model a route start named, and no route to resolve it.
-  upsertChild(id, worker({ origin: 'adopt', bareModel: 'example-front' }));
-  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
-
-  await context(id, rig).tool('agent_restart', { target: 'worker' });
-
-  const typed = String(rig.world.panes.get('w1:p3')?.typed);
-  assert.match(typed, /example-router --yes --model example-front claude /, 'the launcher resolves the tier a bare harness could not');
-  assert.deepEqual(children(id)[0]?.route, { name: 'example-router', tier: 'example-front' });
 });
 
 test('a restart judges the pane herdr reports for the session, not a stale pane on the record', async (t) => {
@@ -1748,4 +1735,97 @@ test('a question that lists the detaching option first is still answered with St
   assert.deepEqual(keys, ['ctrl+d', 'ctrl+d', '3'], 'the digit of the option that keeps the work, never the marked first one');
   assert.equal(pane.detached, undefined, 'no work was detached or stopped');
   assert.equal(pane.agent, 'claude', 'the harness still runs where it was');
+});
+
+test('a restart that takes a child off its route leaves the route off its knowledge card (issue #799)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-card-follows');
+  upsertChild(id, worker({ route: { name: 'example-router', tier: 'example-front' } }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  learnChild(readParent(id) as ParentRecord, children(id)[0] as ChildRecord);
+  assert.equal(store().knowledge('claude:sess-1')?.card.route, 'example-router', 'the card starts on the route the child ran on');
+
+  await context(id, rig).tool('agent_restart', { target: 'worker', via: 'none' });
+
+  assert.equal(children(id)[0]?.route, undefined, 'the child starts bare');
+  assert.equal(store().knowledge('claude:sess-1')?.card.route, undefined, 'and its card follows, so a resume replays the account the child has');
+});
+
+test('a restart that would move a child onto a route nobody asked for refuses and names the switch (issue #799)', async (t) => {
+  const { root } = isolate(t, 'bellwether-restart-');
+  writeRoutes(root);
+  const rig = await herdr(t);
+  const id = parent('restart-tier-model');
+  // The record kept the model a route start named, and no route to resolve it.
+  upsertChild(id, worker({ origin: 'adopt', bareModel: 'example-front' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /example-front is a tier of route example-router.*via example-router.*another model/s);
+
+  assert.equal(calls(rig.fake, 'tab.close').length, 0, 'nothing was closed');
+  assert.equal(calls(rig.fake, 'pane.close').length, 0, 'and nothing quit the pane');
+  assert.equal(children(id)[0]?.route, undefined, 'the record keeps no route, since none was asked for');
+});
+
+test('a restart that changes a freed peer\'s launch names the adopt-then-free path (issue #801)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-freed-peer');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  const at = new Date().toISOString();
+  mutateParent(id, (record) => {
+    record.freed = [{ id: 'child-worker', name: 'worker', kind: 'claude', harness: 'claude-code', host: LOCAL_HOST, cwd: repoFolder(), startedAt: at, session: { kind: 'id', value: 'sess-1' }, paneId: 'w1:p3', freedAt: at, freedBy: id }];
+    record.children = [];
+  });
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker', via: 'none' }), /worker is your peer, not your child, because this session freed it at .*Adopt it back with agent_adopt.*A launch is yours to change while it is your child again/s);
+});
+
+test('a restart of a peer on another machine names the peer, its machine and its own restart (issue #799)', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-far-peer');
+  addPeer({ address: id, name: 'caller' }, { address: 'child-peer', name: 'peerling', token: 'token-peer', since: new Date().toISOString(), relation: 'peer', host: 'example-linux' });
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'peerling', via: 'none' }), /peer peerling on machine example-linux at address child-peer.*agent_restart there, with via none.*peer_send to child-peer/s);
+});
+
+// Issue #816: a child argument was dropped, and the empty target that was left
+// meant "restart me", so the caller lost its own session.
+test('a restart that names an adopted child restarts that child and leaves the caller as it was', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-child-argument', { paneId: 'w1:p1' });
+  upsertChild(id, worker({ origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'caller', agent_status: 'working', agent_session: { ...SESSION_1, value: 'restart-child-argument' } });
+  const ctx = context(id, rig);
+  const before = structuredClone(readParent(id));
+
+  const text = await ctx.tool('agent_restart', { child: 'worker' }, { paneId: 'w1:p1' });
+
+  assert.match(text, /^Restarted worker \(child child-worker\)/);
+  assert.equal(ctx.jobs.size, 0, 'nothing is deferred for the caller');
+  assert.equal(readParent(id)?.restartRequestedAt, before?.restartRequestedAt);
+  assert.equal(readParent(id)?.paneId, 'w1:p1');
+  assert.equal(harnessStarts(rig.fake).every((start) => start.paneId === 'w1:p3'), true);
+});
+
+test('a restart that names a child this session does not hold is refused by that name, and nothing restarts', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-missing-child', { paneId: 'w1:p1' });
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  const ctx = context(id, rig);
+
+  for (const args of [{ child: 'ghost' }, { child: '' }, { target: '' }, { name: 'worker' }, { child: 'worker', target: 'other' }]) {
+    await assert.rejects(ctx.tool('agent_restart', args, { paneId: 'w1:p1' }), (error: Error) => /nothing was restarted/.test(error.message), JSON.stringify(args));
+  }
+  await assert.rejects(ctx.tool('agent_restart', { child: 'ghost' }, { paneId: 'w1:p1' }), /"ghost"/);
+  assert.equal(harnessStarts(rig.fake).length, 0);
+  assert.equal(ctx.jobs.size, 0);
+  assert.equal(readParent(id)?.restartRequestedAt, undefined);
 });

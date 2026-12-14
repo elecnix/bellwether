@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { openStore } from '../../src/core/store/index.ts';
-import { addJob, activeJobs, coalesceTick, dueWindow, findJob, jobsOf, JOB_FIELD_NAMES, JOB_HISTORY_LIMIT, newJobId, recordTick, rearmJob, ScheduleRefused } from '../../src/core/schedules.ts';
+import { addJob, activeJobs, coalesceTick, dueWindow, endJob, findJob, jobsOf, JOB_ACTIVE_LIMIT, JOB_FIELD_NAMES, JOB_HISTORY_LIMIT, markPending, newJobId, recordSpawn, recordStop, jobsToFinish, JOB_STOP_DELAY_MS, pruneEndedJobs, ENDED_JOB_KEEP_MS, recordTick, rearmJob, replaceJob, resumeJob, ScheduleRefused } from '../../src/core/schedules.ts';
 import { nextDue, parseSchedule } from '../../src/core/schedule-time.ts';
 import type { JobDraft, JobRecord } from '../../src/core/schedule-types.ts';
 
@@ -77,7 +77,7 @@ test('two jobs of one owner cannot share a name, and a name is short and plain',
   assert.equal(addJob(store, draft({ name: 'five', schedule: { every: '5m' } }), AT).nextDueAt, '2026-12-04T15:05:00.000Z');
   assert.throws(() => addJob(store, draft({ name: 'never', schedule: { cron: '0 0 31 2 *', zone: 'UTC' }, until: '2026-12-20T00:00:00.000Z' }), AT), /never comes due before/);
   assert.throws(() => addJob(store, draft({ name: 'often', schedule: { cron: '* * * * *', zone: 'UTC' } }), AT), /under five minutes/);
-  assert.throws(() => addJob(store, draft({ name: 'long', until: '2027-06-01T00:00:00.000Z' }), AT), /more than 30 days/);
+  assert.equal(addJob(store, draft({ name: 'long', until: '2027-06-01T00:00:00.000Z' }), AT).until, '2027-06-01T00:00:00.000Z', 'a dated end may be any future date (issue #809)');
 });
 
 test('a tick appends its history, moves the next due time past the tick, and keeps the last fifty', () => {
@@ -153,7 +153,7 @@ test('a record whose due time cannot be read is refused, rather than standing fo
 });
 
 test('a job writes its fields through the owner alone', () => {
-  assert.deepEqual([...JOB_FIELD_NAMES].sort(), ['coalesced', 'current', 'history', 'hold', 'nextDueAt', 'pending', 'spawnsWithoutReport', 'state', 'unreadTick']);
+  assert.deepEqual([...JOB_FIELD_NAMES].sort(), ['coalesced', 'current', 'endedAt', 'endedBy', 'history', 'hold', 'nextDueAt', 'pending', 'spawnsWithoutReport', 'state', 'stop', 'stopChild', 'stopDueAt', 'unreadTick']);
 });
 
 test('a new job id is short, random and names its file', () => {
@@ -166,4 +166,108 @@ test('the schedule of a job is the one the record holds, not a second copy', () 
   const job = addJob(store, draft({ schedule: { every: '10m' } }), AT);
   assert.deepEqual(store.job(job.id)?.schedule, { every: '10m' });
   assert.equal(nextDue(parseSchedule({ every: '10m' }), AT, Date.parse(job.createdAt)), AT + 600_000);
+});
+
+// cron_add with replace, cron_remove and resume (issue #630).
+test('a replace keeps the job id, its agent and its history, and starts the job over from the new draft', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  recordSpawn(store, job.id, { childId: 'c-1', spawnedAt: new Date(AT).toISOString(), tick: 1 }, { reported: true });
+  store.updateJob(job.id, (record) => ({ ...record, state: 'paused' as const }));
+  const replaced = replaceJob(store, job.id, draft({ schedule: { every: '30m' }, until: '2026-12-20T00:00:00.000Z', brief: 'A new brief.' }), AT + 60_000);
+  assert.equal(replaced.id, job.id);
+  assert.equal(replaced.createdAt, job.createdAt);
+  assert.deepEqual(replaced.current, { childId: 'c-1', spawnedAt: new Date(AT).toISOString(), tick: 1 }, 'the agent the job runs stays its agent');
+  assert.equal(replaced.state, 'active', 'a replace resumes a paused job');
+  assert.equal(replaced.spawnsWithoutReport, 0);
+  assert.equal(replaced.brief, 'A new brief.');
+  assert.equal(replaced.until, '2026-12-20T00:00:00.000Z');
+  assert.equal(replaced.nextDueAt, new Date(AT + 60_000 + 30 * 60_000).toISOString(), 'the next due time comes from the new schedule');
+});
+
+test('a replace refuses what a new job refuses, and writes nothing', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  assert.throws(() => replaceJob(store, job.id, draft({ until: '2026-11-01T00:00:00.000Z' }), AT), ScheduleRefused);
+  assert.deepEqual(store.job(job.id), job);
+});
+
+test('ending a job keeps it readable, says who ended it, and keeps the last message id', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  const ended = endJob(store, job.id, 'remove', AT + 1_000, `${job.id}-end`);
+  assert.equal(ended.state, 'ended');
+  assert.equal(ended.endedAt, new Date(AT + 1_000).toISOString());
+  assert.equal(ended.endedBy, 'remove');
+  assert.equal(ended.unreadTick, `${job.id}-end`, 'the last message is the one the record names');
+  assert.deepEqual(activeJobs(store), []);
+  assert.throws(() => endJob(store, job.id, 'remove', AT + 2_000), /already ended/);
+});
+
+test('an end keeps the pending mark, so a replace that brings the job back adopts the child a crashed tick started (model/Schedule.tla, RemoveClearsMark)', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  markPending(store, job.id, { tick: 1, startedAt: new Date(AT).toISOString() });
+  const ended = endJob(store, job.id, 'remove', AT + 1_000);
+  assert.deepEqual(ended.pending, { tick: 1, startedAt: new Date(AT).toISOString() });
+  assert.deepEqual(replaceJob(store, job.id, draft(), AT + 2_000).pending, { tick: 1, startedAt: new Date(AT).toISOString() });
+});
+
+test('resume takes a paused job back to active, with the count reset and its next due time after now', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft({ schedule: { every: '1h' } }), AT);
+  store.updateJob(job.id, (record) => ({ ...record, state: 'paused' as const, spawnsWithoutReport: 3 }));
+  const resumed = resumeJob(store, job.id, AT + 5 * 3_600_000 + 60_000);
+  assert.equal(resumed.state, 'active');
+  assert.equal(resumed.spawnsWithoutReport, 0);
+  assert.ok(Date.parse(resumed.nextDueAt) > AT + 5 * 3_600_000, 'no due time from the pause fires at once');
+  assert.throws(() => resumeJob(store, job.id, AT), /is active, not paused/);
+});
+
+test('an owner holds at most ten jobs that are active or paused', () => {
+  const store = openStore(home());
+  for (let n = 0; n < JOB_ACTIVE_LIMIT; n += 1) addJob(store, draft({ name: `job-${n}` }), AT);
+  assert.throws(() => addJob(store, draft({ name: 'one-more' }), AT), /already holds 10 jobs/);
+  endJob(store, findJob(store, 'job-0', OWNER)!.id, 'remove', AT);
+  assert.equal(addJob(store, draft({ name: 'one-more' }), AT).name, 'one-more', 'an ended job no longer counts');
+  assert.equal(jobsOf(store, OWNER).length, JOB_ACTIVE_LIMIT + 1);
+});
+
+test('an end at the until keeps the stop due an hour later, and the stop\'s outcome ends the wait once', () => {
+  const store = openStore(home());
+  const job = addJob(store, draft(), AT);
+  const ended = endJob(store, job.id, 'until', AT + 1_000, `${job.id}-end`, { stopChild: 'c-7' });
+  assert.equal(ended.stopDueAt, new Date(AT + 1_000 + JOB_STOP_DELAY_MS).toISOString());
+  assert.equal(ended.stopChild, 'c-7');
+  assert.deepEqual(jobsToFinish(store, AT + 1_000).map((entry) => entry.id), [], 'nothing is due before the hour');
+  assert.deepEqual(jobsToFinish(store, AT + 1_000 + JOB_STOP_DELAY_MS).map((entry) => entry.id), [job.id]);
+  const left = recordStop(store, job.id, { at: new Date(AT + 2 * JOB_STOP_DELAY_MS).toISOString(), childId: 'c-7', outcome: 'left', reason: 'the worktree has 2 uncommitted path(s)' });
+  assert.equal(left.stopDueAt, null);
+  assert.deepEqual(left.stop, { at: new Date(AT + 2 * JOB_STOP_DELAY_MS).toISOString(), childId: 'c-7', outcome: 'left', reason: 'the worktree has 2 uncommitted path(s)' });
+  assert.throws(() => recordStop(store, job.id, { at: new Date(AT).toISOString(), childId: 'c-7', outcome: 'stopped' }), /has no stop due/);
+});
+
+test('a removal leaves no stop due, and a replace before the stop cancels it and keeps the agent', () => {
+  const store = openStore(home());
+  const removed = endJob(store, addJob(store, draft(), AT).id, 'remove', AT + 1_000);
+  assert.equal(removed.stopDueAt ?? null, null);
+  const job = addJob(store, draft({ name: 'other-job' }), AT);
+  store.updateJob(job.id, (record) => ({ ...record, current: { childId: 'c-7', spawnedAt: new Date(AT).toISOString(), tick: 1 } }));
+  endJob(store, job.id, 'until', AT + 1_000, undefined, { stopChild: 'c-7' });
+  const back = replaceJob(store, job.id, draft({ name: 'other-job', until: new Date(AT + 10 * 86_400_000).toISOString() }), AT + 2_000);
+  assert.equal(back.state, 'active');
+  assert.equal(back.stopDueAt ?? null, null);
+  assert.equal(back.stopChild ?? null, null);
+  assert.equal(back.current?.childId, 'c-7');
+});
+
+test('the prune removes a job a week after it ended, and keeps one whose stop still waits', () => {
+  const store = openStore(home());
+  const old = endJob(store, addJob(store, draft({ name: 'old-job' }), AT).id, 'remove', AT);
+  const waiting = endJob(store, addJob(store, draft({ name: 'waiting-job' }), AT).id, 'until', AT, undefined, { stopChild: 'c-1' });
+  const recent = endJob(store, addJob(store, draft({ name: 'recent-job' }), AT).id, 'remove', AT + 6 * 86_400_000);
+  const live = addJob(store, draft({ name: 'live-job' }), AT);
+  assert.deepEqual(pruneEndedJobs(store, AT + ENDED_JOB_KEEP_MS - 1), []);
+  assert.deepEqual(pruneEndedJobs(store, AT + ENDED_JOB_KEEP_MS), [old.id]);
+  assert.deepEqual(store.jobs().map((job) => job.id).sort(), [waiting.id, recent.id, live.id].sort());
 });

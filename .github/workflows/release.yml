@@ -8,7 +8,9 @@ name: release
 # npmjs.com. No token is needed, and npm attaches provenance on its own.
 # The plugin job then builds the Claude Code plugin's tree from the same
 # commit and publishes it to the plugin branch as plugin-v<version>, which the
-# marketplace entry pins (issue #734). docs/releasing.md gives the whole release.
+# marketplace entry pins (issue #734). Last, the GitHub release job publishes
+# the reviewed release pull request body after comparing it with its draft.
+# docs/releasing.md gives the whole release.
 on:
   push:
     tags: ['v*']
@@ -108,10 +110,9 @@ jobs:
   # tags that commit plugin-v<version>, then clones the tag with no
   # node_modules and starts the manifest's server from the clone. Any step that
   # fails turns the run red. A rerun finds the tag, checks it and pushes
-  # nothing, because a tag the marketplace may pin never moves. This is the one
-  # job that writes to the repository: the checkout keeps no credentials, the
-  # install runs no package scripts, the build runs with no token, and the job
-  # token reaches only the step that pushes.
+  # nothing, because a tag the marketplace may pin never moves. The checkout
+  # keeps no credentials, the install runs no package scripts, the build runs
+  # with no token, and the job token reaches only the step that pushes.
   plugin:
     name: publish the plugin branch
     needs: publish
@@ -145,3 +146,32 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           commit=$(node --disable-warning=ExperimentalWarning scripts/plugin-branch.ts verify "$version")
           echo "plugin-v$version is $commit, and an install from it starts the channel." >> "$GITHUB_STEP_SUMMARY"
+
+  # The release body was written in the draft release and copied into the
+  # release pull request before its gates. This job publishes the reviewed pull
+  # request body, and refuses when a later draft edit has made the two differ.
+  github-release:
+    name: publish the GitHub release
+    needs: [publish, plugin]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+          # The history from the previous release tag, for the coverage check.
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 24
+      - name: publish the reviewed release body, or refuse a changed draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          node --disable-warning=ExperimentalWarning scripts/release-publish.ts \
+            --version "$version" \
+            --commit "$GITHUB_SHA"

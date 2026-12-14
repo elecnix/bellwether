@@ -19,6 +19,7 @@
 // Each step is separated from the next by a write the next daemon can read, so
 // a daemon that stops leaves a state the model names: the source still serves,
 // or the destination holds a verified copy and finishes.
+import { holderIfWhole } from './holder.ts';
 import { hostOf } from './machine.ts';
 import type { CrossList, CrossStage } from './types.ts';
 import type { ParentRecord } from './types.ts';
@@ -83,12 +84,16 @@ export function parentCrossRefusals(facts: ParentCrossFacts): string[] {
   if (record.crossing) {
     refusals.push(`a crossing of session ${record.id} to machine ${record.crossing.stage === 'taken' ? 'another machine' : record.crossing.from} is under way at stage ${record.crossing.stage}, so this one changed nothing. Bellwether doctor names it; let the next daemon finish or undo it.`);
   }
-  if (!record.session || !record.harness) {
+  const holder = holderIfWhole(record);
+  if (holder?.kind === 'workflow') {
+    refusals.push(`record ${record.id} belongs to the workflow ${holder.workflowId}, which runs no session to resume on machine ${target}; a workflow stays on the machine that started it.`);
+  } else if (!holder) {
     refusals.push(`session ${record.id} names no harness session, so there is nothing to resume on machine ${target}.`);
   }
   if (facts.targetRefused) refusals.push(facts.targetRefused);
   return refusals;
 }
+
 
 /** The reply a parent hears when its crossing is accepted: the steps, and what to prepare. */
 export function crossingReply(record: ParentRecord, target: string, cwd: string, boundMs: number): string {

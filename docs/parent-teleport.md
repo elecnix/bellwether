@@ -44,6 +44,8 @@ A machine serves a child when its daemon watches that child and routes its repor
 
 Each refusal comes before the copy, so a refused move leaves the session running where it is.
 
+A parent that is itself a child of another session moves as a child does. [teleporting.md](teleporting.md#a-child-that-has-children) says how its list follows it.
+
 ## An interrupted crossing
 
 A stopped daemon leaves its records and the mark on disk, and each step above begins again from one of them.
@@ -51,6 +53,16 @@ A stopped daemon leaves its records and the mark on disk, and each step above be
 - A crossing whose old machine still serves the parent is undone. The destination drops the mark and the copy on its disk, the old owner stands as before, and a person resumes the parent there.
 - A crossing the old machine has already released is one the destination's next daemon finishes, from the verified list and its mark.
 - A record released while the destination's copy fails its check shows as a `fail` line in `bellwether doctor`, never as silence.
+
+## A child that reports during the move
+
+A child on a third machine gives its report to the daemon of its own machine, and that daemon keeps the entry until a daemon of the parent answers it. Before the release, the daemon on the old machine answers. After it, only the daemon on the destination answers.
+
+A report that arrives after the release waits for the destination. The answer tells the child that the report waits in the outbox and that no daemon acknowledged it, so the child never reads a refusal as lost work. The same rule covers a retirement request, a teleport request, a freeing and a depth request, because each crosses as an entry of the same outbox.
+
+- The release leaves a tombstone, and the old daemon stops collecting for that id at once.
+- Only the daemon that serves the parent can answer a report, with a refusal or with an acceptance. An answer from a stale live record never reaches the child: the entry waits for the destination, with or without that daemon there.
+- A machine running a release older than this rule cannot say whether it holds the record, so a refusal from it leaves the report waiting instead of refusing the child.
 
 ## Reading a crossing afterwards
 

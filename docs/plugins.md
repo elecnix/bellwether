@@ -2,6 +2,8 @@
 
 A plugin can give a session tools of its own and send it messages, on top of the events a [watch](watches.md) brings. A supervised plugin runs under a watch, and the daemon starts it. An attached plugin, such as an inbox, runs on its own and connects to the daemon with a token a person granted. Either way, a session gains the tools while it runs, with no restart.
 
+A supervised plugin's manifest is the one [watches](watches.md#plugins) describes. A key it sets that the running daemon doesn't know reaches the watch's owner as a health warning, from Bellwether 0.1.36, so set `memoryMb` and any later key only for a daemon that release or newer runs.
+
 ## Tools
 
 Each tool needs a description and a JSON Schema. The plugin declares them in its manifest's `tools` for a supervised plugin, or in its `plugin-hello` or `plugin-tools` frame for an attached one:

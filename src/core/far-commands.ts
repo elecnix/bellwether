@@ -27,6 +27,8 @@ export const FAR_COMMANDS: readonly FarCommand[] = [
   // channels from its own list and its own installs (issue #574).
   { command: 'relay-register', argument: '--channels', version: '0.1.27' },
   { command: 'relay-cleanup', version: '0.1.5' },
+  // A parent's daemon asks which herdr session the machine file records, and bridges to it (issue #504).
+  { command: 'machine', argument: '--print', version: '0.1.36' },
   { command: 'relay-bridge', version: '0.1.5' },
   // A parent asks the machine that will run a child what its routes file says (issue #344).
   { command: 'relay-route', version: '0.1.13' },

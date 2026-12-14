@@ -10,8 +10,10 @@
 // its socket accepted a connection.
 //
 // Memory and CPU come from /proc, so the script runs on Linux. The budget of
-// issue #712 bounds PSS and private memory, which is what a session costs the
-// machine; RSS also counts the Node binary's pages that every process shares. Memory does not
+// issue #712 bounds private memory, which is what a session alone costs the
+// machine, and start CPU. PSS shares each page among the processes that map
+// it, so it moves with how many Node processes run, and RSS also counts the
+// Node binary's pages that every process shares. Memory does not
 // move with the machine's load, and CPU time moves far less than wall time.
 // Each figure is the median of the runs, beside bare Node measured in the same
 // runs, which is what the targets of issue #712 are relative to.
@@ -216,6 +218,25 @@ export function medianCost(costs: ProcessCost[]): ProcessCost {
     privateMiB: median(costs.map((cost) => cost.privateMiB)),
     cpuMs: median(costs.map((cost) => cost.cpuMs)),
   };
+}
+
+/** How far over bare Node a channel server may sit at rest, in MiB, and spend to start, in ms (issue #712). */
+export const MEMORY_MARGIN_MIB = 7;
+export const CPU_MARGIN_MS = 200;
+
+/**
+ * Each bound a channel server's cost breaks, against bare Node's measured in
+ * the same run: none when it holds. Private memory and start CPU are the
+ * bounds. PSS divides each shared page by the processes that share it, so it
+ * reads higher on a runner with fewer Node processes than on a busy machine,
+ * and RSS counts the Node binary's pages in full: both are printed, and
+ * neither bounds anything.
+ */
+export function budgetBreaches(cost: ProcessCost, floor: ProcessCost): string[] {
+  const breaches: string[] = [];
+  if (cost.privateMiB > floor.privateMiB + MEMORY_MARGIN_MIB) breaches.push(`private memory is over bare Node plus ${MEMORY_MARGIN_MIB} MiB`);
+  if (cost.cpuMs > floor.cpuMs + CPU_MARGIN_MS) breaches.push(`start CPU is over bare Node plus ${CPU_MARGIN_MS} ms`);
+  return breaches;
 }
 
 function flag(argv: readonly string[], name: string): string | undefined {

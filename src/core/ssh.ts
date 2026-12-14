@@ -3,6 +3,7 @@
 // transport and the operator's SSH configuration as it stands: BatchMode, so
 // a prompt fails instead of waiting, and no key or known_hosts entry of its
 // own. Nothing here writes under ~/.ssh.
+import { toolPath } from './tool-path.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,9 +50,14 @@ export function sshArgv(target: string, args: string[]): string[] {
  * does the same on the child's side: the parent writes a line at that
  * interval, and the bridge exits after three intervals without one. A bridge
  * from before the heartbeat ignores the flag.
+ *
+ * Each attempt opens a connection of its own. A control socket, whether the
+ * operator's configuration names one or an earlier attempt left it, can
+ * outlast the connection behind it, and a retry through it fails while a
+ * fresh ssh answers in a second (issue #528).
  */
 export function relayBridgeArgv(target: string, heartbeatMs: number): string[] {
-  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-T', target, remoteBellwetherCommand(['relay-bridge', '--heartbeat-ms', String(heartbeatMs)])];
+  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-T', target, remoteBellwetherCommand(['relay-bridge', '--heartbeat-ms', String(heartbeatMs)])];
 }
 
 /** How many heartbeat intervals a bridge waits without a line from the parent before it exits. */
@@ -87,7 +93,7 @@ export interface SshOptions {
 export function runRemoteBellwether(target: string, args: string[], options: SshOptions = {}): Promise<SshResult> {
   return new Promise<SshResult>((settle) => {
     const resolve = (result: SshResult): void => settle(result.code === 0 ? { ...result, command: args } : keepLog(target, { ...result, command: args }));
-    const child = execFile(options.ssh ?? 'ssh', sshArgv(target, args), { timeout: options.timeoutMs ?? 30_000, maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024, encoding: 'utf8', ...(options.signal ? { signal: options.signal } : {}) }, (error, stdout, stderr) => {
+    const child = execFile(options.ssh ?? toolPath('ssh'), sshArgv(target, args), { timeout: options.timeoutMs ?? 30_000, maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024, encoding: 'utf8', ...(options.signal ? { signal: options.signal } : {}) }, (error, stdout, stderr) => {
       if (!error) return resolve({ code: 0, stdout, stderr });
       const fault = error as NodeJS.ErrnoException & { code?: number | string; killed?: boolean };
       if (fault.name === 'AbortError') return resolve({ code: 124, stdout, stderr: `${stderr}\nssh to ${target} stopped at the caller's deadline`.trim() });

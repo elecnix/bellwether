@@ -40,7 +40,8 @@ test('a TMPDIR inside the checkout is refused with a sentence, before any case r
 });
 
 test('no test file makes a root under a literal /tmp, which the preload does not own (issue #605)', () => {
-  const literal = /\b(?:mkdtempSync|mkdtemp|mkdirSync)\(\s*[\x27"`]\/tmp\b/;
+  // The literal may be the first argument itself, or the first argument of a path.join or path.resolve inside it.
+  const literal = /\b(?:mkdtempSync|mkdtemp|mkdirSync)\(\s*(?:path\.(?:join|resolve)\(\s*)?[\x27"`]\/tmp\b/;
   const found: string[] = [];
   for (const file of fs.globSync('test/**/*.ts', { cwd: ROOT })) {
     fs.readFileSync(path.join(ROOT, file), 'utf8').split('\n').forEach((line, i) => {

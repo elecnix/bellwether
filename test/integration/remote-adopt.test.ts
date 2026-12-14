@@ -34,7 +34,7 @@ import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
-import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
+import { CLAUDE_EMPTY, paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { tree } from '../fixtures/tree.ts';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -56,7 +56,7 @@ class FarPane {
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [...(this.gone ? [] : [this.info()]), this.info('w1:p6', 'watched', 'sess-other')] } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: this.gone ? [] : [this.info()] } } };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [this.bare(PANE), this.bare('w1:p4'), this.bare('w1:p6')] } };
-    if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, 'far screen', PANE) };
+    if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, CLAUDE_EMPTY, PANE) };
     return undefined;
   };
   private bare(paneId: string): Record<string, unknown> {
@@ -1239,4 +1239,19 @@ test('a started child still running when the relay comes back stays as it is', a
   assert.equal(record.claimUnconfirmed, undefined);
   assert.equal(record.farRecordLost, undefined);
   assert.deepEqual(claimUnconfirmedLines([readParent(PARENT_ID)!]), []);
+});
+
+test('the list reads a child on another machine from the daemon there, and counts that machine on its own line (issue #813)', async (t) => {
+  const w = await world(t);
+  const far = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: '/far/work', host: 'child-box', paneId: PANE, depth: 0, herdrSocket: path.join(w.root, 'far-herdr.sock'), accepts: ['tools'], gateway: { kind: 'host', host: 'api.example.test' } }, { home: w.childHome, socketPath: path.join(w.childHome, 'daemon.sock') });
+  t.after(() => far.close());
+  await adopt(w);
+  assert.deepEqual(child(w)?.gateway, { kind: 'host', host: 'api.example.test' }, 'recorded at adoption');
+  far.setGateway({ kind: 'subscription', vendor: 'Anthropic' });
+  await delay(100);
+  const listed = await runBellwetherTool(w.ctx, 'agent_list', {});
+  assert.equal(listRow(listed).split('\t')[3], 'Anthropic subscription');
+  assert.match(listed, /^child-box: Anthropic subscription 1$/m);
+  // Closed here, before the world's cleanup stops the far daemon, so no reconnect starts another.
+  await far.close();
 });

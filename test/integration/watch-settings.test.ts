@@ -1,6 +1,6 @@
 // Tier 2: a turn end is an event, not a threshold. The idle event follows
 // herdr's own turn signal within the settle time, whatever a child's watch
-// thresholds say, and agent_watch changes only the two backstops: stuck for a
+// thresholds say, and the watch field of agent_patch changes only the two backstops: stuck for a
 // turn that went quiet, and inactive for a child whose screen never moved.
 // The watcher runs on a fake herdr with a real clock, and the thresholds are
 // short enough to reach inside a test.
@@ -126,7 +126,7 @@ test('a turn end reaches the parent as an idle event, not at any threshold', asy
 test('a child watched closely for its quiet turns still reports each turn end at once, and only then', async (t) => {
   const r = await rig(t);
   await r.settle();
-  const reply = await r.tool('agent_watch', { child: 'kid', inactive_minutes: 1, stuck_minutes: 1 });
+  const reply = await r.tool('agent_patch', { agent: 'kid', watch: { inactive_minutes: 1, stuck_minutes: 1 } });
   assert.match(reply, /stuck after 1 min, inactive after 1 min/);
   assert.equal(r.record()?.inactiveMs, 60_000);
   assert.equal(r.record()?.stuckMs, 60_000);

@@ -18,6 +18,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -238,6 +239,9 @@ test('a pi child that names itself keeps both names, and agent_send reaches it b
   const listing = await runBellwetherTool(context(space), 'agent_list', {});
   assert.match(listing, /pi-drill \(gray-trout-97\)/);
 
+  // The pane is a harness at rest, with an empty box for the fallback to read (issue #821).
+  const started = space.world.panes.get(child.paneId);
+  if (started) started.screen = CLAUDE_EMPTY;
   await runBellwetherTool(context(space), 'agent_send', { child: 'gray-trout-97', text: 'status?' });
   const sent = space.fake.requests.filter((request) => request.method === 'agent.prompt');
   assert.equal(sent.at(-1)?.params['target'], child.paneId);

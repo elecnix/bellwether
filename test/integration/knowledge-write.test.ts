@@ -1,5 +1,5 @@
 // Tier 2: an agent writes the knowledge entry a reader finds months later
-// (issue #501). A session writes its own paragraph through `knowledge_write`,
+// (issue #501). A session writes its own paragraph through `agent_patch`,
 // a parent writes one for a child it holds, a shell writes one for a session
 // that runs no Bellwether adapter, and a freeing records the stage that turned
 // a child into a peer. The rules on the paragraph are driven here through the
@@ -16,6 +16,7 @@ import { emptyParent, saveParent, upsertChild } from '../../src/core/registry.ts
 import { postKnowledge } from '../../src/daemon/client.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
+import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { store } from '../../src/core/store/index.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
@@ -105,7 +106,7 @@ function cli(home: string, args: string[]): Promise<{ code: number; stdout: stri
 
 test('a child writes its own paragraph, and the entry keeps the card a resume needs', async (t) => {
   const space = await room(t);
-  const answer = await space.child.tool('knowledge_write', PARTS);
+  const answer = await space.child.tool('agent_patch', { knowledge: PARTS });
   assert.match(answer, /Recorded the knowledge entry claude:3f1c2a9e-0000-4000-8000-00000000c1a0/);
   const entry = entryOf('claude', CHILD_SESSION);
   assert.ok(entry, 'the entry is keyed by the harness and its session');
@@ -120,7 +121,7 @@ test('a child writes its own paragraph, and the entry keeps the card a resume ne
 
 test('a parent writes its child\'s paragraph, and the entry says so', async (t) => {
   const space = await room(t);
-  await space.parent.tool('knowledge_write', { ...PARTS, child: CHILD_NAME });
+  await space.parent.tool('agent_patch', { agent: CHILD_NAME, knowledge: PARTS });
   const entry = entryOf('claude', CHILD_SESSION);
   assert.equal(entry?.description?.writtenBy, 'parent');
   assert.equal(entry?.description?.writtenFor, space.parentId, 'a reader can tell whose claim the paragraph is');
@@ -128,14 +129,23 @@ test('a parent writes its child\'s paragraph, and the entry says so', async (t) 
 
 test('the rules refuse a status report and a credential, and nothing is written', async (t) => {
   const space = await room(t);
-  await assert.rejects(space.child.tool('knowledge_write', { ...PARTS, can_answer: '- #501 merged\n- #502 waits on CI' }), /status report/);
-  await assert.rejects(space.child.tool('knowledge_write', { ...PARTS, can_answer: `the token ghp_${'A1b2C3d4E5f6G7h8I9j0'}K1l2M3n4O5p6Q7r8` }), /credential/);
-  const refused = await space.child.tool('knowledge_write', { ...PARTS, do_not_resume: '' }).then(
+  await assert.rejects(space.child.tool('agent_patch', { knowledge: { ...PARTS, can_answer: '- #501 merged\n- #502 waits on CI' } }), /status report/);
+  await assert.rejects(space.child.tool('agent_patch', { knowledge: { ...PARTS, can_answer: `the token ghp_${'A1b2C3d4E5f6G7h8I9j0'}K1l2M3n4O5p6Q7r8` } }), /credential/);
+  const refused = await space.child.tool('agent_patch', { knowledge: { ...PARTS, do_not_resume: '' } }).then(
     () => 'written',
     (error: Error) => error.message,
   );
   assert.match(refused, /do_not_resume/);
   assert.equal(entryOf('claude', CHILD_SESSION)?.description, undefined, 'a refused paragraph leaves the entry as it was');
+});
+
+test('an adapter older than agent_patch still writes with knowledge_write, through the daemon', async (t) => {
+  const space = await room(t);
+  // A session whose adapter predates 0.1.36 has knowledge_write in its list, and the daemon translates the call at its boundary.
+  const older = await DaemonClient.connect({ harness: 'claude-code', session: CHILD_SESSION, cwd: space.root, host: 'local', paneId: CHILD_PANE, depth: 1, childId: CHILD_ID, reportsTo: space.parentId, herdrSocket: space.fake.socketPath }, { socketPath: space.socketPath, home: space.home, spawn: false, identity: { version: '0.1.24', protocol: DAEMON_PROTOCOL } });
+  t.after(() => older.close());
+  assert.match(await older.tool('knowledge_write', PARTS), /Recorded the knowledge entry claude:3f1c2a9e/);
+  assert.equal(entryOf('claude', CHILD_SESSION)?.description?.writtenBy, 'agent');
 });
 
 test('a shell writes the paragraph for a session that runs no adapter', async (t) => {
@@ -148,7 +158,7 @@ test('a shell writes the paragraph for a session that runs no adapter', async (t
 
 test('a freeing records the peer address and who freed the agent', async (t) => {
   const space = await room(t);
-  await space.child.tool('knowledge_write', PARTS);
+  await space.child.tool('agent_patch', { knowledge: PARTS });
   const answer = await space.parent.tool('agent_free', { child: CHILD_NAME, reason: 'the work is merged' });
   assert.match(answer, /is free/);
   const entry = entryOf('claude', CHILD_SESSION);
@@ -163,7 +173,7 @@ test('a freeing records the peer address and who freed the agent', async (t) => 
 
 test('bellwether knowledge check reports a paragraph the rules now refuse, and passes a clean one', async (t) => {
   const space = await room(t);
-  await space.child.tool('knowledge_write', PARTS);
+  await space.child.tool('agent_patch', { knowledge: PARTS });
   const clean = await cli(space.home, ['check']);
   assert.equal(clean.code, 0, clean.stdout + clean.stderr);
   assert.match(clean.stdout, /ok\s+1 of 1 entries carry a description/);
@@ -220,6 +230,6 @@ test('the watcher writes the transcript and the end of a working turn the entry 
 });
 
 test('every spawn brief asks the child for its entry', () => {
-  assert.match(KNOWLEDGE_BRIEF_LINE, /^Before you report done, call knowledge_write/);
+  assert.match(KNOWLEDGE_BRIEF_LINE, /^Before you report done, call agent_patch with a knowledge field/);
   assert.equal(KNOWLEDGE_BRIEF_LINE.includes('\n'), false, 'the line is one line, because a brief is long already');
 });

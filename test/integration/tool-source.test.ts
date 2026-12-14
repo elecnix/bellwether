@@ -20,6 +20,7 @@ import { spawnChild } from '../../src/core/spawn.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { servedTools, toolNames } from '../../src/integrations/tools.ts';
 import { FEATURES } from '../../src/daemon/features.ts';
+import { AGENT_PATCH_TOOL, REPLACED_TOOLS, isReplacedTool, translateCall } from '../../src/core/agent-patch.ts';
 import type { ParentHello, ServedTool } from '../../src/daemon/protocol.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
@@ -216,6 +217,8 @@ test('the tool list a daemon serves is the feature table\'s, and every tool in t
   const names = servedTools({ reportsTo: 'some-parent', childId: 'some-child' }).map((tool) => tool.name);
   assert.ok(names.includes('agent_move') && names.includes('agent_restart'), 'a session gets the tools added in 0.1.5');
   assert.deepEqual(servedTools({ reportsTo: 'some-parent', childId: 'some-child' }, []), [], 'a tool missing from the table is not served');
-  const tabled = FEATURES.filter((feature) => feature.kind === 'tool').map((feature) => feature.name).sort();
+  // A tool agent_patch replaced keeps its entry, for the release that brought it, and has no definition: the daemon translates its call (issue #593).
+  const tabled = FEATURES.filter((feature) => feature.kind === 'tool' && !isReplacedTool(feature.name)).map((feature) => feature.name).sort();
   assert.deepEqual(toolNames().sort(), tabled, 'each tool has a feature entry, and each tool entry a definition');
+  for (const replaced of Object.keys(REPLACED_TOOLS)) assert.equal(translateCall(replaced, {}, '0.1.35').tool, AGENT_PATCH_TOOL, `${replaced} is translated, not defined`);
 });

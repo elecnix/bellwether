@@ -20,6 +20,7 @@ import { describePaneEnd } from './pane-fate.ts';
 import { readPeerBook, type PeerEntry } from './peers.ts';
 import { listParents, mutateParent, readParent, updateChild, upsertChild } from './registry.ts';
 import { forgetArchived } from './exited.ts';
+import { holderOf } from './holder.ts';
 import type { ChildRecord, ChildSession, ChildrenDisposition, ParentRecord } from './types.ts';
 
 /** The record field this module alone writes. */
@@ -345,6 +346,7 @@ export function dispositionLine(plan: DispositionPlan, disposition: ChildrenDisp
   const names = listed(children);
   if (disposition.kind === 'freed') return `Its ${count} ${children.length === 1 ? 'was' : 'were'} freed: ${names}. They report to nobody now, and each is a peer at its own address.`;
   const target = readParent(disposition.to);
-  const who = target ? `the ${target.harness} session ${target.id} ${relationTo(target, ask)}` : disposition.toName;
+  const holder = target ? holderOf(target) : undefined;
+  const who = target && holder ? `${holder.kind === 'session' ? `the ${holder.harness} session` : 'the workflow'} ${target.id} ${relationTo(target, ask)}` : disposition.toName;
   return `Its ${count} went to ${who}: ${names}. They are that session's children now, and their turns wake it.`;
 }

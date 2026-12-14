@@ -159,12 +159,16 @@ test('a relay subscribe below the relay floor is refused by name, and one at it 
   );
   const parsed = parseRequest(JSON.stringify({ type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL, parentIds: ['p1'] }));
   assert.deepEqual(parsed, { type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL, parentIds: ['p1'] });
+  const owned = parseRequest(JSON.stringify({ type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL, parentIds: ['p1'], owner: ['p1', ''] }));
+  assert.deepEqual(owned, { type: 'relay-subscribe', protocol: MIN_RELAY_PROTOCOL, parentIds: ['p1'], owner: ['p1'] }, 'a subscribe names the parents it serves, and an empty id names none (issue #819)');
 });
 
 test("a relay acknowledgement keeps the parent daemon's answer for the child, and a refusal beside it (issue #227)", () => {
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-1', answer: 'Retirement requested.' })), { type: 'relay-ack', receipt: 'rp-1', answer: 'Retirement requested.' });
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-2', refused: 'no such child' })), { type: 'relay-ack', receipt: 'rp-2', refused: 'no such child' });
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-3', answer: '  ' })), { type: 'relay-ack', receipt: 'rp-3' }, 'an empty answer is no answer');
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-4', owner: true })), { type: 'relay-ack', receipt: 'rp-4', owner: true }, 'an answer says whether its daemon serves the parent (issue #819)');
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-ack', receipt: 'rp-5', owner: 'yes' })), { type: 'relay-ack', receipt: 'rp-5' }, 'anything but a boolean says nothing');
 });
 
 test('a relay freeing asks for the mirror records it dropped, and one that does not ask carries no field', () => {
@@ -179,4 +183,10 @@ test('a relay freeing asks for the mirror records it dropped, and one that does 
 test('an attached plugin\'s resume-request carries by: person and nothing else in by (issue #596)', () => {
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', card: 'c1', by: 'person' })), { type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', card: 'c1', by: 'person' });
   assert.throws(() => parseRequest(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', by: 'agent' })), (error: unknown) => error instanceof ProtocolError && /by is person or absent/.test(error.message));
+});
+
+test('a relay status request asks for closed links only when it says so (issue #699)', () => {
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-status', id: 's1' })), { type: 'relay-status', id: 's1' });
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-status', id: 's1', closed: true })), { type: 'relay-status', id: 's1', closed: true });
+  assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-status', id: 's1', closed: 'yes' })), { type: 'relay-status', id: 's1' }, 'anything but true asks for open links only');
 });

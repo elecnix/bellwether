@@ -31,6 +31,21 @@
 \* spool takes once. A crash loop pauses the job in the write that records
 \* the tick.
 \*
+\* A session or a person acts on the job outside the clock (issue #630), and
+\* neither takes the job's lock. Remove ends the job from active or paused.
+\* Replace makes the job active again from any state, under a new schedule
+\* whose next due time comes after now, and keeps the agent `current` names
+\* and the pending mark, because a child the mark stands behind may still run.
+\*
+\* A session may set several jobs for itself (issue #809). They form a group
+\* that shares one current agent, and once that agent has ended with respawn
+\* set, the next tick of any of them starts the one replacement. Their ticks
+\* serialize on one group lock. The group is a machine of its own below, with
+\* two jobs and its own variables, which runs in place of the single job when
+\* Group is set. It has the lock, the read of the shared agent, the mark, the
+\* spawn, the record that names the child for every job, and a daemon that
+\* stops between any two of them.
+\*
 \* The questions are which order of the steps can start a second agent, spawn
 \* a child under a job that has ended or paused, move `current` on a tick that
 \* held, serve one due time twice, leave two tick messages unread, keep a
@@ -52,10 +67,15 @@ EXTENDS Naturals, FiniteSets
 \* RefusalSkipsNotice records a refused delivery as a hold without the notice
 \* step, which main did by returning before the streak's notice.
 \* RefuseBeforeListed refuses a run herdr has not listed yet, which loses a
-\* message sent while the run starts.
+\* message sent while the run starts. ReplaceClearsCurrent is a replace that
+\* forgets the agent the job runs. RemoveClearsMark is a removal that drops the
+\* pending mark, which the first draft of cron_remove did. Group runs the group
+\* of jobs in place of the single job, and NoGroupLock ticks a group's jobs
+\* without the lock they share.
 CONSTANTS D, NoLock, IgnoreState, SpawnOnDoubt, SpawnEarly, HoldMovesCurrent, NoAdopt,
           SendFirst, NoCoalesce, NoReceipt, HoldNotice, RefusalKeptUnread, RefusalSkipsNotice,
-          RefuseBeforeListed
+          RefuseBeforeListed, ReplaceClearsCurrent, RemoveClearsMark,
+          Group, NoGroupLock
 
 Daemons == {"a", "b"}
 Children == {"c1", "c2"}
@@ -101,11 +121,36 @@ vars == <<now, next, jobState, lock, alive, stage, readDue, foundMark, pending, 
           coveredBy, holding, heldCurrent, spawns, msgMark, markUnread, unread, holds,
           told, noticeKept, notices, refusedUnread, listed, lostWhileStarting>>
 
+\* The group's variables. gCur: the agent every job of the group names. gLive:
+\* the agents of the group that run. gUsed: every agent the run has had.
+\* gStage: where each job's tick stands: idle, locked, read, marked or spawned.
+\* gMark: the job's pending mark stands. gBorn: the child that mark's spawn
+\* started. gLock: the job whose tick holds the group lock. gStarts and gEnds:
+\* how many replacements started and how many agents ended.
+VARIABLES gCur, gLive, gUsed, gStage, gMark, gBorn, gLock, gStarts, gEnds
+
+gvars == <<gCur, gLive, gUsed, gStage, gMark, gBorn, gLock, gStarts, gEnds>>
+
+Jobs == {"j1", "j2"}
+Agents == {"g0", "g1", "g2"}
+
 \* The variables a tick's message and hold steps leave alone.
 msgVars == <<msgMark, markUnread, unread, refusedUnread, listed, lostWhileStarting>>
 holdVars == <<holds, told, noticeKept, notices>>
 
+GInit ==
+  /\ gCur = "g0"
+  /\ gLive = {"g0"}
+  /\ gUsed = {"g0"}
+  /\ gStage = [j \in Jobs |-> "idle"]
+  /\ gMark = [j \in Jobs |-> FALSE]
+  /\ gBorn = [j \in Jobs |-> "none"]
+  /\ gLock = "none"
+  /\ gStarts = 0
+  /\ gEnds = 0
+
 Init ==
+  /\ GInit
   /\ now = 0
   /\ next = 0
   /\ jobState = "active"
@@ -152,6 +197,30 @@ End ==
   /\ UNCHANGED <<now, next, lock, alive, stage, readDue, foundMark, pending, current, live,
                  lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
                  coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
+
+\* cron_remove, or `bellwether cron remove`: the job ends, from active or paused.
+Remove ==
+  /\ jobState \in {"active", "paused"}
+  /\ jobState' = "ended"
+  /\ pending' = IF RemoveClearsMark THEN D ELSE pending
+  /\ UNCHANGED <<now, next, lock, alive, stage, readDue, foundMark, current, live,
+                 lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
+                 coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
+
+\* cron_add with replace: the same job, active again, next due after now, its
+\* hold streak cleared. The agent and the mark stay.
+Replace ==
+  /\ now < D - 1
+  /\ jobState' = "active"
+  /\ next' = now + 1
+  /\ current' = IF ReplaceClearsCurrent THEN "none" ELSE current
+  /\ holds' = 0
+  /\ told' = FALSE
+  /\ noticeKept' = FALSE
+  /\ notices' = 0
+  /\ UNCHANGED <<now, lock, alive, stage, readDue, foundMark, pending, live, lastSpawned,
+                 spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused, coveredBy,
+                 holding, heldCurrent, spawns, msgVars>>
 
 \* An agent that ends is what a tick reads as "ended".
 AgentEnds(id) ==
@@ -468,7 +537,85 @@ DaemonStart(d) ==
                  live, lastSpawned, spawnedWithoutMark, spawnedWhileEnded, spawnedWhilePaused,
                  coveredBy, holding, heldCurrent, spawns, msgVars, holdVars>>
 
-Next ==
+\* A tick of one job of the group: the group lock first.
+GBegin(j) ==
+  /\ gStage[j] = "idle"
+  /\ NoGroupLock \/ gLock = "none"
+  /\ gStage' = [gStage EXCEPT ![j] = "locked"]
+  /\ gLock' = IF NoGroupLock THEN gLock ELSE j
+  /\ UNCHANGED <<gCur, gLive, gUsed, gMark, gBorn, gStarts, gEnds>>
+
+GRelease(j) ==
+  /\ gStage' = [gStage EXCEPT ![j] = "idle"]
+  /\ gLock' = IF gLock = j THEN "none" ELSE gLock
+
+\* A mark another tick of the group left, with a child behind it, is adopted for every job.
+GAdopt(j) ==
+  /\ gStage[j] = "locked"
+  /\ \E k \in Jobs :
+       /\ gMark[k] /\ gBorn[k] # "none"
+       /\ gCur' = gBorn[k]
+       /\ gMark' = [gMark EXCEPT ![k] = FALSE]
+       /\ gBorn' = [gBorn EXCEPT ![k] = "none"]
+  /\ UNCHANGED <<gLive, gUsed, gStage, gLock, gStarts, gEnds>>
+
+\* A mark whose tick stopped before any child started is cleared.
+GClear(j) ==
+  /\ gStage[j] = "locked"
+  /\ \E k \in Jobs :
+       /\ gMark[k] /\ gBorn[k] = "none" /\ gStage[k] \in {"idle", "locked"}
+       /\ gMark' = [gMark EXCEPT ![k] = FALSE]
+  /\ UNCHANGED <<gCur, gLive, gUsed, gStage, gBorn, gLock, gStarts, gEnds>>
+
+\* The tick reads the shared agent: a live one takes the message, and an ended one is replaced.
+GRead(j) ==
+  /\ gStage[j] = "locked"
+  /\ \A k \in Jobs : ~gMark[k]
+  /\ IF gCur \in gLive THEN GRelease(j)
+     ELSE gStage' = [gStage EXCEPT ![j] = "read"] /\ UNCHANGED gLock
+  /\ UNCHANGED <<gCur, gLive, gUsed, gMark, gBorn, gStarts, gEnds>>
+
+GWriteMark(j) ==
+  /\ gStage[j] = "read"
+  /\ gMark' = [gMark EXCEPT ![j] = TRUE]
+  /\ gStage' = [gStage EXCEPT ![j] = "marked"]
+  /\ UNCHANGED <<gCur, gLive, gUsed, gBorn, gLock, gStarts, gEnds>>
+
+GSpawn(j) ==
+  /\ gStage[j] = "marked"
+  /\ \E c \in Agents \ gUsed :
+       /\ gLive' = gLive \cup {c}
+       /\ gUsed' = gUsed \cup {c}
+       /\ gBorn' = [gBorn EXCEPT ![j] = c]
+  /\ gStarts' = gStarts + 1
+  /\ gStage' = [gStage EXCEPT ![j] = "spawned"]
+  /\ UNCHANGED <<gCur, gMark, gLock, gEnds>>
+
+GRecord(j) ==
+  /\ gStage[j] = "spawned"
+  /\ gCur' = IF gBorn[j] = "none" THEN gCur ELSE gBorn[j]
+  /\ gMark' = [gMark EXCEPT ![j] = FALSE]
+  /\ gBorn' = [gBorn EXCEPT ![j] = "none"]
+  /\ GRelease(j)
+  /\ UNCHANGED <<gLive, gUsed, gStarts, gEnds>>
+
+\* The daemon stops in a tick: the lock goes with it, and the mark stays.
+GCrash(j) ==
+  /\ gStage[j] # "idle"
+  /\ GRelease(j)
+  /\ UNCHANGED <<gCur, gLive, gUsed, gMark, gBorn, gStarts, gEnds>>
+
+GAgentEnds(c) ==
+  /\ c \in gLive
+  /\ gLive' = gLive \ {c}
+  /\ gEnds' = gEnds + 1
+  /\ UNCHANGED <<gCur, gUsed, gStage, gMark, gBorn, gLock, gStarts>>
+
+GroupNext ==
+  \/ \E j \in Jobs : GBegin(j) \/ GAdopt(j) \/ GClear(j) \/ GRead(j) \/ GWriteMark(j) \/ GSpawn(j) \/ GRecord(j) \/ GCrash(j)
+  \/ \E c \in Agents : GAgentEnds(c)
+
+Single ==
   \/ \E d \in Daemons : Begin(d) \/ Coalesce(d) \/ MarkMessage(d) \/ SendMessage(d) \/ RefuseMessage(d) \/ Adopt(d)
                         \/ ClearMark(d) \/ WriteMark(d) \/ Spawn(d)
                         \/ WriteCurrent(d) \/ ActHold(d) \/ Notify(d) \/ Record(d) \/ Pause(d)
@@ -476,8 +623,14 @@ Next ==
   \/ \E id \in Children : AgentEnds(id) \/ AgentReads(id) \/ HerdrLists(id)
   \/ AdvanceClock
   \/ End
+  \/ Remove
+  \/ Replace
 
-Spec == Init /\ [][Next]_vars
+Next ==
+  \/ ~Group /\ Single /\ UNCHANGED gvars
+  \/ Group /\ GroupNext /\ UNCHANGED vars
+
+Spec == Init /\ [][Next]_<<vars, gvars>>
 
 \* A job runs at most one agent, with a crash allowed between every pair of the
 \* spawn's three writes.
@@ -514,5 +667,9 @@ ToldAtThreshold == holds >= HoldNotice => told
 \* herdr's refusal never reaches a run still starting, so a message sent while
 \* herdr has not listed the run waits rather than being lost.
 NoLossWhileStarting == ~lostWhileStarting
+
+\* A group runs at most one agent, and starts no more replacements than it lost
+\* agents, so two jobs whose ticks fall together start one.
+GroupOneLive == Cardinality(gLive) <= 1 /\ gStarts <= gEnds
 
 ====

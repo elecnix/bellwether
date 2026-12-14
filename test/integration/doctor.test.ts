@@ -24,6 +24,7 @@ import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { nameMachineHerdr } from '../fixtures/machine-herdr.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
 const CLI = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
@@ -72,10 +73,27 @@ test('doctor says a machine whose pi has no provider offers no pair, rather than
   assert.doesNotMatch(result.stdout, /1 pi models?/);
 });
 
+test('doctor on a machine whose machine file names no herdr says so as a finding, and asks herdr for no saved machines (issue #775)', async (t) => {
+  const space = isolate(t, 'bellwether-doctor-no-herdr-');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  const bin = fakeBin(space.root);
+  const calls = path.join(space.root, 'herdr-calls');
+  fs.writeFileSync(path.join(bin, 'herdr'), `#!/bin/sh\necho "$*" >> '${calls}'\nprintf '%s\\n' '[{"id":"m1","label":"far","target":"far.example","session":"default","enabled":true}]'\n`, { mode: 0o755 });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
+  const result = await run(['doctor'], env);
+  assert.match(result.stdout, /info {2}move: Bellwether on this machine names no herdr in \S+machine\.json, so it has no saved herdr machines/, result.stdout);
+  assert.doesNotMatch(result.stdout, /fail .*names no herdr/);
+  assert.doesNotMatch(result.stdout, /move machine far/, 'a machine herdr was never asked about is not checked');
+  const asked = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter((line) => line.startsWith('machine')) : [];
+  assert.deepEqual(asked, [], 'herdr was never asked for saved machines');
+});
+
 test(`doctor answers within the move check's bound of ${MOVE_CHECK_BUDGET_MS} ms, against a slow herdr and a machine whose SSH never connects`, async (t) => {
   const space = isolate(t, 'bellwether-doctor-');
   const herdr = await startFakeHerdr({ delayMs: 300 });
   t.after(() => herdr.stop());
+  nameMachineHerdr(t, { socket: herdr.socketPath });
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin(space.root)}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
   const result = await run(['doctor'], env);
   assert.ok(result.elapsedMs < MOVE_CHECK_BUDGET_MS + STARTUP_ALLOWANCE_MS, `doctor took ${result.elapsedMs} ms:\n${result.stdout}\n${result.stderr}`);
@@ -109,6 +127,7 @@ test('doctor reports a machine that answers its two move calls in 0.6 s and 3.4 
   const space = isolate(t, 'bellwether-doctor-slow-');
   const herdr = await startFakeHerdr();
   t.after(() => herdr.stop());
+  nameMachineHerdr(t, { socket: herdr.socketPath });
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${fakeBin(space.root, { ssh: SSH_SLOW_BUT_WORKING })}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HERDR_SOCKET_PATH: herdr.socketPath };
   const result = await run(['doctor'], env);
   // The fake ssh carries no herdr bridge, so herdr on that machine reads as unknown, never as missing.

@@ -28,3 +28,13 @@ export function endingOf(state: LinkEnding): Ending | undefined {
   if (!state.lastStoppedAt) return undefined;
   return { stopped: true, text: `stopped at ${state.lastStoppedAt}${state.lastStopReason ? ` (${state.lastStopReason})` : ''}` };
 }
+
+/**
+ * A link the daemon closed because no live work needed it, as doctor's info
+ * line words it: when and why it closed, then the last connection and drain,
+ * which stay true after the close (issue #699).
+ */
+export function describeClosedLink(state: Pick<RelayHostState, 'since' | 'closedAt' | 'closedReason' | 'lastConnectedAt' | 'lastDrainAt'>): string {
+  const heard = state.lastConnectedAt ? `last connected ${state.lastConnectedAt}` : 'never connected';
+  return `closed at ${state.closedAt ?? state.since}, ${state.closedReason ?? 'no live work'}; ${heard}, ${state.lastDrainAt ? `last drain ${state.lastDrainAt}` : 'not drained yet'}`;
+}

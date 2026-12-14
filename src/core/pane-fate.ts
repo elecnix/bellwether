@@ -7,6 +7,7 @@
 import path from 'node:path';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { parentId as registryIdOf } from './paths.ts';
+import { requireSession, sessionOf } from './holder.ts';
 import type { ChildRecord, PaneEnd, ParentRecord } from './types.ts';
 import { parseWorkspaces } from './workspace.ts';
 
@@ -87,7 +88,7 @@ export interface SessionPane {
 /** Where a session's last pane stands, and whether the session runs anywhere. */
 export function sessionPane(record: ParentRecord, view: HerdrView): SessionPane {
   const lastPane = record.paneId ?? record.restartFailed?.oldPane;
-  const holder = paneHolding(view, record.session);
+  const holder = paneHolding(view, requireSession(record, "Reading a session's pane").session);
   if (holder) {
     const where = `runs in pane ${holder.paneId} (${holder.tabId ? `tab ${holder.tabId}, ` : ''}workspace ${holder.workspaceId})`;
     const moved = lastPane && lastPane !== holder.paneId ? `, not in pane ${lastPane} that its record names` : '';
@@ -157,14 +158,16 @@ export function goneSessionLines(parents: readonly ParentRecord[], view: HerdrVi
   const found: { at: string; line: string }[] = [];
   for (const record of parents) {
     // `bellwether` run from a shell keeps a record under an id of its own, for no harness session.
-    if (record.id !== registryIdOf(record.harness, record.session)) continue;
+    // A workflow's record has no pane to lose, so it never reads as a gone session.
+    const holder = sessionOf(record);
+    if (!holder || record.id !== registryIdOf(holder.harness, holder.session)) continue;
     if (options.connected.has(record.id) || record.restartFailed || !options.isLocal(record)) continue;
     const at = record.disconnectedAt ?? record.updatedAt;
     if (options.now - Date.parse(at) > GONE_SESSION_WINDOW_MS) continue;
     const where = sessionPane(record, view);
     if (where.running || !where.lastPane) continue;
     const label = record.label ? `, tab ${record.label}` : '';
-    found.push({ at, line: `info  session ${record.id} (${record.harness} session ${record.session}, folder ${record.cwd}${label}): ${where.text}. ${bringBack(record, parents)}` });
+    found.push({ at, line: `info  session ${record.id} (${holder.harness} session ${holder.session}, folder ${record.cwd}${label}): ${where.text}. ${bringBack(record, parents)}` });
   }
   return found.sort((a, b) => b.at.localeCompare(a.at)).map((entry) => entry.line);
 }

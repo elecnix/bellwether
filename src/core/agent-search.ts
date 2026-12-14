@@ -8,6 +8,7 @@
 // that has exited has no pane to message, and its knowledge entry already has
 // a search of its own, `bellwether knowledge search`, whose key `agent_spawn`
 // takes as `resume`.
+import { sessionIfWhole } from './holder.ts';
 import type { HerdrPane } from './herdr-client.ts';
 import type { KnowledgeEntry } from './knowledge.ts';
 import { LOCAL_HOST, hostOf, machineNames } from './machine.ts';
@@ -55,6 +56,8 @@ export interface AgentFacts {
   childIds: string[];
   /** Every name a record or the knowledge entry gives it, beside herdr's. */
   names: string[];
+  /** The handle the session signs with, from its record or its knowledge entry (issue #798). */
+  handle?: string;
   knowledge?: { key: string; text?: string; repo?: string; branch?: string };
   reach: AgentReach;
 }
@@ -100,8 +103,8 @@ function fieldTexts(agent: AgentFacts): Record<SearchField, string[]> {
   const optional = (...values: (string | undefined)[]): string[] => values.filter((value): value is string => Boolean(value));
   return {
     tab: optional(agent.tabLabel),
-    name: optional(agent.name, ...agent.names),
-    id: optional(...agent.childIds, agent.session, agent.paneId, agent.tabId, agent.knowledge?.key),
+    name: optional(agent.name, agent.handle, ...agent.names),
+    id: optional(agent.handle, ...agent.childIds, agent.session, agent.paneId, agent.tabId, agent.knowledge?.key),
     place: optional(agent.cwd, agent.knowledge?.repo, agent.knowledge?.branch, agent.workspaceLabel),
     knowledge: optional(agent.knowledge?.text),
     machine: optional(agent.host),
@@ -250,10 +253,12 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
   const entry = session ? sources.knowledge.find((candidate) => sameSession(session, candidate.card.session)) : undefined;
   const childIds: string[] = [];
   const names: string[] = [];
+  const handles: string[] = [];
   for (const { child } of holders) {
     pushOnce(childIds, child.id);
     pushOnce(names, child.name);
     pushOnce(names, (child as ChildRecord & { agentName?: string }).agentName);
+    pushOnce(handles, child.handle);
   }
   for (const child of freed) {
     pushOnce(childIds, child.id);
@@ -261,6 +266,8 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
   }
   for (const id of entry?.childIds ?? []) pushOnce(childIds, id);
   for (const name of entry?.names ?? []) pushOnce(names, name);
+  pushOnce(handles, entry?.handle);
+  const handle = handles[0];
   const knowledge = entry
     ? { key: entry.key, ...(entry.description?.text ? { text: entry.description.text } : {}), ...(entry.card.repo ? { repo: entry.card.repo } : {}), ...(entry.card.branch ? { branch: entry.card.branch } : {}) }
     : undefined;
@@ -279,6 +286,7 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
     ...(pane.cwd ? { cwd: pane.cwd } : {}),
     childIds,
     names,
+    ...(handle ? { handle } : {}),
     ...(knowledge ? { knowledge } : {}),
     reach: reachOf(sources, host, pane, holders, childIds),
   };
@@ -292,13 +300,15 @@ function factsOf(sources: SearchSources, host: string, pane: HerdrPane, tabs: Ma
  * from. A freed child's book leaves out `host` for a former parent on another
  * machine, so a missing host there leaves the machine unchecked.
  */
+
 function peerIsPane(entry: PeerEntry, parents: readonly ParentRecord[], host: string, pane: HerdrPane, childIds: readonly string[]): boolean {
   if (entry.relation !== 'former-parent') return machineNames.same(entry.host ?? LOCAL_HOST, host) && childIds.includes(entry.address);
   const session = pane.agentSessionId;
   if (!session) return false;
   const registryId = entry.registryId ?? entry.address;
   const record = parents.find((parent) => parent.id === registryId);
-  if (record) return host === LOCAL_HOST && sameSession(session, record.session);
+  // A workflow's record runs no session, so no pane is its.
+  if (record) return host === LOCAL_HOST && sameSession(session, sessionIfWhole(record)?.session ?? '');
   if (entry.host && !machineNames.same(entry.host, host)) return false;
   // `parentId` in paths.ts makes a registry id as the harness, a dash and the session's slug.
   return [session, sessionIdentity(session)].some((spelling) => registryId.endsWith(`-${slug(spelling)}`));
@@ -306,7 +316,7 @@ function peerIsPane(entry: PeerEntry, parents: readonly ParentRecord[], host: st
 
 function reachOf(sources: SearchSources, host: string, pane: HerdrPane, holders: { parent: ParentRecord; child: ChildRecord }[], childIds: readonly string[]): AgentReach {
   const own = sources.caller.record;
-  if (own && host === LOCAL_HOST && (pane.agentSessionId ? sameSession(pane.agentSessionId, own.session) : own.paneId === pane.paneId)) return { via: 'self' };
+  if (own && host === LOCAL_HOST && (pane.agentSessionId ? sameSession(pane.agentSessionId, sessionIfWhole(own)?.session ?? '') : own.paneId === pane.paneId)) return { via: 'self' };
   const mine = own ? holders.find(({ parent }) => parent.id === own.id) : undefined;
   if (mine) return { via: 'child', childId: mine.child.id, name: mine.child.name };
   const peer = sources.caller.book?.peers.find((entry) => peerIsPane(entry, sources.parents, host, pane, childIds));
@@ -367,7 +377,7 @@ export function describeSearch(query: string, hits: readonly AgentHit[], gathere
     lines.push('');
     lines.push(`${at + 1}. ${agent.name ?? agent.names[0] ?? agent.tabLabel ?? agent.paneId}  ${agent.kind ?? 'unknown harness'}  ${agent.status}  on ${where}  pane ${agent.paneId}${agent.tabLabel ? `  tab "${agent.tabLabel}"` : ''}  score ${hit.score.toFixed(2)}, matched ${hit.matched.join(', ')}`);
     lines.push(`   ${reachLine(agent)}`);
-    const ids = [...(agent.childIds.length ? [`child id ${agent.childIds.join(', ')}`] : []), ...(agent.session ? [`session ${agent.session}`] : [])];
+    const ids = [...(agent.childIds.length ? [`child id ${agent.childIds.join(', ')}`] : []), ...(agent.handle ? [`handle ${agent.handle}`] : []), ...(agent.session ? [`session ${agent.session}`] : [])];
     if (ids.length) lines.push(`   ${ids.join('; ')}`);
     const place = [agent.cwd, agent.knowledge?.repo ? `${agent.knowledge.repo}${agent.knowledge.branch ? ` on ${agent.knowledge.branch}` : ''}` : undefined, agent.workspaceLabel ? `workspace ${agent.workspaceLabel}` : undefined].filter(Boolean);
     if (place.length) lines.push(`   ${place.join('; ')}`);

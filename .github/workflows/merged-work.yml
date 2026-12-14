@@ -2,10 +2,9 @@ name: merged-work
 
 # A pull request whose tree came from an older checkout deletes the work that
 # merged after that tree, and CI passes because the deleted tests went too
-# (issue #296). This check fails a pull request that deletes a release note or
-# removes a FEATURES entry against its merge base, unless a person applied the
-# removes-merged-work label. `labeled` and `unlabeled` run it again when the
-# label changes.
+# (issue #296). This check fails a pull request that removes a FEATURES entry
+# against its merge base, unless a person applied the removes-merged-work
+# label. `labeled` and `unlabeled` run it again when the label changes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]

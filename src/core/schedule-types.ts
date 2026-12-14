@@ -29,18 +29,38 @@ export interface JobSpawn {
   readonly workspaceLabel?: string;
 }
 
-/** The agent the job's last spawn started, which is the only link between a job and an agent. */
+/**
+ * The agent the job ticks: the one its last spawn started, or the session or
+ * child `cron_add` named as its target (issue #809).
+ */
 export interface JobCurrent {
   readonly childId: string;
   readonly session?: string;
   readonly spawnedAt: string;
+  /** The tick that started it, and 0 for a target the job did not start. */
   readonly tick: number;
+  /** The parent record that lists it, when that is not the job's owner. */
+  readonly holder?: string;
+  /** A session that is no Bellwether child, whose `childId` is its registry id. */
+  readonly root?: boolean;
+}
+
+/** What a resume needs of the session that set a job for itself (issue #809). */
+export interface JobSelf {
+  readonly harness: string;
+  readonly kind: string;
+  readonly session: string;
+  readonly cwd: string;
 }
 
 /** A spawn that started and never recorded its result, which the next tick looks for before it spawns. */
 export interface JobPending {
   readonly tick: number;
   readonly startedAt: string;
+  /** The parent record the child starts under, when that is not the job's owner. */
+  readonly holder?: string;
+  /** The child a resume brings back, which keeps its id and name. */
+  readonly childId?: string;
 }
 
 /**
@@ -80,6 +100,19 @@ export interface JobHold {
 /** Where a job stands. An ended job stays readable for seven days. */
 export type JobState = 'active' | 'paused' | 'ended';
 
+/** What ended a job: `cron_remove` or `bellwether cron remove`, its `until`, its owner's retirement, or the end of its target without `respawn`. */
+export type JobEndedBy = 'remove' | 'until' | 'retire' | 'agent-ended';
+
+/** The outcome of the stop an hour after a job's until (issue #631). */
+export interface JobStop {
+  at: string;
+  childId: string;
+  /** stopped: the retirement path closed it. left: a check refused, and it runs on. gone: it had already ended. */
+  outcome: 'stopped' | 'left' | 'gone';
+  /** The check that refused, or what the stop said. */
+  reason?: string;
+}
+
 /**
  * One scheduled spawn. The daemon writes every field below through
  * src/core/schedules.ts, so each is readonly here.
@@ -92,7 +125,16 @@ export interface JobRecord {
   readonly owner: string;
   readonly createdAt: string;
   readonly schedule: JobSchedule;
+  /** When the job ends, as an ISO time, or `never` (issue #809). */
   readonly until: string;
+  /** `self`, or the id of one of the owner's children. Absent on a job that starts its own agents. */
+  readonly target?: string;
+  /** Whether a replacement starts once the target has ended. A job with no target always starts one. */
+  readonly respawn?: boolean;
+  /** The registry id of the session whose `self` jobs share one current agent. */
+  readonly group?: string;
+  /** The session that set a `self` job, which a replacement resumes. */
+  readonly self?: JobSelf;
   readonly spawn: JobSpawn;
   readonly brief: string;
   readonly retireWhen: string;
@@ -110,6 +152,19 @@ export interface JobRecord {
   /** Spawns in a row whose child ended without a report, which pauses the job at three. */
   readonly spawnsWithoutReport: number;
   readonly state: JobState;
+  /** When the job ended, absent while it has not. */
+  readonly endedAt?: string;
+  /** What ended it. */
+  readonly endedBy?: JobEndedBy;
+  /**
+   * When the daemon stops the agent a job ended at its until still runs, an
+   * hour after the end, and the agent it stops (issue #631). Null once the stop
+   * settled, and absent on a job that ended any other way.
+   */
+  readonly stopDueAt?: string | null;
+  readonly stopChild?: string | null;
+  /** What the scheduled stop did: the agent stopped, or left running with the check that refused. */
+  readonly stop?: JobStop;
   /** The last fifty ticks, oldest first. */
   readonly history: readonly JobHistoryEntry[];
 }
@@ -124,4 +179,10 @@ export interface JobDraft {
   brief: string;
   retireWhen: string;
   tickText: string;
+  target?: string;
+  respawn?: boolean;
+  group?: string;
+  self?: JobSelf;
+  /** The agent a target job ticks from the start. */
+  current?: JobCurrent;
 }

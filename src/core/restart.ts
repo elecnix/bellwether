@@ -45,6 +45,7 @@
 // The mid-turn rule: never restart a pane that is mid-turn unless the target
 // is the caller. For another target the actor waits for herdr to report idle
 // or done, with a bounded timeout, and refuses when the wait runs out.
+import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
 import { acquired, heldByAdoption, requireAuthority } from './authority.ts';
 import crypto from 'node:crypto';
@@ -55,7 +56,7 @@ import { isMoving } from './move-plan.ts';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import { HerdrApiError, HerdrClient, resolveSocketPath, type HerdrEvent, type HerdrPane, type Subscription } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
-import { freedEntry, freedNotice } from './free.ts';
+import { freedEntry, freedNotice, peerLaunchNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
@@ -65,7 +66,7 @@ import { withSessionCause } from './herdr-integration.ts';
 import { sameSession } from './pane-fate.ts';
 import { readRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
-import { listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
+import { emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
 import { holdsSession, resumeArgs, sessionOf, type HarnessSession } from './resume.ts';
 import { clearRetirement } from './retire.ts';
 import { RESTART_DEFER_MS, restartAnswered, restartArmed, restartDisarmed, restartFailedEnds, restartPhase, restartRanSince, restartRequested, restartStalled, restartTaken, waitStatusSeen } from './requests.ts';
@@ -75,14 +76,16 @@ import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from '
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, startHarness, startWithRetry, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { foregroundArgvOf } from './start-check.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
-import { CONSULT_DELIVER_ENV, consultEnvironment } from './knowledge.ts';
-import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
+import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowledge.ts';
+import { learnLaunch } from './knowledge-lineage.ts';
+import { peerBookHolding, sessionAddresses } from './peers.ts';
+import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfAnyArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript } from './harnesses/index.ts';
 import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
-import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
+import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { RESTART_TOOL } from './tool-names.ts';
@@ -305,12 +308,38 @@ async function agentAfterStart(client: HerdrClient, kind: string, paneId: string
   }
 }
 
+const RESTART_ARGS: ReadonlySet<string> = new Set(['target', 'child', 'wait_seconds', 'via', 'model', 'key_file', 'provider', 'reads', 'add_channels', 'remove_channels']);
+
+/**
+ * What a call names. An argument that fails to name anything never means "this
+ * session", which is what omitting both `target` and `child` asks for
+ * (issue #816).
+ */
+export function restartNamed(args: Record<string, unknown>): { target?: string; childOnly?: true } {
+  const refuse = (why: string): RestartRefused => new RestartRefused(`${why}, so nothing was restarted. Name one agent with child or target, or omit both to restart this session.`);
+  const read = (key: 'target' | 'child'): string | undefined => {
+    const value = args[key];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string' || !value.trim()) throw refuse(`${key} is ${JSON.stringify(value)}, which names no agent`);
+    return value.trim();
+  };
+  const target = read('target');
+  const child = read('child');
+  if (target !== undefined && child !== undefined && target !== child) throw refuse(`child names "${child}" and target names "${target}"`);
+  if (child !== undefined) return { target: child, childOnly: true };
+  if (target !== undefined) return { target };
+  const unknown = Object.keys(args).filter((key) => !RESTART_ARGS.has(key));
+  if (unknown.length) throw refuse(`agent_restart takes no ${unknown.join(' or ')}`);
+  return {};
+}
+
 /**
  * Resolve what a call names: no target is the caller itself, then a child of
  * this session, a child of another local session, a parent session, and last a
- * live agent herdr shows that no registry holds.
+ * live agent herdr shows that no registry holds. A `childOnly` target is a
+ * child of this session or nothing.
  */
-export async function resolveRestartTarget(client: HerdrClient, ownParentId: string, caller: CallerIdentity, target?: string): Promise<RestartTarget> {
+export async function resolveRestartTarget(client: HerdrClient, ownParentId: string, caller: CallerIdentity, target?: string, changing = false, childOnly = false): Promise<RestartTarget> {
   const own = readParent(ownParentId);
   if (!target) {
     const self = childOfCaller(caller);
@@ -325,19 +354,24 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
     return { kind: 'parent', parent: own, self: true };
   }
 
-  const isSelf = (child: ChildRecord): boolean => (caller.childId !== undefined && caller.childId === child.id) || (caller.paneId !== undefined && caller.paneId === child.paneId);
+  // herdr numbers panes per machine and reuses a closed one's id, so only a live child here is judged by its pane.
+  const isSelf = (child: ChildRecord): boolean => (caller.childId !== undefined && caller.childId === child.id) || (caller.paneId !== undefined && caller.paneId === child.paneId && !child.exitedAt && hostOf(child) === LOCAL_HOST);
   const child = own ? matchesChild(own, target) : undefined;
-  if (own && child) return { kind: 'child', parent: own, child, self: isSelf(child) };
+  // A child of this session is never the session that calls, whatever pane its record names (issue #816).
+  if (own && child) return { kind: 'child', parent: own, child, self: false };
   // A child this session freed is a peer now, so a restart names the freeing rather than a pane (issue #322).
+  // A caller that asks to change the launch hears that the peer changes its own, and how to ask it (issue #799).
   const freed = freedEntry(own, target);
-  if (freed) throw new RestartRefused(freedNotice(freed));
+  if (freed) throw new RestartRefused(changing ? peerLaunchNotice(freed) : freedNotice(freed));
+  if (childOnly) throw new RestartRefused(`No child of this session matches "${target}", so nothing was restarted. Call agent_list to see them, or pass target to name another agent.`);
   for (const parent of listParents()) {
     if (own && parent.id === own.id) continue;
     const other = matchesChild(parent, target);
     if (other) return { kind: 'child', parent, child: other, self: isSelf(other) };
   }
   for (const parent of listParents()) {
-    if (parent.id === target || parent.session === target || (parent.paneId !== undefined && parent.paneId === target)) return { kind: 'parent', parent, self: parent.id === ownParentId };
+    // A workflow's record has no session or pane for a target to name; its id still finds it, and the act refuses it by name.
+    if (parent.id === target || holderSessionOf(parent)?.session === target || (parent.paneId !== undefined && parent.paneId === target)) return { kind: 'parent', parent, self: parent.id === ownParentId };
   }
 
   const agents = await client.agentList();
@@ -351,6 +385,13 @@ export async function resolveRestartTarget(client: HerdrClient, ownParentId: str
   if (byName.length > 1) throw new RestartRefused(`More than one live agent matches "${target}": ${byName.map((pane) => `${pane.name ?? pane.label} in pane ${pane.paneId}`).join(', ')}. Name it by pane id.`);
   const bare = (await client.paneList().catch(() => [] as HerdrPane[])).find((pane) => pane.paneId === target);
   if (bare) throw new RestartRefused(`Pane ${target} holds no agent herdr recognizes, so there is nothing to restart.`);
+  // A peer this session holds on another machine runs where this daemon's herdr cannot reach it, and its
+  // launch is its own to change: the refusal names the peer, its machine and the two calls that reach it (issue #799).
+  const peer = own ? peerBookHolding(sessionAddresses(own, caller.childId), target) : undefined;
+  if (peer) {
+    const there = peer.entry.host && peer.entry.host !== LOCAL_HOST ? ` on machine ${peer.entry.host}` : '';
+    throw new RestartRefused(`"${target}" is your peer ${peer.entry.name}${there} at address ${peer.entry.address}, and a restart of it is its own to make: it runs agent_restart there, with via none to leave its route or via a route to take one, and you ask it with peer_send to ${peer.entry.address}.`);
+  }
   throw new RestartRefused(`No child, parent session or live agent matches "${target}". Call agent_list for this session's children, or pass a child name or id, a session id, a parent id, or a live agent's name or pane.`);
 }
 
@@ -604,15 +645,15 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     });
   }
   if (far) return restartRemoteChild(parent, child, session, change, hooks, decided);
-  let launch = nextLaunch(child, change, 'restarted');
+  const launch = nextLaunch(child, change, 'restarted');
   // A bare launch would pass the model the record saved. When that model is a
-  // route's tier, only the launcher resolves it, so the restart takes the route
-  // rather than starting a harness whose every turn fails.
+  // route's tier, only the launcher resolves it, and Bellwether will not take a
+  // route nobody asked for: a relaunch keeps the account the session started
+  // with, and the caller names the route to change that (issue #799).
   if (!launch.route && launch.harnessModel && !change.via?.trim()) {
     const tierOf = routeServingModel(child.kind, launch.harnessModel);
     if (tierOf) {
-      launch = nextLaunch(child, { ...change, via: tierOf, model: launch.harnessModel }, 'restarted');
-      hooks.log?.(`restart: ${child.name} starts through route ${tierOf}, because its model ${launch.harnessModel} is that route's tier`);
+      throw new RestartRefused(`${child.name} was not restarted, and nothing was closed: its model ${launch.harnessModel} is a tier of route ${tierOf}, so a bare start would run it on a model its harness does not know. Restart it with via ${tierOf} to run it through the launcher that serves that tier, or with another model to keep it off the route.`);
     }
   }
 
@@ -635,12 +676,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
 async function keptRoute(client: HerdrClient, child: ChildRecord): Promise<ChildRoute | undefined> {
   if (!child.paneId) return undefined;
   const reply = await client.request('pane.process_info', { pane_id: child.paneId }).catch(() => undefined);
-  const routes = routesFor(undefined);
-  for (const argv of foregroundArgvOf(reply)) {
-    const route = routeOfArgv(argv, routes);
-    if (route) return route;
-  }
-  return undefined;
+  return routeOfAnyArgv(foregroundArgvOf(reply), routesFor(undefined));
 }
 
 /**
@@ -906,6 +942,9 @@ function markRestarted(entry: ChildRecord, back: { session: ChildSession; status
   busyAt(entry, at);
   restartAnswered(entry, at);
   applyLaunch(entry, back.settled ?? back.launch, back.change ?? {});
+  // The card a resume replays follows the launch the restart chose, so a route
+  // this restart left never comes back on the next resume (issue #799).
+  if (entry.session?.value && hostOf(entry) === LOCAL_HOST) learnLaunch(knowledgeKey(entry.kind, entry.session.value), entry);
   // Every field of the run before goes. The new harness has yet to show herdr
   // it runs, and the watcher checks it once after its start window.
   runStarts(entry, { ...back.where, session: back.session, ...(back.status ? { status: back.status } : {}), resumedAt: at, ...(back.staysAdopted ? {} : { launchedAt: at }) });
@@ -1450,7 +1489,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
   };
   const decisions: DialogDecision[] = [];
   // The parent's registry is on its own machine. The act reads only its id, for the child's environment.
-  const parent: ParentRecord = { schema: REGISTRY_SCHEMA, id: parentId, harness: wanted.harness as ParentRecord['harness'], session: parentId, host: 'another machine', cwd: cwd ?? '', depth: Math.max(0, wanted.depth - 1), children: [], updatedAt: at };
+  const parent: ParentRecord = emptyParent(wanted.harness as Harness, parentId, cwd ?? '', { id: parentId, host: 'another machine', depth: Math.max(0, wanted.depth - 1), updatedAt: at });
   // The route resolves here, against this machine's own file, exactly as a
   // spawn's does: only a name crossed the relay, and the launcher that runs is
   // the one an operator installed on this machine. A refusal here changes
@@ -1543,7 +1582,7 @@ async function tabLabelOf(client: HerdrClient, tabId: string | undefined, worksp
 function sessionLabel(record: ParentRecord, named: { caller?: string | undefined; pane?: HerdrPane | undefined; tab?: string | undefined }): string {
   for (const candidate of [named.caller, named.pane?.label, named.tab, record.label, record.agentName, named.pane?.name]) {
     if (!candidate) continue;
-    if (candidate === record.harness || harnessNamed(candidate)) continue;
+    if (candidate === holderSessionOf(record)?.harness || harnessNamed(candidate)) continue;
     return candidate;
   }
   return fallbackSessionLabel(record);
@@ -1552,8 +1591,9 @@ function sessionLabel(record: ParentRecord, named: { caller?: string | undefined
 /** The label a session has when nothing names it: its folder and the end of its id. */
 function fallbackSessionLabel(record: ParentRecord): string {
   // Two sessions started a second apart share the front of a time-ordered id, so the label takes its end.
-  const id = path.basename(record.session, '.jsonl');
-  return `${path.basename(record.cwd) || record.harness}-${id.slice(-6)}`;
+  const holder = sessionToRestart(record);
+  const id = path.basename(holder.session, '.jsonl');
+  return `${path.basename(record.cwd) || holder.harness}-${id.slice(-6)}`;
 }
 
 /**
@@ -1580,7 +1620,7 @@ export function restartFailureLines(parents: ParentRecord[]): string[] {
   const where = (failure: RestartFailure): string => `last pane ${failure.oldPane || '(none)'}${failure.workspaceId ? ` in workspace ${failure.workspaceId}` : ''}`;
   for (const parent of parents) {
     const own = parent.restartFailed;
-    if (own) found.push({ at: own.at, line: `fail  restart: session ${parent.id} (${parent.harness}, ${where(own)}) did not come back at ${own.at}: ${own.error}. Bring it back with ${own.reopen}.` });
+    if (own) found.push({ at: own.at, line: `fail  restart: session ${parent.id} (${holderOf(parent).kind === 'session' ? sessionToRestart(parent).harness : 'workflow'}, ${where(own)}) did not come back at ${own.at}: ${own.error}. Bring it back with ${own.reopen}.` });
     for (const child of parent.children) {
       const failure = child.restartFailed;
       if (failure) found.push({ at: failure.at, line: `fail  restart: ${child.name} (child ${child.id} of ${parent.id}, ${where(failure)}) did not come back at ${failure.at}: ${failure.error}. Bring it back with ${failure.reopen}.` });
@@ -1724,9 +1764,9 @@ function launchNotice(record: ParentRecord, launch: NextLaunch): string | undefi
 
 /** The model a session's own transcript says its last turn ran on, or undefined when the transcript does not say. */
 function lastTurnModel(record: ParentRecord): string | undefined {
-  const kind = parentSessionPlan(record).kind;
-  const entry = requireHarness(kind);
-  const located = entry.conversation.locate(record.session, record.cwd);
+  const plan = parentSessionPlan(record);
+  const entry = requireHarness(plan.kind);
+  const located = entry.conversation.locate(plan.session, record.cwd);
   if (located.missing || !located.path) return undefined;
   return entry.conversation.lastModel?.(located.path);
 }
@@ -1765,24 +1805,38 @@ function launchWords(launch: NextLaunch): string {
 }
 
 /** The session a parent record names, and the arguments that reopen it. */
-function parentSessionPlan(record: ParentRecord): { kind: string; sessionValue: string; resume: string[] } {
-  if (!record.session) throw new RestartRefused(`session ${record.id} has no session id on its record, so there is nothing to resume.`);
-  if (record.harness === 'claude-code' && record.session.startsWith('pid-')) {
-    throw new RestartRefused(`session ${record.id} holds ${record.session}, a process marker, so there is no session to resume. A Claude Code session that started without CLAUDE_CODE_SESSION_ID cannot be restarted; start it again by hand.`);
+function parentSessionPlan(record: ParentRecord): { kind: string; sessionValue: string; resume: string[]; harness: Harness; session: string } {
+  const holder = sessionToRestart(record);
+  if (holder.harness === 'claude-code' && holder.session.startsWith('pid-')) {
+    throw new RestartRefused(`session ${record.id} holds ${holder.session}, a process marker, so there is no session to resume. A Claude Code session that started without CLAUDE_CODE_SESSION_ID cannot be restarted; start it again by hand.`);
   }
-  const kind = record.harness === 'pi' ? 'pi' : 'claude';
-  let sessionValue = record.session;
-  if (record.harness === 'pi') {
-    const file = resolveTranscript('pi', record.session, record.cwd);
-    if (!file) throw new RestartRefused(`session ${record.id} names pi session ${record.session}, and no session file for it sits under ${path.join(os.homedir(), '.pi', 'agent', 'sessions')}, so pi cannot reopen it.`);
+  const kind = holder.harness === 'pi' ? 'pi' : 'claude';
+  let sessionValue = holder.session;
+  if (holder.harness === 'pi') {
+    const file = resolveTranscript('pi', holder.session, record.cwd);
+    if (!file) throw new RestartRefused(`session ${record.id} names pi session ${holder.session}, and no session file for it sits under ${path.join(os.homedir(), '.pi', 'agent', 'sessions')}, so pi cannot reopen it.`);
     sessionValue = file;
   }
   const session: HarnessSession = { value: sessionValue, kind: sessionValue.includes('/') ? 'path' : 'id' };
-  return { kind, sessionValue, resume: resumeArgs(kind, session) };
+  return { kind, sessionValue, resume: resumeArgs(kind, session), harness: holder.harness, session: holder.session };
+}
+
+/**
+ * The session a restart reopens. A workflow's record has none, and gets the
+ * refusal that names the workflow; a session's record without its session id
+ * has nothing to resume.
+ */
+function sessionToRestart(record: ParentRecord): SessionHolder {
+  try {
+    return requireSession(record, 'agent_restart');
+  } catch (error) {
+    if (error instanceof NotASession) throw new RestartRefused(error.message);
+    throw new RestartRefused(`session ${record.id} has no session id on its record, so there is nothing to resume.`);
+  }
 }
 
 /** The child record of a session that was itself started as a child, so a restart keeps its parent. */
-function sessionAsChild(record: Pick<ParentRecord, 'id' | 'paneId' | 'session'>): { parent: ParentRecord; child: ChildRecord } | undefined {
+function sessionAsChild(record: ParentRecord): { parent: ParentRecord; child: ChildRecord } | undefined {
   const live = (entry: ChildRecord): boolean => !entry.exitedAt && hostOf(entry) === LOCAL_HOST;
   // The pane first, as before. A child record can name the pane its last run
   // had while the session's own record names the one it runs in now, so the
@@ -1794,9 +1848,11 @@ function sessionAsChild(record: Pick<ParentRecord, 'id' | 'paneId' | 'session'>)
       if (child) return { parent, child };
     }
   }
-  if (!record.session) return undefined;
+  // A workflow's record has no session, so only a session's can be a child somewhere.
+  const session = holderSessionOf(record)?.session;
+  if (!session) return undefined;
   for (const parent of parents) {
-    const child = parent.children.find((entry) => live(entry) && entry.session !== undefined && sameSessionValue(entry.session.value, record.session));
+    const child = parent.children.find((entry) => live(entry) && entry.session !== undefined && sameSessionValue(entry.session.value, session));
     if (child) return { parent, child };
   }
   return undefined;
@@ -1852,7 +1908,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const live = record.paneId && !options.paneGone ? agents.find((pane) => pane.paneId === record.paneId) : undefined;
   // The session running in a pane its record does not name is not this
   // daemon's to close, and starting it again would make a second copy.
-  const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, record.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
+  const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, plan.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
   if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. The daemon follows it to pane ${elsewhere.paneId} on its next pass.`);
   // A pane this daemon's herdr does not list, on a record that reports no end
   // for it, may run under another herdr session (a separate herdr server),
@@ -1865,8 +1921,8 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     // The pane on the record must still be this session, or closing it would
     // end something else.
     if (live.agent && live.agent !== plan.kind) throw new RestartRefused(`pane ${live.paneId} now runs ${live.agent}, not the ${plan.kind} session ${record.id}, so agent_restart closed nothing and started nothing.`);
-    if (live.agentSessionId && !sameSessionValue(live.agentSessionId, record.session) && !sameSessionValue(live.agentSessionId, plan.sessionValue)) {
-      throw new RestartRefused(`pane ${live.paneId} now holds session ${live.agentSessionId}, not ${record.session}, so agent_restart closed nothing and started nothing.`);
+    if (live.agentSessionId && !sameSessionValue(live.agentSessionId, plan.session) && !sameSessionValue(live.agentSessionId, plan.sessionValue)) {
+      throw new RestartRefused(`pane ${live.paneId} now holds session ${live.agentSessionId}, not ${plan.session}, so agent_restart closed nothing and started nothing.`);
     }
   }
   const tabLabel = live ? await tabLabelOf(client, live.tabId, live.workspaceId) : undefined;
@@ -1917,7 +1973,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const { signal: _serviceSignal, ...act } = hooks;
   let quit: QuitResult | undefined;
   if (live) {
-    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, log: hooks.log, session: record.session, cwd: record.cwd }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
+    quit = await quitHarness(client, { name: label, kind: plan.kind, paneId: live.paneId }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, log: hooks.log, session: plan.session, cwd: record.cwd }).catch((error: unknown): QuitResult => ({ ended: 'not-reusable', reason: (error as Error).message }));
   }
   // Work a session still runs in the background stops the restart here too,
   // and its pane keeps running (issue #573).
@@ -1987,7 +2043,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
         if (listed !== false) {
           await undoChildTab(client, opened);
           if (listed) throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr still lists it, so the restart stopped and nothing else changed: ${closeError}`);
-          logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: closeError, oldPaneState: 'unknown' });
+          logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: plan.session, error: closeError, oldPaneState: 'unknown' });
           throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr then did not list its panes, so Bellwether cannot tell whether that pane is still open. The restart stopped and closed the new tab: ${closeError}`);
         }
         hooks.log?.(`restart of session ${record.id}: herdr answered an error to closing ${live.paneId} but no longer lists it, so the restart goes on: ${closeError}`);
@@ -2023,7 +2079,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     startup?.close();
     if (opened) await undoChildTab(client, opened);
     const message = (error as Error).message;
-    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: record.session, error: message, reopen: bringBack };
+    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
     mutateParent(record.id, (parentRecord) => {
       delete parentRecord.paneId;
       parentRecord.restartFailed = failure;
@@ -2037,14 +2093,14 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       restartFailedEnds(parentRecord);
     });
     hooks.log?.(`restart of session ${record.id} failed${inPlace ? ` in kept pane ${oldPane}` : oldPane ? ` after closing ${oldPane}` : ''}: ${message}`);
-    logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: record.session, error: message, ...(inPlace ? { keptPane: true } : {}) });
+    logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: plan.session, error: message, ...(inPlace ? { keptPane: true } : {}) });
     const closed = paneAfterFailedStart(quit, inPlace, oldPane);
     throw new RestartRefused(`Restarting session ${record.id} failed: ${message}. ${closed} bring it back with ${bringBack}.`);
   }
 
   const agent = await agentAfterStart(client, plan.kind, newPane, act);
   const reported = agent.session;
-  const matched = sameSessionValue(reported?.value, record.session);
+  const matched = sameSessionValue(reported?.value, plan.session);
   const at = new Date().toISOString();
   mutateParent(record.id, (parentRecord) => {
     parentRecord.paneId = newPane;
@@ -2061,9 +2117,9 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     delete parentRecord.restartFailed;
   });
   hooks.log?.(`restart session ${record.id}: ${inPlace ? `kept pane ${oldPane}` : `${oldPane ? `closed ${oldPane}, ` : ''}opened ${newPane}`} on ${plan.sessionValue}, ${!agent.named ? 'herdr has named no session for the new pane yet' : matched ? 'the session matched' : 'herdr reported another session'}`);
-  logRestart({ outcome: 'restarted', target: 'parent', parent: record.id, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: record.session, ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
+  logRestart({ outcome: 'restarted', target: 'parent', parent: record.id, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: plan.session, ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
   const landed = opened?.workspaceId ?? workspaceNow;
-  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: record.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(notice ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
+  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(notice ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /**
@@ -2151,7 +2207,8 @@ function recordHolding(session: string): HeldSession | undefined {
       if (child.exitedAt || child.awaitsResume || child.retireRequestedAt || (child.host ?? LOCAL_HOST) !== LOCAL_HOST) continue;
       if (sameSession(child.session?.value, session)) return { kind: 'child', parentId: record.id, childId: child.id, label: `${child.name} (child ${child.id})`, ...(child.paneId ? { paneId: child.paneId } : {}) };
     }
-    if (sameSession(record.session, session)) return { kind: 'parent', parentId: record.id, label: `session ${record.id}`, ...(record.paneId ? { paneId: record.paneId } : {}) };
+    const holder = holderSessionOf(record);
+    if (holder && sameSession(holder.session, session)) return { kind: 'parent', parentId: record.id, label: `session ${record.id}`, ...(record.paneId ? { paneId: record.paneId } : {}) };
   }
   return undefined;
 }
@@ -2305,13 +2362,13 @@ function unmanagedReply(outcome: UnmanagedRestart, waitTimeoutMs: number): strin
  * either acts and answers with the new identity or, for the caller itself,
  * records the request, arms the deferred act and answers first.
  */
-export async function runAgentRestart(client: HerdrClient, ownParentId: string, caller: CallerIdentity, hooks: RestartHooks, target?: string, waitSeconds?: number, change?: RouteChange): Promise<string> {
+export async function runAgentRestart(client: HerdrClient, ownParentId: string, caller: CallerIdentity, hooks: RestartHooks, target?: string, waitSeconds?: number, change?: RouteChange, childOnly = false): Promise<string> {
   const changing = change && Object.values(change).some((value) => value !== undefined);
   // A child registered on another machine belongs to its parent's daemon.
   if (!target && caller.childId && readRelayRecord(caller.childId) && !childOfCaller(caller)) {
     throw new RestartRefused(`This session is child ${caller.childId}, registered on another machine, and only its parent's daemon can restart it in place. Report home and ask the parent to run agent_restart.`);
   }
-  const resolved = await resolveRestartTarget(client, ownParentId, caller, target);
+  const resolved = await resolveRestartTarget(client, ownParentId, caller, target, changing, childOnly);
   const waitTimeoutMs = waitFor(waitSeconds, hooks);
   if (resolved.kind === 'child') {
     if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined);

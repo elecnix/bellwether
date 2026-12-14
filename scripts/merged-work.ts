@@ -5,30 +5,25 @@
 // tree over main and deletes every pull request merged after it. CI passes,
 // because the deleted code took its tests with it.
 //
-// Each merged pull request leaves a record: a note under release-notes/, and
-// for a wire change, an entry in FEATURES in src/daemon/features.ts. So this
-// check fails a pull request whose diff against its merge base deletes a note
-// or removes a FEATURES entry, unless a person applied the
-// `removes-merged-work` label and gave the reason in the pull request.
+// A wire change leaves an entry in FEATURES in src/daemon/features.ts. This
+// check fails a pull request whose diff against its merge base removes such an
+// entry, unless a person applied the `removes-merged-work` label and gave the
+// reason in the pull request.
 //
 // The diff runs against the merge base, never against main, so a branch that
-// is merely behind main never trips it. A note the branch added itself can't
-// show as deleted in that diff, so deleting your own note passes.
+// is merely behind main never trips it.
 //
 //   node scripts/merged-work.ts --base origin/main [--head HEAD]
 //
 // The labels come from PR_LABELS, a JSON array of label names.
 import { execFile } from 'node:child_process';
 import { runsAsScript } from './entry.ts';
-import { NOTES_DIR } from './release-notes.ts';
 
 export const REMOVES_MERGED_WORK = 'removes-merged-work';
 export const FEATURES_FILE = 'src/daemon/features.ts';
 
 export interface MergedWorkResult {
   ok: boolean;
-  /** Notes under release-notes/ that the merge base has and the head lacks. */
-  deletedNotes: string[];
   /** FEATURES entry names that the merge base has and the head lacks. */
   removedFeatures: string[];
   message: string;
@@ -75,23 +70,16 @@ export async function checkMergedWork(options: { cwd: string; base: string; head
   const { cwd, base } = options;
   const head = options.head ?? 'HEAD';
   const mergeBase = (await mustGit(cwd, ['merge-base', base, head])).trim();
-  // Renames stay renames: a note moved to another version is still there.
-  const deletedNotes = (await mustGit(cwd, ['diff', '--find-renames', '--diff-filter=D', '--name-only', mergeBase, head, '--', NOTES_DIR]))
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .sort();
   const after = new Set(await featuresAt(cwd, head));
   const removedFeatures = (await featuresAt(cwd, mergeBase)).filter((name) => !after.has(name));
 
   const labelled = (options.labels ?? []).includes(REMOVES_MERGED_WORK);
-  const found = deletedNotes.length > 0 || removedFeatures.length > 0;
+  const found = removedFeatures.length > 0;
   const lines: string[] = [];
   if (!found) {
-    lines.push(`No release note or FEATURES entry from before ${mergeBase.slice(0, 12)} goes missing.`);
+    lines.push(`No FEATURES entry from before ${mergeBase.slice(0, 12)} goes missing.`);
   } else {
     lines.push(`Against its merge base ${mergeBase.slice(0, 12)}, this pull request removes the record of work that already merged:`);
-    for (const note of deletedNotes) lines.push(`  deletes ${note}`);
     for (const name of removedFeatures) lines.push(`  removes the FEATURES entry ${name} from ${FEATURES_FILE}`);
     if (labelled) {
       lines.push(`The ${REMOVES_MERGED_WORK} label is on, so the check passes. The pull request states why.`);
@@ -104,7 +92,7 @@ export async function checkMergedWork(options: { cwd: string; base: string; head
       );
     }
   }
-  return { ok: !found || labelled, deletedNotes, removedFeatures, message: lines.join('\n') };
+  return { ok: !found || labelled, removedFeatures, message: lines.join('\n') };
 }
 
 function labelsFromEnvironment(): string[] {

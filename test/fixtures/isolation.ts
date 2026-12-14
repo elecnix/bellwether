@@ -69,10 +69,47 @@ export function isLive(target: string): boolean {
   return resolved === LIVE_HOME || resolved.startsWith(`${LIVE_HOME}${path.sep}`);
 }
 
+/** A daemon that would start under the operator's own home, where herdr's saved machines are the operator's (issue #775). */
+export class OperatorHomeDaemonError extends Error {
+  constructor(target: string) {
+    super(`a test started a daemon on ${target} while HOME is the operator's own, ${OPERATOR_HOME_AT_LOAD}, so it could read the operator's herdr state. Leave HOME as the preload sets it, a directory under the test's temporary root.`);
+    this.name = 'OperatorHomeDaemonError';
+  }
+}
+
+/** The operator's home, read once when the preload loads. */
+const OPERATOR_HOME_AT_LOAD = path.resolve(os.userInfo().homedir);
+
+/** Whether this process runs under the operator's own home, as the preload never leaves it. */
+export function underOperatorHome(env: NodeJS.ProcessEnv = process.env): boolean {
+  return path.resolve(env['HOME'] ?? os.homedir()) === OPERATOR_HOME_AT_LOAD;
+}
+
 export class LiveBellwetherError extends Error {
   constructor(what: string, target: string) {
     super(`a test tried to ${what} ${target}, which belongs to the live Bellwether. Give the test its own BELLWETHER_HOME and daemon socket under a temporary root.`);
     this.name = 'LiveBellwetherError';
+  }
+}
+
+/**
+ * The operator's herdr: its default socket and every session's socket sit
+ * under this directory. A test that reaches it can open tabs among the agents
+ * the operator runs, as a workflow step once did through a client on the
+ * default socket.
+ */
+export const LIVE_HERDR = path.resolve(path.join(os.userInfo().homedir, '.config', 'herdr'));
+
+/** Whether a socket path belongs to the operator's herdr. */
+export function isLiveHerdr(target: string): boolean {
+  const resolved = path.resolve(target);
+  return resolved === LIVE_HERDR || resolved.startsWith(`${LIVE_HERDR}${path.sep}`);
+}
+
+export class LiveHerdrError extends Error {
+  constructor(what: string, target: string) {
+    super(`a test tried to ${what} ${target}, which belongs to the operator's herdr. Give the test a fake herdr, or a lab herdr under a temporary root, and pass its socket.`);
+    this.name = 'LiveHerdrError';
   }
 }
 
@@ -148,8 +185,22 @@ function makeRoot(): string {
 export const ISOLATION_ROOT = makeRoot();
 process.env['TMPDIR'] = ISOLATION_ROOT;
 
+// herdr keeps the machines it reaches over SSH in its client state under the
+// user's home, and other tools keep theirs there too. A daemon a case starts
+// runs under a home of the case's own, so no case reads the operator's herdr
+// state, even one that writes a machine file naming a herdr (issue #775).
+process.env['HOME'] = path.join(ISOLATION_ROOT, 'user-home');
+fs.mkdirSync(process.env['HOME'], { recursive: true });
+
 process.env['BELLWETHER_HOME'] = path.join(ISOLATION_ROOT, 'home');
 process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(ISOLATION_ROOT, 'home', 'daemon.sock');
+// The suite may run inside a herdr pane, whose environment names the
+// operator's herdr. A client built with no socket reads this variable first,
+// so it names a socket nothing listens on: a case that forgets to pass its
+// fake herdr's socket fails rather than reaching the live server, and so does
+// any process a case starts, which inherits it.
+process.env['HERDR_SOCKET_PATH'] = path.join(ISOLATION_ROOT, 'no-herdr.sock');
+
 // pi's agent directory holds the operator's pi settings, which a pi spawn reads.
 process.env['PI_CODING_AGENT_DIR'] = path.join(ISOLATION_ROOT, 'pi-agent');
 // Claude Code's config directory holds the operator's settings and MCP
@@ -204,6 +255,7 @@ function guardConnect<T extends (...args: any[]) => any>(original: T): T {
   return function (this: unknown, ...args: unknown[]) {
     const target = socketPath(args);
     if (target && isLive(target)) throw new LiveBellwetherError('connect to', target);
+    if (target && isLiveHerdr(target)) throw new LiveHerdrError('connect to', target);
     return original.apply(this, args);
   } as T;
 }
@@ -214,6 +266,9 @@ const listen = net.Server.prototype.listen;
 net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
   const target = socketPath(args);
   if (target && isLive(target)) throw new LiveBellwetherError('listen on', target);
+  // A daemon listens on its socket, and one under the operator's home would read the operator's herdr state (issue #775).
+  if (target && path.basename(target) === 'daemon.sock' && underOperatorHome()) throw new OperatorHomeDaemonError(target);
+  if (target && isLiveHerdr(target)) throw new LiveHerdrError('listen on', target);
   return (listen as (...rest: unknown[]) => net.Server).apply(this, args);
 } as typeof listen;
 

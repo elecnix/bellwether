@@ -57,7 +57,7 @@ test('the types declare every request field readonly, so the typecheck sees ever
   const read = (file: string): string => fs.readFileSync(path.join(ROOT, 'src', 'core', file), 'utf8');
   const sources = read('types.ts') + read('relay-records.ts');
   const owned: Record<string, readonly string[]> = {
-    ChildRecord: ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'moving'],
+    ChildRecord: ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'moving', 'depthFarGrants'],
     ParentRecord: ['restartRequestedAt', 'restartWait', 'restartStalled', 'restartedAt'],
     RelayRecord: ['retireRequest', 'teleportRequest'],
     RestartWait: ['until', 'paneId', 'status', 'statusSince', 'acting'],

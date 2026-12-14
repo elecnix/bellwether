@@ -24,6 +24,7 @@ export const BUNDLED_ENTRIES: readonly { source: string; out: string }[] = [
   { source: 'src/integrations/claude/channel.ts', out: 'integrations/claude/channel' },
   { source: 'src/integrations/claude/stand-down.ts', out: 'integrations/claude/stand-down' },
   { source: 'src/integrations/pi/extension.ts', out: 'integrations/pi/extension' },
+  { source: 'src/workflows/runner.ts', out: 'workflows/runner' },
 ];
 
 /** Write every entry's bundle under `dist`, after removing what was there. */
@@ -37,9 +38,12 @@ export async function bundleEntries(dist: string): Promise<void> {
     format: 'esm',
     platform: 'node',
     target: 'node22.18',
-    // An installed copy is read by a person diagnosing a session, so the names survive the minifier.
-    minify: true,
-    keepNames: true,
+    // An installed copy is read by a person diagnosing a session, so identifiers
+    // keep their names. `keepNames` would restore mangled ones with one call per
+    // function at load, and in the channel server those calls left so little
+    // room under its memory budget that a few more functions crossed it.
+    minifyWhitespace: true,
+    minifySyntax: true,
     legalComments: 'none',
     logLevel: 'warning',
   });

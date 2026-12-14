@@ -16,13 +16,9 @@ A resume as a new child, an adoption and a teleport each give the agent another 
 
 An entry records a resume card, which gives the harness, the session, the machine, that machine's id, the working directory, the repository, the branch, the launcher route and the model pair.
 
-A description keeps the four parts joined into one paragraph, with the writer and the time written.
+A description keeps the four parts joined into one paragraph, with the writer and the time written. Recency is `knownAsOf`, the end of the last working turn, plus the token count of the context at that turn. The transcript fields give its path and whether the last check found the file, and the lineage keeps the last ten stages of the agent's life, newest first.
 
-Recency is `knownAsOf`, the end of the last working turn, plus the token count of the context at that turn.
-
-The transcript fields give its path and whether the last check found the file.
-
-The lineage keeps the last ten stages of the agent's life, newest first.
+The handle is a session's signature. A session signs with it on a commit, a pull request or a card. Bellwether reads it only from the identity line Claude Code or pi injects at the start of the transcript. A missing or unreadable transcript, or one without the line, leaves the field out, and no name or label replaces it.
 
 ## The description
 
@@ -38,9 +34,9 @@ An agent may leave the description empty. A search then finds it by the lineage,
 
 ## Writing the paragraph
 
-`knowledge_write` takes the four parts as `worked_on`, `can_answer`, `would_reread` and `do_not_resume`.
+`agent_patch` takes the four parts in its `knowledge` field, as `worked_on`, `can_answer`, `would_reread` and `do_not_resume`. Send all four, because Bellwether checks the paragraph they make as a whole. `knowledge: null` clears the paragraph and keeps the entry, so a search still finds the agent. [Patching an agent](tools.md#patching-an-agent) gives the rest of the call.
 
-The daemon finds the calling session by the child record it holds, or by the session's own registry when it is a top-level session. An environment variable plays no part in it. Writing a child's paragraph goes through the `child` argument, by the name, id or pane the parent gave it, and the entry marks it with `writtenBy: parent`, the parent's address in `writtenFor`, and a claim a reader weighs differently from an agent's own.
+The daemon finds the calling session by the child record it holds, or by the session's own registry when it is a top-level session. An environment variable plays no part in it. Writing a child's paragraph goes through the `agent` argument, by the name, id or pane the parent gave it, and the entry marks it with `writtenBy: parent`, the parent's address in `writtenFor`, and a claim a reader weighs differently from an agent's own.
 
 A session whose Bellwether adapter never loaded cannot call a tool, so its shell writes the entry instead:
 
@@ -89,17 +85,21 @@ The entry keeps the ten newest, and a hello that repeats a stage fills no slot.
 
 ## Search
 
-`bellwether knowledge search` answers with the entries that contain every term it receives. Matching ignores case.
+Case does not matter.
 
-The command looks for a term in the four parts of the description, every name the agent went by, its child ids, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
+`bellwether knowledge search` answers with the entries that contain every term it receives.
 
-With no term it lists every entry. `--json` prints the entries themselves, and `--limit` caps how many the text form shows.
+Matching covers the four parts of the description, every name the agent went by, its child ids, its signing handle, the harness and session, the repository, the branch, the folder, the machine and its id, and each stage of the lineage.
 
-A result leads with the paragraph. It then gives the date of the last working turn, the date and writer of the description, the context a resume would load, the harness with its route and model pair, the repository and branch, the machine, the newest stage of the lineage, and the command that resumes the agent.
+At its next start, the daemon backfills entries written before this field existed when their transcript remains on disk. The command does the same with no daemon.
 
-The store keeps the ranking, not a backend, so every reader of a home's entries answers alike.
+No term lists every entry. `--json` prints the entries themselves, and `--limit` caps how many the text form shows.
 
-A described entry whose transcript a check found comes first. Next comes a described entry whose transcript has gone. An entry nothing describes comes last, whatever its date: a paragraph that says when to skip an agent helps a reader more than a recent session that states nothing. Inside a group, the newest working turn comes first, then the newest description, then the key.
+Each result leads with the paragraph. It then gives the date of the last working turn, the date and writer of the description, the context a resume would load, the harness with its route and model pair, the repository and branch, the machine, the newest stage of the lineage, and the command that resumes the agent.
+
+Ranking comes from the store, not a backend, so every reader of a home's entries answers alike.
+
+Described entries whose transcript a check found come first. Next come described entries whose transcript has gone. An entry nothing describes comes last, whatever its date: a paragraph that says when to skip an agent helps a reader more than a recent session that states nothing. Inside a group, the newest working turn comes first, then the newest description, then the key.
 
 Search prints an entry whose transcript has gone as not resumable, and it leaves out the command that would resume it. A search promises only what a check found.
 

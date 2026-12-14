@@ -17,6 +17,7 @@ import { runBellwetherTool, type ToolContext } from '../../src/integrations/tool
 import { holderLife, type HolderCheck } from '../../src/core/dead-holder.ts';
 import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { runEnds } from '../../src/core/incarnation.ts';
 
@@ -145,9 +146,15 @@ test('a resumed child comes back with the same session and id, and takes a promp
   assert.equal(pane?.agent_session?.value, 'sess-1', 'the harness reopened the same session');
   assert.equal(child?.startingUntil, undefined, 'the hold is lifted once the dialog is answered');
 
-  // The resumed child is addressable again.
+  // The resumed child is addressable again once its turn ends: the start typed
+  // its brief, herdr reports the pane working, and a typed message waits for
+  // that turn (issue #821).
+  const resumedPane = local.world.panes.get(child?.paneId ?? '');
+  if (resumedPane) resumedPane.screen = CLAUDE_EMPTY;
+  const idleBy = Date.now() + 5_000;
+  while (resumedPane?.agent_status !== 'idle' && Date.now() < idleBy) await new Promise((resolve) => setTimeout(resolve, 20));
   await runBellwetherTool(context(id, local), 'agent_send', { child: 'worker', text: 'and now?' });
-  const sent = local.fake.requests.find((request) => request.method === 'agent.prompt');
+  const sent = local.fake.requests.filter((request) => request.method === 'agent.prompt').at(-1);
   assert.equal(sent?.params['target'], child?.paneId);
 });
 
@@ -221,6 +228,27 @@ test('an adopted pane produces events for its parent and is refused to a second 
   await assert.rejects(runBellwetherTool(context(second, local), 'agent_adopt', { target: 'w1:p11' }), /already a child of claude-code-adopt-first/);
   await assert.rejects(runBellwetherTool(context(live, local), 'agent_adopt', { target: 'shared' }), /already a child/);
   assert.match(await runBellwetherTool(context(first, local), 'agent_adopt', { target: 'w1:p11' }), /already a child of this session/);
+});
+
+test('an unnamed adopted session ranks first for the signing handle in its transcript', async (t) => {
+  scratch(t);
+  const local = await herdr();
+  t.after(() => local.fake.stop());
+  const file = path.join(process.env['PI_CODING_AGENT_DIR'] ?? '', 'sessions', 'handle-session.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const handle = 'pi-example-newt-19';
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'message', message: { role: 'system', content: `Your agent name is ${handle}.` } })}\n`);
+  local.world.add({ pane_id: 'w1:pH', agent: 'pi', agent_session: { agent: 'pi', kind: 'path', source: 'herdr:pi', value: file } });
+  local.world.add({ pane_id: 'w1:pI', agent: 'pi', name: 'pi-example' });
+  const id = parent('adopt-handle');
+
+  await runBellwetherTool(context(id, local), 'agent_adopt', { target: 'w1:pH' });
+  const adopted = readParent(id)?.children.find((child) => child.paneId === 'w1:pH');
+  assert.equal(adopted?.name, 'w1:pH', 'the pane has no herdr name or label to inherit');
+  assert.equal(adopted?.handle, handle);
+  const found = await runBellwetherTool(context(id, local), 'search_agent', { query: handle });
+  assert.match(found, /^1 of 2 live agents match/);
+  assert.match(found, /\n1\. w1:pH .*matched name, id/);
 });
 
 test('an adoption takes a pane whose recorded holder no longer runs, and the reply names the session that held it', async (t) => {

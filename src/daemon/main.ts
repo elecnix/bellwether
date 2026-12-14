@@ -50,6 +50,8 @@ async function main(): Promise<void> {
     // The lock says which copy of Bellwether this is: an installed package or a checkout.
     entry,
     ...(starter.starter ? { starter: starter.starter } : {}),
+    // The machine file names the herdr session this daemon watches, whatever its starter's environment says (issue #504).
+    machineHerdr: true,
     ...(Number.isFinite(idleMs) ? { idleMs } : {}),
     ...(Number.isFinite(claimedProtocol) ? { protocol: claimedProtocol } : {}),
     ...(Number.isFinite(briefSessionWaitMs) ? { sessionWaitMs: briefSessionWaitMs } : {}),

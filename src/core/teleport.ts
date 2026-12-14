@@ -109,7 +109,7 @@ function teleportPolicyPrimed(deps: TeleportDeps): CarryPolicy {
       const gap = await inboundGap(deps, target, child.kind);
       return gap ? { inbound: gap } : {};
     },
-    notice: (places) => teleportNotice({ from: { machine: machineLabel(places.source), cwd: places.sourceCwd }, to: { machine: machineLabel(places.target), cwd: places.targetCwd }, at: places.at, requester: deps.requester ?? 'parent', ...(places.reason ? { reason: places.reason } : {}), state: places.state, ...(places.model ? { model: places.model } : {}) }),
+    notice: (places) => teleportNotice({ from: { machine: machineLabel(places.source), cwd: places.sourceCwd }, to: { machine: machineLabel(places.target), cwd: places.targetCwd }, at: places.at, requester: deps.requester ?? 'parent', ...(places.reason ? { reason: places.reason } : {}), state: places.state, ...(places.model ? { model: places.model } : {}), ...(places.route ? { route: places.route } : {}) }),
     refused: (name, target, reasons) => new TeleportRefusedError(name, target, reasons),
     failed: (message, stage, restoredPane) => new TeleportFailedError(message, stage, restoredPane),
     logPath: teleportLogPath,
@@ -132,6 +132,7 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     sessionFile: result.sessionFile,
     bytes: result.bytes,
     ...(result.model ? { model: result.model } : {}),
+    ...(result.child.route ? { route: result.child.route } : {}),
     notice: told,
     alive: { at: told.takenAt ?? doneAt, proof: told.takenAt ? 'took-notice' : 'detected' },
   };
@@ -441,7 +442,7 @@ async function deferredTeleport(deps: SelfTeleportDeps, parentId: string, childI
       stall(`${child.name} runs in no pane on ${where(hostOf(child))}, so there is no turn to wait for. Teleport a stopped child directly.`);
       return;
     }
-    const client = await deps.clientFor(hostOf(child));
+    const client = await deps.clientFor(hostOf(child), child.paneHerdr);
     const onStatus = noteStatus((change) =>
       updateChild(parentId, childId, (entry) => {
         if (entry.teleportRequest?.wait) change(entry.teleportRequest.wait);

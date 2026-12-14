@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { COVERAGE_RULE, coverage, coverageConfig, lint, timedOutRules, timedOutRulesInJson, valeFailure, PROSE_PATHS, RELEASE_BODIES, releaseBodyAlerts, SIGNATURE_CASES, signatureFindings, trackedPages, ValeUnfinished, type ValeOutput, type ValeRun } from '../../scripts/prose.ts';
+import { COVERAGE_RULE, coverage, coverageConfig, lint, timedOutRules, timedOutRulesInJson, valeFailure, PROSE_PATHS, SIGNATURE_CASES, signatureFindings, trackedPages, ValeUnfinished, type ValeOutput, type ValeRun } from '../../scripts/prose.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -107,77 +107,9 @@ test('the coverage guard names a docs page that the Vale configuration leaves ou
   }
 });
 
-// The 0.1.5 release pull request failed the pr-body check on the description
-// the release script wrote: too many of its sentences opened with "The". Each
-// release would have needed a hand edit, so the template is held to the rules.
-test('every form of the release description passes the rules the pr-body check applies', { skip: hasVale ? false : 'vale is not on PATH' }, (t) => {
-  assert.match(RELEASE_BODIES['release-body-protocol-moves.md']!, /moves from 3 to 4/);
-  assert.match(RELEASE_BODIES['release-body-protocol-stays.md']!, /stays the same/);
-  assert.doesNotMatch(RELEASE_BODIES['release-body-first-release.md']!, / since /);
-  whenValeFinishes(t, () => assert.deepEqual(releaseBodyAlerts(root), []));
-});
-
-test('the prose lint reports an alert in a release description', { skip: hasVale ? false : 'vale is not on PATH' }, (t) => {
-  const original = RELEASE_BODIES['release-body-protocol-stays.md'];
-  RELEASE_BODIES['release-body-protocol-stays.md'] = 'The rule. The check. The text. The body. The line. The word.\n';
-  try {
-    // The release descriptions alone: this case is about the rules reaching a
-    // description the pr-body check reads, and the pages run is what a loaded
-    // machine stops at Vale's 2 s (issue #527).
-    whenValeFinishes(t, () => assert.ok(releaseBodyAlerts(root).some((alert) => alert.includes('scripts/release.ts prBody: release-body-protocol-stays.md') && alert.includes('SentenceStartRepetition'))));
-  } finally {
-    RELEASE_BODIES['release-body-protocol-stays.md'] = original!;
-  }
-});
-
-/**
- * Runs `body` with a stand-in `vale` first on PATH that reports the pages run
- * as a script rule that did not finish, the way a loaded machine ends it
- * (issue #527), and hands every other run to the real Vale. The stub decides
- * the pages run, so this machine's load cannot decide the case.
- */
-function withPagesReportedAsTimedOut<T>(body: () => T): T {
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-pages-timeout-'));
-  const real = execFileSync('sh', ['-c', 'command -v vale'], { encoding: 'utf8' }).trim();
-  fs.writeFileSync(path.join(bin, 'vale'), `#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = docs ]; then
-    echo '${TIMEOUT_LINE}' >&2
-    exit 2
-  fi
-done
-exec '${real}' "$@"
-`, { mode: 0o755 });
-  const before = process.env.PATH;
-  process.env.PATH = `${bin}${path.delimiter}${before ?? ''}`;
-  try {
-    return body();
-  } finally {
-    if (before === undefined) delete process.env.PATH;
-    else process.env.PATH = before;
-    fs.rmSync(bin, { recursive: true, force: true });
-  }
-}
-
-// The pages run prints no alert when a script rule stops at its time limit, so
-// the release descriptions are the runs that still have something to say. A
-// gate that gives up on the first run hides prose it could have read: on
-// hawthorne a real alert waited behind this exit and nobody saw it (issue
-// #527). The pages the gate could not read are reported as not finished, and
-// never as clean.
-test('an alert in a release description comes out when the pages run did not finish', { skip: hasVale ? false : 'vale is not on PATH' }, (t) => {
-  const original = RELEASE_BODIES['release-body-protocol-stays.md']!;
-  RELEASE_BODIES['release-body-protocol-stays.md'] = 'The rule. The check. The text. The body. The line. The word.\n';
-  try {
-    whenValeFinishes(t, () => {
-      const { alerts, unfinished } = withPagesReportedAsTimedOut(() => lint(root));
-      assert.ok(alerts.some((alert) => alert.includes('scripts/release.ts prBody: release-body-protocol-stays.md') && alert.includes('SentenceStartRepetition')), alerts.join('\n'));
-      assert.deepEqual(unfinished, ['ai-tells-experimental.ContentDuplication'], 'the pages run is reported as one that did not finish');
-    });
-  } finally {
-    RELEASE_BODIES['release-body-protocol-stays.md'] = original;
-  }
-});
+// The release body is written in a GitHub draft release, so this gate reads no
+// release description. The pr-body job holds the release pull request to the
+// same prose rules.
 
 // Agents lost pr-body runs to the em dash that starts their signature
 // (issue #138). .vale.ini ignores the signature line, and these cases keep

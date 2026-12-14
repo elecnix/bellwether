@@ -15,7 +15,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import { writeReport } from '../../src/core/report.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { paneOpened } from '../../src/core/incarnation.ts';
 
@@ -88,11 +88,11 @@ async function until(what: string, check: () => boolean, timeoutMs = 3_000): Pro
  * A watcher over one child. `adopt` registers the child through agent_adopt's
  * own path rather than writing a spawned child's record.
  */
-async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<ChildRecord> } = {}): Promise<Rig> {
+async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<ChildRecord>; subscribe?: FakeHerdrOptions['subscribe'] } = {}): Promise<Rig> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-noise-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
-  const fake = await startFakeHerdr({ respond: pane.respond });
+  const fake = await startFakeHerdr({ respond: pane.respond, ...(options.subscribe ? { subscribe: options.subscribe } : {}) });
   pane.fake = fake;
   const client = new HerdrClient({ socketPath: fake.socketPath });
   const parent = saveParent(emptyParent('claude-code', `noise-${Math.random().toString(36).slice(2)}`, home, { workspaceId: 'w1' }));
@@ -460,6 +460,62 @@ test('a turn the watcher counted before herdr numbered it gives one idle event w
     r.restartWatcher();
     await r.settle();
     assert.deepEqual(events(r), ['idle'], `one turn gave ${r.published.length} events`);
+  } finally {
+    await r.stop();
+  }
+});
+
+// Issue #481. A watcher that starts, or subscribes again, learns a child's
+// status from herdr before it has a classifier state for that child. The status
+// reaches the record only through the classifier, so a turn that ended in that
+// window is a transition the classifier sees, and the parent hears of it once.
+
+test('a turn that ended while no watcher ran reaches the parent once, for a pane herdr does not number', async () => {
+  const pane = new Pane(undefined);
+  pane.status = 'idle';
+  const r = await rig(pane, { child: { lastStatus: 'working' } });
+  try {
+    await until('the idle event', () => r.published.length > 0);
+    await r.settle();
+    r.restartWatcher();
+    await r.settle();
+    assert.deepEqual(events(r), ['idle'], `the parent got ${JSON.stringify(r.published.map((entry) => [entry.event, entry.text]))}`);
+    assert.equal(r.record()?.lastStatus, 'idle');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a turn that ended while no watcher ran reaches the parent once, for a pane herdr numbers', async () => {
+  const pane = new Pane(5);
+  pane.status = 'idle';
+  const r = await rig(pane, { child: { lastStatus: 'working', completionSeq: 4 } });
+  try {
+    await until('the idle event', () => r.published.length > 0);
+    await r.settle();
+    r.restartWatcher();
+    await r.settle();
+    assert.deepEqual(events(r), ['idle'], `the parent got ${JSON.stringify(r.published.map((entry) => [entry.event, entry.text]))}`);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a status event that arrives with the subscription, before the first snapshot, is a transition the parent hears once', async () => {
+  const pane = new Pane(undefined);
+  const r = await rig(pane, {
+    subscribe: (socket, request) => {
+      // The turn ends as the watcher subscribes: herdr's ack and the status event share one write, ahead of any snapshot.
+      pane.status = 'idle';
+      pane.stateSeq += 1;
+      socket.write(`${JSON.stringify({ id: request.id, result: { type: 'subscription_started' } })}\n${JSON.stringify({ event: 'pane_agent_status_changed', data: { pane_id: PANE, workspace_id: 'w1', agent_status: 'idle', completion_seq: null, state_change_seq: pane.stateSeq } })}\n`);
+      return true;
+    },
+  });
+  try {
+    await until('the idle event', () => r.published.length > 0);
+    await r.settle();
+    assert.deepEqual(events(r), ['idle'], `the parent got ${JSON.stringify(r.published.map((entry) => [entry.event, entry.text]))}`);
   } finally {
     await r.stop();
   }

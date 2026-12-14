@@ -94,6 +94,12 @@ test('a failing test fails the run and names its file', async (t) => {
   assert.match(run.output, /1 file, 0 passed, 1 failed\.\n {2}✖ \S*red\.test\.mjs\n/);
 });
 
+test('each file learns the per-test timeout it runs under, so a wait can take its deadline from the suite (issue #481)', async (t) => {
+  const dir = fixtures(t, { 'deadline.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert';\ntest('sees it', () => assert.equal(process.env.BELLWETHER_TEST_TIMEOUT_MS, '20000'));\n" });
+  const run = await runOn(dir, 20_000);
+  assert.equal(run.code, 0, run.output);
+});
+
 test('the runner passes test flags to each file and refuses a flag it does not know', () => {
   const parsed = parseArgs(['--concurrency=3', '--file-timeout', '5000', '--test-timeout=100', '--import', './a.ts', '--test-name-pattern=x', 'test/**/*.test.ts']);
   assert.deepEqual(parsed, { concurrency: 3, fileTimeoutMs: 5000, nodeFlags: ['--test-timeout=100', '--import', './a.ts', '--test-name-pattern=x'], patterns: ['test/**/*.test.ts'] });

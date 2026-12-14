@@ -573,6 +573,19 @@ export interface RelayMessageRequest {
    * when the token matches the one that child's record keeps for the sender.
    */
   peer?: { from: string; token: string };
+  /**
+   * Set for a person's message from agent_send (issue #828): the caller wants
+   * it typed only into a pane at rest. The daemon here runs the pane gate
+   * against its own herdr before it types, and answers a refusal rather than
+   * leaving the parent to type into a pane this machine owns. A daemon that
+   * predates the field answers without `gated` or `typed`, and the parent
+   * types nothing: it may not type into another machine's pane.
+   */
+  expectIdle?: boolean;
+  /** The pane the parent's record names for the child, which is the one pane the daemon here may type into. */
+  paneId?: string;
+  /** The herdr session that pane lives in on this machine, from the parent's record. */
+  herdrSession?: string;
 }
 
 /**
@@ -851,9 +864,15 @@ export interface RelayKnowledgeResumeRequest {
  * answered in time, which the parent's daemon must not type a second time.
  * `unheld` says this machine holds no record of the child (issue #219).
  * `held` says the message waits on the child's relay record for a session
- * that had not connected, so nothing may be typed (issue #459).
+ * that had not connected, so nothing may be typed (issue #459). `typed` says
+ * this machine typed it into the child's pane after the pane gate, and its
+ * `reason` gives why the session path did not take it (issue #828).
+ * `paneRefused` says the gate refused and nothing was typed; `typedInDoubt`
+ * says herdr failed after the gate, so the text may have reached the pane.
  */
-export type RelayMessageAnswer = { delivered: true; via: string; unanswered?: string } | { delivered: false; reason: string; unheld?: true; held?: true };
+export type RelayMessageAnswer =
+  | { delivered: true; via: string; unanswered?: string; typed?: true; reason?: string }
+  | { delivered: false; reason: string; unheld?: true; held?: true; paneRefused?: true; typedInDoubt?: true };
 
 /** The text of a relay-adopt result: the child id the claim stands under, and whether this parent already held it. */
 export interface RelayAdoptAnswer {
@@ -2104,7 +2123,19 @@ export function parseRequest(line: string): DaemonRequest {
       const body = typeof message['text'] === 'string' ? message['text'] : '';
       if (!messageId || !body.trim()) throw new ProtocolError('invalid_message', 'a relay message needs a message id and text');
       const peer = isRecord(value['peer']) && text(value['peer']['from']) && text(value['peer']['token']) ? { peer: { from: text(value['peer']['from']), token: text(value['peer']['token']) } } : {};
-      return { type: value['type'] === 'relay-message-again' ? 'relay-message-again' : 'relay-message', id, parentId, childId, message: { id: messageId, text: body, from: text(message['from']) || 'your parent', at: text(message['at']) || new Date().toISOString() }, ...(value['awaitSession'] === true ? { awaitSession: true } : {}), ...(value['hold'] === true ? { hold: true } : {}), ...peer };
+      return {
+        type: value['type'] === 'relay-message-again' ? 'relay-message-again' : 'relay-message',
+        id,
+        parentId,
+        childId,
+        message: { id: messageId, text: body, from: text(message['from']) || 'your parent', at: text(message['at']) || new Date().toISOString() },
+        ...(value['awaitSession'] === true ? { awaitSession: true } : {}),
+        ...(value['hold'] === true ? { hold: true } : {}),
+        ...(value['expectIdle'] === true ? { expectIdle: true } : {}),
+        ...(text(value['paneId']) ? { paneId: text(value['paneId']) } : {}),
+        ...(text(value['herdrSession']) ? { herdrSession: text(value['herdrSession']) } : {}),
+        ...peer,
+      };
     }
     case 'relay-free': {
       const id = text(value['id']);

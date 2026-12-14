@@ -55,7 +55,7 @@ const PR_FAR_JUDGE = 768;
 /** The pull request that has the far judge tell a far child's dialogs and the end of its pane, and say when a far daemon stops answering (issue #762). */
 const PR_FAR_ENDS = 783;
 /** The pull request that has the daemon on a child's machine gate a parent's message before typing it (issue #828). */
-const PR_RELAY_PANE_GATE = 0;
+const PR_RELAY_PANE_GATE = 831;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;

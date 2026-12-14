@@ -188,16 +188,17 @@ async function world(t: test.TestContext, options: { farDaemon?: (socketPath: st
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
   for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome) } });
-  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
-  process.env['BELLWETHER_HOME'] = parentHome;
-  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
-  const stopFar = options.farDaemon ? await options.farDaemon(path.join(childHome, 'daemon.sock')) : undefined;
-
+  // The far herdr starts before the fake ssh, because that machine's daemon,
+  // which the relay bridge starts there, gates and types with it (issue #828).
   const pane = new FarPane();
   const far = await startFakeHerdr({ respond: pane.respond });
   pane.fake = far;
   const near = await startFakeHerdr();
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome), env: { HERDR_SOCKET_PATH: far.socketPath } } });
+  const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
+  process.env['BELLWETHER_HOME'] = parentHome;
+  process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
+  const stopFar = options.farDaemon ? await options.farDaemon(path.join(childHome, 'daemon.sock')) : undefined;
   let down = false;
   // The herdr bridge to child-box: a connection that fails while the link is down.
   const farClient = new HerdrClient({

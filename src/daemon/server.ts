@@ -1105,7 +1105,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (record?.paneId && record.paneId !== paneId) {
       return { delivered: false, paneRefused: true, reason: `this machine holds ${name} in pane ${record.paneId}, and the parent's record names pane ${paneId}, so nothing was typed. ${undelivered}` };
     }
-    const client = new HerdrClient({ socketPath: resolveSocketPath(request.herdrSession ? { session: request.herdrSession } : {}) });
+    // A machine with no herdr file and no session still holds the pane, and it
+    // answers a refusal rather than failing the request that carries it.
+    let client: HerdrClient;
+    try {
+      client = new HerdrClient({ socketPath: resolveSocketPath(request.herdrSession ? { session: request.herdrSession } : {}) });
+    } catch (error) {
+      return { delivered: false, paneRefused: true, reason: `${name} cannot be typed into on this machine, because no herdr answers for its pane: ${(error as Error).message}. ${undelivered}` };
+    }
     try {
       const gate = await paneGate({ herdr: client, paneId, expectIdle: true, now: now() });
       if (!gate.atRest) return { delivered: false, paneRefused: true, reason: paneRefusalText(gate.refusal, { name, paneId, messageId: id }) };

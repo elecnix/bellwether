@@ -269,7 +269,10 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
       // The machine that owns the pane typed it there, after its own gate
       // (issue #828): the record keeps that path and the reason it took.
       if (answer.typed) {
-        const why = answer.typedReason ?? 'the machine that runs its pane typed it';
+        const said = answer.typedReason ?? 'the machine that runs its pane typed it';
+        // A claim restored there comes back with the answer, as it does for a
+        // session message (issue #219).
+        const why = answer.note ? `${said}. ${answer.note}` : said;
         const message = update(parentId, child.id, sent, (entry) => messageTyped(entry, { id, at, text, ...(input.brief ? { brief: input.brief.n } : {}) }, why, { typed: true }));
         return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${why.replace(/\.$/, '')}.` };
       }

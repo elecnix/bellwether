@@ -26,7 +26,7 @@ import { onStoreChanged, onParentReleased } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, resolveSocketPath, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
 import { machineHerdrResolver, startMachineHerdr } from '../core/machine-config.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
@@ -70,6 +70,7 @@ import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
+import { paneGate, paneRefusalText } from '../core/pane-gate.ts';
 import { updateChild } from '../core/registry.ts';
 import { MUTE_GRACE_MS, judgedForMute, muteText, refusedHelloRemedy } from '../core/mute.ts';
 import { muteEnded, muteFound } from '../core/incarnation.ts';
@@ -1086,6 +1087,41 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
   };
 
+  /**
+   * This machine types a parent's message into the child's pane, after the
+   * pane gate agent_send runs here, for a message its session path did not
+   * take (issue #828). One machine owns a pane: this one reads it with its own
+   * herdr, and the parent never types into it in this machine's place.
+   */
+  const typeForRelay = async (request: RelayMessageRequest, record: ReturnType<typeof readRelayRecord>, sessionReason: string): Promise<RelayMessageAnswer> => {
+    const name = record?.name ?? request.childId;
+    const id = request.message.id;
+    const undelivered = `Message ${id} is on the record as undelivered.`;
+    const paneId = request.paneId;
+    if (!paneId) return { delivered: false, paneRefused: true, reason: `${name} has no pane this machine can type into, because the parent's record named none, so nothing was typed. ${undelivered}` };
+    // herdr reuses a pane's id, and a claim on it names the one pane this
+    // machine holds for the child. A parent naming another pane has a stale
+    // record, and two sources that disagree type nothing (issue #279).
+    if (record?.paneId && record.paneId !== paneId) {
+      return { delivered: false, paneRefused: true, reason: `this machine holds ${name} in pane ${record.paneId}, and the parent's record names pane ${paneId}, so nothing was typed. ${undelivered}` };
+    }
+    const client = new HerdrClient({ socketPath: resolveSocketPath(request.herdrSession ? { session: request.herdrSession } : {}) });
+    try {
+      const gate = await paneGate({ herdr: client, paneId, expectIdle: true, now: now() });
+      if (!gate.atRest) return { delivered: false, paneRefused: true, reason: paneRefusalText(gate.refusal, { name, paneId, messageId: id }) };
+      // TODO(api): a harness inbound path retires this for the harnesses that
+      // have none yet: a message request in a harness's own MCP client, or its
+      // session message API reached from the daemon.
+      // Pane feature: the parent sent a message for a child at rest, and this
+      // machine types it into the pane its own herdr just read.
+      await client.agentPrompt(paneId, request.message.text);
+      return { delivered: true, via: 'keystrokes', typed: true, reason: sessionReason };
+    } catch (error) {
+      // The gate passed, so herdr may have typed the text before this failed.
+      return { delivered: false, typedInDoubt: true, reason: `${name} could not be typed into in pane ${paneId}: ${(error as Error).message}. ${undelivered}` };
+    }
+  };
+
   /** relay-message requests this daemon is still answering, by message id, so a second ask waits for the first. */
   const relayMessagesInFlight = new Map<string, Promise<RelayMessageAnswer>>();
 
@@ -1146,6 +1182,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (answer.delivered) notePushed(request.childId, id, answer.via);
       // A held message stays on the record above, for the session's next hello.
       else if (!answer.held && !request.peer) keepRelayMessage(request.childId, undefined, id);
+      // A person's message whose session path did not take it is typed here,
+      // after the pane gate, and the session is never offered it afterwards
+      // (issue #828).
+      if (!answer.delivered && !answer.held && !request.peer && request.expectIdle) {
+        const typed = await typeForRelay(request, record, answer.reason);
+        if (typed.delivered) notePushed(request.childId, id, typed.via);
+        return typed;
+      }
       return answer;
     })();
     relayMessagesInFlight.set(id, answering);

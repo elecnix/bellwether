@@ -54,6 +54,8 @@ const PR_INBOX_SPAWNER = 621;
 const PR_FAR_JUDGE = 768;
 /** The pull request that has the far judge tell a far child's dialogs and the end of its pane, and say when a far daemon stops answering (issue #762). */
 const PR_FAR_ENDS = 783;
+/** The pull request that has the daemon on a child's machine gate a parent's message before typing it (issue #828). */
+const PR_RELAY_PANE_GATE = 0;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
@@ -722,6 +724,13 @@ const BASE: readonly Feature[] = [
     'cron_add.target': 'A job ticks the session that set it, or one of its own children, instead of starting agents of its own.',
     'cron_add.respawn': 'A target job starts one replacement once its agent has ended.',
   }, [PR_SCHEDULE_SELF]),
+  // A person's message to a child on another machine is typed by that
+  // machine's daemon, after the same pane gate as a local one (issue #828). A
+  // daemon that predates the field never proves its pane is at rest, and the
+  // parent types nothing in its place.
+  ...brought('argument', 6, '0.1.39', {
+    'relay-message.expectIdle': "The daemon on a child's machine types a parent's message into the child's pane only when its own herdr reports the pane at rest, and answers a refusal instead of letting the parent type.",
+  }, [PR_RELAY_PANE_GATE]),
 ];
 
 /**

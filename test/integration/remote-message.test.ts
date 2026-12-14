@@ -19,7 +19,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import { RELAY_SCHEMA, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { RELAY_SCHEMA, readRelayRecord, removeRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { deliverBrief } from '../../src/core/brief-delivery.ts';
 import type { Inbox } from '../../src/core/send.ts';
@@ -60,13 +60,13 @@ function inHome<T>(home: string, fn: () => T): T {
 }
 
 /** herdr on the child's machine: one idle Claude Code agent in the child's pane. */
-function farHerdr(kind: string): (request: RecordedRequest) => { result: unknown } | undefined {
-  const info = { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent: kind, name: NAME, agent_status: 'idle', agent_session: { value: SESSION }, completion_seq: 1, state_change_seq: 1 };
+function farHerdr(kind: string, status = 'idle'): (request: RecordedRequest) => { result: unknown } | undefined {
+  const info = { pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent: kind, name: NAME, agent_status: status, agent_session: { value: SESSION }, completion_seq: 1, state_change_seq: 1 };
   return (request) => {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: info } };
     if (request.method === 'agent.list') return { result: { type: 'agent_list', agents: [info] } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [info] } } };
-    if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent_status: 'idle' }] } };
+    if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE, workspace_id: 'w1', tab_id: 'w1:t5', terminal_id: `term-${PANE}`, agent_status: status }] } };
     // A harness at rest draws its prompt, so the fallback has a box to read (issue #821).
     if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, CLAUDE_EMPTY, PANE) };
     return undefined;
@@ -104,7 +104,7 @@ function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near:
   };
 }
 
-async function room(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; kind?: 'claude' | 'pi'; farEnv?: Record<string, string>; briefTurnWaitMs?: number } = {}): Promise<Room> {
+async function room(t: test.TestContext, options: { farDaemon?: (socketPath: string) => Promise<() => Promise<void>>; kind?: 'claude' | 'pi' | 'codex'; farEnv?: Record<string, string>; briefTurnWaitMs?: number; farStatus?: string } = {}): Promise<Room> {
   const kind = options.kind ?? 'claude';
   // Under /tmp, because macOS caps a Unix socket path at 104 bytes.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-msg-'));
@@ -114,14 +114,15 @@ async function room(t: test.TestContext, options: { farDaemon?: (socketPath: str
   const parentHome = path.join(root, 'parent', '.bellwether');
   const childHome = path.join(root, 'child', '.bellwether');
   for (const home of [childHome, parentHome]) fs.mkdirSync(home, { recursive: true });
-  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome), ...(options.farEnv ? { env: options.farEnv } : {}) } });
+  // The far herdr starts before the fake ssh, because that machine's daemon,
+  // which the relay bridge starts there, types into a pane with it (issue #828).
+  const far = await startFakeHerdr({ respond: farHerdr(kind, options.farStatus) });
+  const near = await startFakeHerdr();
+  const ssh = installFakeSsh(t, root, { 'child-box': { home: childHome, userHome: path.dirname(childHome), env: { HERDR_SOCKET_PATH: far.socketPath, ...(options.farEnv ?? {}) } } });
   const saved = { home: process.env['BELLWETHER_HOME'], socket: process.env['BELLWETHER_DAEMON_SOCKET'] };
   process.env['BELLWETHER_HOME'] = parentHome;
   process.env['BELLWETHER_DAEMON_SOCKET'] = path.join(parentHome, 'daemon.sock');
   const stopFar = options.farDaemon ? await options.farDaemon(path.join(childHome, 'daemon.sock')) : undefined;
-
-  const far = await startFakeHerdr({ respond: farHerdr(kind) });
-  const near = await startFakeHerdr();
   const farClient = new HerdrClient({
     label: 'machine:child-box',
     dial: (onReady) => {
@@ -134,7 +135,7 @@ async function room(t: test.TestContext, options: { farDaemon?: (socketPath: str
   const clientFor = async (host: string): Promise<HerdrClient> => (host === 'local' ? nearClient : (await resolve(host), farClient));
 
   const at = new Date().toISOString();
-  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind, harness: kind === 'pi' ? 'pi' : 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION } };
+  const record: ChildRecord = { id: CHILD_ID, name: NAME, kind, harness: kind === 'pi' ? 'pi' : kind === 'codex' ? 'codex' : 'claude-code', paneId: PANE, tabId: 'w1:t5', host: 'child-box', origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: SESSION } };
   saveParent(emptyParent('claude-code', 'the-parent', '/work', { paneId: 'w1:p1' }));
   upsertChild(PARENT_ID, record);
   // What the spawn's relay-register wrote on the child's machine.
@@ -348,6 +349,58 @@ test('a far session that is not connected gets the message typed into its pane o
   assert.equal(messages()[0]?.path, 'keystrokes');
 });
 
+// Issue #828: a harness with no session path still has a pane, and the daemon
+// that runs the pane gates it there, rather than the parent typing over its
+// bridge.
+test('a far child whose harness has no session path is gated by the daemon there before it types (issue #828)', async (t) => {
+  const space = await room(t, { kind: 'codex', farStatus: 'working' });
+  await relayUp(space);
+  const refused = await space.parent.tool('agent_send', { child: NAME, text: 'Check the build.' }).then(
+    (reply) => assert.fail(`a message reached a working pane: ${reply}`),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /first-mate is working in pane w1:p5, so nothing was typed/, refused);
+  assert.deepEqual(typed(space.far), [], 'nothing was typed into the far pane');
+});
+
+// Issue #828: a daemon that claims a pane it had lost gates it before it
+// types, so the pane's state comes from the machine that now holds it, read
+// after the claim, and never from the parent's record there.
+test('a pane claimed again on its own machine is gated there before anything is typed (issue #828)', async (t) => {
+  const space = await room(t, { farStatus: 'working' });
+  // The parent adopted this session, and the far machine lost the claim: the
+  // parent makes it again before sending.
+  const child = readParent(PARENT_ID)?.children.find((entry) => entry.id === CHILD_ID);
+  assert.ok(child, 'the room holds the child');
+  upsertChild(PARENT_ID, { ...child, origin: 'adopt', launchedAt: undefined });
+  inHome(space.childHome, () => removeRelayRecord(CHILD_ID));
+  await relayUp(space);
+
+  const refused = await space.parent.tool('agent_send', { child: NAME, text: 'Are you there?' }).then(
+    (reply) => assert.fail(`a message reached a working pane after a re-claim: ${reply}`),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /first-mate is working in pane w1:p5, so nothing was typed/, refused);
+  assert.deepEqual(typed(space.far), [], 'nothing was typed into the far pane');
+  // The claim comes before the gate, so the record there is the one the gating machine holds.
+  const claimed = inHome(space.childHome, () => readRelayRecord(CHILD_ID));
+  assert.equal(claimed?.adopted, true, 'the far machine claimed the pane before the gate ran');
+  assert.equal(claimed?.paneId, PANE);
+});
+
+// Issue #828: a far child whose session is not connected, and which herdr
+// there reports working, must not take a typed message. The gate of issue
+// #821 holds across the relay as it does on this machine.
+test('a far child herdr reports working, with no session connected, gets nothing typed, and the message stays undelivered (issue #828)', async (t) => {
+  const space = await room(t, { farStatus: 'working' });
+  await relayUp(space);
+  const reply = await space.parent.tool('agent_send', { child: NAME, text: 'Are you there?' }).catch((error: Error) => `REJECTED ${error.message}`);
+  assert.match(reply ?? '', /REJECTED .*first-mate is working in pane w1:p5, so nothing was typed/, reply);
+  assert.deepEqual(typed(space.far), [], 'nothing typed into the far pane of a working child');
+  assert.equal(messages()[0]?.path, 'keystrokes');
+  assert.match(messages()[0]?.undelivered ?? '', /working/);
+});
+
 test('a pi child on another machine gets the message as a steered pi message there, and message_end sends the read back', async (t) => {
   const space = await room(t, { kind: 'pi' });
   const sent: { content: string; details: unknown; options: unknown }[] = [];
@@ -441,7 +494,9 @@ test('EntersOnce: a relay link that drops after the far session took the message
   const reply = await space.parent.tool('agent_send', { child: NAME, text: 'Pull before you rebase.' });
   await dropped;
   assert.deepEqual(typed(space.far), [], `nothing may be typed into the far pane while the push may have left; reply: ${reply}`);
-  assert.match(reply, /^Pushed to first-mate's session as message m-[0-9a-f]{8}, but the relay to machine child-box lost its answer: the connection to machine child-box ended/);
+  // The message asked for a pane at rest, so that machine may have typed it,
+  // and this daemon typed nothing either way (issue #828).
+  assert.match(reply, /^Sent first-mate message m-[0-9a-f]{8}, but the relay to machine child-box lost its answer: the connection to machine child-box ended/);
   const id = /message (m-[0-9a-f]{8})/.exec(reply)?.[1];
   assert.equal(messages()[0]?.relayInDoubt !== undefined, true, 'the record says the far answer is not known');
 
@@ -523,14 +578,21 @@ async function olderDaemon(socketPath: string): Promise<() => Promise<void>> {
   };
 }
 
-test('a far daemon from before relay-message degrades to keystrokes, and the reason names the release that brings it', async (t) => {
+// Issue #828: a daemon from before relay-message cannot prove a pane is at
+// rest, and a message that asks for one is refused rather than typed by the
+// parent into a pane another machine owns.
+test('a far daemon that cannot gate a pane refuses a message that needs one, names the machine, and types nothing (issue #828)', async (t) => {
   const space = await room(t, { farDaemon: olderDaemon });
   await relayUp(space);
-  const reply = await space.parent.tool('agent_send', { child: NAME, text: 'Carry on.' });
-  assert.match(reply, /^Prompted first-mate: herdr typed message m-[0-9a-f]{8} into its pane, because machine child-box runs bellwether 0\.1\.6 build 1b5d5ca, which does not serve relay-message: that takes the relay-message request, which came with bellwether 0\.1\.7\. Update @elecnix\/bellwether on machine child-box\.$/);
-  assert.deepEqual(typed(space.far), ['Carry on.']);
-  const [message] = messages();
-  assert.equal(message?.path, 'keystrokes');
-  assert.match(message?.reason ?? '', /does not serve relay-message/);
+  const refused = await space.parent.tool('agent_send', { child: NAME, text: 'Carry on.' }).then(
+    (reply) => assert.fail(`a message crossed to a machine that cannot prove its pane is at rest: ${reply}`),
+    (error: Error) => error.message,
+  );
+  assert.match(refused, /first-mate's pane is on machine child-box/, refused);
+  assert.match(refused, /bellwether 0\.1\.6/, refused);
+  assert.match(refused, /Update @elecnix\/bellwether on machine child-box/, refused);
+  assert.doesNotMatch(refused, /Prompted/, refused);
+  assert.deepEqual(typed(space.far), [], 'nothing was typed into the far pane');
+  assert.match(messages()[0]?.undelivered ?? '', /machine child-box/, 'the record says the message was not delivered');
   assert.notEqual(space.links.state('child-box')?.status, 'reconnecting', 'an unknown request does not end the relay');
 });

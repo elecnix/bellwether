@@ -89,11 +89,15 @@ Wherever the child runs, the timing matches: a busy child takes the message afte
 
 Until the child's model reads the message, its text stays on the child's relay record on that machine. A session that reconnects to that daemon takes it again. The read then waits in that machine's relay outbox, as a report does, and the parent's daemon takes it once and acknowledges it. `agent_list` shows the message as read from then on.
 
-herdr on that machine types the message into the far pane instead, with the reason on the record, in these cases:
+When the child's session there does not take the message, the daemon on that machine types it into the child's pane, and the record gives the reason. That daemon reads the pane with its own herdr, and it types only into a child at rest. herdr reports the child `idle` or `done`, and a dialog does not wait on the screen. The input box reads EMPTY or GHOST. One process, the daemon on the machine that runs the pane, reads it and types there. The parent's daemon never does.
 
-- That machine runs a Bellwether that predates `relay-message`. Its daemon answers `unknown_type`, and the reason gives the release that brings the request.
+The message remains undelivered, and Bellwether types nothing, when that machine cannot gate the pane:
+
+- That machine runs a Bellwether that predates the gate. Its daemon answers without proving the pane is at rest, and the reply gives the machine, its version and the update that brings the gate.
+- That machine runs a Bellwether that predates `relay-message`. Its daemon answers `unknown_type`, and the reply gives the release that brings the request.
 - The connection to that machine is down before the message goes out.
-- The child's session there never connected to that machine's daemon with an inbox.
+
+A `claude`, `pi` or `omp` child there still receives a session message, because the gate applies to the typed path alone. A harness with no session path, such as `codex`, receives nothing until that machine updates its `@elecnix/bellwether`.
 
 After `relay-message` goes out, the connection can still end before the answer comes back. By then that machine may have pushed the message to the session, so herdr types nothing.
 

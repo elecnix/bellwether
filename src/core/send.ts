@@ -12,12 +12,11 @@
 import { AuthorityRefused } from './authority.ts';
 import crypto from 'node:crypto';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
-import { statusOf } from './pane-reuse.ts';
-import { detectModal } from './modal.ts';
-import { BLANK_SCREEN, shownScreen, type Screen } from './screen.ts';
+import { LOCAL_HOST, hostOf } from './machine.ts';
+import { BLANK_SCREEN, shownScreen } from './screen.ts';
 import { harnessFor } from './harnesses/index.ts';
+import { paneGate, paneRefusalText } from './pane-gate.ts';
 import { updateChild } from './registry.ts';
-import { quietAge } from './roster.ts';
 import { messageDropped, messageHeld, messageNeverSent, messagePushed, messageSending, messageTyped, messageUnanswered, phaseOf, preview, relayAnswerLost, toReplay, type NewMessage, type Typing } from './delivery.ts';
 import type { ChildMessage, ChildRecord } from './types.ts';
 import type { InboxMessage } from '../daemon/protocol.ts';
@@ -35,7 +34,31 @@ export type { InboxMessage } from '../daemon/protocol.ts';
  * answer with `refused` comes from a child's machine that holds its pane for
  * someone else: authority refuses the message, and nothing is typed (issue #279).
  */
-export type InboxAnswer = ({ delivered: true; via: string; unanswered?: string; inDoubt?: true } | { delivered: false; reason: string; refused?: string; held?: true }) & {
+export type InboxAnswer = (
+  | {
+      delivered: true;
+      via: string;
+      unanswered?: string;
+      inDoubt?: true;
+      /**
+       * The daemon on the child's machine typed the message into its pane,
+       * after its own pane gate (issue #828). `typedReason` says why that
+       * machine's session path did not take it.
+       */
+      typed?: true;
+      typedReason?: string;
+    }
+  | {
+      delivered: false;
+      reason: string;
+      refused?: string;
+      held?: true;
+      /** That machine ran the pane gate and refused, so its reason is the whole refusal a parent reads. */
+      paneRefused?: true;
+      /** herdr there failed after the gate, so the text may have reached the pane. */
+      typedInDoubt?: true;
+    }
+) & {
   /** What the daemon repaired on the way, for the caller's reply, such as a claim restored on the child's machine (issue #219). */
   note?: string;
 };
@@ -57,6 +80,13 @@ export interface InboxOptions {
    * for a banner or a first-run question (issue #459).
    */
   hold?: boolean;
+  /**
+   * The caller wants the message typed only into a pane at rest. On this
+   * machine the gate runs before typing, and on another machine the daemon
+   * there runs it: this one never types into a pane it does not own
+   * (issue #828).
+   */
+  expectIdle?: boolean;
 }
 
 /**
@@ -209,7 +239,13 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
   const brief = input.brief ? { brief: input.brief.n } : {};
   let reason = refusal;
   const fresh: NewMessage = { id, at, text, from: input.from, ...(input.brief ? { brief: input.brief.n } : {}) };
-  if (!refusal && input.inbox && !input.typed) {
+  // A harness with no session path still has a pane, and a message for a child
+  // on another machine takes the gate there, as a session message does
+  // (issue #828). A blocked child keeps the local path, which gives the parent
+  // the dialog rather than typing past it.
+  const entry = harnessFor(child.kind);
+  const relayInstead = input.expectIdle === true && hostOf(child) !== LOCAL_HOST && !!entry && entry.inbox.via === 'none' && refusal === entry.inbox.reason;
+  if ((!refusal || relayInstead) && input.inbox && !input.typed) {
     // Recorded before the push, so a read that comes back at once finds it.
     let sent!: ChildMessage;
     updateChild(parentId, child.id, (entry) => {
@@ -218,7 +254,10 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
     // A brief, and a notice that must never be typed, ask the session's machine
     // to keep the message for the session when it has not connected yet
     // (issue #459).
-    const pushed = input.inbox(parentId, child, { id, from: input.from, text, at }, input.brief || input.awaitSession ? { awaitSession: true, ...(input.brief || input.typing === false ? { hold: true } : {}) } : {}).catch((error: unknown): InboxAnswer => ({ delivered: false, reason: (error as Error).message }));
+    const pushed = input.inbox(parentId, child, { id, from: input.from, text, at }, {
+      ...(input.brief || input.awaitSession ? { awaitSession: true, ...(input.brief || input.typing === false ? { hold: true } : {}) } : {}),
+      ...(input.expectIdle ? { expectIdle: true } : {}),
+    }).catch((error: unknown): InboxAnswer => ({ delivered: false, reason: (error as Error).message }));
     let answer: InboxAnswer;
     try {
       answer = await (input.gone ? Promise.race([pushed, input.gone]) : pushed);
@@ -227,10 +266,26 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
       throw error;
     }
     if (answer.delivered) {
+      // The machine that owns the pane typed it there, after its own gate
+      // (issue #828): the record keeps that path and the reason it took.
+      if (answer.typed) {
+        const why = answer.typedReason ?? 'the machine that runs its pane typed it';
+        const message = update(parentId, child.id, sent, (entry) => messageTyped(entry, { id, at, text, ...(input.brief ? { brief: input.brief.n } : {}) }, why, { typed: true }));
+        return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${why.replace(/\.$/, '')}.` };
+      }
       const lost = answer.inDoubt ? (answer.unanswered ?? 'the relay lost the answer') : undefined;
       // A read that crossed back before this answer has settled the message, and every transition below then leaves it as read.
       const message = update(parentId, child.id, { ...sent, ...(answer.via ? { via: answer.via } : {}) }, (entry) => (lost ? relayAnswerLost(entry, id, lost) : answer.unanswered ? messageUnanswered(entry, id, answer.via, answer.unanswered) : messagePushed(entry, id, answer.via)));
       if (lost && phaseOf(message) === 'relay-in-doubt') {
+        // A message that asked for a pane at rest may have gone into the pane
+        // there, so this daemon typed nothing either way (issue #828).
+        if (input.expectIdle) {
+          return {
+            message,
+            unanswered: answer.unanswered,
+            text: `Sent ${child.name} message ${id}, but ${lost.replace(/[.\s]+$/, '')}, so Bellwether typed nothing here: the machine that runs its pane may have put it in the session or typed it into the pane, and a second copy would enter it twice. It asks that machine again once the relay is back, and the daemon there pushes the message only if it never did. agent_list shows the answer.`,
+          };
+        }
         return {
           message,
           unanswered: answer.unanswered,
@@ -282,6 +337,16 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
       const message = update(parentId, child.id, sent, (entry) => messageHeld(entry, id, why));
       return { message, unanswered: why, text: `${child.name}'s session did not take message ${id}, because ${why.replace(/\.$/, '')}. It is never typed, and its session is offered it when it next connects.` };
     }
+    // A message that asks for a pane at rest is typed by the machine that runs
+    // the pane, never by this one (issue #828). That machine's answer carries
+    // the refusal, and the record says the message was not delivered.
+    if (input.expectIdle && hostOf(child) !== LOCAL_HOST) {
+      const base = answer.paneRefused
+        ? reason
+        : `${child.name}'s pane is on machine ${hostOf(child)}, and Bellwether types there only through that machine's daemon, which answered: ${reason.replace(/[.\s]+$/, '')}.${answer.typedInDoubt ? '' : ' Nothing was typed.'}`;
+      const message = update(parentId, child.id, sent, (entry) => messageTyped(entry, { id, at, text, ...(input.brief ? { brief: input.brief.n } : {}) }, base, answer.typedInDoubt ? { inDoubt: base } : { refused: base }));
+      throw new PaneRefused(answer.typedInDoubt ? `${base} Bellwether cannot tell whether the text reached the pane, so message ${id} is recorded as typed in doubt.` : answer.paneRefused ? message.undelivered ?? base : `${base} Message ${id} is on the record as undelivered.`);
+    }
     // The fallback records a message of its own under the same id.
     updateChild(parentId, child.id, (entry) => messageDropped(entry, id));
   }
@@ -322,56 +387,25 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
     throw new PaneRefused(text);
   };
   try {
-    // TODO(api): herdr reports a pane's status and the agent in it, but not
-    // whether a dialog is up or what its input box holds. A `pane.screen`
-    // field carrying the dialog and the box state would retire this read, as
-    // quitHarness in pane-reuse.ts asks for the same thing. A pane whose state
-    // Bellwether cannot read is never typed into, on either path: it cannot
-    // tell whether a dialog waits there (issue #821).
-    const screen = await herdr.paneRead({ paneId: child.paneId, source: 'visible', lines: 40 }, input.signal).catch(
-      (error: Error): Screen => refuse(`Bellwether could not read the pane, so nothing was typed: ${error.message}`, `Bellwether could not read ${child.name}'s screen in pane ${child.paneId}, so it cannot tell whether a dialog or a draft is on it, and nothing was typed: ${error.message}. Message ${id} is on the record as undelivered.`),
-    );
-    // The screen decides before the status: herdr can report a child working
-    // while a dialog waits in its pane, and the tool description promises the
-    // dialog and its keys in that case (issue #821).
-    const dialog = detectModal({ plain: screen.plain, content: screen.content });
-    if (dialog) {
-      const why = `the child is on a dialog, and nothing was typed: ${dialog}`;
+    const gate = await paneGate({
+      herdr,
+      paneId: child.paneId,
+      ...(input.expectIdle ? { expectIdle: true } : {}),
+      fallbackStatus: child.lastStatus,
+      ...(child.lastBusyAt ? { lastBusyAt: child.lastBusyAt } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (!gate.atRest) {
+      const words = { name: child.name, paneId: child.paneId, messageId: id, ...(input.brief ? { brief: true } : {}) };
       // Pane feature: the parent's message found the child on a dialog, so the
       // parent sees the question and chooses the keys that answer it. This path
-      // never answers a dialog itself.
-      if (!input.brief) {
-        const message = typed({ refused: why });
-        return { message, text: `${child.name} is on a dialog in pane ${child.paneId}, so nothing was typed. The dialog:\n${shownScreen(screen)}\n\nThe message was not sent. Reply with agent_send keys, for example ["enter"] or ["down","enter"].` };
+      // never answers a dialog itself. A start's brief is refused outright,
+      // because a start never answers a dialog.
+      if (gate.refusal.kind === 'dialog' && !input.brief) {
+        const message = typed({ refused: gate.why });
+        return { message, text: paneRefusalText(gate.refusal, words) };
       }
-      refuse(why, `${child.name} is on a dialog in pane ${child.paneId}, so its brief was not typed. The dialog:\n${shownScreen(screen)}\n\nA start never answers a dialog, so nothing was typed.`);
-    }
-    // A draft is refused on either path: a message or a brief beside it would
-    // join a person's text.
-    if (screen.box?.state === 'DRAFT') {
-      refuse('its input box holds a draft nobody sent, so nothing was typed', `${child.name}'s input box in pane ${child.paneId} holds text nobody sent, so nothing was typed: a message beside a draft would join it. Read the pane with agent_read, and send once its box is empty. Message ${id} is on the record as undelivered.`);
-    }
-    if (input.expectIdle) {
-      // The record's status names the turn a watcher last heard about, and
-      // herdr's own answer may be newer, so a pane herdr does not list falls
-      // back to the record rather than to "idle".
-      const status = (await statusOf(herdr, child.paneId, input.signal).catch(() => undefined)) ?? child.lastStatus;
-      if (status === 'working') {
-        refuse(`herdr reports the child working, so nothing was typed`, `${child.name} is working in pane ${child.paneId}, so nothing was typed: a running turn is not one to cut into, and it has been quiet for ${quietAge(child.lastBusyAt, Date.now())}. Message ${id} is on the record as undelivered. Send it again once the turn ends.`);
-      }
-      // A child herdr reports `blocked`, or reports nothing about, has no pane
-      // this path may type into: the dialog itself was the case above.
-      if (status !== 'idle' && status !== 'done') {
-        refuse(`herdr reports the child ${status}, so nothing was typed`, `${child.name} is ${status}, so Bellwether cannot tell that its input box waits at the end of a turn, and nothing was typed. Read the pane with agent_read, and send once it reads idle. Message ${id} is on the record as undelivered.`);
-      }
-      // The rule is an idle child with an empty input box: a suggestion the
-      // harness drew faint (GHOST) is nobody's text, and a box Bellwether
-      // cannot read is no proof that the pane waits at a prompt. A start's
-      // brief leaves `expectIdle` out, because a pane it just opened may not
-      // show its box yet (issue #821).
-      if (screen.box?.state !== 'EMPTY' && screen.box?.state !== 'GHOST') {
-        refuse(`its screen shows no empty input box, so nothing was typed`, `${child.name}'s screen in pane ${child.paneId} shows no input box Bellwether can read as empty, and herdr reports it ${status}, so nothing was typed: only a child at rest with an empty input box takes a message. Read the pane with agent_read, and send once its box reads empty. Message ${id} is on the record as undelivered.`);
-      }
+      refuse(gate.why, paneRefusalText(gate.refusal, words));
     }
     return await typeAfterGate(input, id, at, reason, typed);
   } catch (error) {

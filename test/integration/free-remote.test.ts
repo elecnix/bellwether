@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { spoolPath } from '../../src/core/paths.ts';
+import { adoptionClaim } from '../../src/core/adopt.ts';
 import { readPeerBook } from '../../src/core/peers.ts';
 import { emptyParent, listParents, mutateParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, listRelayRecords, readRelayRecord, saveRelayRecord } from '../../src/core/relay-records.ts';
@@ -799,7 +800,7 @@ test('a former parent\'s message to a freed peer that the far machine no longer 
   assert.equal(child.messages.filter((message) => message.text === 'Anyone there?').length, 0, 'the message never arrived');
 });
 
-test('a freed peer takes its pair\'s message when the record on its machine survives and names another parent (issue #829)', async (t) => {
+test('a freed peer takes its pair\'s message when its record survives under another parent and still carries the freeing (issue #829)', async (t) => {
   const space = await room(t);
   const child = await farSession(t, space);
   await space.parent.tool('agent_free', { child: NAME });
@@ -808,7 +809,8 @@ test('a freed peer takes its pair\'s message when the record on its machine surv
   // The record survives the freeing, and a later adoption on that machine
   // writes its parent there, as a claim on the pane does. The pair's book is
   // then the only part that still names the pair, and its token is what the
-  // message carries.
+  // message carries. This record still carries the freeing, so this case
+  // exercises that clause; the third-party case below exercises the other.
   const other = parentId('claude-code', 'another-session-there');
   inHome(space.childHome, () => {
     const record = readRelayRecord(CHILD_ID);
@@ -820,4 +822,66 @@ test('a freed peer takes its pair\'s message when the record on its machine surv
   assert.match(sent, /first-mate's session took it/, sent);
   await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still the far build?'));
   assert.deepEqual(space.far.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing was typed into the far pane');
+});
+
+test('a former parent reaches a freed child through the pair book when a third party adopts the pane (issue #829)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+  // Another parent there adopts the freed pane. Its claim writes a live record
+  // under that parent and leaves the pair's book alone, which is what a third
+  // party's adoption does.
+  const other = parentId('claude-code', 'a-third-party-there');
+  const adopted = await space.links.adopt(space.host, adoptionClaim(other, { id: CHILD_ID, name: NAME, kind: 'claude', paneId: PANE, session: { kind: 'id', value: SESSION } }));
+  assert.equal(adopted.held, false, 'the third party took the freed pane');
+  assert.equal(inHome(space.childHome, () => readRelayRecord(CHILD_ID))?.parentId, other, 'the record names the third party now');
+  assert.ok(inHome(space.childHome, () => readPeerBook(CHILD_ID))?.peers.some((peer) => peer.address === PARENT_ID), 'the third-party adoption keeps the pair');
+
+  // The record names another parent and holds no freeing, so the book is the
+  // only part that still admits the pair.
+  const sent = await space.parent.tool('peer_send', { to: CHILD_ID, text: 'Still yours?' });
+  assert.match(sent, /first-mate's session took it/, sent);
+  await until('the message on the far machine', () => child.messages.find((message) => message.text === 'Still yours?'));
+});
+
+test('a former parent that adopts its freed child back ends the pair, and its old token no longer reaches it (issue #829)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+  assert.ok(inHome(space.childHome, () => readPeerBook(CHILD_ID))?.peers.some((peer) => peer.address === PARENT_ID && peer.relation === 'former-parent'), 'the freeing leaves the pair in the child\'s book');
+  const token = readPeerBook(PARENT_ID)?.peers.find((peer) => peer.address === CHILD_ID)?.token;
+  assert.ok(token, 'the freeing gives the parent the pair token');
+
+  // The freeing ended the ownership, not the session, and its former parent
+  // takes the pane back.
+  const back = await space.parent.tool('agent_adopt', { target: `child-box:${PANE}` });
+  assert.match(back, /Adopted/, back);
+  const book = inHome(space.childHome, () => readPeerBook(CHILD_ID));
+  assert.ok(book?.freed, 'the freeing itself stays in the book');
+  assert.equal(book?.peers.some((peer) => peer.address === PARENT_ID), false, 'the former parent left the book when it adopted its child back');
+
+  // The pair's old token no longer reaches the child, on its own book or on the caller's.
+  const refused = await space.links.message(space.host, PARENT_ID, CHILD_ID, { id: 'm-829-old-pair', from: 'the-parent', text: 'From the old pair.', at: new Date().toISOString() }, { peer: { from: PARENT_ID, token } });
+  assert.equal(refused.delivered, false, 'the ended pair still reached the child');
+  assert.match(!refused.delivered ? refused.reason : '', /holds no address|does not match|no peer record/, JSON.stringify(refused));
+});
+
+test('a message without a token to a child a third party adopted answers unheld, and never names a freeing that did not happen (issue #829)', async (t) => {
+  const space = await room(t);
+  const child = await farSession(t, space);
+  await space.parent.tool('agent_free', { child: NAME });
+  await until('the freeing notice on the far machine', () => child.messages.find((message) => /freed/.test(message.text)));
+  const other = parentId('claude-code', 'a-third-party-there');
+  await space.links.adopt(space.host, adoptionClaim(other, { id: CHILD_ID, name: NAME, kind: 'claude', paneId: PANE, session: { kind: 'id', value: SESSION } }));
+
+  // No pair's token, and the freed book still sits beside a live record that
+  // names another parent. That record holds no freeing, so the answer is the
+  // unheld one.
+  const answer = await space.links.message(space.host, PARENT_ID, CHILD_ID, { id: 'm-829-no-token', from: 'the-parent', text: 'No token.', at: new Date().toISOString() });
+  assert.ok(!answer.delivered && answer.unheld === true, `a foreign record with no token is unheld: ${JSON.stringify(answer)}`);
+  const reason = !answer.delivered ? answer.reason : '';
+  assert.match(reason, /this machine holds no running child/, reason);
+  assert.doesNotMatch(reason, /was freed at undefined/, reason);
 });

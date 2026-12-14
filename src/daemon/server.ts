@@ -89,7 +89,7 @@ import { respawnLine } from '../core/schedule-leave.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
-import { addPeer, findPeer, peerBookHolding, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
+import { addPeer, findPeer, peerBookHolding, forgetFormerParent, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
 import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
@@ -1129,7 +1129,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!held && !book) return Promise.resolve({ delivered: false, unheld: true, reason: linkedRefusal ?? `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
     // A freed child takes a message only from a peer whose token its record keeps (issue #262).
     if (!held || freed || request.peer) {
-      if (!request.peer) return Promise.resolve({ delivered: false, reason: `${record?.name ?? request.childId} was freed at ${record?.freed?.at}, so a message to it needs the token of a pair it belongs to` });
+      if (!request.peer) {
+        // A record that names another parent without a freeing is no evidence
+        // that the child was freed, so the answer is the unheld one (issue #829).
+        if (!freed) return Promise.resolve({ delivered: false, unheld: true, reason: linkedRefusal ?? `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
+        return Promise.resolve({ delivered: false, reason: `${record?.name ?? request.childId} was freed at ${record?.freed?.at}, so a message to it needs the token of a pair it belongs to` });
+      }
       try {
         verifyPeer(request.childId, request.peer.from, request.peer.token);
       } catch (error) {
@@ -2794,7 +2799,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           // A session another parent freed keeps the address its adapter already names, so a report it sends under
           // that id reaches the adopter from the instant of the adoption (issue #600).
-          const freed = request.session && !localParentOf(request.childId) ? freedBookOfSession(request.session)?.address : undefined;
+          const freedBook = request.session ? freedBookOfSession(request.session) : undefined;
+          // The former parent, before the claim overwrites the record: the
+          // record's own parent, or the freeing's when the record is gone
+          // (issue #829).
+          const before = request.session ? readRelayRecord(request.childId) : undefined;
+          const former = before?.parentId ?? freedBook?.freed?.by;
+          const freed = request.session && !localParentOf(request.childId) ? freedBook?.address : undefined;
           const claimFor = (childId: string, deadHolder = false) => claimPane({ parentId: request.parentId, childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) }, new Date(), deadHolder ? { deadLocalHolder: true } : {});
           // A parent here that ended without retiring keeps the child alive to a session nobody can reach. This
           // machine is the one that knows whether it still runs, so it answers for the pane: a dead holder's child
@@ -2814,6 +2825,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             }
           }
           answer ??= claimFor(freed ?? request.childId);
+          // A former parent that adopts its freed child back ends the pair, so
+          // its former-parent entry leaves the child's book, while the peer
+          // links and the freeing itself stay. Any other adopter keeps the
+          // pair, and the book still carries its messages (issue #829).
+          if (freedBook && former === request.parentId) {
+            forgetFormerParent(freedBook.address, request.parentId);
+            log(`relay-adopt: pane ${request.paneId}: ${request.parentId} adopts back child ${answer.childId}, so its former-parent entry leaves ${freedBook.address}'s book`);
+          }
           log(`relay-adopt: pane ${request.paneId} ${answer.held ? 'was already' : 'is now'} a child of ${request.parentId} on another machine, as ${answer.childId}`);
           // The adopted session's adapter, when one is connected here, now answers to that parent.
           pushTools();

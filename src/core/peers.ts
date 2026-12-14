@@ -288,6 +288,22 @@ export function unlinkPeer(owner: string, peer: string): PeerBook | undefined {
   return savePeerBook(book);
 }
 
+/**
+ * Drop one former parent from a freed child's book, and keep the pair's peer
+ * links, the other parents' entries and the freeing itself (issue #829). A
+ * former parent that adopts its freed child back ends the pair, so its old
+ * token no longer reaches the child. A third party that adopts the pane keeps
+ * the pair, and this leaves its entry alone.
+ */
+export function forgetFormerParent(owner: string, parent: string): PeerBook | undefined {
+  const book = readPeerBook(owner);
+  if (!book) return undefined;
+  const kept = book.peers.filter((entry) => !(entry.address === parent && entry.relation === 'former-parent'));
+  if (kept.length === book.peers.length) return book;
+  book.peers = kept;
+  return savePeerBook(book);
+}
+
 /** Whether two tokens match, in time that does not depend on where they differ. */
 export function tokensMatch(given: string, kept: string): boolean {
   const a = Buffer.from(given, 'utf8');

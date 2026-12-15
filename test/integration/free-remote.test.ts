@@ -914,3 +914,17 @@ test('a message without a token to a child a third party adopted answers unheld,
   assert.match(reason, /this machine holds no running child/, reason);
   assert.doesNotMatch(reason, /was freed at undefined/, reason);
 });
+
+test('search_agent finds a session on the far machine that no record names, by the handle its transcript there starts with (issue #838)', async (t) => {
+  // The transcript sits on the far machine only; herdr there reports its path as the session, as it does for a session started by hand.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-far-handle-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const transcript = path.join(dir, 'd0c5e55e-0000-4000-8000-00000000f00d.jsonl');
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'SessionStart hook additional context: Your agent handle is cc-example-crane-73.' } })}\n`);
+  const space = await room(t, false, 'id', [{ paneId: 'w1:p9', name: 'stray', session: transcript }, { paneId: 'w1:p10', name: 'cc-example-heron-11' }]);
+  const found = await space.parent.tool('search_agent', { query: 'cc-example-crane-73' });
+  assert.match(found, /^1 of \d+ live agents match "cc-example-crane-73":/, found);
+  assert.match(found, /1\. stray .*on machine child-box {2}pane w1:p9/, found);
+  assert.match(found, /handle cc-example-crane-73/, found);
+  assert.doesNotMatch(found, /cc-example-heron-11/, 'an agent that shares only the handle\'s prefix does not match');
+});

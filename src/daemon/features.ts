@@ -679,6 +679,12 @@ const BASE: readonly Feature[] = [
     'gateway': "A session's adapter says which gateway its model requests go through now, as when pi changes model.",
     'relay-gateways': "A parent's agent_list asks the daemon on a child's machine which gateway each child there reports.",
   }, [815]),
+  // search_agent finds a session by its signing handle on every machine,
+  // whether or not a record names it (issue #838). A far daemon that predates
+  // the request is named in the reply as one that gave no handles.
+  ...brought('request', 6, '0.1.39', {
+    'relay-search-handles': "A parent's search_agent asks the daemon on another machine for the signing handle each live session there starts its transcript with.",
+  }),
   // A child that crosses machines takes its own child list with it (issue
   // #817). A daemon that predates the request answers unknown_type, and the
   // crossing of a child that has children is refused before anything moves.

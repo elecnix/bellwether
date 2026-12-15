@@ -94,6 +94,8 @@ Give `search_agent` keywords in `query`, and it returns the live agents that mat
 
 For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
 
+A session started by hand has no record, so Bellwether reads its handle from the transcript of the session herdr reports. The machine that runs the session reads it there, and a saved machine's daemon sends back the handle alone over the relay connection. A machine whose daemon cannot answer is named at the end of the reply, and its agents still match on every other field.
+
 Only Claude Code and pi inject that line. A missing or unreadable transcript, or one without the line, leaves the handle out; Bellwether never infers one from a name, a tab label or the environment.
 
 The ranking is BM25 over these fields, with a weight for each:
@@ -108,7 +110,7 @@ The ranking is BM25 over these fields, with a weight for each:
 | machine | 1 | `local`, or the saved machine's label |
 | kind | 0.5 | the harness, and the terminal title |
 
-A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id or a session id, only that agent matches, and its parts do not also match other agents that share them. Equal scores sort this machine first, then by machine and pane.
+A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id, a session id or a signing handle, only that agent matches, and its parts do not also match other agents that share them. A query word that holds a dash, a dot or an underscore and matches no whole value matches only an agent that has every one of its parts, so a handle that no agent carries does not match each agent whose name shares its `cc` prefix. Equal scores sort this machine first, then by machine and pane.
 
 Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Each result then states how the caller can contact the agent:
 

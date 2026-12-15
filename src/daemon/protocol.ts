@@ -1,6 +1,7 @@
 // The daemon protocol: one request per line, JSON, on a local socket. The
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
+import { parseHandleAsks, type HandleAsk } from '../core/session-handles.ts';
 import type { TreeRequest } from '../core/child-tree.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import type { HerdrLocation } from '../core/herdr-bin.ts';
@@ -273,6 +274,17 @@ export interface RelayGatewaysRequest {
   type: 'relay-gateways';
   id: string;
   childIds: string[];
+}
+
+/**
+ * From a parent's daemon on another machine: the signing handle each listed
+ * session's transcript here starts with, for search_agent (issue #838). The
+ * answer holds handles alone, never other transcript text.
+ */
+export interface RelaySearchHandlesRequest {
+  type: 'relay-search-handles';
+  id: string;
+  asks: HandleAsk[];
 }
 
 export interface HelloRequest {
@@ -1360,7 +1372,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1416,6 +1428,7 @@ export const REQUEST_TYPES = [
   'relay-depth',
   'relay-departure',
   'relay-gateways',
+  'relay-search-handles',
   'watch-remove',
   'cron',
   'relay-register',
@@ -1991,6 +2004,11 @@ export function parseRequest(line: string): DaemonRequest {
       const childIds = Array.isArray(value['childIds']) ? value['childIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       if (!id) throw new ProtocolError('invalid_relay_gateways', 'a relay-gateways request needs an id');
       return { type: 'relay-gateways', id, childIds };
+    }
+    case 'relay-search-handles': {
+      const id = text(value['id']);
+      if (!id) throw new ProtocolError('invalid_relay_search_handles', 'a relay-search-handles request needs an id');
+      return { type: 'relay-search-handles', id, asks: parseHandleAsks(Array.isArray(value['asks']) ? value['asks'] : []) };
     }
     case 'receipt': {
       const receipts = Array.isArray(value['receipts']) ? value['receipts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];

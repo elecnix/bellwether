@@ -7,6 +7,7 @@
 // The child gets no address to call back on, because the parent's daemon
 // connects to it. Reading the child's last message goes over that same
 // connection, which the daemon's relay links hold.
+import type { HandleAsk } from './session-handles.ts';
 import type { GatewayReport } from './gateway.ts';
 import { DEFAULT_INACTIVE_MS } from './inactivity.ts';
 import { heldByAdoption, reclaimsFarRecord } from './authority.ts';
@@ -90,6 +91,8 @@ export interface RemoteOps {
   cleanup(child: ChildRecord): Promise<void>;
   /** The child's last assistant message, read on its own machine, or undefined when it has none. */
   lastMessage(child: ChildRecord): Promise<string | undefined>;
+  /** The signing handle each listed session's transcript starts with, read on that machine and keyed by session (issue #838). */
+  handles?(host: string, asks: HandleAsk[], timeoutMs: number): Promise<Record<string, string>>;
   /** The gateway each of these children's sessions on a machine reports (issue #813). */
   gateways?(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>>;
   /** Ask the pane's machine to record an adoption, or say who already watches the pane there. Absent when the session holds no relay. */
@@ -194,6 +197,8 @@ export function installedThere(registration: Pick<RemoteRegistration, 'version' 
 /** Reads a remote child's transcript over the connection its machine already has open. */
 export interface RemoteReader {
   lastMessage(child: ChildRecord): Promise<string | undefined>;
+  /** Ask a machine for the signing handles of its own sessions, over the same connection (issue #838). */
+  searchHandles?(host: string, asks: HandleAsk[], timeoutMs: number): Promise<Record<string, string>>;
   /** Ask a machine which gateways its children's sessions report, over the same connection. */
   gateways?(host: string, childIds: string[], timeoutMs: number): Promise<Record<string, GatewayReport>>;
   /** Record an adoption on the pane's machine, over the same connection. */
@@ -326,6 +331,10 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
     async lastMessage(child) {
       if (!reader) throw new Error(`this session holds no connection to machine ${child.host}`);
       return reader.lastMessage(child);
+    },
+    async handles(host, asks, timeoutMs) {
+      if (!reader?.searchHandles) throw new Error(`this session holds no connection to machine ${host}`);
+      return reader.searchHandles(host, asks, timeoutMs);
     },
     async gateways(host, childIds, timeoutMs) {
       if (!reader?.gateways) throw new Error(`this session holds no connection to machine ${host}`);

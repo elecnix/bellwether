@@ -76,6 +76,7 @@ import { KnowledgeRefused, checkKnowledgeShape } from '../core/knowledge-shape.t
 import { knowledgeTarget, resumeKnowledgeHere, resumeKnowledgeThere, type KnowledgeResumeRequest } from '../core/knowledge-resume.ts';
 import { cardOfSession, parentRelater } from '../core/knowledge-lineage.ts';
 import { knowledgeKey, knowledgeName, type KnowledgeEntry } from '../core/knowledge.ts';
+import { handlesHere, type HandleAsk } from '../core/session-handles.ts';
 import { SEARCH_AGENT_EMPTY, SEARCH_AGENT_TOOL, describeSearch, gatherAgents, rankAgents, type HerdrListing } from '../core/agent-search.ts';
 import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
@@ -207,6 +208,19 @@ async function herdrListing(ctx: ToolContext, host: string): Promise<HerdrListin
     client.workspaceList(signal),
   ]);
   return { agents, tabs, workspaces };
+}
+
+/**
+ * The signing handles of the listed sessions on one machine, read from their
+ * transcripts there (issue #838). This machine reads its own. A saved
+ * machine's daemon answers `relay-search-handles` over the relay connection,
+ * under the search's deadline, and one that cannot is named in the reply
+ * while its agents are still found by everything else.
+ */
+function searchHandles(ctx: ToolContext, host: string, asks: HandleAsk[]): Promise<Record<string, string>> {
+  if (host === LOCAL_HOST) return Promise.resolve(handlesHere(asks));
+  if (!ctx.remote?.handles) return Promise.reject(new Error(`this session holds no relay connection to machine ${host}`));
+  return ctx.remote.handles(host, asks, SEARCH_HOST_MS);
 }
 
 const optionalString = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
@@ -894,7 +908,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // A machine list that fails leaves this machine to search, and the reply says so.
     let hostsError: string | undefined;
     const hosts = ctx.knownHosts ? await ctx.knownHosts().catch((error: unknown) => { hostsError = (error as Error).message; return [LOCAL_HOST]; }) : [LOCAL_HOST];
-    const gathered = await gatherAgents({ hosts, herdr: (host) => herdrListing(ctx, host), parents: listParents(), knowledge: store().knowledgeEntries(), caller: { ...(record ? { record } : {}), ...(ownBook ? { book: ownBook.book } : {}) } }, machine ? { machine } : {});
+    const gathered = await gatherAgents({ hosts, herdr: (host) => herdrListing(ctx, host), parents: listParents(), knowledge: store().knowledgeEntries(), caller: { ...(record ? { record } : {}), ...(ownBook ? { book: ownBook.book } : {}) }, handles: (host, asks) => searchHandles(ctx, host, asks) }, machine ? { machine } : {});
     const text = describeSearch(query, rankAgents(gathered.agents, query), gathered, limit);
     return hostsError ? `${text}\n\nOnly this machine was searched, because herdr could not list the saved machines: ${hostsError}` : text;
   }

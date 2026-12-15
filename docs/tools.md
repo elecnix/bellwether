@@ -115,8 +115,10 @@ Each result lists the agent's name, harness, status, machine, pane, tab label, s
 - `this is you`, for the calling session;
 - `your child`, with its child id, which `agent_send` and `agent_read` take;
 - `your peer`, with the address `peer_send` takes;
-- neither, naming the session whose registry holds it as a child, so the caller asks that session;
-- neither, with no session holding it, and the target `agent_adopt` takes.
+- neither, naming the session whose registry holds it as a child, with the `agent_peer` call that asks the agent to link. `peer_send` reaches the agent once it accepts;
+- neither, with no session holding it, with that same `agent_peer` call, and the target `agent_adopt` takes to make it the caller's child.
+
+[liberation.md](liberation.md#asking-to-link) gives the request, the answer and the limits on asking again.
 
 `search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. Bellwether names a machine that does not answer within 8 s at the end of the reply, and it keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
 

@@ -78,6 +78,119 @@ export interface FreedSelf {
   askedBy?: 'child';
 }
 
+/**
+ * A request to link that waits for the other side's answer (issue #836). An
+ * ask never reaches `peers`, so no reader of a link can take one for a link:
+ * no token goes with it, and peer_send refuses its address until the target
+ * accepts.
+ */
+export interface PeerAsk {
+  /** `out` on the asker's book, `in` on the target's. */
+  direction: 'in' | 'out';
+  /** The other side's address. */
+  address: string;
+  /** What the other side is called. */
+  name: string;
+  kind?: string;
+  /**
+   * Where the other side runs, as this machine names it. An inbound ask from
+   * a session on another machine leaves it out, because that machine dialed
+   * this one and the answer waits in this machine's relay outbox.
+   */
+  host?: string;
+  /** For an inbound ask: the asker's registry id, whose daemon collects the answer. */
+  registryId?: string;
+  reason?: string;
+  /** When the asker asked. */
+  at: string;
+  state: 'waiting' | 'declined';
+  /** When the target declined. */
+  answeredAt?: string;
+}
+
+/**
+ * How long an ask without an answer waits, and how long a decline stands,
+ * before the asker may ask that target again (issue #836).
+ */
+export const PEER_ASK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a book keeps a request after it lapsed, so an acceptance the
+ * target made inside the window still finds it when it crosses the relay
+ * late (issue #836). The relay link to the target's machine stays open for as
+ * long.
+ */
+export const PEER_ASK_GRACE_MS = PEER_ASK_WINDOW_MS;
+
+/** How many asks without an answer one session may keep at a time (issue #836). */
+export const PEER_ASKS_WAITING_MAX = 5;
+
+/** Where an ask stands now: waiting, declined inside the window, or lapsed, which counts as no ask at all. */
+export function askStanding(ask: PeerAsk, now: number = Date.now()): 'waiting' | 'declined' | 'lapsed' {
+  const since = Date.parse(ask.state === 'declined' ? ask.answeredAt ?? ask.at : ask.at);
+  if (!Number.isFinite(since) || now - since >= PEER_ASK_WINDOW_MS) return 'lapsed';
+  return ask.state;
+}
+
+/** When the window of an ask ends, after which the asker may ask again. */
+export function askWindowEnds(ask: PeerAsk): string {
+  const since = Date.parse(ask.state === 'declined' ? ask.answeredAt ?? ask.at : ask.at);
+  return new Date((Number.isFinite(since) ? since : 0) + PEER_ASK_WINDOW_MS).toISOString();
+}
+
+/** Whether a book still keeps an ask: inside its window, or a waiting one inside the grace after it, which a late answer may still settle. */
+export function askKept(ask: PeerAsk, now: number = Date.now()): boolean {
+  if (askStanding(ask, now) !== 'lapsed') return true;
+  return ask.state === 'waiting' && now - Date.parse(ask.at) < PEER_ASK_WINDOW_MS + PEER_ASK_GRACE_MS;
+}
+
+/** Whether an answer made at `at` falls inside the window of the request it answers. */
+export function answerInWindow(ask: PeerAsk, at: string): boolean {
+  const asked = Date.parse(ask.at);
+  const answered = Date.parse(at);
+  return Number.isFinite(asked) && Number.isFinite(answered) && answered - asked < PEER_ASK_WINDOW_MS;
+}
+
+/** The ask a book keeps in one direction for an address, unless it lapsed. */
+export function findAsk(book: PeerBook | undefined, direction: PeerAsk['direction'], to: string, now: number = Date.now()): PeerAsk | undefined {
+  return (book?.asks ?? []).find((ask) => ask.direction === direction && ask.address === to && askStanding(ask, now) !== 'lapsed');
+}
+
+/**
+ * The asks a book keeps in one direction under a name, unless they lapsed. A
+ * caller that names an asker by name gets the one ask, and a refusal when two
+ * share the name (issue #836).
+ */
+export function asksNamed(book: PeerBook | undefined, direction: PeerAsk['direction'], name: string, now: number = Date.now()): PeerAsk[] {
+  return (book?.asks ?? []).filter((ask) => ask.direction === direction && ask.name === name && askStanding(ask, now) !== 'lapsed');
+}
+
+function onlyOne<T>(list: readonly T[]): T | undefined {
+  return list.length === 1 ? list[0] : undefined;
+}
+
+/** How many of a book's own asks wait for an answer. */
+export function asksWaiting(book: PeerBook | undefined, now: number = Date.now()): number {
+  return (book?.asks ?? []).filter((ask) => ask.direction === 'out' && askStanding(ask, now) === 'waiting').length;
+}
+
+/** Write one ask into an owner's book, in place of any ask that book keeps in the same direction for that address, and drop every lapsed one. */
+export function putAsk(owner: { address: string; name: string }, ask: PeerAsk, now: number = Date.now()): PeerBook {
+  const book = readPeerBook(owner.address) ?? { schema: PEER_SCHEMA, address: owner.address, name: owner.name, peers: [], updatedAt: '' };
+  book.asks = [...(book.asks ?? []).filter((each) => askKept(each, now) && !(each.direction === ask.direction && each.address === ask.address)), ask];
+  return savePeerBook(book);
+}
+
+/** Drop an owner's ask in one direction for an address, once a link or an answer settles it. */
+export function dropAsk(owner: string, direction: PeerAsk['direction'], address: string): PeerBook | undefined {
+  const book = readPeerBook(owner);
+  if (!book?.asks) return book;
+  const kept = book.asks.filter((ask) => !(ask.direction === direction && ask.address === address));
+  if (kept.length === book.asks.length) return book;
+  book.asks = kept;
+  return savePeerBook(book);
+}
+
 export interface PeerBook {
   schema: number;
   /** The owner's own address. */
@@ -86,6 +199,8 @@ export interface PeerBook {
   /** Set on a freed agent's book. */
   freed?: FreedSelf;
   peers: PeerEntry[];
+  /** Requests to link that wait for an answer, and declines inside their window (issue #836). */
+  asks?: PeerAsk[];
   updatedAt: string;
 }
 
@@ -107,7 +222,7 @@ export function readPeerBook(address: string): PeerBook | undefined {
 /** The book a file holds, once its required fields are there. A file that parses as none of that is no book. */
 function normalizePeerBook(parsed: Partial<PeerBook> | undefined): PeerBook | undefined {
   if (!parsed || typeof parsed.address !== 'string' || !Array.isArray(parsed.peers)) return undefined;
-  return { schema: parsed.schema ?? PEER_SCHEMA, address: parsed.address, name: parsed.name ?? parsed.address, peers: parsed.peers, updatedAt: parsed.updatedAt ?? '', ...(parsed.freed ? { freed: parsed.freed } : {}) };
+  return { schema: parsed.schema ?? PEER_SCHEMA, address: parsed.address, name: parsed.name ?? parsed.address, peers: parsed.peers, updatedAt: parsed.updatedAt ?? '', ...(parsed.freed ? { freed: parsed.freed } : {}), ...(Array.isArray(parsed.asks) && parsed.asks.length ? { asks: parsed.asks } : {}) };
 }
 
 /** Write atomically with mode 0600: the file holds tokens. */
@@ -269,6 +384,11 @@ export function peerBookHolding(addresses: readonly (string | undefined)[], to: 
 
 /** The refusal for an address the caller does not hold, naming only the caller's own contacts. */
 export function unknownPeer(book: PeerBook | undefined, to: string): string {
+  const out = findAsk(book, 'out', to) ?? onlyOne(asksNamed(book, 'out', to));
+  if (out?.state === 'waiting') return `You asked ${out.name} (${out.address}) to link at ${out.at}, and it has not answered, so nothing from you reaches it yet. Bellwether tells you once it accepts or declines.`;
+  if (out?.state === 'declined') return `${out.name} (${out.address}) declined your link request at ${out.answeredAt ?? out.at}, so nothing from you reaches it. Bellwether refuses a new request before ${askWindowEnds(out)}.`;
+  const inbound = findAsk(book, 'in', to) ?? onlyOne(asksNamed(book, 'in', to));
+  if (inbound) return `${inbound.name} asked to link with you at ${inbound.at}, and you have not accepted, so the two of you are not peers yet. Accept with agent_peer target=${inbound.address}, then send again.`;
   if (!book?.peers.length) return `You hold no address "${to}". You hold no peer addresses: an address comes only from a freeing, which gives a parent and its freed child each other's, or from agent_peer, which links two running sessions.`;
   const contacts = book.peers.map((peer) => `${peer.name} (${peer.address})`).join(', ');
   return `You hold no address "${to}". An address comes only from the party that holds it, and your contacts: ${contacts}.`;

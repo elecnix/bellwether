@@ -358,10 +358,13 @@ function reachLine(agent: AgentFacts): string {
       return `reach: your child ${agent.reach.name} (${agent.reach.childId}); agent_send and agent_read take it`;
     case 'peer':
       return `reach: your peer ${agent.reach.name} at address ${agent.reach.address}; peer_send takes it`;
-    case 'none':
+    case 'none': {
+      // The call that asks the agent to link: it reads the caller's name and reason once, and peer_send reaches it once it accepts (issue #836).
+      const ask = `agent_peer target=${agent.paneId}${agent.host === LOCAL_HOST ? '' : ` machine=${agent.host}`} reason="..."`;
       return agent.reach.heldBy
-        ? `reach: neither your child nor your peer; session ${agent.reach.heldBy} holds it as its child, so ask that session`
-        : `reach: neither your child nor your peer, and no session here holds it; agent_adopt takes it with target ${agent.paneId}${machine}`;
+        ? `reach: neither your child nor your peer; session ${agent.reach.heldBy} holds it as its child. ${ask} asks it to link, and peer_send reaches it once it accepts`
+        : `reach: neither your child nor your peer, and no session here holds it. ${ask} asks it to link, and peer_send reaches it once it accepts; agent_adopt takes it as your child with target ${agent.paneId}${machine}`;
+    }
   }
 }
 

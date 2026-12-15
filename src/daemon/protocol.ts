@@ -694,6 +694,8 @@ export interface RelayPeerRequest {
   paneId: string;
   session: string;
   paneName?: string;
+  /** Set when the caller holds the target, or keeps a link with it, so the target's consent is not asked (issue #836). */
+  held?: boolean;
 }
 
 /**
@@ -1784,9 +1786,12 @@ export interface RelayReport {
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
    * the message id. The parent's daemon checks the token against the record
-   * it keeps for the child before the message reaches the session.
+   * it keeps for the child before the message reaches the session. With
+   * `answer`, it is a target's answer to a link request from a session on
+   * that daemon's machine (issue #836): the token on acceptance, when, and
+   * `askedAt`, the time of the request it answers, so only that request takes it.
    */
-  peer?: { to: string; token: string; id: string; name: string; kind: string };
+  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string; askedAt?: string };
   /**
    * Set on an entry that asks the daemon holding the child's record to free it,
    * at the child's own request. Added on protocol 5: a daemon on 4 or older
@@ -2178,7 +2183,7 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId || !by || !at || !paneId || !session) throw new ProtocolError('invalid_peer', 'a relay peer link needs an id, the caller\'s registry id and address, a time, and the pane and session of the target');
       const reason = text(value['reason']);
       const paneName = text(value['paneName']);
-      return { type: 'relay-peer', id, parentId, by, byName: text(value['byName']) || by, byKind: text(value['byKind']) || 'agent', ...(token ? { token } : {}), at, paneId, session, ...(reason ? { reason } : {}), ...(paneName ? { paneName } : {}) };
+      return { type: 'relay-peer', id, parentId, by, byName: text(value['byName']) || by, byKind: text(value['byKind']) || 'agent', ...(token ? { token } : {}), at, paneId, session, ...(reason ? { reason } : {}), ...(paneName ? { paneName } : {}), ...(value['held'] === true ? { held: true } : {}) };
     }
     case 'relay-give': {
       const id = text(value['id']);

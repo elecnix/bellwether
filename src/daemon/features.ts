@@ -57,6 +57,9 @@ const PR_FAR_ENDS = 783;
 /** The pull request that has the daemon on a child's machine gate a parent's message before typing it (issue #828). */
 const PR_RELAY_PANE_GATE = 831;
 
+/** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
+const PR_PEER_CONSENT = 839;
+
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
 
@@ -728,6 +731,14 @@ const BASE: readonly Feature[] = [
   // machine's daemon, after the same pane gate as a local one (issue #828). A
   // daemon that predates the field never proves its pane is at rest, and the
   // parent types nothing in its place.
+  // agent_peer asks a session that the caller neither holds nor is held by,
+  // and links once that session accepts (issue #836). A daemon from before
+  // answers a probe without the consent marker and would link at once on the
+  // write, so the caller stops after the probe and names this release.
+  ...brought('argument', 6, '0.1.39', {
+    'agent_peer.decline': 'A session declines a link request another session made of it, and the asker hears once and may not ask again for 24 hours.',
+    'relay-peer.consent': "The daemon on a far target's machine records a link request there in place of a link, and the target's answer crosses back through that machine's relay outbox.",
+  }, [PR_PEER_CONSENT]),
   ...brought('argument', 6, '0.1.39', {
     'relay-message.expectIdle': "The daemon on a child's machine types a parent's message into the child's pane only when its own herdr reports the pane at rest, and answers a refusal instead of letting the parent type.",
   }, [PR_RELAY_PANE_GATE]),

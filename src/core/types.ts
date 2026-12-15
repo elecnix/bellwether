@@ -362,6 +362,13 @@ export interface RestartStall {
 }
 
 /** What the parent is told about a child. */
+/**
+ * What a `peer-message` line carries when it is no message between peers: a
+ * request to link, or the answer to one (issue #836). Neither side is the
+ * other's peer yet, so its notice gives no address to reply to.
+ */
+export type PeerAbout = 'link-request' | 'link-answer';
+
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
 /** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
 export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow' | 'unreachable' | 'reachable';
@@ -1653,7 +1660,7 @@ export interface SpoolReport {
    * #262): the sender's address and name. The daemon that wrote the line
    * checked the pair's token first.
    */
-  peer?: { from: string; name: string; kind: string; id: string };
+  peer?: { from: string; name: string; kind: string; id: string; about?: PeerAbout };
   /**
    * Set on a line that carries no report but a verdict the child's own
    * machine reached about it (issue #693). The line keeps the receipt of the

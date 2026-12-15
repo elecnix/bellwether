@@ -375,3 +375,68 @@ test('a link made before the consent step stays a link: peer_send crosses it, an
   assert.equal(readPeerBook(lone.registryId)?.peers.find((entry) => entry.address === caller.registryId)?.token, token, 'the pair gets its token back');
   assert.equal(readPeerBook(lone.registryId)?.asks?.length ?? 0, 0, 'no request was written');
 });
+
+test('a target answers a request by the pane the search printed: a call back by pane accepts, and a decline by pane declines (issue #836)', async (t) => {
+  const space = await room(t);
+  const caller = session(space, CALLER);
+  const lone = session(space, LONE);
+  const holder = session(space, HOLDER);
+  await caller.client.tool('agent_peer', { target: LONE.pane });
+  await until('the request', () => peerEvents(lone)[0]);
+  assert.match(await lone.client.tool('agent_peer', { target: CALLER.pane }), /Accepted first-mate's link request/);
+  assert.equal(readPeerBook(caller.registryId)?.peers.find((entry) => entry.address === lone.registryId)?.relation, 'peer');
+  await caller.client.tool('agent_peer', { target: HOLDER.pane });
+  await until('the second request', () => peerEvents(holder)[0]);
+  assert.match(await holder.client.tool('agent_peer', { target: CALLER.pane, decline: true }), /Declined first-mate's link request/);
+  assert.equal(readPeerBook(caller.registryId)?.asks?.find((ask) => ask.address === holder.registryId)?.state, 'declined');
+});
+
+test('a request whose first answer was lost still links when the target accepts, because the repeat writes the asker side (issue #836)', async (t) => {
+  const space = await room(t);
+  const caller = session(space, CALLER);
+  const lone = session(space, LONE);
+  // The target's side kept the request, and the answer never reached the caller, whose book keeps nothing.
+  putAsk({ address: lone.registryId, name: 'lighthouse' }, { direction: 'in', address: caller.registryId, name: 'first-mate', kind: 'claude-code', registryId: caller.registryId, host: LOCAL_HOST, at: new Date().toISOString(), state: 'waiting' });
+  assert.match(await caller.client.tool('agent_peer', { target: LONE.pane }), /You already asked lighthouse/);
+  assert.equal(readPeerBook(caller.registryId)?.asks?.[0]?.direction, 'out', 'the repeat wrote the asker side');
+  assert.match(await lone.client.tool('agent_peer', { target: caller.registryId }), /Accepted/);
+  assert.equal(readPeerBook(caller.registryId)?.peers.find((entry) => entry.address === lone.registryId)?.relation, 'peer', 'both sides are linked, and no reverse request was written');
+  assert.equal(readPeerBook(caller.registryId)?.asks?.length ?? 0, 0);
+});
+
+test('parallel requests in one turn respect the cap (issue #836)', async (t) => {
+  const space = await room(t);
+  const caller = session(space, CALLER);
+  const at = new Date().toISOString();
+  for (let index = 1; index < PEER_ASKS_WAITING_MAX; index += 1) putAsk({ address: caller.registryId, name: 'first-mate' }, { direction: 'out', address: `example-target-${index}`, name: `target-${index}`, host: LOCAL_HOST, at, state: 'waiting' });
+  // One slot is left, and three targets are asked at once: one gets the request, the others get the cap.
+  const results = await Promise.allSettled([LONE.pane, HOLDER.pane, MIDDLE.pane].map((target) => caller.client.tool('agent_peer', { target })));
+  assert.equal(results.filter((result) => result.status === 'fulfilled' && /^Asked /.test(result.value)).length, 1, JSON.stringify(results));
+  assert.equal(results.filter((result) => result.status === 'rejected' && /may keep at most/.test(String(result.reason))).length, 2);
+  assert.equal(readPeerBook(caller.registryId)?.asks?.length, PEER_ASKS_WAITING_MAX);
+});
+
+test('two requests of one target at once write one request and tell it once (issue #836)', async (t) => {
+  const space2 = await room(t);
+  const caller2 = session(space2, CALLER);
+  const lone2 = session(space2, LONE);
+  const twice = await Promise.all([caller2.client.tool('agent_peer', { target: LONE.pane }), caller2.client.tool('agent_peer', { target: LONE.pane })]);
+  assert.equal(twice.filter((reply) => /^Asked /.test(reply)).length, 1, twice.join(' | '));
+  await until('the request', () => peerEvents(lone2)[0]);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(peerEvents(lone2).length, 1, 'the target read one request');
+});
+
+test('a link to your own child tells it that you linked, and a name two requests share is refused (issue #836)', async (t) => {
+  const space = await room(t);
+  const caller = session(space, CALLER);
+  const child = session(space, OWN_CHILD);
+  await caller.client.tool('agent_peer', { target: OWN_CHILD.pane });
+  const told = await until('the child to hear of the link', () => peerEvents(child)[0]);
+  assert.match(told.text ?? '', /first-mate linked with you as a peer/);
+  assert.doesNotMatch(told.text ?? '', /accepted/);
+  const at = new Date().toISOString();
+  for (const address of ['example-twin-a', 'example-twin-b']) putAsk({ address: caller.registryId, name: 'first-mate' }, { direction: 'in', address, name: 'twin', host: LOCAL_HOST, at, state: 'waiting' });
+  await assert.rejects(caller.client.tool('agent_peer', { target: 'twin' }), /2 link requests come from sessions named twin: example-twin-a, example-twin-b/);
+  await assert.rejects(caller.client.tool('agent_peer', { target: 'twin', decline: true }), /2 link requests come from sessions named twin/);
+});

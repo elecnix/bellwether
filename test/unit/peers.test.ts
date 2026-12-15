@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { restorePeerAddress, peerSend } from '../../src/core/free.ts';
-import { addPeer, askStanding, asksWaiting, askWindowEnds, dropAsk, findAsk, findPeer, freedBookOfSession, freedRefusal, linkPeerEntry, newPeerToken, pairToken, peerDoctorLines, PEER_ASK_WINDOW_MS, PEER_ASKS_WAITING_MAX, putAsk, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
+import { addPeer, answerInWindow, askKept, asksNamed, askStanding, asksWaiting, askWindowEnds, dropAsk, findAsk, findPeer, PEER_ASK_GRACE_MS, freedBookOfSession, freedRefusal, linkPeerEntry, newPeerToken, pairToken, peerDoctorLines, PEER_ASK_WINDOW_MS, PEER_ASKS_WAITING_MAX, putAsk, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -201,6 +201,7 @@ test('a request to link waits for its window, a decline stands for the same wind
   const hour = 60 * 60 * 1000;
   const recent = new Date(now - hour).toISOString();
   const old = new Date(now - PEER_ASK_WINDOW_MS - hour).toISOString();
+  const gone = new Date(now - PEER_ASK_WINDOW_MS - PEER_ASK_GRACE_MS - hour).toISOString();
   assert.equal(PEER_ASK_WINDOW_MS, 24 * hour);
   assert.equal(PEER_ASKS_WAITING_MAX, 5);
   const ask = { direction: 'out' as const, address: 'example-target', name: 'target', host: 'local', at: recent, state: 'waiting' as const };
@@ -211,18 +212,24 @@ test('a request to link waits for its window, a decline stands for the same wind
   assert.equal(askWindowEnds({ ...ask, state: 'declined', answeredAt: recent }), new Date(now - hour + PEER_ASK_WINDOW_MS).toISOString());
 
   putAsk({ address: 'example-asker', name: 'asker' }, ask, now);
-  putAsk({ address: 'example-asker', name: 'asker' }, { ...ask, address: 'example-gone', name: 'gone', at: old }, now);
+  putAsk({ address: 'example-asker', name: 'asker' }, { ...ask, address: 'example-late', name: 'late', at: old }, now);
+  putAsk({ address: 'example-asker', name: 'asker' }, { ...ask, address: 'example-gone', name: 'gone', at: gone }, now);
   const book = readPeerBook('example-asker');
-  assert.equal(findAsk(book, 'out', 'target', now)?.address, 'example-target', 'a request is found by its name too');
-  assert.equal(findAsk(book, 'out', 'example-gone', now), undefined, 'a lapsed request is no request');
+  assert.equal(findAsk(book, 'out', 'target', now), undefined, 'findAsk takes an address only');
+  assert.deepEqual(asksNamed(book, 'out', 'target', now).map((each) => each.address), ['example-target'], 'a name finds every request under it');
+  assert.equal(findAsk(book, 'out', 'example-late', now), undefined, 'a lapsed request is no request');
+  assert.equal(askKept({ ...ask, at: old }, now), true, 'a lapsed request stays for the grace, so a late acceptance still finds it');
+  assert.equal(askKept({ ...ask, at: gone }, now), false);
+  assert.equal(answerInWindow({ ...ask, at: old }, new Date(now - 2 * hour - PEER_ASK_WINDOW_MS + 1).toISOString()), true);
+  assert.equal(answerInWindow({ ...ask, at: old }, new Date(now).toISOString()), false);
   assert.equal(findAsk(book, 'in', 'example-target', now), undefined, 'a direction is its own');
   assert.equal(asksWaiting(book, now), 1);
   assert.equal(book?.peers.length, 0, 'a request writes no link');
-  // A later write drops what lapsed.
+  // A later write drops what passed the grace, and keeps a lapsed request inside it.
   putAsk({ address: 'example-asker', name: 'asker' }, { ...ask, address: 'example-third', name: 'third' }, now);
-  assert.deepEqual(readPeerBook('example-asker')?.asks?.map((each) => each.address), ['example-target', 'example-third']);
+  assert.deepEqual(readPeerBook('example-asker')?.asks?.map((each) => each.address), ['example-target', 'example-late', 'example-third']);
   dropAsk('example-asker', 'out', 'example-third');
-  assert.deepEqual(readPeerBook('example-asker')?.asks?.map((each) => each.address), ['example-target']);
+  assert.deepEqual(readPeerBook('example-asker')?.asks?.map((each) => each.address), ['example-target', 'example-late']);
 });
 
 test('peer_send to an address that only a request names says where the request stands (issue #836)', (t) => {

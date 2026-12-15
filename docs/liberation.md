@@ -77,7 +77,7 @@ The target is a pane, a herdr agent name, `machine:pane` for a saved herdr machi
 
 The link leaves each registry's children, each session's parent and every watch threshold as they were. Neither side's turns wake the other, and neither one's reports go to the other. Each side's peer book gains one entry, with the relation `peer`, the other side's address and one token for the pair. One notice tells the target's session who linked with it and the address to reply to. From then on `peer_send` carries messages both ways, and the other session gets each one as an event at its next turn.
 
-Your own child and your own parent link at once, since supervision already joins the two of you. A freed pair keeps its token, and the call returns its address. Any other target gets a request first.
+Your own child and your own parent link at once, since supervision already joins the two of you, on this machine or another. A freed pair keeps its token, and the call returns its address. Any other target gets a request first.
 
 ### Asking to link
 
@@ -89,7 +89,7 @@ agent_peer target=w1:p5 reason="you hold the deploy notes I need"
 
 The target's peer book records the request with the caller's address, name and reason, and without a token. Bellwether puts one notice in the target's session, with the caller's name, its reason and the two calls that answer it. Until an answer comes, `peer_send` refuses the pair in both directions and says that the request waits.
 
-Either call below answers, with the caller's address:
+Either call below answers. Its `target` takes the caller's address or pane, with `machine` for a caller on another machine. A name works too when only one request comes from it:
 
 ```text
 agent_peer target=claude-code-a1b2c3d4
@@ -103,13 +103,14 @@ Bellwether limits how often a session asks:
 - A second request while one waits doesn't change either book, and the target doesn't read it.
 - Inside the window of a decline, Bellwether refuses a new request, and the target doesn't see it. The target's own book keeps the decline too, so Bellwether refuses a caller whose book lost it.
 - A request without an answer lapses after the window, and the caller may then ask once more.
-- One session keeps at most `PEER_ASKS_WAITING_MAX`, five, requests that wait for an answer.
+- One session keeps at most `PEER_ASKS_WAITING_MAX`, five, requests that wait for an answer. Calls made at once in one turn count against it too.
+- When two sessions ask each other, the second request accepts the first, and the pair links.
 
 The window is `PEER_ASK_WINDOW_MS`, 24 hours, in `src/core/peers.ts`. No setting turns the request step off.
 
 A link that `agent_peer` made before the request step existed stays a link: `peer_send` crosses it both ways, and a call on that pair returns its address. A pair whose target lost its side heals on the next call without a request, because the caller's book still keeps the link.
 
-A request to a target on another machine crosses as `relay-peer`, and the daemon there writes the request in the target's book. That machine never dials back, so the target's answer waits in its relay outbox, with the pair's token when it accepts. The caller's daemon collects it, writes the caller's side and tells the caller. The caller's daemon keeps the relay link to that machine open while a request there waits. When a machine runs a Bellwether that predates the request step, its probe answer lacks the step's marker, and the call stops before the write, with the release that brings the step. [model/PeerAsk.tla](https://github.com/elecnix/bellwether/blob/main/model/PeerAsk.tla) checks that a token and a message exist only after the target accepts, and that a target that declined reads a request at most once per window.
+A request to a target on another machine crosses as `relay-peer`, and the daemon there writes the request in the target's book. That machine never dials back, so the target's answer waits in its relay outbox, with the pair's token when it accepts. The caller's daemon collects it, writes the caller's side and tells the caller. Each answer stores the time of the request it settles, so an answer to an earlier request never settles a later one. An acceptance made inside the window still counts when it arrives after the request lapsed, because the caller's book keeps the request for `PEER_ASK_GRACE_MS`, another 24 hours, and the caller's daemon keeps the relay link to that machine open while the book keeps it. When a machine runs a Bellwether that predates the request step, its probe answer lacks the step's marker, and the call stops before the write, with the release that brings the step. [model/PeerAsk.tla](https://github.com/elecnix/bellwether/blob/main/model/PeerAsk.tla) checks that a token and a message exist only after both sessions agree, that both books agree on the link once no answer is in flight, and that a target that declined reads a request at most once per window.
 
 A session's address is the one its peer book already uses, or else its child id, or else its registry id. A session's own parent knows it by that child id, so a link doesn't add a name.
 

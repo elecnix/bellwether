@@ -196,7 +196,7 @@ export interface ForwardEntry {
   /** Set on an entry that carries no report but the answer of a relay-retire, kept until the parent's daemon takes it (issue #242). */
   retireAnswer?: { requestId: string; answer: RelayRetireAnswer };
   /** Set on an entry that carries no report but a freed child's message to its former parent (issue #262), or a target's answer to a link request (issue #836). */
-  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string };
+  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string; askedAt?: string };
   /**
    * Set on an entry that asks the parent's daemon to record a secret request
    * from a child on this machine, whose record it holds (issue #209). Its

@@ -43,7 +43,7 @@ import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
 import type { DepartureAnswer, DepartureAsk, OwnedWorkflow } from '../core/workflow-departure.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
-import { askStanding, listPeerBooks, sessionAddresses } from '../core/peers.ts';
+import { askKept, listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
 export interface RelayLinksOptions {
   /** Turns a child's herdr machine into its SSH target. Defaults to herdr's saved machines. */
@@ -909,8 +909,8 @@ export class RelayLinks {
     const linked = new Map<string, { host: string; address: string }[]>();
     for (const book of listPeerBooks()) {
       const far = book.peers.filter((peer) => peer.relation === 'peer' && peer.host && peer.host !== LOCAL_HOST);
-      // A request to a session there waits for its answer in that machine's relay outbox, so it keeps the link too (issue #836).
-      const asking = (book.asks ?? []).filter((ask) => ask.direction === 'out' && ask.host && ask.host !== LOCAL_HOST && askStanding(ask) === 'waiting');
+      // A request to a session there waits for its answer in that machine's relay outbox, so it keeps the link too, through the grace after it lapses, when a late acceptance can still arrive (issue #836).
+      const asking = (book.asks ?? []).filter((ask) => ask.direction === 'out' && ask.host && ask.host !== LOCAL_HOST && ask.state === 'waiting' && askKept(ask));
       const hosts = [...far.map((peer) => ({ host: peer.host as string, address: peer.address })), ...asking.map((ask) => ({ host: ask.host as string, address: ask.address }))];
       if (hosts.length) linked.set(book.address, hosts);
     }

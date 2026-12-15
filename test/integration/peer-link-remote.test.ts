@@ -348,3 +348,15 @@ test("a session links with its own child on another machine, which stays its chi
   await until('the child to get the peer message', () => peerEvents(kid).find((entry) => /Noted, peer\./.test(entry.text ?? '')));
   assert.equal(registries(), here, 'the messages changed no registry here');
 });
+
+test('a far child named by its pane and machine links at once, without a request (issue #836)', async (t) => {
+  const space = await room(t);
+  const kid = await farSession(t, space, KID.session, KID.pane);
+  await space.caller.client.tool('agent_adopt', { target: KID.pane, machine: 'child-box' });
+  await until('the far child to gain parent_report', () => kid.client.tools().some((tool) => tool.name === 'parent_report'));
+  const reply = await space.caller.client.tool('agent_peer', { target: KID.pane, machine: 'child-box' });
+  assert.match(reply, /^Linked with .* on machine child-box/);
+  assert.equal(readPeerBook(CALLER_ID)?.asks?.length ?? 0, 0, 'no request was written');
+  const told = await until('the child to hear of the link', () => peerEvents(kid)[0]);
+  assert.match(told.text ?? '', /linked with you as a peer/);
+});

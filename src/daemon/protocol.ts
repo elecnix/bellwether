@@ -1788,9 +1788,10 @@ export interface RelayReport {
    * the message id. The parent's daemon checks the token against the record
    * it keeps for the child before the message reaches the session. With
    * `answer`, it is a target's answer to a link request from a session on
-   * that daemon's machine (issue #836): the token on acceptance, and when.
+   * that daemon's machine (issue #836): the token on acceptance, when, and
+   * `askedAt`, the time of the request it answers, so only that request takes it.
    */
-  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string };
+  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string; askedAt?: string };
   /**
    * Set on an entry that asks the daemon holding the child's record to free it,
    * at the child's own request. Added on protocol 5: a daemon on 4 or older

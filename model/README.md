@@ -815,7 +815,7 @@ Two books, two links and the token each link would mint make up its state. Each 
 
 `PeerLink.cfg` runs all three together from a pair with no link. Each `PeerLink-<Invariant>.cfg`, `PeerLinkLinked-KeepsToken.cfg` and `PeerLinkLost-Heals.cfg` runs one from the start it names, and the calibrations are `PeerLinkNewestWins-Agree.cfg`, `PeerLinkNoProbe-KeepsToken.cfg` and `PeerLinkNoProbe-Heals.cfg`. The spec leaves out the notice and the messages, which change no book; `test/integration/peer-link.test.ts` and `test/integration/peer-link-remote.test.ts` cover them.
 
-### A request to link, at REVIEWSHA
+### A request to link, at 0bcd990a
 
 `PeerAsk.tla` came with the consent step of `agent_peer` (issue [#836](https://github.com/elecnix/bellwether/issues/836)). Either session of a pair can ask, so two requests can cross. A call on a session the caller neither holds nor is held by reserves the request on the caller's own book under its lock, then writes it into the target's book and tells the target once, and the reply comes back. The reply can be lost after the target's side was written, as a relay answer can, and the reservation stays. The target's accept writes its own side with a token. On this machine the asker's side follows in the same call. For a far asker the answer waits in the target machine's relay outbox, names the request it answers by its time, and only that request takes it. A decline stands on both sides for one window. After the window the asker's book keeps a waiting request through a grace, so a late acceptance made inside the window still finds it, and the asker's book can lose its copy.
 

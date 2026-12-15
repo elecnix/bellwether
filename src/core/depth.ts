@@ -492,7 +492,7 @@ async function settle(sessionId: string, childId: string, requestId: string, dec
       if (ceiling > before) {
         entry.maxDepth = ceiling;
         entry.depthGrants = [...(entry.depthGrants ?? []), { at, by: decision.by, requestId, levels: ceiling - entry.depth, from: before, to: ceiling, reason: decision.reason ? oneLine(decision.reason) : request.reason }];
-      } else {
+      } else if (request.state === 'refused') {
         request.refusal = `${decision.by} could grant no deeper than depth ${decision.ceiling}, which you already have. ${ALTERNATIVES}`;
       }
     } else {

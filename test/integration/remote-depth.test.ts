@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { resendFarDepth, settleFarForwards, type FarDepthAnswer, type FarDepthAsk } from '../../src/core/depth.ts';
+import { grantDepth, resendFarDepth, settleFarForwards, type FarDepthAnswer, type FarDepthAsk } from '../../src/core/depth.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { FarPredates } from '../../src/core/pane-claims.ts';
@@ -458,4 +458,54 @@ test('a refusal of a forwarded request whose answer was lost waits on the record
   assert.equal(child()?.maxDepth, 1, 'a refusal never raises the ceiling');
   assert.equal(child()?.depthGrants?.length ?? 0, 0);
   assert.deepEqual([...new Set(asks.map((ask) => ask.requestId))], ['dq-fwd'], 'the resend carries the same request id, which the far write takes once');
+});
+
+test("a grant up the chain settles a second forward the far child already holds as granted, and no refusal crosses (issue #843)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-chain-depth-'));
+  const previous = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env['BELLWETHER_HOME'];
+    else process.env['BELLWETHER_HOME'] = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  // The root allows depth 4. Its child here, at depth 1 with a ceiling of 1, holds the far child, at depth 2 with a ceiling of 2.
+  const midId = 'a9b8c7d6e5f4a3b2';
+  const midSession = '8e7f6a5b-4c3d-4e2f-9a0b-9c8d7e6f5a4b';
+  const midParent = parentId('claude-code', midSession);
+  const at = new Date(Date.now() - 60_000).toISOString();
+  saveParent(emptyParent('claude-code', PARENT_SESSION, '/work', { paneId: 'w1:p1', maxDepth: 4 }));
+  upsertChild(PARENT_ID, { id: midId, name: 'mid-session', kind: 'claude', harness: 'claude-code', paneId: 'w1:p2', host: LOCAL_HOST, origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, maxDepth: 1, cwd: '/work', session: { kind: 'id', value: midSession } });
+  saveParent(emptyParent('claude-code', midSession, '/work', { paneId: 'w1:p2', depth: 1, childId: midId, maxDepth: 1 }));
+  // The far child forwarded two requests from its own children, each for depth 3, as acceptDepthRequestFromAfar records them.
+  const forwarded = (id: string, name: string) => ({ id, levels: 1, ceiling: 3, reason: `far-reviewer asks on behalf of ${name}: a reviewer`, at, state: 'pending' as const, forwardedFrom: { host: 'child-box', name, depth: 2 } });
+  upsertChild(midParent, { ...childRecord(), depth: 2, maxDepth: 2, depthRequests: [forwarded('dq-one', GRAND_NAME), forwarded('dq-two', GRAND2_NAME)] });
+
+  const asks: FarDepthAsk[] = [];
+  const io = { tell: async () => {}, far: async (_host: string, ask: FarDepthAsk): Promise<FarDepthAnswer> => (asks.push(ask), { ceiling: Math.max(ask.ceiling, ...asks.filter((entry) => !entry.refusal).map((entry) => entry.ceiling)) }) };
+  const mid = (): ChildRecord | undefined => readParent(PARENT_ID)?.children.find((entry) => entry.id === midId);
+  const far = (): ChildRecord | undefined => readParent(midParent)?.children.find((entry) => entry.id === CHILD_ID);
+
+  // The session here may grant only to depth 1, so both requests go up the chain to the root.
+  const farChild = (): ChildRecord => far() as ChildRecord;
+  await grantDepth(midParent, {}, { child: farChild(), levels: 1, requestId: 'dq-one' }, io);
+  await grantDepth(midParent, {}, { child: farChild(), levels: 1, requestId: 'dq-two' }, io);
+  const [up1, up2] = mid()?.depthRequests ?? [];
+  assert.ok(up1 && up2, 'both requests went up the chain');
+  assert.equal(up1.onBehalfOf?.requestId, 'dq-one');
+  assert.equal(up2.onBehalfOf?.requestId, 'dq-two');
+
+  // The first grant settles the first chain, and the far child holds depth 3.
+  await grantDepth(PARENT_ID, {}, { child: mid() as ChildRecord, levels: 2, requestId: up1.id }, io);
+  assert.equal(far()?.maxDepth, 3);
+  assert.equal(far()?.depthRequests?.find((entry) => entry.id === 'dq-one')?.state, 'granted');
+
+  // A grant of the second request raises the session here, and its chain settle reaches a far child that already holds depth 3.
+  await grantDepth(PARENT_ID, {}, { child: mid() as ChildRecord, levels: 3, requestId: up2.id }, io);
+  const second = far()?.depthRequests?.find((entry) => entry.id === 'dq-two');
+  assert.equal(second?.state, 'granted', second?.refusal);
+  assert.equal(second?.refusal, undefined);
+  assert.deepEqual(asks.filter((ask) => ask.refusal).map((ask) => ask.requestId), [], 'no refusal crossed to the far machine');
+  assert.ok(asks.some((ask) => ask.requestId === 'dq-two' && ask.ceiling === 3), 'the grant crossed, because the second grandchild waits for it there');
+  assert.equal(far()?.depthFarGrants?.length ?? 0, 0, 'the far machine confirmed both grants');
 });

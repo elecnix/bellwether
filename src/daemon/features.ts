@@ -57,7 +57,7 @@ const PR_FAR_ENDS = 783;
 /** The pull request that has the daemon on a child's machine gate a parent's message before typing it (issue #828). */
 const PR_RELAY_PANE_GATE = 831;
 /** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
-const PR_DEPTH_FORWARD = 844;
+const PR_DEPTH_FORWARD = 845;
 
 /** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
 const PR_PEER_CONSENT = 839;

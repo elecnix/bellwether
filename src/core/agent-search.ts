@@ -356,8 +356,9 @@ export async function gatherAgents(sources: SearchSources, options: { machine?: 
     const workspaces = labels(listing.value.workspaces, 'workspace_id');
     for (const pane of listing.value.agents) agents.push(factsOf(sources, host, pane, tabs, workspaces));
   });
-  const unsigned = await readHandles(sources, agents);
-  return { agents, silent, ...(unsigned.length ? { unsigned } : {}) };
+  const { handles, unsigned } = await readHandles(sources, agents);
+  const signed = agents.map((agent) => (handles.has(agent) ? { ...agent, handle: handles.get(agent) as string } : agent));
+  return { agents: signed, silent, ...(unsigned.length ? { unsigned } : {}) };
 }
 
 /**
@@ -365,7 +366,8 @@ export async function gatherAgents(sources: SearchSources, options: { machine?: 
  * Each machine reads its own transcripts in one call, and a machine that
  * cannot leaves its agents without a handle, still found by everything else.
  */
-async function readHandles(sources: SearchSources, agents: AgentFacts[]): Promise<{ host: string; error: string }[]> {
+async function readHandles(sources: SearchSources, agents: readonly AgentFacts[]): Promise<{ handles: Map<AgentFacts, string>; unsigned: { host: string; error: string }[] }> {
+  const handles = new Map<AgentFacts, string>();
   const read = sources.handles ?? (async (host: string, asks: HandleAsk[]) => (host === LOCAL_HOST ? handlesHere(asks) : {}));
   const unsigned = new Map<string, AgentFacts[]>();
   for (const agent of agents) {
@@ -384,10 +386,10 @@ async function readHandles(sources: SearchSources, agents: AgentFacts[]): Promis
     }
     for (const agent of waiting) {
       const handle = found[agent.session as string];
-      if (handle) agent.handle = handle;
+      if (handle) handles.set(agent, handle);
     }
   }));
-  return failed.sort((a, b) => a.host.localeCompare(b.host));
+  return { handles, unsigned: failed.sort((a, b) => a.host.localeCompare(b.host)) };
 }
 
 function reachLine(agent: AgentFacts): string {

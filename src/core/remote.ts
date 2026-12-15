@@ -7,7 +7,7 @@
 // The child gets no address to call back on, because the parent's daemon
 // connects to it. Reading the child's last message goes over that same
 // connection, which the daemon's relay links hold.
-import type { HandleAsk } from './session-handles.ts';
+import type { HandleAsk } from './handle-ask.ts';
 import type { GatewayReport } from './gateway.ts';
 import { DEFAULT_INACTIVE_MS } from './inactivity.ts';
 import { heldByAdoption, reclaimsFarRecord } from './authority.ts';

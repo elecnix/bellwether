@@ -12,7 +12,7 @@
 // parent last held every report that waited there. `bellwether doctor` and
 // the daemon log both show it, and a parent's reads of a remote child's
 // transcript go over the same connection.
-import { parseHandles, type HandleAsk } from '../core/session-handles.ts';
+import { parseHandles, type HandleAsk } from '../core/handle-ask.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { toolPath } from '../core/tool-path.ts';

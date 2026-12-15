@@ -122,7 +122,7 @@ Each result lists the agent's name, harness, status, machine, pane, tab label, s
 
 [liberation.md](liberation.md#asking-to-link) gives the request, the answer and the limits on asking again.
 
-`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. Bellwether names a machine that does not answer within 8 s at the end of the reply, and it keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
+`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. The whole search shares one 8 s deadline, for each machine's listing and its handles. Bellwether names a machine that does not answer within it at the end of the reply, and it keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
 
 ## Adopted sessions
 

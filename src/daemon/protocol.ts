@@ -1,7 +1,7 @@
 // The daemon protocol: one request per line, JSON, on a local socket. The
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
-import { parseHandleAsks, type HandleAsk } from '../core/session-handles.ts';
+import { parseHandleAsks, type HandleAsk } from '../core/handle-ask.ts';
 import type { TreeRequest } from '../core/child-tree.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import type { HerdrLocation } from '../core/herdr-bin.ts';

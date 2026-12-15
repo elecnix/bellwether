@@ -9,6 +9,7 @@
 // only into a pane that herdr reports idle with no dialog and no draft on
 // screen (issue #821). Either way the child record keeps which path carried
 // it and why.
+import { deafReason } from './deaf.ts';
 import { AuthorityRefused } from './authority.ts';
 import crypto from 'node:crypto';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
@@ -213,10 +214,13 @@ function update(parentId: string, childId: string, fallback: ChildMessage, chang
  * Why a message to this child cannot go into its session, or undefined when
  * the session path may be tried.
  */
-export function sessionPathRefusal(child: Pick<ChildRecord, 'kind' | 'host' | 'lastStatus'>, inbox: Inbox | undefined): string | undefined {
+export function sessionPathRefusal(child: Pick<ChildRecord, 'kind' | 'host' | 'lastStatus' | 'deaf'>, inbox: Inbox | undefined): string | undefined {
   const entry = harnessFor(child.kind);
   if (!entry) return `Bellwether has no harness entry for kind ${child.kind}`;
   if (entry.inbox.via === 'none') return entry.inbox.reason;
+  // A channel this run proved drops its messages would answer a push and lose
+  // it, so the message takes the pane (issue #837).
+  if (child.deaf) return deafReason(child.deaf);
   // herdr refuses a prompt to a blocked child, and the parent then sees the
   // dialog and answers it with keys. A session message would wait behind the
   // dialog without saying so.

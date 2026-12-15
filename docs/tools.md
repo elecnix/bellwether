@@ -188,11 +188,12 @@ A name that belongs to a peer rather than a child takes the message to that peer
 | `pi`, `omp` | in the session, through the Bellwether pi extension's `pi.sendMessage` |
 | `codex`, `cline`, `kilo`, `opencode` | typed into the pane through herdr's `agent.prompt`, because each loads Bellwether as an ordinary MCP server, and its MCP client takes no message from a server into the session |
 
-Even a `claude`, `pi` or `omp` child can receive a message in its pane. That happens in three cases:
+Even a `claude`, `pi` or `omp` child can receive a message in its pane. That happens in four cases:
 
 - The child is `blocked`. The dialog comes back in the reply, and no text goes into the pane.
 - No Bellwether session of the child holds a connection to this daemon.
 - The child is an adopted session whose adapter takes no message, and the reason names that adapter.
+- The child's Bellwether channel drops its messages. A start finds that when the adapter received two copies of the brief and the model left both unread, while a copy typed into the pane started a turn. The record keeps the finding until a restart starts a new run, and `agent_list` and `bellwether doctor` name it ([#837](https://github.com/elecnix/bellwether/issues/837)).
 
 A child on another machine takes the same paths. When no session there holds the message, the daemon on that machine types it into the child's pane after the gate below. The parent's daemon types nothing for that message. When that machine cannot gate, the message remains undelivered and the reply gives the machine. [remote-machines.md](remote-machines.md#messages-to-a-child-there) gives the cases.
 

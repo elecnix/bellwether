@@ -351,9 +351,11 @@ function describeChild(child: ChildRecord, route: string, watcher: Watcher, rela
   const noAdapter = child.noAdapter && !child.exitedAt && heldByAdoption(child) ? ', no adapter' : '';
   // A live child that holds no connection offering parent_report cannot report, so its silence means nothing (issue #552).
   const mute = child.mute && !child.exitedAt ? `, cannot report since ${child.mute.at}` : '';
+  // A live child whose channel drops its messages takes them typed into its pane (issue #837).
+  const deaf = child.deaf && !child.exitedAt ? `, channel drops messages since ${child.deaf.at}, so messages are typed` : '';
   // A child whose last turn failed on its provider is not healthy, whatever herdr says it is doing (#401).
   const failing = child.turnFailed && !child.exitedAt ? `, last turn failed${child.turnFailed.auth ? ' (auth)' : ''}` : '';
-  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${mute}${restart}${retire}`;
+  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${mute}${deaf}${restart}${retire}`;
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
   // A name more than one record has carries a mark, because a call by that name reaches one of them (issue #473).

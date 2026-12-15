@@ -707,6 +707,15 @@ export interface ChildRecord {
    */
   readonly mute?: ChildMute;
   /**
+   * Set when this run's Bellwether channel drops its messages: the adapter
+   * received two copies of the brief, the model read neither, and a typed
+   * copy started a turn (issue #837). A message to the child is then typed
+   * through the pane gate with `why` as its reason, never pushed into a
+   * channel that drops it. Every start clears it. Written only by
+   * `src/core/incarnation.ts`.
+   */
+  readonly deaf?: ChildDeaf;
+  /**
    * The newest turn the parent heard about, by a report or an idle event, and
    * the pane that ran it. The watcher compares each finished turn against it
    * rather than against herdr's current answer, so a status herdr repeats, a
@@ -1682,6 +1691,14 @@ export interface SpoolReport {
    * child cannot report (issue #552): what it saw, and what the child lost.
    */
   mute?: MuteNotice;
+}
+
+/** Why a live child's channel drops its messages, as its parent was told (issue #837). */
+export interface ChildDeaf {
+  /** When Bellwether found it. */
+  at: string;
+  /** What Bellwether saw, as a clause a reason can quote. */
+  why: string;
 }
 
 /** Why a live child cannot report, as its parent was told (issue #552). */

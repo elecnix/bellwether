@@ -134,6 +134,8 @@ A route supplies that document through `harnessArgs`, in either spelling:
 
 Bellwether merges each document into the child's own settings file, then starts the harness with one `--settings` that points at that file. Inline JSON stays in the route. Bellwether reads a path on the machine that runs the child, so a child there merges a document that machine keeps. Both sides arrive. Objects under one key merge, a list both documents state keeps every entry of both, and a value both state comes from the route. Every key Bellwether writes is an object, so its dialog hook, its read set and the plugin it turns off always arrive. A route may supply several documents, and a later one overrides a key an earlier one states.
 
+A `--settings` in the `args` of `agent_spawn` gets the same merge, with or without a route ([#837](https://github.com/elecnix/bellwether/issues/837)). The caller's `args` go last on the line, so before the merge, that flag replaced the child's own file, and the child came up with a channel that dropped its brief. Bellwether reads the caller's document on the machine where the caller runs `agent_spawn`, and merges it after the route's documents, so it wins a key both state. A child on another machine gets the same document. A document Bellwether cannot read, or one that holds anything other than a JSON object, stops the spawn before it writes a record, and the refusal gives the file's path.
+
 When a route supplies `--settings` for a harness whose launch takes no settings document, Bellwether refuses the spawn before it writes a record, because nothing would read that document. The refusal gives the route, the harness and the file.
 
 ### A launcher that supplies its own settings

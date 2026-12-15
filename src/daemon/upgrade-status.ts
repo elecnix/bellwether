@@ -13,7 +13,8 @@ import { isBellwetherPlugin } from '../core/tool-source.ts';
 import { harnesses } from '../core/harnesses/index.ts';
 import { listParents } from '../core/registry.ts';
 import { muteDoctorLine } from '../core/mute.ts';
-import type { ChildMute } from '../core/types.ts';
+import { deafDoctorLine } from '../core/deaf.ts';
+import type { ChildDeaf, ChildMute } from '../core/types.ts';
 import { daemonSessions, startingMarker } from './client.ts';
 import { compareVersions, decideHandOver, type HandOverDecision } from './handover.ts';
 import { FEATURES, missingFrom, unknownTo, type DaemonOffer, type Feature } from './features.ts';
@@ -79,6 +80,8 @@ export interface UpgradeInput {
    * said hello again after the daemon started.
    */
   muteChildren?: { parentId: string; childId: string; name: string; mute: ChildMute }[];
+  /** Live children whose Bellwether channel drops their messages (issue #837). */
+  deafChildren?: { parentId: string; childId: string; name: string; deaf: ChildDeaf }[];
 }
 
 /**
@@ -219,6 +222,9 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
   // A live child the daemon found unable to report, by name (issue #552).
   const muteChildren = listParents().flatMap((record) => record.children.filter((child) => child.mute && !child.exitedAt).map((child) => ({ parentId: record.id, childId: child.id, name: child.name, mute: child.mute as ChildMute })));
   if (muteChildren.length) input.muteChildren = muteChildren;
+  // A live child whose channel drops its messages, by name (issue #837).
+  const deafChildren = listParents().flatMap((record) => record.children.filter((child) => child.deaf && !child.exitedAt).map((child) => ({ parentId: record.id, childId: child.id, name: child.name, deaf: child.deaf as ChildDeaf })));
+  if (deafChildren.length) input.deafChildren = deafChildren;
   return input;
 }
 
@@ -685,6 +691,7 @@ export function describeUpgrade(input: UpgradeInput, options: DescribeOptions = 
   const daemonBuildId = sessions && namesCommit(sessions.daemon.build) ? sessions.daemon.build : undefined;
   // One line per live child that cannot report, which its parent was told once (issue #552).
   for (const entry of input.muteChildren ?? []) lines.push(warn(muteDoctorLine(entry)));
+  for (const entry of input.deafChildren ?? []) lines.push(warn(deafDoctorLine(entry)));
   if (input.claudePlugins?.length) lines.push(...describeClaudePlugins(input.claudePlugins, daemonVersion, daemonBuildId));
 
   if (leftovers.length) {

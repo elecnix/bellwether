@@ -27,6 +27,7 @@ import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildT
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, tabStart, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
+import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { routeLaunch, routedArgsRefusal, routeSettings, type FarRoute } from './routes.ts';
 import { watchStartup, type StartupDialog, type StartupWatch } from './startup-dialogs.ts';
 import { sessionFrom } from './transcript.ts';
@@ -193,10 +194,13 @@ export function resumableChild(record: ParentRecord, target: string): ChildRecor
   return child;
 }
 
-export async function resumeChild(client: HerdrClient, parent: ParentRecord, target: ResumeTarget, options: ResumeOptions = {}, signal?: AbortSignal): Promise<ResumeResult> {
+export async function resumeChild(client: HerdrClient, parent: ParentRecord, target: ResumeTarget, given: ResumeOptions = {}, signal?: AbortSignal): Promise<ResumeResult> {
   const now = new Date().toISOString();
   const existing = target.child;
   const kind = existing?.kind ?? target.kind;
+  // A --settings in the caller's args merges into the child's own settings file (issue #837).
+  const lifted = kind ? callerSettings(kind, given.args, `${existing?.name ?? target.name ?? 'The session'} was not resumed:`) : { args: given.args, documents: [] };
+  const options: ResumeOptions = { ...given, args: lifted.args };
   if (!kind) throw new Error(`A session no child of this parent ran needs a kind, ${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}, to resume it.`);
   // A harness with no resume flag fails here, before anything is written.
   resumeArgs(kind, { value: '', kind: 'id' });
@@ -323,7 +327,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
-    const route = routeSettings(launch.config, launch.route, kind);
+    const route = withCallerSettings(routeSettings(launch.config, launch.route, kind), lifted.documents);
     const far = hostOf(child) !== LOCAL_HOST;
     const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n, far ? { ...(child.channelPlan ? { plan: child.channelPlan } : {}), ...(child.channels?.length ? { reported: child.channels } : {}) } : {});
     registered = there;

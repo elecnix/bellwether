@@ -25,6 +25,7 @@ import { startDaemon } from '../../src/daemon/server.ts';
 import { prompted, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { runEnds } from '../../src/core/incarnation.ts';
 import { spawnBrief } from '../../src/core/spawn.ts';
 
@@ -536,6 +537,27 @@ test('a model that takes neither channel copy gets the brief typed into its pane
   assert.equal(pushes.length, 2, 'two channel copies, then the typed fallback');
   assert.ok(space.fake.requests.some((request) => request.method === 'agent.prompt'), 'the brief is typed into the pane after both copies went unread');
   assert.match(reply, /Prompted mute|typed/i);
+  // The spawn says so loudly, and the record keeps it for the run (issue #837).
+  assert.match(reply, /mute's Bellwether channel drops its messages: .* Bellwether types every later message to mute into its pane/);
+  const record = childNamed(space, 'mute');
+  assert.ok(record?.deaf, 'the record keeps the finding');
+  assert.match(record.deaf.why, /received its brief twice/);
+  // A later message is typed with the finding as its reason, and never reported as taken by its session.
+  // The typed brief's turn ends, and the child waits at an empty prompt.
+  const paneOf = space.world.panes.get(record.paneId);
+  assert.ok(paneOf);
+  paneOf.agent_status = 'idle';
+  paneOf.screen = CLAUDE_EMPTY;
+  space.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: record.paneId, agent_status: 'idle' } });
+  await until('the record reads the turn over', () => childNamed(space, 'mute')?.lastStatus === 'idle');
+  const typedBefore = space.fake.requests.filter((request) => request.method === 'agent.prompt').length;
+  const sent = await space.parent.tool('agent_send', { child: 'mute', text: 'Also run the linter.' });
+  assert.equal(pushes.length, 2, 'no third copy went to a channel that drops it');
+  assert.doesNotMatch(sent, /Delivered to mute's session/);
+  assert.equal(space.fake.requests.filter((request) => request.method === 'agent.prompt').length, typedBefore + 1, 'the message was typed');
+  const message = childNamed(space, 'mute')?.messages?.at(-1);
+  assert.equal(message?.path, 'keystrokes');
+  assert.match(message?.reason ?? '', /Bellwether channel drops its messages/);
 });
 
 test('a typed fallback with no turn fails the spawn by name, and leaves no record that claims delivery', async (t) => {

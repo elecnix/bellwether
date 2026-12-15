@@ -32,6 +32,7 @@ import { agentNameOf, sessionFrom } from './transcript.ts';
 import { fatalLine, ForegroundTracker, HarnessStartFailed, processInfoOf, startupQuote, type StartOutcome } from './start-check.ts';
 import type { RemoteRegistration } from './remote.ts';
 import { FarChannelRefused, undecidedFlagsNote, type FarChannelAsk } from './far-channels.ts';
+import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routedArgsRefusal, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree } from './retire.ts';
@@ -508,7 +509,11 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
 /** What `spawnPreflight` decided, which the spawn then acts on. */
 export type SpawnPlan = Awaited<ReturnType<typeof spawnPreflight>>;
 
-export async function spawnChild(client: HerdrClient, parent: ParentRecord, options: SpawnOptions, signal?: AbortSignal, hooks: SpawnHooks = {}): Promise<SpawnResult> {
+export async function spawnChild(client: HerdrClient, parent: ParentRecord, given: SpawnOptions, signal?: AbortSignal, hooks: SpawnHooks = {}): Promise<SpawnResult> {
+  // A --settings in the caller's args merges into the child's own settings
+  // file rather than replacing it on the line (issue #837).
+  const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
+  const options: SpawnOptions = { ...given, args: lifted.args };
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);
   const harnessHooks = hooks.harness ?? {};
   const store = entry.session.from === 'store' ? entry.session : undefined;
@@ -566,7 +571,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, opti
   // The entries a far child's machine loads without a dialog, as that machine decided (issue #714).
   let admitted: string[] | undefined;
   try {
-    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, prompt, hooks.registerRemote, hooks.piExtension, harnessOptions.model, routeSettings(launchVia?.config, launchVia?.route, options.kind), 1, channelChange ? { change: channelChange } : {});
+    const { registered: there, envDropped, ...files } = await childStartFiles(parent, child, prompt, hooks.registerRemote, hooks.piExtension, harnessOptions.model, withCallerSettings(routeSettings(launchVia?.config, launchVia?.route, options.kind), lifted.documents), 1, channelChange ? { change: channelChange } : {});
     const { briefFile } = files;
     registered = there;
     // What the machine that runs the child decided about its channels, kept on

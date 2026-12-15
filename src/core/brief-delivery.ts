@@ -44,7 +44,9 @@ import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, messageChild, type Inbox, ty
 import { HarnessStartFailed, processInfoOf, startupQuote } from './start-check.ts';
 import { readParent, updateChild } from './registry.ts';
 import { briefPushed, briefResent, briefSettled, briefState, briefTypedSettled, deliveryState, messageResent, recordBriefDelivery } from './delivery.ts';
-import type { BriefDelivery, ChildBrief, ChildRecord } from './types.ts';
+import { deafNote } from './deaf.ts';
+import { deafFound } from './incarnation.ts';
+import type { BriefDelivery, ChildBrief, ChildDeaf, ChildRecord } from './types.ts';
 
 export interface BriefInput {
   herdr: HerdrClient;
@@ -283,6 +285,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
   };
   const what = input.notice ? 'its teleport notice' : 'its brief';
   let notTaken: string | undefined;
+  let deafSaid: string | undefined;
   try {
     let outcome = await send();
     let delivery = briefPushed(outcome, new Date().toISOString());
@@ -348,6 +351,12 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
             const turn = await watchTurn();
             if (!turn) throw await typedNotTaken(typed);
             delivery = briefTypedSettled(briefResent(briefPushed(typed, new Date().toISOString()), first.id), turn);
+            // The proof that this run's channel drops its messages: two copies
+            // received and unread, and a typed one taken. The record keeps it,
+            // so a later message is typed rather than lost (issue #837).
+            const deaf: ChildDeaf = { at: new Date().toISOString(), why: `its Bellwether channel received its brief twice, as messages ${first.id} and ${outcome.message.id}, and its model read neither copy within ${seconds(waitMs)} s of each, while the copy typed into its pane as message ${typed.message.id} started a turn` };
+            updateChild(input.parentId, child.id, (entry) => deafFound(entry, deaf));
+            deafSaid = deafNote(child, deaf);
           }
           if (!seen.read) notTaken = `${child.name}'s ${viaLabel(first.via)} received its teleport notice twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s of either. Of the second copy, Bellwether saw ${signsSeen()}.`;
         } else {
@@ -362,7 +371,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
       }
     }
     if (input.brief) recordBriefDelivery(input.parentId, child.id, input.brief.n, delivery);
-    const note = input.brief ? deliveryNote(child, input.brief, delivery, waitMs) : deliveryState(delivery) === 'taken' ? `${child.name}'s model read its teleport notice and began a turn on it; nothing was typed into its pane.` : (notTaken ?? `${child.name} did not take its teleport notice.`);
+    const note = input.brief ? `${deliveryNote(child, input.brief, delivery, waitMs)}${deafSaid ? ` ${deafSaid}` : ''}` : deliveryState(delivery) === 'taken' ? `${child.name}'s model read its teleport notice and began a turn on it; nothing was typed into its pane.` : (notTaken ?? `${child.name} did not take its teleport notice.`);
     return { delivery, note, ...(notTaken ? { notTaken } : {}) };
   } finally {
     ended = true;

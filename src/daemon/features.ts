@@ -58,7 +58,7 @@ const PR_FAR_ENDS = 783;
 const PR_RELAY_PANE_GATE = 831;
 
 /** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
-const PR_PEER_CONSENT = 0;
+const PR_PEER_CONSENT = 839;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;

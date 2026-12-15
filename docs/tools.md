@@ -92,11 +92,11 @@ A session that retires or stops can't start a workflow meanwhile. Its daemon hol
 
 Give `search_agent` keywords in `query`, and it returns the live agents that match, best first. It asks the herdr server on this machine and on every saved herdr machine for their agents, tabs and workspaces, so a caller never reads herdr's JSON. `machine` limits the search to one machine. `limit` sets how many results appear: 5 by default, at most 50.
 
-For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
+For each pane herdr lists, Bellwether adds what it knows about that pane. On this machine, the child records supply its child ids and names. Its session's knowledge entry adds the agent's own paragraph, with its repository and branch. Each session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
 
-A session started by hand has no record, so Bellwether reads its handle from the transcript of the session herdr reports. The machine that runs the session reads it there, and a saved machine's daemon sends back the handle alone over the relay connection. A machine whose daemon cannot answer is named at the end of the reply, and its agents still match on every other field.
+A session started by hand has no record, so Bellwether reads its handle from the transcript of the session herdr reports, on the machine that runs the session. Each saved machine's daemon sends back the handle alone over the relay connection. The reply ends by naming each machine that did not answer, and each whose daemon could not read handles. Those machines' agents still match on every other field.
 
-Only Claude Code and pi inject that line. A missing or unreadable transcript, or one without the line, leaves the handle out; Bellwether never infers one from a name, a tab label or the environment.
+Only Claude Code and pi inject that line. Bellwether leaves the handle out when the transcript is missing, unreadable or lacks the line, and never infers one from a name, a tab label or the environment.
 
 The ranking is BM25 over these fields, with a weight for each:
 
@@ -110,9 +110,9 @@ The ranking is BM25 over these fields, with a weight for each:
 | machine | 1 | `local`, or the saved machine's label |
 | kind | 0.5 | the harness, and the terminal title |
 
-A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id, a session id or a signing handle, only that agent matches, and its parts do not also match other agents that share them. A query word that holds a dash, a dot or an underscore and matches no whole value matches only an agent that has every one of its parts, so a handle that no agent carries does not match each agent whose name shares its `cc` prefix. Equal scores sort this machine first, then by machine and pane.
+A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id, a session id or a signing handle, only that agent matches, and its parts do not also match other agents that share them. Any query word with a dash, a dot or an underscore that matches no whole value matches only an agent that has every one of its parts, so an unmatched handle doesn't match every agent whose name shares its `cc` prefix. Equal scores sort this machine first, then by machine and pane.
 
-Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Each result then states how the caller can contact the agent:
+Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Its `reach:` line says how the caller can contact the agent:
 
 - `this is you`, for the calling session;
 - `your child`, with its child id, which `agent_send` and `agent_read` take;
@@ -122,7 +122,7 @@ Each result lists the agent's name, harness, status, machine, pane, tab label, s
 
 [liberation.md](liberation.md#asking-to-link) gives the request, the answer and the limits on asking again.
 
-`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. The whole search shares one 8 s deadline, for each machine's listing and its handles. Bellwether names a machine that does not answer within it at the end of the reply, and it keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
+`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. The listing and the handle read of each machine share one 8 s deadline, so Bellwether names each machine that does not answer within it at the end of the reply and keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
 
 ## Adopted sessions
 

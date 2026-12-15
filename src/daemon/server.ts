@@ -2828,7 +2828,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const ends = verdicts && request.takes?.includes(RELAY_VERDICT_ENDS) === true;
         // And whether it answers a depth request a child here forwards for its own child (issue #843).
         const depthForwards = request.takes?.includes(RELAY_DEPTH_FORWARD) === true;
-        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}), ...(ends ? { ends } : {}), depthForwards });
+        // Only the daemon that owns a parent says whether that parent answers a forward, so a stranger's word keeps the last owner's (issue #819).
+        const owned = (parentId: string): boolean => !request.owner || request.owner.includes(parentId);
+        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}), ...(ends ? { ends } : {}), depthForwards: owned(list.parentId) ? depthForwards : readRelayParentList(list.parentId)?.depthForwards !== false });
         if (request.children) {
           const listed = new Set(request.children.map((list) => list.parentId));
           for (const parentId of parentIds) if (!listed.has(parentId)) removeRelayParentList(parentId);

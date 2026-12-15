@@ -301,7 +301,15 @@ export async function grantDepth(sessionId: string, caller: CallerIdentity, inpu
   }
 
   const wanted = child.depth + input.levels;
-  if (wanted <= ceilingOf(child)) return `${child.name} may already spawn down to depth ${ceilingOf(child)}, so nothing changed.`;
+  if (wanted <= ceilingOf(child)) {
+    // An open request the child's ceiling already covers, as a second forward is once the first one's grant raised it (issue #843), settles as granted.
+    if (request && request.ceiling <= ceilingOf(child)) {
+      const settled = await settle(session.id, child.id, request.id, { granted: true, by, ceiling: request.ceiling, levels: request.levels, reason: input.reason }, io);
+      if (settled.pending) return `Granted, and pending: ${child.name} already holds depth ${ceilingOf(child)}, which covers request ${request.id}, and machine ${hostOf(child)} has not confirmed it yet (${settled.pending}). It goes again each time the link to ${hostOf(child)} comes up.`;
+      return `Granted: ${child.name} already holds depth ${ceilingOf(child)}, which covers request ${request.id}, and was told so.`;
+    }
+    return `${child.name} may already spawn down to depth ${ceilingOf(child)}, so nothing changed.`;
+  }
   if (!request) {
     request = { id: newDepthRequestId(), levels: input.levels, ceiling: wanted, reason: oneLine(input.reason ?? `granted by ${by} without a request`), at: new Date().toISOString(), state: 'pending' };
     const made = request;
@@ -395,24 +403,28 @@ async function forward(session: ParentRecord, caller: CallerIdentity, child: Chi
   return `Depth ${wanted} is past this session's own ceiling of ${sessionCeiling(session, caller)}, so the request went on to this session's parent as ${upstream.id}, with a line saying ${child.name} asks and why. ${child.name} gets the answer when it lands.`;
 }
 
+/** The upstream request that forwards a child's request to this session's parent on another machine, under the id the forward keeps. */
+function forwardAsk(session: ParentRecord, label: string, child: ChildRecord, request: DepthRequest, id: string): FarDepthRequest {
+  return { request: id, levels: request.ceiling - session.depth, ceiling: request.ceiling, reason: oneLine(`${label} asks on behalf of ${child.name}: ${request.reason}`), onBehalfOf: { name: child.name, depth: child.depth, reason: request.reason } };
+}
+
+/** Refuse a forwarded request whose upstream this machine's relay outbox could not take, and say why. */
+async function forwardFailed(session: ParentRecord, label: string, child: ChildRecord, request: DepthRequest, error: Error, io: DepthIO): Promise<void> {
+  const refusal = `Your request ${request.id} needs depth ${request.ceiling}, past what ${label} may grant, and its parent on another machine cannot take it: ${error.message.replace(/\.$/, '')}. ${ALTERNATIVES}`;
+  await settle(session.id, child.id, request.id, { granted: false, by: label, refusal }, io);
+}
+
 /**
  * Send a request this session cannot grant to its parent on another machine
- * (issue #843), through this machine's relay outbox. The outbox keeps the
- * request before the child's request reads forwarded, so a stop between the
- * two leaves that request pending, to ask again, never forwarded with nothing
- * on its way.
+ * (issue #843), through this machine's relay outbox. The child's request
+ * reads forwarded, under the upstream id, before the outbox keeps the
+ * upstream request, so an answer always finds it. A stop between the two
+ * leaves a forward with nothing on its way, which `settleFarForwards` sends
+ * again under the same id at the service's next start.
  */
 async function forwardAfar(session: ParentRecord, caller: CallerIdentity, selfId: string, child: ChildRecord, request: DepthRequest, wanted: number, upstream: DepthUpstream, io: DepthIO): Promise<string> {
   const label = sessionLabel(session, caller);
-  const ask: FarDepthRequest = { request: newDepthRequestId(), levels: wanted - session.depth, ceiling: wanted, reason: oneLine(`${label} asks on behalf of ${child.name}: ${request.reason}`), onBehalfOf: { name: child.name, depth: child.depth, reason: request.reason } };
-  let connected: boolean;
-  try {
-    connected = upstream(selfId, ask);
-  } catch (error) {
-    const refusal = `Your request ${request.id} needs depth ${wanted}, past what ${label} may grant, and its parent on another machine cannot take it: ${(error as Error).message.replace(/\.$/, '')}. ${ALTERNATIVES}`;
-    await settle(session.id, child.id, request.id, { granted: false, by: label, refusal }, io);
-    return `Depth ${wanted} is past this session's ceiling, and its parent's daemon on another machine cannot take a forwarded request, so ${child.name}'s request ${request.id} was refused and ${child.name} was told why: ${(error as Error).message}`;
-  }
+  const ask = forwardAsk(session, label, child, { ...request, ceiling: wanted }, newDepthRequestId());
   updateChild(session.id, child.id, (entry) => {
     const mine = entry.depthRequests?.find((item) => item.id === request.id);
     if (mine && mine.state === 'pending') {
@@ -420,6 +432,13 @@ async function forwardAfar(session: ParentRecord, caller: CallerIdentity, selfId
       mine.forwardedAs = ask.request;
     }
   });
+  let connected: boolean;
+  try {
+    connected = upstream(selfId, ask);
+  } catch (error) {
+    await forwardFailed(session, label, child, request, error as Error, io);
+    return `Depth ${wanted} is past this session's ceiling, and its parent's daemon on another machine cannot take a forwarded request, so ${child.name}'s request ${request.id} was refused and ${child.name} was told why: ${(error as Error).message}`;
+  }
   const where = connected ? '' : `, where it waits in this machine's relay outbox until that parent's daemon connects`;
   return `Depth ${wanted} is past this session's own ceiling of ${sessionCeiling(session, caller)}, so the request went on to this session's parent on another machine as ${ask.request}${where}, with a line saying ${child.name} asks and why. ${child.name} gets the answer when it lands.`;
 }
@@ -439,9 +458,13 @@ interface Settled {
  */
 async function settle(sessionId: string, childId: string, requestId: string, decision: Decision, io: DepthIO, confirmed = false, expect?: DepthRequest['state']): Promise<Settled> {
   const tell = io.tell;
-  if (decision.granted && !confirmed) {
-    const current = readParent(sessionId)?.children.find((entry) => entry.id === childId);
-    if (current && hostOf(current) !== LOCAL_HOST && decision.ceiling > ceilingOf(current)) return farGrant(sessionId, current, requestId, decision, io);
+  const current = readParent(sessionId)?.children.find((entry) => entry.id === childId);
+  const asked = current?.depthRequests?.find((item) => item.id === requestId);
+  // An answer for a forwarded request settles it once, whoever reads the answer first (issue #843).
+  if (expect && asked && asked.state !== expect) return {};
+  if (decision.granted && !confirmed && current && hostOf(current) !== LOCAL_HOST) {
+    // A grant to a far child goes there first, and so does one for a request it forwarded, even one its ceiling already covers: the request it forwarded waits there for it (issue #843).
+    if (decision.ceiling > ceilingOf(current) || asked?.forwardedFrom) return farGrant(sessionId, current, requestId, decision, io);
   }
   const at = new Date().toISOString();
   let before = 0;
@@ -450,7 +473,6 @@ async function settle(sessionId: string, childId: string, requestId: string, dec
   const child = updateChild(sessionId, childId, (entry) => {
     request = entry.depthRequests?.find((item) => item.id === requestId);
     if (!request) return;
-    // An answer for a forwarded request settles it once, whoever reads the answer first (issue #843).
     if (expect && request.state !== expect) {
       again = true;
       return;
@@ -465,7 +487,8 @@ async function settle(sessionId: string, childId: string, requestId: string, dec
     request.decidedBy = decision.by;
     if (decision.granted) {
       const ceiling = Math.max(before, decision.ceiling);
-      request.state = ceiling > before ? 'granted' : 'refused';
+      // A request the ceiling already covers is granted with no raise, as a second forward is once the first one's grant came (issue #843).
+      request.state = ceiling > before || request.ceiling <= before ? 'granted' : 'refused';
       if (ceiling > before) {
         entry.maxDepth = ceiling;
         entry.depthGrants = [...(entry.depthGrants ?? []), { at, by: decision.by, requestId, levels: ceiling - entry.depth, from: before, to: ceiling, reason: decision.reason ? oneLine(decision.reason) : request.reason }];
@@ -639,7 +662,7 @@ export function refuseForwardHere(childId: string, requestId: string, refusal: s
  * gives the child what it asked, within the ceiling this session holds now,
  * and a refusal passes on. Each request settles once, however often this runs.
  */
-export async function settleFarForwards(sessionId: string, io: DepthIO): Promise<void> {
+export async function settleFarForwards(sessionId: string, io: DepthIO, options: { resend?: boolean } = {}): Promise<void> {
   const session = readParent(sessionId);
   const relay = session?.childId ? readRelayRecord(session.childId) : undefined;
   if (!session || !relay) return;
@@ -650,10 +673,19 @@ export async function settleFarForwards(sessionId: string, io: DepthIO): Promise
       const grant = (relay.depthGrants ?? []).find((entry) => entry.requestId === request.forwardedAs);
       const refused = (relay.depthRefusals ?? []).find((entry) => entry.requestId === request.forwardedAs);
       if (grant) {
-        const ceiling = Math.min(request.ceiling, readParent(sessionId)?.maxDepth ?? grant.ceiling);
+        // The relay record's grants bound it, not the session's ceiling alone: a stop after the grant's write and before the raise leaves that low.
+        const held = Math.max(session.maxDepth ?? DEFAULT_MAX_DEPTH, grantedCeiling(session.childId) ?? grant.ceiling);
+        const ceiling = Math.min(request.ceiling, held);
         await settle(sessionId, child.id, request.id, { granted: true, by: `${label}, with depth granted by ${grant.by ?? 'its parent on another machine'}`, ceiling, levels: request.levels }, io, false, 'forwarded');
       } else if (refused) {
         await settle(sessionId, child.id, request.id, { granted: false, by: refused.by, refusal: `${label} forwarded it to its parent on another machine, and it went no further: ${refused.refusal}` }, io, false, 'forwarded');
+      } else if (options.resend && io.upstream && session.childId) {
+        // Unanswered: a stop may have come between the mark and the outbox write, so it goes again under the same id, which the parent's daemon records once.
+        try {
+          io.upstream(session.childId, forwardAsk(session, label, child, request, request.forwardedAs));
+        } catch (error) {
+          await forwardFailed(session, label, child, request, error as Error, io);
+        }
       }
     }
   }

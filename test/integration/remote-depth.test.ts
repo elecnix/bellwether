@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { resendFarDepth, type FarDepthAnswer, type FarDepthAsk } from '../../src/core/depth.ts';
+import { resendFarDepth, settleFarForwards, type FarDepthAnswer, type FarDepthAsk } from '../../src/core/depth.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST, pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { FarPredates } from '../../src/core/pane-claims.ts';
@@ -21,7 +21,7 @@ import { RelayAnswerLost } from '../../src/core/relay-answer.ts';
 import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { emptyParent, parentId, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
+import type { ChildRecord, FarDepthRequest, OutboxEntry } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
@@ -46,6 +46,11 @@ const GRAND_ID = 'e1f2a3b4c5d6e7f8';
 const GRAND_NAME = 'far-grandchild';
 const GRAND_PANE = 'w1:p6';
 const GRAND_SESSION = '6c5d4e3f-2a1b-4c0d-9e8f-7a6b5c4d3e2f';
+// A second child of the far child there, for two forwards from one session.
+const GRAND2_ID = 'f2a3b4c5d6e7f8a9';
+const GRAND2_NAME = 'far-grandchild-two';
+const GRAND2_PANE = 'w1:p7';
+const GRAND2_SESSION = '7d6e5f4a-3b2c-4d1e-8f9a-8b7c6d5e4f3a';
 
 const profiles: MachineProfile[] = [{ id: 'child-box', label: 'child-box', target: 'child-box', session: 'default', enabled: true }];
 const resolve = async (label: string): Promise<MachineProfile> => pickMachine(profiles, label);
@@ -64,6 +69,7 @@ function farHerdr(): (request: RecordedRequest) => { result: unknown } | undefin
   const agents = [
     { workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0, pane_id: FAR_PANE, tab_id: 'w1:t5', terminal_id: 'term-5', name: CHILD_NAME, agent_session: { value: FAR_SESSION } },
     { workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0, pane_id: GRAND_PANE, tab_id: 'w1:t6', terminal_id: 'term-6', name: GRAND_NAME, agent_session: { value: GRAND_SESSION } },
+    { workspace_id: 'w1', agent: 'claude', agent_status: 'idle', completion_seq: 0, state_change_seq: 0, pane_id: GRAND2_PANE, tab_id: 'w1:t7', terminal_id: 'term-7', name: GRAND2_NAME, agent_session: { value: GRAND2_SESSION } },
   ];
   return (request) => {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: agents[0] } };
@@ -301,6 +307,80 @@ test("a refusal at the root crosses back and refuses the grandchild's request on
   assert.equal(grandchild(space.childHome)?.maxDepth, 2);
   assert.equal(child()?.depthFarGrants?.length ?? 0, 0, 'the far machine confirmed the refusal, so nothing waits');
   await until('the grandchild to hear the refusal', () => grand.messages.find((text) => /your depth request dq-[0-9a-f]+ was refused/.test(text)));
+});
+
+/** Two children of the far child there, each at depth 2 under a ceiling of 2. */
+function seedTwoGrandchildren(childHome: string): void {
+  seedGrandchild(childHome);
+  inHome(childHome, () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    upsertChild(FAR_ID, { id: GRAND2_ID, name: GRAND2_NAME, kind: 'claude', harness: 'claude-code', paneId: GRAND2_PANE, host: LOCAL_HOST, origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 2, maxDepth: 2, cwd: '/far/work', session: { kind: 'id', value: GRAND2_SESSION } });
+  });
+}
+
+test("two forwards from one far session both settle when one grant at the root covers both (issue #843)", async (t) => {
+  const space = await room(t, seedTwoGrandchildren);
+  const one = await connectGrandchild(space);
+  const two = listen(await DaemonClient.connect({ harness: 'claude-code', session: GRAND2_SESSION, cwd: '/far/work', host: 'child-box', paneId: GRAND2_PANE, depth: 2, childId: GRAND2_ID, maxDepth: 2, reportsTo: FAR_ID, herdrSocket: space.farHerdrSocket, accepts: ['message', 'tools'] }, { home: space.childHome, socketPath: path.join(space.childHome, 'daemon.sock') }));
+  t.after(() => one.client.close().catch(() => {}));
+  t.after(() => two.client.close().catch(() => {}));
+  await one.client.tool('agent_request_depth', { levels: 1, reason: 'a reviewer for the first package' });
+  await two.client.tool('agent_request_depth', { levels: 1, reason: 'a reviewer for the second package' });
+  await space.far.client.tool('agent_patch', { agent: GRAND_NAME, depth: { levels: 1 } });
+  await space.far.client.tool('agent_patch', { agent: GRAND2_NAME, depth: { levels: 1 } });
+  await until('both forwards to reach the root', () => (child()?.depthRequests?.length ?? 0) >= 2 || undefined);
+  const [first, second] = child()?.depthRequests ?? [];
+  assert.ok(first && second);
+
+  await space.parent.client.tool('agent_patch', { agent: CHILD_NAME, depth: { levels: 2, request: first.id } });
+  await until("the first grandchild's ceiling to rise", () => grandchild(space.childHome)?.maxDepth === 3);
+  // The far child already holds depth 3 now, which is all the second forward asked for.
+  const covered = await space.parent.client.tool('agent_patch', { agent: CHILD_NAME, depth: { levels: 2, request: second.id } });
+  assert.doesNotMatch(covered, /nothing changed/, covered);
+  assert.equal(child()?.depthRequests?.find((entry) => entry.id === second.id)?.state, 'granted');
+  const other = (): ChildRecord | undefined => inHome(space.childHome, () => readParent(FAR_ID)?.children.find((entry) => entry.id === GRAND2_ID));
+  await until("the second grandchild's ceiling to rise", () => other()?.maxDepth === 3);
+  assert.equal(other()?.depthRequests?.[0]?.state, 'granted');
+  await until('the second grandchild to hear the grant', () => two.messages.find((text) => /granted your depth request/.test(text)));
+});
+
+/** The far child's registry alone, on a home of its own, with one forwarded request from its child and the relay record as a crash left it. */
+function farHome(t: test.TestContext, relay: Partial<Parameters<typeof saveRelayRecord>[0]>, sessionCeiling: number): void {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-far-forward-'));
+  const previous = process.env['BELLWETHER_HOME'];
+  process.env['BELLWETHER_HOME'] = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env['BELLWETHER_HOME'];
+    else process.env['BELLWETHER_HOME'] = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  saveParent(emptyParent('claude-code', FAR_SESSION, '/far/work', { paneId: FAR_PANE, depth: 1, childId: CHILD_ID, maxDepth: sessionCeiling }));
+  const at = new Date(Date.now() - 60_000).toISOString();
+  upsertChild(FAR_ID, { id: GRAND_ID, name: GRAND_NAME, kind: 'claude', harness: 'claude-code', paneId: GRAND_PANE, host: LOCAL_HOST, origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 2, maxDepth: 2, cwd: '/far/work', session: { kind: 'id', value: GRAND_SESSION }, depthRequests: [{ id: 'dq-grand', levels: 1, ceiling: 3, reason: 'one more reviewer', at, state: 'forwarded', forwardedAs: 'dq-upstream' }] });
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: CHILD_NAME, kind: 'claude', parentId: PARENT_ID, cwd: '/far/work', registeredAt: at, ...relay });
+}
+
+const farGrandchild = (): ChildRecord | undefined => readParent(FAR_ID)?.children.find((entry) => entry.id === GRAND_ID);
+
+test('a forward marked before its outbox entry was written goes again at the next start, under the same id (issue #843)', async (t) => {
+  farHome(t, {}, 1);
+  const sent: FarDepthRequest[] = [];
+  await settleFarForwards(FAR_ID, { tell: async () => {}, upstream: (_childId, ask) => (sent.push(ask), false) }, { resend: true });
+  assert.equal(sent.length, 1, 'the forward that a stop left without an outbox entry goes again');
+  assert.equal(sent[0]?.request, 'dq-upstream');
+  assert.equal(sent[0]?.ceiling, 3);
+  assert.equal(sent[0]?.onBehalfOf?.name, GRAND_NAME);
+  assert.equal(farGrandchild()?.depthRequests?.[0]?.state, 'forwarded');
+});
+
+test("a grant the relay record holds settles the forward at the grant's ceiling, even when a stop kept the session's ceiling low (issue #843)", async (t) => {
+  // acceptFarDepth wrote the grant, and the daemon stopped before it raised the session's ceiling.
+  farHome(t, { depthGrants: [{ requestId: 'dq-upstream', ceiling: 3, at: new Date().toISOString(), by: 'the-depth-parent' }] }, 1);
+  const told: string[] = [];
+  await settleFarForwards(FAR_ID, { tell: async (_child, text) => void told.push(text) });
+  assert.equal(farGrandchild()?.depthRequests?.[0]?.state, 'granted');
+  assert.equal(farGrandchild()?.maxDepth, 3);
+  assert.equal(told.length, 1);
 });
 
 // The relay stubbed: the parent's side alone, on one home.

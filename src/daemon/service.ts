@@ -246,7 +246,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     resend(state.host);
   }
   // A depth request this session forwarded, whose answer reached this machine while no service ran for it (issue #843).
-  void settleForwardedDepth(context).catch((error: Error) => deps.log?.(`depth: settling forwarded requests failed: ${error.message}`));
+  void settleForwardedDepth(context, { resend: true }).catch((error: Error) => deps.log?.(`depth: settling forwarded requests failed: ${error.message}`));
   // Finish a restart a daemon stopped part of the way through.
   armPendingRestarts(client, record, restart);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).

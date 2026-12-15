@@ -1551,8 +1551,8 @@ function depthIO(ctx: ToolContext): DepthIO {
 }
 
 /** Settle each depth request this session forwarded to its parent on another machine, once that machine's answer is here (issue #843). */
-export function settleForwardedDepth(ctx: ToolContext): Promise<void> {
-  return settleFarForwards(ctx.parentId, depthIO(ctx));
+export function settleForwardedDepth(ctx: ToolContext, options: { resend?: boolean } = {}): Promise<void> {
+  return settleFarForwards(ctx.parentId, depthIO(ctx), options);
 }
 
 /** Send again each depth grant this session saved for a child on a machine whose relay link just came up (issue #610). */

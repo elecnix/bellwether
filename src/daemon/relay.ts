@@ -57,6 +57,15 @@ export interface RelaySubscriber {
   send(report: RelayReport): void;
 }
 
+/**
+ * Whether a subscriber's word about a parent counts: it owns that parent, or it
+ * subscribed before the owner field, whose answers count as they always did
+ * (issue #819).
+ */
+function speaksFor(subscriber: RelaySubscriber, parentId: string): boolean {
+  return subscriber.owns ? subscriber.owns.has(parentId) : true;
+}
+
 /** The refusal a forwarded depth request gets from a parent's daemon that cannot answer one (issue #843). */
 function forwardPredates(parentId: string): string {
   return `the daemon of parent ${parentId} predates ${RELAY_DEPTH_FORWARD}, which came with bellwether 0.1.39: it would take the forwarded request as its child's own and never send a refusal back. Update @elecnix/bellwether on that machine, then ask again`;
@@ -144,8 +153,9 @@ export class RelayOutbox {
         return false;
       }
       // A depth request forwarded for a child's own child needs a parent's daemon that answers it, a refusal included (issue #843).
+      // Only the daemon that owns the parent refuses it for good; any other one is not handed it, and it waits (issue #819).
       if (entry.depthRequest?.onBehalfOf && !subscriber.takes?.has(RELAY_DEPTH_FORWARD)) {
-        this.refuseForward(entry, forwardPredates(entry.parentId));
+        if (speaksFor(subscriber, entry.parentId)) this.refuseForward(entry, forwardPredates(entry.parentId));
         return false;
       }
       return true;
@@ -307,10 +317,18 @@ export class RelayOutbox {
     const tooLong = overLong(entry);
     if (tooLong) throw new Error(`${ask.onBehalfOf ? 'The forwarded depth request' : 'agent_request_depth'} ${tooLong} Nothing was sent. Give a shorter reason.`);
     const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
-    // A forward goes only to a parent's daemon that answers it: the one connected now, else the one that subscribed last (issue #843).
+    // A forward goes only to a parent's daemon that answers it. The daemon that owns the parent decides: the one connected
+    // now, else the one that subscribed last (issues #819, #843).
     if (ask.onBehalfOf) {
-      const takes = listeners.length ? listeners.some((listener) => listener.takes?.has(RELAY_DEPTH_FORWARD)) : readRelayParentList(entry.parentId)?.depthForwards !== false;
+      const owners = listeners.filter((listener) => speaksFor(listener, entry.parentId));
+      const takes = owners.length ? owners.some((listener) => listener.takes?.has(RELAY_DEPTH_FORWARD)) : readRelayParentList(entry.parentId)?.depthForwards !== false;
       if (!takes) throw new Error(forwardPredates(entry.parentId));
+      // A forward sent again under its id, after a stop, while its first copy still waits here: that copy goes, once (issue #843).
+      const kept = listForwards().find((each) => !each.refused && each.childId === entry.childId && each.depthRequest?.request === ask.request);
+      if (kept) {
+        const takers = listeners.filter((listener) => listener.takes?.has(RELAY_DEPTH_FORWARD));
+        return takers.length > 0;
+      }
     }
     saveForward(entry);
     this.settleRecord(entry.childId, false);

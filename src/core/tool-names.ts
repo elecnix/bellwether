@@ -67,6 +67,14 @@ export const RELAY_VERDICT = 'relay-report.verdict';
  */
 export const RELAY_VERDICT_ENDS = 'relay-report.ends';
 
+/**
+ * What a parent's daemon lists in its subscribe when it takes a depth request
+ * that a child on the far machine forwards for its own child there, and sends
+ * the answer back, a refusal included (issue #843). A far daemon refuses such
+ * a forward, by name, to a parent's daemon that does not list it.
+ */
+export const RELAY_DEPTH_FORWARD = 'relay-report.depthForward';
+
 /** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
 export const CRON_ADD_TOOL = 'cron_add';
 export const CRON_LIST_TOOL = 'cron_list';

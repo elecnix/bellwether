@@ -10,7 +10,7 @@ import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, settleFarForwards, type DepthIO, type DepthUpstream } from '../core/depth.ts';
 import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
@@ -105,6 +105,8 @@ export function daemonCallNames(): string[] {
 export interface ToolContext {
   /** The parent's own herdr. */
   client: HerdrClient;
+  /** This machine's relay outbox, for a depth request this session forwards to its parent on another machine (issue #843). */
+  depthUpstream?: DepthUpstream;
   /** The herdr for a host: `local`, or a saved herdr machine. */
   clientFor?: ClientFor;
   parentId: string;
@@ -1545,7 +1547,12 @@ async function handFarThresholds(ctx: ToolContext, before: ChildRecord, said: st
 /** What a depth grant needs from this session's context: the way to tell a child, and the relay to a far child's machine (issue #610). */
 function depthIO(ctx: ToolContext): DepthIO {
   const remote = ctx.remote;
-  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}) };
+  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}), ...(ctx.depthUpstream ? { upstream: ctx.depthUpstream } : {}) };
+}
+
+/** Settle each depth request this session forwarded to its parent on another machine, once that machine's answer is here (issue #843). */
+export function settleForwardedDepth(ctx: ToolContext, options: { resend?: boolean } = {}): Promise<void> {
+  return settleFarForwards(ctx.parentId, depthIO(ctx), options);
 }
 
 /** Send again each depth grant this session saved for a child on a machine whose relay link just came up (issue #610). */

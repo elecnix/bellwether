@@ -41,7 +41,7 @@ import { forgetMachineBinaries, machineToolPath, resolveMachineBinaries } from '
 import { useMachineTools } from '../core/tool-path.ts';
 import { DaemonRunning } from './already-running.ts';
 import { RelayJudge } from './relay-judge.ts';
-import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { RELAY_DEPTH_FORWARD, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
@@ -96,7 +96,7 @@ import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
-import { REQUEST_DEPTH_TOOL, acceptDepthRequestFromAfar, acceptFarDepth, farDepthAsked, farDepthRequest } from '../core/depth.ts';
+import { REQUEST_DEPTH_TOOL, acceptDepthRequestFromAfar, acceptFarDepth, farDepthAsked, farDepthRequest, refuseForwardHere } from '../core/depth.ts';
 import { SECRET_DROPPED_NOTICE, SECRET_REQUEST_TOOL, SECRET_TAKEN_NOTICE, acceptSecretRequestFromAfar, endHeldByEarlierInstance, grantsToReplay, learnSecretTaken, refusalsToReplay } from '../core/secret-actions.ts';
 import { SECRET_TTL_MAX, SECRET_TTL_MIN, confirmRevoke, findRequest, grantUntil, liveGrant, markDelivered, nameRefusal, newSecretRequestId, purposeRefusal, refusalHanded, requestRevoke, secretLedger, sweepSecrets, ttlRefusal, type SecretDelivery, type SecretTransport } from '../core/secrets.ts';
 import { checkPublicKey, keyId } from '../core/sealed.ts';
@@ -295,7 +295,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const idleCheckMs = options.idleCheckMs ?? 30_000;
   // A new entry may take a link this machine already holds to the parent's machine (issue #310).
   let handOverWaiting: () => void = () => {};
-  const outbox = options.relayOutbox ?? new RelayOutbox({ log, saved: () => handOverWaiting() });
+  const outbox = options.relayOutbox ?? new RelayOutbox({
+    log,
+    saved: () => handOverWaiting(),
+    // A forwarded depth request that the parent's daemon cannot answer settles here, refused by name (issue #843).
+    forwardRefused: (entry, refusal) => {
+      if (!entry.depthRequest) return;
+      refuseForwardHere(entry.childId, entry.depthRequest.request, refusal);
+      depthAnsweredFor(entry.childId);
+    },
+  });
+  /** Settle the forwarded depth requests of each session here that runs as child `childId` of a parent on another machine (issue #843). */
+  const depthAnsweredFor = (childId: string): void => {
+    for (const session of listParents()) {
+      if (session.childId !== childId) continue;
+      void services.get(session.id)?.depthAnswered?.().catch((error: Error) => log(`depth: settling forwarded requests of ${session.id} failed: ${error.message}`));
+    }
+  };
   // Each child here whose parent runs on another machine is judged here, where its turn is (issue #693).
   const judge = new RelayJudge({ activity, sink: outbox, herdrFor: (socketPath) => new HerdrClient({ socketPath }), log });
   // A pane this machine judged before it stopped is followed again, with no hello (issue #693).
@@ -1593,6 +1609,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log,
       inbox,
       activity,
+      depthUpstream: (childId, ask) => {
+        const record = readRelayRecord(childId);
+        if (!record) throw new Error(`this machine holds no relay record for child ${childId}`);
+        return outbox.depthRequest(record, ask);
+      },
       notifySelf: (parentId: string, text: string): boolean => {
         const set = subscribers.get(parentId);
         if (!set || !set.size) return false;
@@ -2314,7 +2335,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     if (report.depthRequest) {
       // Not a report: a child on that machine asks for more depth, and this daemon holds its record (issue #610).
-      acceptDepthRequestFromAfar(route.parent.id, route.child.id, report.depthRequest);
+      acceptDepthRequestFromAfar(route.parent.id, route.child.id, report.depthRequest, host);
       log(`depth request ${report.depthRequest.request} from child ${report.childId} on machine ${host} recorded for parent ${route.parent.id}`);
       return {};
     }
@@ -2805,7 +2826,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const verdicts = request.takes?.includes(RELAY_VERDICT) === true;
         // And whether it also takes the dialog and the end of a pane as verdicts, so it watches no herdr here (issue #762).
         const ends = verdicts && request.takes?.includes(RELAY_VERDICT_ENDS) === true;
-        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}), ...(ends ? { ends } : {}) });
+        // And whether it answers a depth request a child here forwards for its own child (issue #843).
+        const depthForwards = request.takes?.includes(RELAY_DEPTH_FORWARD) === true;
+        // Only the daemon that owns a parent says whether that parent answers a forward, so a stranger's word keeps the last owner's (issue #819).
+        const owned = (parentId: string): boolean => !request.owner || request.owner.includes(parentId);
+        for (const list of request.children ?? []) saveRelayParentList({ parentId: list.parentId, childIds: list.childIds, at: new Date(now()).toISOString(), ...(verdicts ? { verdicts } : {}), ...(ends ? { ends } : {}), depthForwards: owned(list.parentId) ? depthForwards : readRelayParentList(list.parentId)?.depthForwards !== false });
         if (request.children) {
           const listed = new Set(request.children.map((list) => list.parentId));
           for (const parentId of parentIds) if (!listed.has(parentId)) removeRelayParentList(parentId);
@@ -2818,7 +2843,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // The feature list answers what this daemon serves once, at the connect, so a peer a build apart asks only
         // for what is here (issue #318).
         reply({ type: 'relay-hello', protocol: ownProtocol, pid, waiting, version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, features: SERVED });
-        const subscribed = outbox.subscribe({ parentIds, ...(request.owner ? { owns: new Set(request.owner) } : {}), protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
+        const subscribed = outbox.subscribe({ parentIds, ...(request.owner ? { owns: new Set(request.owner) } : {}), ...(request.takes ? { takes: new Set(request.takes) } : {}), protocol: spoken, ...(request.drain === false ? { drain: false } : {}), send: (report) => reply({ type: 'relay-report', report }) });
         relaySubscription = subscribed.stop;
         relaySubscribers.set(socket, subscribed.subscriber);
         reply({ type: 'relay-drained', sent: subscribed.sent });
@@ -3100,9 +3125,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-depth') {
         // A parent's daemon on another machine grants depth to a child here (issue #610): the ceiling this machine's spawns check.
-        const answer = acceptFarDepth({ parentId: request.parentId, childId: request.childId, requestId: request.requestId, ceiling: request.ceiling, by: request.by, ...(request.reason ? { reason: request.reason } : {}) });
-        log(`relay-depth ${request.requestId} from ${request.parentId} for child ${request.childId}: ${'refused' in answer ? `refused: ${answer.refused}` : `ceiling ${answer.ceiling}`}`);
+        const answer = acceptFarDepth({ parentId: request.parentId, childId: request.childId, requestId: request.requestId, ceiling: request.ceiling, by: request.by, ...(request.reason ? { reason: request.reason } : {}), ...(request.refusal ? { refusal: request.refusal } : {}) });
+        log(`relay-depth ${request.requestId} from ${request.parentId} for child ${request.childId}: ${'refused' in answer ? `refused: ${answer.refused}` : request.refusal ? 'a refusal, kept' : `ceiling ${answer.ceiling}`}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        // A request the child forwarded for its own child here settles from that answer (issue #843).
+        if (!('refused' in answer)) depthAnsweredFor(request.childId);
         return;
       }
       if (request.type === 'relay-departure') {

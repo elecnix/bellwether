@@ -56,6 +56,8 @@ const PR_FAR_JUDGE = 768;
 const PR_FAR_ENDS = 783;
 /** The pull request that has the daemon on a child's machine gate a parent's message before typing it (issue #828). */
 const PR_RELAY_PANE_GATE = 831;
+/** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
+const PR_DEPTH_FORWARD = 845;
 
 /** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
 const PR_PEER_CONSENT = 839;
@@ -748,6 +750,14 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.39', {
     'relay-message.expectIdle': "The daemon on a child's machine types a parent's message into the child's pane only when its own herdr reports the pane at rest, and answers a refusal instead of letting the parent type.",
   }, [PR_RELAY_PANE_GATE]),
+  // A far child forwards its own child's depth request past its ceiling to its
+  // parent on another machine (issue #843). A parent's daemon that predates the
+  // forward would take it as the far child's own request and never send a
+  // refusal back, so it does not list the feature in its relay-subscribe, and
+  // the far daemon refuses the forward by name instead of sending it.
+  ...brought('argument', 6, '0.1.39', {
+    'relay-report.depthForward': "A child on another machine forwards its own child's depth request past its ceiling, and the request waits in that machine's relay outbox for its parent's daemon. The answer, a grant or a refusal, crosses back and settles the request once.",
+  }, [PR_DEPTH_FORWARD]),
 ];
 
 /**

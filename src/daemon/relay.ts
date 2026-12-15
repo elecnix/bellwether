@@ -7,12 +7,13 @@
 // nothing, and the receipt in each report makes a second delivery harmless.
 import { relayOutboxPath } from '../core/paths.ts';
 import { reportsWaiting } from '../core/relay-register.ts';
-import { listForwards, newReportReceipt, verdictReceipt, retireAnswerReceipt, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
+import { listForwards, newReportReceipt, verdictReceipt, retireAnswerReceipt, readRelayParentList, readRelayRecord, removeForward, removeRelayRecord, saveForward, updateRelayRecord, type ForwardEntry, type RelayRecord } from '../core/relay-records.ts';
 import type { RelayRestartAnswer } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
 import type { FarDepthRequest, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
 import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport } from './protocol.ts';
+import { RELAY_DEPTH_FORWARD } from '../core/tool-names.ts';
 
 export interface RelayOutboxOptions {
   log?: (message: string) => void;
@@ -21,6 +22,13 @@ export interface RelayOutboxOptions {
   ackWaitMs?: number;
   /** Runs after a new entry lands on disk, so a daemon can hand it over a link it already holds (issue #310). */
   saved?: (entry: ForwardEntry) => void;
+  /**
+   * Runs when a depth request a child here forwarded for its own child meets a
+   * parent's daemon that does not take one (issue #843), with the refusal, so
+   * the request it forwarded settles here rather than wait for an answer that
+   * cannot come.
+   */
+  forwardRefused?: (entry: ForwardEntry, refusal: string) => void;
 }
 
 /** One parent daemon's connection, through a bridge, and the parents it collects for. */
@@ -44,7 +52,23 @@ export interface RelaySubscriber {
    * one-shot request such as a freeing is never handed over twice (issue #428).
    */
   drain?: boolean;
+  /** What that daemon's subscribe said it takes beyond reports, by feature name. Undefined from a daemon before the field. */
+  takes?: Set<string>;
   send(report: RelayReport): void;
+}
+
+/**
+ * Whether a subscriber's word about a parent counts: it owns that parent, or it
+ * subscribed before the owner field, whose answers count as they always did
+ * (issue #819).
+ */
+function speaksFor(subscriber: RelaySubscriber, parentId: string): boolean {
+  return subscriber.owns ? subscriber.owns.has(parentId) : true;
+}
+
+/** The refusal a forwarded depth request gets from a parent's daemon that cannot answer one (issue #843). */
+function forwardPredates(parentId: string): string {
+  return `the daemon of parent ${parentId} predates ${RELAY_DEPTH_FORWARD}, which came with bellwether 0.1.39: it would take the forwarded request as its child's own and never send a refusal back. Update @elecnix/bellwether on that machine, then ask again`;
 }
 
 /** The first protocol whose daemons free a child that asks from another machine (protocol.ts). */
@@ -63,12 +87,22 @@ export class RelayOutbox {
   private readonly acks = new Map<string, (outcome: Outcome) => void>();
 
   private readonly saved: (entry: ForwardEntry) => void;
+  private readonly forwardRefused: (entry: ForwardEntry, refusal: string) => void;
 
   constructor(options: RelayOutboxOptions = {}) {
     this.log = options.log ?? (() => {});
     this.now = options.now ?? (() => Date.now());
     this.ackWaitMs = options.ackWaitMs ?? 5_000;
     this.saved = options.saved ?? (() => {});
+    this.forwardRefused = options.forwardRefused ?? (() => {});
+  }
+
+  /** Set a forwarded depth request aside as refused, and let the daemon settle what it forwarded (issue #843). */
+  private refuseForward(entry: ForwardEntry, refused: string): void {
+    saveForward({ ...entry, refused });
+    this.log(`relay: kept the forwarded depth request ${entry.depthRequest?.request ?? entry.receipt} of child ${entry.childId} as refused: ${refused}`);
+    this.settleRecord(entry.childId, false);
+    this.forwardRefused(entry, refused);
   }
 
   /** Keep a new entry, then let a daemon hand it over the link it holds to the parent's machine (issue #310). */
@@ -116,6 +150,12 @@ export class RelayOutbox {
         saveForward({ ...entry, refused });
         this.log(`relay: kept the freeing request ${entry.receipt} of child ${entry.childId} as refused: ${refused}`);
         this.settleRecord(entry.childId, false);
+        return false;
+      }
+      // A depth request forwarded for a child's own child needs a parent's daemon that answers it, a refusal included (issue #843).
+      // Only the daemon that owns the parent refuses it for good; any other one is not handed it, and it waits (issue #819).
+      if (entry.depthRequest?.onBehalfOf && !subscriber.takes?.has(RELAY_DEPTH_FORWARD)) {
+        if (speaksFor(subscriber, entry.parentId)) this.refuseForward(entry, forwardPredates(entry.parentId));
         return false;
       }
       return true;
@@ -270,18 +310,32 @@ export class RelayOutbox {
       childId: record.childId,
       parentId: record.parentId,
       status: 'needs-input',
-      text: `${record.name} asks for depth ${ask.ceiling}, request ${ask.request}: ${ask.reason}`,
+      text: ask.onBehalfOf ? `${record.name} forwards a request from its child ${ask.onBehalfOf.name} for depth ${ask.ceiling}, request ${ask.request}: ${ask.onBehalfOf.reason}` : `${record.name} asks for depth ${ask.ceiling}, request ${ask.request}: ${ask.reason}`,
       at: new Date(this.now()).toISOString(),
       depthRequest: ask,
     };
     const tooLong = overLong(entry);
-    if (tooLong) throw new Error(`agent_request_depth ${tooLong} Nothing was sent. Give a shorter reason.`);
+    if (tooLong) throw new Error(`${ask.onBehalfOf ? 'The forwarded depth request' : 'agent_request_depth'} ${tooLong} Nothing was sent. Give a shorter reason.`);
+    const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
+    // A forward goes only to a parent's daemon that answers it. The daemon that owns the parent decides: the one connected
+    // now, else the one that subscribed last (issues #819, #843).
+    if (ask.onBehalfOf) {
+      const owners = listeners.filter((listener) => speaksFor(listener, entry.parentId));
+      const takes = owners.length ? owners.some((listener) => listener.takes?.has(RELAY_DEPTH_FORWARD)) : readRelayParentList(entry.parentId)?.depthForwards !== false;
+      if (!takes) throw new Error(forwardPredates(entry.parentId));
+      // A forward sent again under its id, after a stop, while its first copy still waits here: that copy goes, once (issue #843).
+      const kept = listForwards().find((each) => !each.refused && each.childId === entry.childId && each.depthRequest?.request === ask.request);
+      if (kept) {
+        const takers = listeners.filter((listener) => listener.takes?.has(RELAY_DEPTH_FORWARD));
+        return takers.length > 0;
+      }
+    }
     saveForward(entry);
     this.settleRecord(entry.childId, false);
-    const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
-    for (const listener of listeners) listener.send(toReport(entry));
-    if (!listeners.length) this.log(`relay: kept the depth request ${ask.request} of child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
-    return listeners.length > 0;
+    const takers = ask.onBehalfOf ? listeners.filter((listener) => listener.takes?.has(RELAY_DEPTH_FORWARD)) : listeners;
+    for (const listener of takers) listener.send(toReport(entry));
+    if (!takers.length) this.log(`relay: kept the depth request ${ask.request} of child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
+    return takers.length > 0;
   }
 
   /**

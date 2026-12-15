@@ -120,3 +120,57 @@ test('a stale acceptance waits for the daemon that serves the parent', async () 
     assert.deepEqual(listForwards(), []);
   });
 });
+
+// A depth request a child forwards for its own child needs a parent's daemon that answers it, a refusal included (issue #843).
+const FORWARD = { request: 'dq-forward1', levels: 2, ceiling: 3, reason: 'child-c1 asks on behalf of g1: two reviewers', onBehalfOf: { name: 'g1', depth: 2, reason: 'two reviewers' } };
+
+test('a forwarded depth request goes only to a daemon that takes it, and an older one is refused by name', () =>
+  withHome(() => {
+    const refusedHere: string[] = [];
+    const outbox = new RelayOutbox({ forwardRefused: (entry, refusal) => refusedHere.push(`${entry.depthRequest?.request}: ${refusal}`) });
+    const older = collector();
+    outbox.subscribe(older.subscriber);
+    assert.throws(() => outbox.depthRequest(record('c1'), FORWARD), /predates relay-report\.depthForward, which came with bellwether 0\.1\.39/);
+    assert.equal(listForwards().length, 0, 'nothing waits for a daemon that cannot answer it');
+    assert.equal(older.sent.length, 0);
+
+    const newer = collector();
+    outbox.subscribe({ ...newer.subscriber, takes: new Set(['relay-report.depthForward']) });
+    assert.equal(outbox.depthRequest(record('c1'), FORWARD), true, 'a daemon that takes it took it now');
+    assert.equal(newer.sent.length, 1);
+    assert.equal(older.sent.length, 0, 'the older daemon is not handed the forward');
+    assert.equal(newer.sent[0]?.depthRequest?.onBehalfOf?.name, 'g1');
+    assert.deepEqual(refusedHere, []);
+  }));
+
+test('a forward kept while no daemon was connected is refused at the subscribe of one that cannot answer it', () =>
+  withHome(() => {
+    const refusedHere: string[] = [];
+    const outbox = new RelayOutbox({ forwardRefused: (entry, refusal) => refusedHere.push(`${entry.depthRequest?.request}: ${refusal}`) });
+    assert.equal(outbox.depthRequest(record('c1'), FORWARD), false, 'kept for a daemon not connected now');
+    const older = collector();
+    outbox.subscribe(older.subscriber);
+    assert.equal(older.sent.length, 0);
+    assert.equal(refusedHere.length, 1);
+    assert.match(refusedHere[0] ?? '', /^dq-forward1: the daemon of parent claude-code-moved-parent predates relay-report\.depthForward/);
+    assert.ok(listForwards()[0]?.refused, 'the entry stays, refused, and is not sent again');
+  }));
+
+test('a daemon that does not own the parent refuses no forward, which waits for the owner (issues #819, #843)', () =>
+  withHome(() => {
+    const refusedHere: string[] = [];
+    const outbox = new RelayOutbox({ forwardRefused: (entry, refusal) => refusedHere.push(`${entry.depthRequest?.request}: ${refusal}`) });
+    assert.equal(outbox.depthRequest(record('c1'), FORWARD), false, 'kept for a daemon not connected now');
+    const stranger = collector({ owns: [] });
+    outbox.subscribe(stranger.subscriber);
+    assert.deepEqual(refusedHere, [], 'a daemon that serves another parent says nothing about this one');
+    assert.equal(stranger.sent.length, 0, 'and is not handed a forward it cannot answer');
+    assert.equal(outbox.depthRequest(record('c1'), FORWARD), false, 'a second ask with the same id while a non-owner listens neither throws nor sends');
+    assert.equal(listForwards().length, 1, 'the same request id waits once');
+    assert.ok(!listForwards()[0]?.refused);
+
+    const owner = collector({ owns: [PARENT] });
+    outbox.subscribe({ ...owner.subscriber, takes: new Set(['relay-report.depthForward']) });
+    assert.equal(owner.sent.length, 1, 'the daemon that owns the parent takes the forward');
+    assert.equal(owner.sent[0]?.depthRequest?.request, 'dq-forward1');
+  }));

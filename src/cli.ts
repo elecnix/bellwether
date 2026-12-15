@@ -74,7 +74,8 @@ import { describeIntegrations, integrationOf, listIntegrations } from './core/he
 import { MOVE_CHECK_BUDGET_MS, MOVE_CHECK_CALL_MS, MOVE_VERBS, RemoteTimeoutError, moveEndpoints, serveMoveVerb, type MoveVerb } from './core/move-endpoint.ts';
 import { dropStagedCross, movedSessionLines } from './core/parent-crossing.ts';
 import { runRemoteBellwether } from './core/ssh.ts';
-import { NoMachineHerdr, resolveMachine } from './core/machine.ts';
+import { NoMachineHerdr, resolveMachine, unsavedMachine } from './core/machine.ts';
+import { describeUnsavedMachine } from './core/unsaved-machine.ts';
 import { describePiModels, moveRefusals, pairLabel, type MovableHarness, type ModelPair } from './core/move-plan.ts';
 import type { ProbeResult } from './core/session-state.ts';
 import { knowledgePartsOfFlags } from './core/knowledge-write.ts';
@@ -1841,7 +1842,11 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
         if (line.ok) ok(line.label, line.detail);
         // A machine whose connection stopped is one that works: it answers again on its own, so this is no failure to fix (issue #432).
         else if (line.stopped) console.log(`  info  ${line.label}: ${line.detail}`);
-        else if (sshNeverConnected(endingOf(state)?.text ?? '')) {
+        else if (unsavedMachine(endingOf(state)?.text ?? '')) {
+          // A retry cannot reach a machine herdr never saved, so the line names the records that keep the link open (issue #850).
+          // The move check reads only saved machines, so it never reaches this one, and the unreachable note stays out.
+          console.log(`  warn  ${describeUnsavedMachine(state, listParents(), bellwetherHome())}`);
+        } else if (sshNeverConnected(endingOf(state)?.text ?? '')) {
           // Both spellings a machine answers to, so the move check below knows it has said its piece about it (issue #396).
           for (const spelling of new Set([state.host, state.target ?? state.host])) warned.add(spelling);
           // The ending this line judged, not the record read again: a retry can write the record while doctor runs, and the

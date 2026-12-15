@@ -1,7 +1,7 @@
 // The daemon process entry point. A client starts it detached with the socket
 // path, and it exits on drain, on an idle timeout, or on a signal.
 import fs from 'node:fs';
-import os from 'node:os';
+import { bellwetherHome } from '../core/paths.ts';
 import path from 'node:path';
 import { daemonEntry, daemonStartLines, writeDaemonLog } from '../core/daemon-record.ts';
 import { openStore } from '../core/store/index.ts';
@@ -16,7 +16,7 @@ function flag(argv: string[], name: string): string | undefined {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  const home = process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = bellwetherHome();
   // A daemon a client started keeps its stderr in the log beside its home, and
   // its lines go by path, so a rotation never leaves them in the archive (#427).
   const log = (message: string): void => writeDaemonLog(message, home);
@@ -67,7 +67,7 @@ async function main(): Promise<void> {
 }
 
 main().catch(async (error: Error) => {
-  const home = process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = bellwetherHome();
   // A daemon that finds its home already served is not a failure: the holder
   // serves every session, and a unit that started this process reads status 0
   // as success rather than scheduling the next restart (issue #556).

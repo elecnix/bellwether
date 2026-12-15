@@ -5,7 +5,7 @@ import type { GatewayReport } from '../core/gateway.ts';
 import fs from 'node:fs';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
-import os from 'node:os';
+import { bellwetherHome } from '../core/paths.ts';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
@@ -303,7 +303,7 @@ export class DaemonClient {
   private readonly callWaitMs: number;
 
   static async connect(parent: ParentHello, options: ConnectOptions = {}): Promise<DaemonClient> {
-    const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+    const home = options.home ?? bellwetherHome();
     const socketPath = options.socketPath ?? defaultDaemonSocket(home);
     const client = new DaemonClient(parent, home, socketPath, options);
     client.adopt(await client.establish());
@@ -318,7 +318,7 @@ export class DaemonClient {
    * the bound, and each call then makes one attempt of its own.
    */
   static async start(parent: ParentHello, options: ConnectOptions = {}): Promise<DaemonClient> {
-    const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+    const home = options.home ?? bellwetherHome();
     const socketPath = options.socketPath ?? defaultDaemonSocket(home);
     const client = new DaemonClient(parent, home, socketPath, options);
     // The first attempt is awaited, so an adapter that starts with a daemon
@@ -1445,7 +1445,7 @@ export interface PostedReport {
  * session's client does.
  */
 export async function postReport(report: ReportRequest['report'], options: ConnectOptions = {}): Promise<PostedReport> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   let offer = DAEMON_PROTOCOL;
   if (options.spawn !== false) await ensureDaemon(home, socketPath, options.entry, options.log);
@@ -1494,7 +1494,7 @@ export async function postReport(report: ReportRequest['report'], options: Conne
  * a take copies nothing, but it can start a session and tell several machines.
  */
 export async function daemonCrossing(request: Record<string, unknown>, options: ConnectOptions = {}): Promise<string> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   if (options.spawn !== false) await ensureDaemon(home, socketPath, options.entry, options.log);
   const line = formatRequest({ ...request, id: (request['id'] as string | undefined) ?? 'crossing1' } as never);
@@ -1627,7 +1627,7 @@ export async function daemonRelayRegister(run: Omit<Extract<DaemonRequest, { typ
  * record to remove them by (issue #486).
  */
 export async function requireDaemonFeature(feature: string, options: ConnectOptions = {}): Promise<void> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
   let served: string[] | undefined;
@@ -1648,7 +1648,7 @@ export async function daemonRelayCleanup(childId: string, options: ConnectOption
 
 /** A request that needs no hello, sent to this machine's daemon, which it starts first. Answers the result text, or throws its error. */
 async function askDaemonOnce(request: DaemonRequest, feature: string, options: ConnectOptions): Promise<string> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
   const reply = await askOnce(socketPath, formatRequest(request), options.timeoutMs ?? START_TIMEOUT_MS * 2);
@@ -1683,7 +1683,7 @@ export const RESUME_TIMEOUT_MS = 90_000;
  * the daemon's answer, and throws its refusal as the error's message.
  */
 export async function daemonResume(request: { target: string; herdrSocket?: string; label?: string; cwd?: string }, options: ConnectOptions = {}): Promise<string> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
   const line = formatRequest({ type: 'resume', id: 'resume1', target: request.target, ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}), ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
@@ -1714,7 +1714,7 @@ export async function daemonResume(request: { target: string; herdrSocket?: stri
  * refusal as the error's message.
  */
 export async function daemonConsult(request: { target: string; from?: string; paneId?: string; childId?: string; herdrSocket?: string; label?: string }, options: ConnectOptions = {}): Promise<string> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
   const line = formatRequest({
@@ -1754,7 +1754,7 @@ export async function daemonConsult(request: { target: string; from?: string; pa
  * answer, which names the entry and what a reader sees beside it.
  */
 export async function postKnowledge(knowledge: KnowledgeRequest['knowledge'], options: ConnectOptions = {}): Promise<string> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
   const line = formatRequest({ type: 'knowledge', id: 'k1', knowledge });
@@ -1787,7 +1787,7 @@ export async function postKnowledge(knowledge: KnowledgeRequest['knowledge'], op
  * child and the registry it went into.
  */
 export async function postAdopt(adopt: AdoptRequest['adopt'], options: ConnectOptions = {}): Promise<string> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
   const line = formatRequest({ type: 'adopt', id: 'a1', adopt });
@@ -1818,7 +1818,7 @@ export async function postAdopt(adopt: AdoptRequest['adopt'], options: ConnectOp
  * that predates the observe request names the release that brings it.
  */
 export async function observeDaemon(options: ConnectOptions & Omit<ObserveRequest, 'type'> & { onEvent: (events: TopologyEvent[]) => void; onSnapshot?: (snapshot: Topology) => void }): Promise<{ snapshot: Topology; close: () => void; done: Promise<void> }> {
-  const home = options.home ?? process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   // An observer is a view, and starting a daemon is an act, so it connects to
   // the daemon that runs or to none (issue #728).

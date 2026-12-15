@@ -129,6 +129,9 @@ export function carrying(token: string, proc = '/proc'): { pid: number; command:
   return carryingVariable(RUN_TOKEN_VARIABLE, token, proc);
 }
 
+/** Room for `ps -E` to list every process with its environment, as `src/core/move-leftovers.ts` gives it. */
+const PS_MAX_BUFFER = 64 * 1024 * 1024;
+
 /** The pid and command of each process whose environment sets `name` to `value`, such as a lab's root (issue #506). */
 export function carryingVariable(name: string, value: string, proc = '/proc'): { pid: number; command: string }[] {
   const marker = `${name}=${value}`;
@@ -146,7 +149,10 @@ export function carryingVariable(name: string, value: string, proc = '/proc'): {
     return found;
   }
   try {
-    const listing = execFileSync('ps', ['-A', '-ww', '-E', '-o', 'pid=,command='], { encoding: 'utf8' });
+    // The listing holds every process's whole environment, which on a machine
+    // that runs agents passes execFileSync's default buffer of 1 MiB. Past it
+    // the call throws ENOBUFS, and the runner would find no process at all.
+    const listing = execFileSync('ps', ['-A', '-ww', '-E', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: PS_MAX_BUFFER });
     for (const line of listing.split('\n')) {
       const match = /^\s*(\d+)\s+(.*)$/.exec(line);
       if (!match || !` ${match[2]} `.includes(` ${marker} `) || Number(match[1]) === process.pid) continue;

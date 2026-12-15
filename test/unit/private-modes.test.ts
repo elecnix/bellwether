@@ -64,10 +64,12 @@ test('tightenHome narrows the home, its three directories and every file in them
     wideHome(home);
     fs.writeFileSync(path.join(spoolDir(home), 'p2.jsonl'), '{}\n', { mode: 0o664 });
     const changed = tightenHome(home);
+    // tightenHome names each path under the home's real path, which differs where the temporary directory sits behind a link, as /tmp does on macOS.
+    const real = fs.realpathSync(home);
     assert.equal(mode(home), '700', 'the home');
     for (const dir of [parentsDir(home), outboxDir(home), spoolDir(home)]) assert.equal(mode(dir), '700', path.basename(dir));
     for (const file of [registryPath('p1', home), outboxPath('p1', home), spoolPath('p1', home), path.join(spoolDir(home), 'p2.jsonl')]) assert.equal(mode(file), '600', path.basename(file));
-    assert.ok(changed.includes(spoolPath('p1', home)), 'the list names each path it changed');
+    assert.ok(changed.includes(spoolPath('p1', real)), `the list names each path it changed: ${changed.join(', ')}`);
     assert.deepEqual(tightenHome(home), [], 'a second pass changes nothing');
   });
 });
@@ -100,7 +102,9 @@ test('tightenHome follows no link out of the home, and leaves the directory abov
     assert.equal(mode(target), '644', 'a file a link inside the home points at keeps its mode');
     assert.equal(mode(outside), '755', 'a directory a link inside the home points at keeps its mode');
     assert.equal(mode(path.join(root, 'shared')), '775', 'the directory above the home keeps its mode');
-    assert.ok(!changed.some((file) => !file.startsWith(home)), `every path it changed is the home or under it: ${changed.join(', ')}`);
+    const real = fs.realpathSync(home);
+    assert.ok(changed.length > 0, 'the pass narrows the wide home it was given');
+    assert.ok(!changed.some((file) => file !== real && !file.startsWith(`${real}${path.sep}`)), `every path it changed is the home or under it: ${changed.join(', ')}`);
   });
 });
 

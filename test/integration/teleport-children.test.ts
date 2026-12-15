@@ -77,8 +77,27 @@ async function until<T>(what: string, check: () => T | undefined | false, timeou
   }
 }
 
+/**
+ * A login shell that puts the system directories ahead of the PATH it was
+ * given, as path_helper does from /etc/zprofile on macOS. `box`'s daemon starts
+ * detached and reads ssh from its login shell, so under this shell a machine
+ * file that doesn't name the fake ssh leaves that daemon with the real one,
+ * on Linux as on a Mac.
+ */
+function systemFirstShell(t: test.TestContext, root: string): void {
+  const shell = path.join(root, 'path-helper-shell');
+  fs.writeFileSync(shell, '#!/bin/sh\n[ "$1" = -l ] && shift\nPATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH\nexport PATH\nexec /bin/sh "$@"\n', { mode: 0o755 });
+  const before = process.env['SHELL'];
+  process.env['SHELL'] = shell;
+  t.after(() => {
+    if (before === undefined) delete process.env['SHELL'];
+    else process.env['SHELL'] = before;
+  });
+}
+
 test('a teleported child keeps its own children: it sends to both and hears from both', async (t) => {
   const w = await twoMachines(t);
+  systemFirstShell(t, w.root);
   harness(w.here, { claude: '2.1.300' });
   harness(w.box, { claude: '2.1.300' });
   knowHere(w);

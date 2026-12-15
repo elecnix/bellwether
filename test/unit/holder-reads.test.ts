@@ -24,7 +24,11 @@ const ALLOWED: Record<string, string> = {
 const FIELDS = 'id: string;\n  /**\n   * Who holds the record';
 
 function directUses(probe?: { file: string; text: string }): { file: string; line: number; text: string }[] {
-  const copy = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'holder-reads-'));
+  // tsgo prints each file relative to the directory the kernel reports, which
+  // has its links resolved. A copy named through a link, as /tmp is on macOS,
+  // would print every error as ../../private/tmp/..., which the pattern below
+  // never matches, and the gate would pass with nothing checked.
+  const copy = fs.realpathSync(fs.mkdtempSync(path.join(ISOLATION_ROOT, 'holder-reads-')));
   fs.cpSync(path.join(ROOT, 'src'), path.join(copy, 'src'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(copy, 'package.json'));
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(copy, 'node_modules'));

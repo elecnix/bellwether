@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { parseArgs } from '../../scripts/test-run.ts';
+import { carryingVariable, parseArgs } from '../../scripts/test-run.ts';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const runner = path.join(root, 'scripts', 'test-run.ts');
@@ -143,4 +143,23 @@ test('a file that fails on a full temporary directory says the quota, not the co
   const run = await runOn(dir, 20_000);
   assert.equal(run.code, 1, run.output);
   assert.match(run.output, /✖ \S*quota\.test\.mjs failed on a full disk: a write returned EDQUOT, so the quota on \S+ ran out\. The failure says nothing about the code/);
+});
+
+test("macOS reads the process table from ps -E, whose listing of every environment outgrows a 1 MiB buffer on a busy machine", (t) => {
+  // A process table with no environ file sends the lookup to ps, as on macOS.
+  const bin = scratch(t);
+  const marker = 'BELLWETHER_TEST_RUN_TOKEN=token-1';
+  // 600 processes with 4 kB of environment each list 2.4 MB, which a machine that runs agents passes.
+  const filler = 'X'.repeat(4_000);
+  fs.writeFileSync(
+    path.join(bin, 'ps'),
+    `#!/bin/sh\ni=0\nwhile [ $i -lt 600 ]; do printf '%s /bin/zsh BIG=%s\\n' "$((i + 100))" '${filler}'; i=$((i + 1)); done\nprintf '99999 /usr/local/bin/node -e setInterval HOME=/x ${marker} TERM=y\\n'\n`,
+    { mode: 0o755 },
+  );
+  const before = process.env['PATH'];
+  process.env['PATH'] = `${bin}${path.delimiter}${before ?? ''}`;
+  t.after(() => {
+    process.env['PATH'] = before;
+  });
+  assert.deepEqual(carryingVariable('BELLWETHER_TEST_RUN_TOKEN', 'token-1', path.join(bin, 'no-proc')), [{ pid: 99999, command: '/usr/local/bin/node -e setInterval HOME=/x' }]);
 });

@@ -499,7 +499,7 @@ export class RelayLinks {
    * With `again`, it asks about a message whose first answer was lost: the
    * daemon there answers from its record and pushes it only if it never did.
    */
-  async message(host: string, parentId: string, childId: string, message: InboxMessage, options: { awaitSession?: boolean; again?: boolean; peer?: { from: string; token: string }; hold?: boolean } = {}): Promise<RelayMessageAnswer> {
+  async message(host: string, parentId: string, childId: string, message: InboxMessage, options: { awaitSession?: boolean; again?: boolean; peer?: { from: string; token: string }; hold?: boolean; expectIdle?: boolean; paneId?: string; herdrSession?: string } = {}): Promise<RelayMessageAnswer> {
     if (host === LOCAL_HOST) throw new Error('a message to a child on this machine goes to its session here');
     const type = options.again ? 'relay-message-again' : 'relay-message';
     const awaitSession = options.awaitSession === true && !options.again;
@@ -507,13 +507,41 @@ export class RelayLinks {
     // answer before the wait for its session runs out (issue #459).
     const hold = awaitSession && options.hold === true;
     // A brief waits on that machine for the child's session to connect, so the answer may take that long too.
-    const text = await this.ask(host, type, (id) => ({ type, id, parentId, childId, message, ...(awaitSession ? { awaitSession: true } : {}), ...(hold ? { hold: true } : {}), ...(options.peer ? { peer: options.peer } : {}) }), awaitSession ? this.readTimeoutMs + BRIEF_SESSION_WAIT_MS : undefined);
-    const answer = JSON.parse(text) as Partial<{ delivered: boolean; via: string; reason: string; unanswered: string; unheld: boolean; held: boolean }>;
-    if (answer.delivered === true && typeof answer.via === 'string') return { delivered: true, via: answer.via, ...(typeof answer.unanswered === 'string' && answer.unanswered ? { unanswered: answer.unanswered } : {}) };
+    const text = await this.ask(host, type, (id) => ({
+      type,
+      id,
+      parentId,
+      childId,
+      message,
+      ...(awaitSession ? { awaitSession: true } : {}),
+      ...(hold ? { hold: true } : {}),
+      // A message that must reach a pane at rest is gated and typed on that
+      // machine, so the pane and the herdr session cross with it (issue #828).
+      ...(options.expectIdle ? { expectIdle: true } : {}),
+      ...(options.paneId ? { paneId: options.paneId } : {}),
+      ...(options.herdrSession ? { herdrSession: options.herdrSession } : {}),
+      ...(options.peer ? { peer: options.peer } : {}),
+    }), awaitSession ? this.readTimeoutMs + BRIEF_SESSION_WAIT_MS : undefined);
+    const answer = JSON.parse(text) as Partial<{ delivered: boolean; via: string; reason: string; unanswered: string; unheld: boolean; held: boolean; typed: boolean; paneRefused: boolean; typedInDoubt: boolean }>;
+    if (answer.delivered === true && typeof answer.via === 'string') {
+      return {
+        delivered: true,
+        via: answer.via,
+        ...(typeof answer.unanswered === 'string' && answer.unanswered ? { unanswered: answer.unanswered } : {}),
+        ...(answer.typed === true ? { typed: true as const, ...(typeof answer.reason === 'string' && answer.reason ? { reason: answer.reason } : {}) } : {}),
+      };
+    }
     const reason = typeof answer.reason === 'string' && answer.reason ? answer.reason : 'its session did not take the message';
     // A daemon there from before the flag says the same in its reason (issue #219).
     const unheld = answer.unheld === true || unheldAnswer(reason);
-    return { delivered: false, reason, ...(unheld ? { unheld: true as const } : {}), ...(answer.held === true ? { held: true as const } : {}) };
+    return {
+      delivered: false,
+      reason,
+      ...(unheld ? { unheld: true as const } : {}),
+      ...(answer.held === true ? { held: true as const } : {}),
+      ...(answer.paneRefused === true ? { paneRefused: true as const } : {}),
+      ...(answer.typedInDoubt === true ? { typedInDoubt: true as const } : {}),
+    };
   }
 
   /**
@@ -1529,21 +1557,53 @@ export function runsOn(hello: { version?: string; build?: string }): string {
   return `bellwether ${hello.version}${hello.build ? ` build ${hello.build}` : ', a build that names no commit'}`;
 }
 
+/** Why a parent will not type in place of a daemon that cannot gate a pane, and what to update. */
+function paneGateAdvice(host: string, version: string | undefined): string {
+  const feature = featureNamed('relay-message.expectIdle');
+  const brings = feature ? ` ${feature.name} came with bellwether ${feature.version}.` : '';
+  return `machine ${host} runs ${version ? `bellwether ${version}` : 'a Bellwether that names no version'}, which cannot prove its pane is at rest before typing, so this one typed nothing in its place.${brings} Update @elecnix/bellwether on machine ${host}, and send the message again.`;
+}
+
 /**
  * A parent's message to a child on another machine, over the relay to that
  * machine's daemon, which answers whether the child's session took it. A far
  * daemon that predates relay-message, or a machine out of reach, gives the
- * reason the caller records for typing.
+ * reason the caller records: a message from agent_send is never typed into
+ * that machine's pane from here (issue #828).
  */
-export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt'>, parentId: string, child: Pick<ChildRecord, 'id' | 'host' | 'origin' | 'launchedAt' | 'name' | 'kind' | 'paneId' | 'session' | 'farRecordLost'>, message: InboxMessage, options: InboxOptions = {}): Promise<InboxAnswer> {
+export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt' | 'state'>, parentId: string, child: Pick<ChildRecord, 'id' | 'host' | 'origin' | 'launchedAt' | 'name' | 'kind' | 'paneId' | 'paneHerdr' | 'session' | 'farRecordLost'>, message: InboxMessage, options: InboxOptions = {}): Promise<InboxAnswer> {
   const host = hostOf(child);
+  // The pane and its herdr session cross with the message, so the daemon there
+  // types into the pane this parent holds and no other (issue #828).
+  const send = (): Promise<RelayMessageAnswer> =>
+    links.message(host, parentId, child.id, message, {
+      ...options,
+      ...(child.paneId ? { paneId: child.paneId } : {}),
+      ...(child.paneHerdr ? { herdrSession: child.paneHerdr } : {}),
+    });
   try {
-    const answer = await links.message(host, parentId, child.id, message, options);
+    const answer = await send();
     if (answer.delivered) {
       farRecordHeld(parentId, child);
+      // That machine typed it after its own pane gate, so its reason is why its
+      // session path did not take the message (issue #828).
+      if (answer.typed) return { delivered: true, via: answer.via, typed: true, typedReason: `machine ${host} answered: ${answer.reason ?? 'no session there took the message'}` };
       return answer;
     }
-    if (!answer.unheld) return { delivered: false, reason: `machine ${host} answered: ${answer.reason}`, ...(answer.held ? { held: true as const } : {}) };
+    if (!answer.unheld) {
+      const said = `machine ${host} answered: ${answer.reason}`;
+      // A daemon from before the pane gate cannot prove a pane is at rest, and
+      // this parent no longer types into another machine's pane in its place
+      // (issue #828). Its answer names the release that changes that.
+      const advice = options.expectIdle && !answer.held && !answer.paneRefused ? paneGateAdvice(host, links.state(host)?.farVersion) : undefined;
+      return {
+        delivered: false,
+        reason: advice ? `${said.replace(/[.\s]+$/, '')}. ${advice}` : said,
+        ...(answer.held ? { held: true as const } : {}),
+        ...(answer.paneRefused ? { paneRefused: true as const } : {}),
+        ...(answer.typedInDoubt ? { typedInDoubt: true as const } : {}),
+      };
+    }
     // This registry and that machine disagree about the child (issue #219).
     // An adopted child's record there is a claim, which this daemon can make
     // again; a spawned child's needs the files only a spawn writes there.
@@ -1574,8 +1634,18 @@ export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt'>, p
     }
     farRecordHeld(parentId, child);
     const note = `Machine ${host} had lost its record of child ${child.id}, so Bellwether claimed pane ${child.paneId} there again before sending.`;
-    const again = await links.message(host, parentId, child.id, message, options);
-    return again.delivered ? { ...again, note } : { delivered: false, reason: `machine ${host} answered: ${again.reason}`, note, ...(again.held ? { held: true as const } : {}) };
+    // The claim is written before this send, so the gate on that machine runs
+    // against the pane it just took back (issue #828).
+    const again = await send();
+    if (again.delivered) return again.typed ? { delivered: true, via: again.via, typed: true, typedReason: `machine ${host} answered: ${again.reason ?? 'no session there took the message'}`, note } : { ...again, note };
+    return {
+      delivered: false,
+      reason: `machine ${host} answered: ${again.reason}`,
+      note,
+      ...(again.held ? { held: true as const } : {}),
+      ...(again.paneRefused ? { paneRefused: true as const } : {}),
+      ...(again.typedInDoubt ? { typedInDoubt: true as const } : {}),
+    };
   } catch (error) {
     // The request went out and its answer did not come back (issue #218). The
     // far daemon may have pushed the message to its session, so a typed copy

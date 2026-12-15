@@ -26,7 +26,7 @@ import { onStoreChanged, onParentReleased } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
 import { inScope, topologyDelta, topologyOf, type Topology, type TopologyInput } from '../core/topology.ts';
-import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
+import { HerdrApiError, HerdrClient, machineHerdrClient, openHerdrConnections, parsePane, resolveSocketPath, useMachineHerdr, type HerdrPane } from '../core/herdr-client.ts';
 import { machineHerdrResolver, startMachineHerdr } from '../core/machine-config.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import { ancestry } from '../core/ancestry.ts';
@@ -56,7 +56,7 @@ import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } f
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
 import { nextStart } from '../core/next-start.ts';
-import { clearDrain } from '../core/daemon-record.ts';
+import { clearDrain, readDrain, writeDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, ChildRecord, DialogDecision, OutboxEntry, ParentRecord } from '../core/types.ts';
@@ -70,6 +70,7 @@ import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
 import { BRIEF_SESSION_WAIT_MS, BRIEF_TURN_WAIT_MS, unreadSessionMessages, type Inbox, type InboxAnswer } from '../core/send.ts';
+import { paneGate, paneRefusalText } from '../core/pane-gate.ts';
 import { updateChild } from '../core/registry.ts';
 import { MUTE_GRACE_MS, judgedForMute, muteText, refusedHelloRemedy } from '../core/mute.ts';
 import { muteEnded, muteFound } from '../core/incarnation.ts';
@@ -89,7 +90,7 @@ import { respawnLine } from '../core/schedule-leave.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
 import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
-import { addPeer, findPeer, peerBookHolding, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
+import { addPeer, findPeer, peerBookHolding, forgetFormerParent, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
 import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
@@ -1086,6 +1087,48 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
   };
 
+  /**
+   * This machine types a parent's message into the child's pane, after the
+   * pane gate agent_send runs here, for a message its session path did not
+   * take (issue #828). One machine owns a pane: this one reads it with its own
+   * herdr, and the parent never types into it in this machine's place.
+   */
+  const typeForRelay = async (request: RelayMessageRequest, record: ReturnType<typeof readRelayRecord>, sessionReason: string): Promise<RelayMessageAnswer> => {
+    const name = record?.name ?? request.childId;
+    const id = request.message.id;
+    const undelivered = `Message ${id} is on the record as undelivered.`;
+    const paneId = request.paneId;
+    if (!paneId) return { delivered: false, paneRefused: true, reason: `${name} has no pane this machine can type into, because the parent's record named none, so nothing was typed. ${undelivered}` };
+    // herdr reuses a pane's id, and a claim on it names the one pane this
+    // machine holds for the child. A parent naming another pane has a stale
+    // record, and two sources that disagree type nothing (issue #279).
+    if (record?.paneId && record.paneId !== paneId) {
+      return { delivered: false, paneRefused: true, reason: `this machine holds ${name} in pane ${record.paneId}, and the parent's record names pane ${paneId}, so nothing was typed. ${undelivered}` };
+    }
+    // A machine with no herdr file and no session still holds the pane, and it
+    // answers a refusal rather than failing the request that carries it.
+    let client: HerdrClient;
+    try {
+      client = new HerdrClient({ socketPath: resolveSocketPath(request.herdrSession ? { session: request.herdrSession } : {}) });
+    } catch (error) {
+      return { delivered: false, paneRefused: true, reason: `${name} cannot be typed into on this machine, because no herdr answers for its pane: ${(error as Error).message}. ${undelivered}` };
+    }
+    try {
+      const gate = await paneGate({ herdr: client, paneId, expectIdle: true, now: now() });
+      if (!gate.atRest) return { delivered: false, paneRefused: true, reason: paneRefusalText(gate.refusal, { name, paneId, messageId: id }) };
+      // TODO(api): a harness inbound path retires this for the harnesses that
+      // have none yet: a message request in a harness's own MCP client, or its
+      // session message API reached from the daemon.
+      // Pane feature: the parent sent a message for a child at rest, and this
+      // machine types it into the pane its own herdr just read.
+      await client.agentPrompt(paneId, request.message.text);
+      return { delivered: true, via: 'keystrokes', typed: true, reason: sessionReason };
+    } catch (error) {
+      // The gate passed, so herdr may have typed the text before this failed.
+      return { delivered: false, typedInDoubt: true, reason: `${name} could not be typed into in pane ${paneId}: ${(error as Error).message}. ${undelivered}` };
+    }
+  };
+
   /** relay-message requests this daemon is still answering, by message id, so a second ask waits for the first. */
   const relayMessagesInFlight = new Map<string, Promise<RelayMessageAnswer>>();
 
@@ -1118,14 +1161,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     // A record the parent's own list no longer names may be pruned away while
     // the pair keeps messaging (issue #823). The child's own peer book stays,
-    // and its token decides the message the way the record's does.
-    const book = record ? undefined : readPeerBook(request.childId);
+    // and its token decides the message the way the record's does. A record a
+    // freeing left behind, or one that names another parent, is no better
+    // proof that this machine holds the child for the caller (issue #829), so
+    // the book decides there too.
     const held = !!record && record.parentId === request.parentId && !record.retiredAt;
     const freed = !!record?.freed;
+    const foreign = !!record && record.parentId !== request.parentId;
+    const book = !record || freed || foreign ? readPeerBook(request.childId) : undefined;
     if (!held && !book) return Promise.resolve({ delivered: false, unheld: true, reason: linkedRefusal ?? `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
     // A freed child takes a message only from a peer whose token its record keeps (issue #262).
     if (!held || freed || request.peer) {
-      if (!request.peer) return Promise.resolve({ delivered: false, reason: `${record?.name ?? request.childId} was freed at ${record?.freed?.at}, so a message to it needs the token of a pair it belongs to` });
+      if (!request.peer) {
+        // A record that names another parent without a freeing is no evidence
+        // that the child was freed, so the answer is the unheld one (issue #829).
+        if (!freed) return Promise.resolve({ delivered: false, unheld: true, reason: linkedRefusal ?? `this machine holds no running child ${request.childId} for parent ${request.parentId}` });
+        return Promise.resolve({ delivered: false, reason: `${record?.name ?? request.childId} was freed at ${record?.freed?.at}, so a message to it needs the token of a pair it belongs to` });
+      }
       try {
         verifyPeer(request.childId, request.peer.from, request.peer.token);
       } catch (error) {
@@ -1146,6 +1198,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (answer.delivered) notePushed(request.childId, id, answer.via);
       // A held message stays on the record above, for the session's next hello.
       else if (!answer.held && !request.peer) keepRelayMessage(request.childId, undefined, id);
+      // A person's message whose session path did not take it is typed here,
+      // after the pane gate, and the session is never offered it afterwards
+      // (issue #828).
+      if (!answer.delivered && !answer.held && !request.peer && request.expectIdle) {
+        const typed = await typeForRelay(request, record, answer.reason);
+        if (typed.delivered) notePushed(request.childId, id, typed.via);
+        return typed;
+      }
       return answer;
     })();
     relayMessagesInFlight.set(id, answering);
@@ -2790,7 +2850,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           // A session another parent freed keeps the address its adapter already names, so a report it sends under
           // that id reaches the adopter from the instant of the adoption (issue #600).
-          const freed = request.session && !localParentOf(request.childId) ? freedBookOfSession(request.session)?.address : undefined;
+          const freedBook = request.session ? freedBookOfSession(request.session) : undefined;
+          // The former parent, before the claim overwrites the record: the
+          // record's own parent, or, once the record is gone, the registry id
+          // its former-parent entry keeps (issue #829). The entry's address can
+          // be a child id of a nested parent, and the record names the registry
+          // id, so the entry is what tells the two apart.
+          const before = request.session ? readRelayRecord(request.childId) : undefined;
+          const formerEntry = freedBook?.peers.find((peer) => peer.relation === 'former-parent' && peer.registryId === request.parentId);
+          const former = before?.parentId ?? formerEntry?.registryId;
+          const freed = request.session && !localParentOf(request.childId) ? freedBook?.address : undefined;
           const claimFor = (childId: string, deadHolder = false) => claimPane({ parentId: request.parentId, childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.session ? { session: request.session } : {}) }, new Date(), deadHolder ? { deadLocalHolder: true } : {});
           // A parent here that ended without retiring keeps the child alive to a session nobody can reach. This
           // machine is the one that knows whether it still runs, so it answers for the pane: a dead holder's child
@@ -2810,6 +2879,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             }
           }
           answer ??= claimFor(freed ?? request.childId);
+          // A former parent that adopts its freed child back ends the pair, so
+          // its former-parent entry leaves the child's book, while the peer
+          // links and the freeing itself stay. Any other adopter keeps the
+          // pair, and the book still carries its messages (issue #829).
+          if (freedBook && former === request.parentId) {
+            forgetFormerParent(freedBook.address, request.parentId);
+            log(`relay-adopt: pane ${request.paneId}: ${request.parentId} adopts back child ${answer.childId}, so its former-parent entry leaves ${freedBook.address}'s book`);
+          }
           log(`relay-adopt: pane ${request.paneId} ${answer.held ? 'was already' : 'is now'} a child of ${request.parentId} on another machine, as ${answer.childId}`);
           // The adopted session's adapter, when one is connected here, now answers to that parent.
           pushTools();
@@ -3352,19 +3429,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     socket.on('close', forget);
   });
 
+  // This daemon is the one process that sees a record a drain left honoured, so
+  // it removes that record for its own socket, and it does so before the socket
+  // answers. A client connects the moment the socket accepts, and one that
+  // arrives in between reads a drain this daemon has already honoured
+  // (issue #431). A record naming another socket stays.
+  const drained = readDrain(home);
+  clearDrain(home, options.socketPath);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(options.socketPath, () => {
       server.off('error', reject);
       resolve();
     });
+  }).catch((error: Error) => {
+    // This daemon never took the socket, so the record it cleared goes back for
+    // the next client.
+    if (drained && path.resolve(drained.socket) === path.resolve(options.socketPath)) writeDrain(drained, home);
+    throw error;
   });
   fs.chmodSync(options.socketPath, 0o600);
-  // This daemon is the one process that sees a record a drain left honoured, so
-  // it removes that record for its own socket. A client whose start lost the
-  // socket race to another client's daemon reaches no clearDrain of its own,
-  // and a record naming another socket stays (issue #431).
-  clearDrain(home, options.socketPath);
   links.start(acceptRelayed);
   // Each write this daemon makes to the registry, and each relay link it opens, drops or brings up, is a topology change (issue #332).
   const stopListening = onStoreChanged(topologyChanged);

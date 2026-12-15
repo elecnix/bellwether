@@ -98,6 +98,11 @@ export function isSuperseded(entry: OutboxEntry, child: ChildRecord | undefined)
  * backend is about to write, so the read flag and the new entry commit once.
  */
 export function offerInto(entries: OutboxEntry[], next: OutboxEntry, settle: (entry: OutboxEntry, by: string) => void): OutboxEntry {
+  // One idle event per turn's end (issue #772). This refusal, and nothing on
+  // the child record, is what tells a parent of a turn once: a daemon that
+  // stopped between its offer and the status write offers the same turn again.
+  const told = turnTaken(entries, next);
+  if (told) return told;
   // A peer's message carries text, as a report does, and it is no state a newer one replaces.
   // A peer's message and a give's notice carry text no later state repeats, so no newer entry replaces them.
   // A resume's notice says who brought the child back, which no later state repeats either, and so does a job's notice to its owner (issue #629).
@@ -134,7 +139,29 @@ export function markInto(entries: OutboxEntry[], receipt: string, at: string): b
 
 /** Drop read entries older than a day, so the file does not grow forever. */
 export function pruneEntries(entries: OutboxEntry[], now: number, maxAgeMs: number): OutboxEntry[] {
-  return entries.filter((entry) => !entry.read || now - Date.parse(entry.at) < maxAgeMs);
+  // The newest entry that names a turn stays for each child, read or old, so
+  // the refusal in offerInto still finds the turn it took (issue #772).
+  const newestTurn = new Map<string, OutboxEntry>();
+  for (const entry of entries) if (entry.turn) newestTurn.set(entry.childId, entry);
+  const keep = new Set(newestTurn.values());
+  return entries.filter((entry) => keep.has(entry) || !entry.read || now - Date.parse(entry.at) < maxAgeMs);
+}
+
+/** The newest turn the outbox took for a child in a pane, or nothing when it took none there. */
+export function lastTurnOf(entries: readonly OutboxEntry[], childId: string, paneId: string): number | undefined {
+  let last: number | undefined;
+  for (const entry of entries) {
+    if (entry.childId !== childId || entry.turn?.paneId !== paneId) continue;
+    if (last === undefined || entry.turn.seq > last) last = entry.turn.seq;
+  }
+  return last;
+}
+
+/** The entry that already told the turn an idle offer names, if the outbox took it. */
+export function turnTaken(entries: readonly OutboxEntry[], next: Pick<OutboxEntry, 'childId' | 'event' | 'turn'>): OutboxEntry | undefined {
+  const turn = next.turn;
+  if (next.event !== 'idle' || !turn) return undefined;
+  return entries.find((entry) => entry.childId === next.childId && entry.turn?.paneId === turn.paneId && entry.turn.seq === turn.seq);
 }
 
 /** The unread entries, oldest event first, whatever order they reached the file in. */

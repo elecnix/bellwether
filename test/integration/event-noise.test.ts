@@ -11,13 +11,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { adoptPane } from '../../src/core/adopt.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, mutateParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { writeReport } from '../../src/core/report.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { paneOpened } from '../../src/core/incarnation.ts';
+import { Outbox } from '../../src/core/outbox.ts';
+import { store } from '../../src/core/store/index.ts';
 
 const PANE = 'w1:p1';
 const LIMITS = { idleMs: 40, blockedMs: 20, stuckMs: 60_000 };
@@ -68,6 +70,8 @@ interface Rig {
   record(): ChildRecord | undefined;
   /** Stop the watcher and start another on the same home, as a new parent service does. */
   restartWatcher(): void;
+  /** Stop the watcher and start one for another parent's registry on the same home, as the session a child was given to runs. */
+  watchAs(parentId: string): void;
   /** Wait well past every settle time, so an event that is due has fired. */
   settle(): Promise<void>;
   report(status: 'done' | 'progress', text: string): void;
@@ -88,11 +92,11 @@ async function until(what: string, check: () => boolean, timeoutMs = 3_000): Pro
  * A watcher over one child. `adopt` registers the child through agent_adopt's
  * own path rather than writing a spawned child's record.
  */
-async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<ChildRecord> } = {}): Promise<Rig> {
+async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<ChildRecord>; subscribe?: FakeHerdrOptions['subscribe']; before?: (parentId: string, childId: string) => void } = {}): Promise<Rig> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-noise-'));
   const previous = process.env['BELLWETHER_HOME'];
   process.env['BELLWETHER_HOME'] = home;
-  const fake = await startFakeHerdr({ respond: pane.respond });
+  const fake = await startFakeHerdr({ respond: pane.respond, ...(options.subscribe ? { subscribe: options.subscribe } : {}) });
   pane.fake = fake;
   const client = new HerdrClient({ socketPath: fake.socketPath });
   const parent = saveParent(emptyParent('claude-code', `noise-${Math.random().toString(36).slice(2)}`, home, { workspaceId: 'w1' }));
@@ -108,10 +112,10 @@ async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<Child
     childId = child.id;
   }
   const published: OutboxEntry[] = [];
-  const make = (): Watcher =>
+  const make = (watching = parent.id): Watcher =>
     new Watcher({
       client,
-      parentId: parent.id,
+      parentId: watching,
       limits: LIMITS,
       tickMs: 15,
       screenPollMs: 0,
@@ -119,6 +123,7 @@ async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<Child
         for (const entry of entries) if (!entry.read && !published.some((seen) => seen.receipt === entry.receipt)) published.push(entry);
       },
     });
+  options.before?.(parent.id, childId);
   let watcher = make();
   watcher.start();
   return {
@@ -130,6 +135,11 @@ async function rig(pane: Pane, options: { adopt?: boolean; child?: Partial<Child
     restartWatcher() {
       watcher.stop();
       watcher = make();
+      watcher.start();
+    },
+    watchAs(other) {
+      watcher.stop();
+      watcher = make(other);
       watcher.start();
     },
     settle: () => sleep(400),
@@ -460,6 +470,145 @@ test('a turn the watcher counted before herdr numbered it gives one idle event w
     r.restartWatcher();
     await r.settle();
     assert.deepEqual(events(r), ['idle'], `one turn gave ${r.published.length} events`);
+  } finally {
+    await r.stop();
+  }
+});
+
+// Issue #481. A watcher that starts, or subscribes again, learns a child's
+// status from herdr before it has a classifier state for that child. The status
+// reaches the record only through the classifier, so a turn that ended in that
+// window is a transition the classifier sees, and the parent hears of it once.
+
+test('a turn that ended while no watcher ran reaches the parent once, for a pane herdr does not number', async () => {
+  const pane = new Pane(undefined);
+  pane.status = 'idle';
+  const r = await rig(pane, { child: { lastStatus: 'working' } });
+  try {
+    await until('the idle event', () => r.published.length > 0);
+    await r.settle();
+    r.restartWatcher();
+    await r.settle();
+    assert.deepEqual(events(r), ['idle'], `the parent got ${JSON.stringify(r.published.map((entry) => [entry.event, entry.text]))}`);
+    assert.equal(r.record()?.lastStatus, 'idle');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a turn that ended while no watcher ran reaches the parent once, for a pane herdr numbers', async () => {
+  const pane = new Pane(5);
+  pane.status = 'idle';
+  const r = await rig(pane, { child: { lastStatus: 'working', completionSeq: 4 } });
+  try {
+    await until('the idle event', () => r.published.length > 0);
+    await r.settle();
+    r.restartWatcher();
+    await r.settle();
+    assert.deepEqual(events(r), ['idle'], `the parent got ${JSON.stringify(r.published.map((entry) => [entry.event, entry.text]))}`);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a status event that arrives with the subscription, before the first snapshot, is a transition the parent hears once', async () => {
+  const pane = new Pane(undefined);
+  const r = await rig(pane, {
+    subscribe: (socket, request) => {
+      // The turn ends as the watcher subscribes: herdr's ack and the status event share one write, ahead of any snapshot.
+      pane.status = 'idle';
+      pane.stateSeq += 1;
+      socket.write(`${JSON.stringify({ id: request.id, result: { type: 'subscription_started' } })}\n${JSON.stringify({ event: 'pane_agent_status_changed', data: { pane_id: PANE, workspace_id: 'w1', agent_status: 'idle', completion_seq: null, state_change_seq: pane.stateSeq } })}\n`);
+      return true;
+    },
+  });
+  try {
+    await until('the idle event', () => r.published.length > 0);
+    await r.settle();
+    assert.deepEqual(events(r), ['idle'], `the parent got ${JSON.stringify(r.published.map((entry) => [entry.event, entry.text]))}`);
+  } finally {
+    await r.stop();
+  }
+});
+
+// Issue #772. The pass offers a turn's idle event before it writes the status,
+// so a daemon that stops between the two leaves the record at working and the
+// event in the outbox. The next watcher sees the change again and offers the
+// same turn's end, and the outbox takes it once.
+
+test('a daemon that stopped between the idle offer and the status write tells the parent once, for a pane herdr does not number', async () => {
+  const pane = new Pane(undefined);
+  pane.status = 'idle';
+  const r = await rig(pane, {
+    child: { lastStatus: 'working' },
+    before: (parentId, childId) => {
+      // What the stopped daemon left: its offer for the pane's first turn, and a record it never wrote.
+      Outbox.load(parentId).offer({ childId, name: 'kid', kind: 'pi', paneId: PANE, event: 'idle', text: 'kid finished its turn', at: new Date().toISOString(), turn: { paneId: PANE, seq: 1 } });
+    },
+  });
+  try {
+    await r.settle();
+    await r.settle();
+    const idles = store().outbox(r.parentId).filter((entry) => entry.childId === r.childId && entry.event === 'idle');
+    assert.equal(idles.length, 1, `the outbox holds ${JSON.stringify(idles.map((entry) => [entry.receipt, entry.text, entry.supersededBy]))}`);
+    assert.equal(r.record()?.lastStatus, 'idle', 'the status is written once the offer stands');
+    assert.deepEqual(r.record()?.turnNotified, { paneId: PANE, seq: 1 });
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a turn whose start the next watcher reads, after a daemon stopped between its offer and its write, is a new turn to the outbox', async () => {
+  const pane = new Pane(undefined);
+  pane.status = 'working';
+  const r = await rig(pane, {
+    child: { lastStatus: 'working' },
+    before: (parentId, childId) => {
+      // The stopped daemon offered turn one and never wrote it; the child has started turn two since.
+      Outbox.load(parentId).offer({ childId, name: 'kid', kind: 'pi', paneId: PANE, event: 'idle', text: 'kid finished its turn', at: new Date().toISOString(), turn: { paneId: PANE, seq: 1 } });
+    },
+  });
+  try {
+    await r.settle();
+    r.pane.set('idle', { screen: 'turn two\n>' });
+    await r.settle();
+    await r.settle();
+    const turns = store().outbox(r.parentId).filter((entry) => entry.childId === r.childId && entry.event === 'idle').map((entry) => entry.turn);
+    assert.deepEqual(turns, [{ paneId: PANE, seq: 1 }, { paneId: PANE, seq: 2 }], 'turn two reaches the parent');
+    assert.deepEqual(r.record()?.turnNotified, { paneId: PANE, seq: 2 });
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a child given to another parent right after an idle was offered numbers its next turn from the record, and the new parent takes it', async () => {
+  const pane = new Pane(undefined);
+  const r = await rig(pane);
+  try {
+    await r.settle();
+    r.pane.set('idle', { screen: 'turn one\n>' });
+    await until('the first idle', () => r.published.length === 1);
+    await r.settle();
+    assert.deepEqual(r.record()?.turnNotified, { paneId: PANE, seq: 1 }, 'the record counts the turn it told');
+    // What a give writes: the child record, whole, in the recipient's registry, and out of the giver's.
+    const moved = r.record()!;
+    const taker = saveParent(emptyParent('claude-code', `taker-${Math.random().toString(36).slice(2)}`, os.tmpdir(), { workspaceId: 'w1' }));
+    mutateParent(taker.id, (record) => {
+      record.children.push(moved);
+    });
+    mutateParent(r.parentId, (record) => {
+      record.children = record.children.filter((entry) => entry.id !== moved.id);
+    });
+    r.watchAs(taker.id);
+    await r.settle();
+    r.pane.set('working');
+    await r.settle();
+    r.pane.set('idle', { screen: 'turn two\n>' });
+    await r.settle();
+    await r.settle();
+    const turns = (id: string): unknown[] => store().outbox(id).filter((entry) => entry.childId === moved.id && entry.event === 'idle').map((entry) => entry.turn);
+    assert.deepEqual(turns(r.parentId), [{ paneId: PANE, seq: 1 }], 'the giver told the first turn');
+    assert.deepEqual(turns(taker.id), [{ paneId: PANE, seq: 2 }], 'the taker tells the next turn, numbered from the record');
   } finally {
     await r.stop();
   }

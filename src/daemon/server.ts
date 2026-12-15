@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { handlesHere } from '../core/session-handles.ts';
 import type { GatewayReport } from '../core/gateway.ts';
 import { localChildrenHerdr, ownPaneFields, ownPaneHerdr, splitNotice, workflowHolderPane } from '../core/herdr-link.ts';
 import { requireSession, sessionIfWhole, sessionOf } from '../core/holder.ts';
@@ -2865,6 +2866,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return report ? [[childId, report]] : [];
         }));
         reply({ type: 'result', id: request.id, text: JSON.stringify(gateways) });
+        return;
+      }
+      if (request.type === 'relay-search-handles') {
+        // A parent's search_agent on another machine: the handles of this machine's own sessions, read from their transcripts here (issue #838).
+        reply({ type: 'result', id: request.id, text: JSON.stringify(handlesHere(request.asks)) });
         return;
       }
       if (request.type === 'relay-adopt') {

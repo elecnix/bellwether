@@ -53,7 +53,7 @@ import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
 import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
-import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
+import { PEER_TOOL, linkPeer, type PeerAnswerOut } from '../core/peer-link.ts';
 import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
@@ -174,6 +174,8 @@ export interface ToolContext {
   relayGive?: GiveHooks['relayGive'];
   /** Re-read what the relay links hold open, after a give changed which parent a machine serves. */
   syncLinks?: () => void;
+  /** Leave the answer to a link request from another machine in this machine's relay outbox (issue #836). */
+  peerAnswer?: (answer: PeerAnswerOut) => Promise<string>;
   /** The sessions this machine's daemon holds, so a give finds a child's registry by the pane its adapter said hello from. */
   hellos?: () => readonly string[];
   /**
@@ -504,11 +506,12 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         clientFor: (host) => clientFor(ctx, host),
         ...(remote?.peerLink ? { relayLink: (host: string, ask: Parameters<NonNullable<typeof remote.peerLink>>[1]) => (remote.peerLink as NonNullable<typeof remote.peerLink>)(host, ask) } : {}),
         ...(ctx.syncLinks ? { keepLinks: () => ctx.syncLinks?.() } : {}),
+        ...(ctx.peerAnswer ? { answerFar: ctx.peerAnswer } : {}),
         ...(ctx.log ? { log: ctx.log } : {}),
       },
       ctx.parentId,
       caller,
-      { target, ...(optionalString(args['machine']) ? { machine: optionalString(args['machine']) } : {}), ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) },
+      { target, ...(optionalString(args['machine']) ? { machine: optionalString(args['machine']) } : {}), ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}), ...(args['decline'] === true ? { decline: true } : {}) },
     );
   }
 

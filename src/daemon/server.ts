@@ -89,7 +89,7 @@ import { pruneEndedJobs } from '../core/schedules.ts';
 import { respawnLine } from '../core/schedule-leave.ts';
 import { FEATURES } from './features.ts';
 import crypto from 'node:crypto';
-import { acceptPeerLink, deliverLinked } from '../core/peer-link.ts';
+import { acceptPeerLink, deliverLinked, takeFarAnswer } from '../core/peer-link.ts';
 import { addPeer, findPeer, peerBookHolding, forgetFormerParent, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
 import { acceptRelayGive } from '../core/give.ts';
 import { freeNow } from '../core/free.ts';
@@ -1606,6 +1606,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
+      peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at }, answer.text, answer.toName),
       sessionGateway: paneGateway,
       childGateway,
       holderCheck,
@@ -2116,6 +2118,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const acceptPeer = (host: string, report: RelayReport, peer: NonNullable<RelayReport['peer']>): { refused?: string } => {
     const parent = readParent(report.parentId);
     if (!parent || !sessionAddresses(parent).includes(peer.to)) return { refused: `this machine holds no session ${peer.to} under registry ${report.parentId}` };
+    // A target there answered a link request a session here made of it (issue #836).
+    if (peer.answer) return acceptPeerAnswer(host, report, { ...peer, answer: peer.answer });
     let entry;
     try {
       entry = verifyPeer(peer.to, report.childId, peer.token);
@@ -2127,6 +2131,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (spoolHasReceipt(report.parentId, report.receipt)) return {};
     writeReport({ parentId: report.parentId, childId: report.childId, childName: peer.name, status: 'progress', text: report.text, receipt: report.receipt, peer: { from: report.childId, name: peer.name, kind: peer.kind, id: peer.id } });
     log(`peer message ${peer.id} from ${entry.relation === 'peer' ? 'linked peer' : 'freed child'} ${report.childId} on machine ${host} accepted for ${report.parentId}`);
+    return {};
+  };
+
+  /**
+   * A target's answer to a link request that a session here made of it on
+   * another machine (issue #836). The session's book must keep that request,
+   * and the answer reaches the session's spool once, as a notice with no
+   * address to reply to when the target declined.
+   */
+  const acceptPeerAnswer = (host: string, report: RelayReport, peer: NonNullable<RelayReport['peer']> & { answer: 'accepted' | 'declined' }): { refused?: string } => {
+    if (spoolHasReceipt(report.parentId, report.receipt)) return {};
+    const refused = takeFarAnswer(peer.to, { address: report.childId, name: peer.name, kind: peer.kind }, { token: peer.token, answer: peer.answer, at: peer.at ?? report.at }, (named) => links.sameMachine(named, host));
+    if (refused) return { refused };
+    writeReport({ parentId: report.parentId, childId: report.childId, childName: peer.name, status: 'progress', text: report.text, receipt: report.receipt, peer: { from: report.childId, name: peer.name, kind: peer.kind, id: peer.id, about: 'link-answer' } });
+    log(`peer: ${peer.name} (${report.childId}) on machine ${host} ${peer.answer} the link request of ${peer.to}`);
+    links.sync();
     return {};
   };
 

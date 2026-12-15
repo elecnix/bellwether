@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { restorePeerAddress, peerSend } from '../../src/core/free.ts';
-import { addPeer, findPeer, freedBookOfSession, freedRefusal, linkPeerEntry, newPeerToken, pairToken, peerDoctorLines, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
+import { addPeer, askStanding, asksWaiting, askWindowEnds, dropAsk, findAsk, findPeer, freedBookOfSession, freedRefusal, linkPeerEntry, newPeerToken, pairToken, peerDoctorLines, PEER_ASK_WINDOW_MS, PEER_ASKS_WAITING_MAX, putAsk, readPeerBook, sessionAddresses, tokensMatch, unknownPeer, verifyPeer, PeerRefused } from '../../src/core/peers.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -193,4 +193,46 @@ test('a linked pair keeps the smaller token whichever book is written last, and 
   assert.equal(kept.relation, 'former-parent');
   assert.equal(readPeerBook('child-c')?.peers.find((peer) => peer.address === 'parent-p')?.token, freed, 'the freeing\'s token stays');
   assert.ok(peerDoctorLines().some((line) => /a \(a\) is linked with b \(b\)/.test(line)), 'doctor names a link');
+});
+
+test('a request to link waits for its window, a decline stands for the same window, and a lapsed one counts as none (issue #836)', (t) => {
+  isolate(t, 'bellwether-peers-');
+  const now = Date.parse('2026-12-15T12:00:00.000Z');
+  const hour = 60 * 60 * 1000;
+  const recent = new Date(now - hour).toISOString();
+  const old = new Date(now - PEER_ASK_WINDOW_MS - hour).toISOString();
+  assert.equal(PEER_ASK_WINDOW_MS, 24 * hour);
+  assert.equal(PEER_ASKS_WAITING_MAX, 5);
+  const ask = { direction: 'out' as const, address: 'example-target', name: 'target', host: 'local', at: recent, state: 'waiting' as const };
+  assert.equal(askStanding(ask, now), 'waiting');
+  assert.equal(askStanding({ ...ask, at: old }, now), 'lapsed');
+  assert.equal(askStanding({ ...ask, at: old, state: 'declined', answeredAt: recent }, now), 'declined', 'a decline counts from its own time');
+  assert.equal(askStanding({ ...ask, state: 'declined', answeredAt: old }, now), 'lapsed');
+  assert.equal(askWindowEnds({ ...ask, state: 'declined', answeredAt: recent }), new Date(now - hour + PEER_ASK_WINDOW_MS).toISOString());
+
+  putAsk({ address: 'example-asker', name: 'asker' }, ask, now);
+  putAsk({ address: 'example-asker', name: 'asker' }, { ...ask, address: 'example-gone', name: 'gone', at: old }, now);
+  const book = readPeerBook('example-asker');
+  assert.equal(findAsk(book, 'out', 'target', now)?.address, 'example-target', 'a request is found by its name too');
+  assert.equal(findAsk(book, 'out', 'example-gone', now), undefined, 'a lapsed request is no request');
+  assert.equal(findAsk(book, 'in', 'example-target', now), undefined, 'a direction is its own');
+  assert.equal(asksWaiting(book, now), 1);
+  assert.equal(book?.peers.length, 0, 'a request writes no link');
+  // A later write drops what lapsed.
+  putAsk({ address: 'example-asker', name: 'asker' }, { ...ask, address: 'example-third', name: 'third' }, now);
+  assert.deepEqual(readPeerBook('example-asker')?.asks?.map((each) => each.address), ['example-target', 'example-third']);
+  dropAsk('example-asker', 'out', 'example-third');
+  assert.deepEqual(readPeerBook('example-asker')?.asks?.map((each) => each.address), ['example-target']);
+});
+
+test('peer_send to an address that only a request names says where the request stands (issue #836)', (t) => {
+  isolate(t, 'bellwether-peers-');
+  const at = new Date().toISOString();
+  putAsk({ address: 'example-asker', name: 'asker' }, { direction: 'out', address: 'example-target', name: 'target', host: 'local', at, state: 'waiting' });
+  putAsk({ address: 'example-asker', name: 'asker' }, { direction: 'out', address: 'example-no', name: 'no', host: 'local', at, state: 'declined', answeredAt: at });
+  putAsk({ address: 'example-asker', name: 'asker' }, { direction: 'in', address: 'example-from', name: 'from', host: 'local', at, state: 'waiting' });
+  const book = readPeerBook('example-asker');
+  assert.match(unknownPeer(book, 'example-target'), /You asked target \(example-target\) to link at .*has not answered/);
+  assert.match(unknownPeer(book, 'no'), /no \(example-no\) declined your link request .*refuses a new request before/);
+  assert.match(unknownPeer(book, 'example-from'), /from asked to link with you .*Accept with agent_peer target=example-from/);
 });

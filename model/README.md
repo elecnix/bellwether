@@ -45,6 +45,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `Plugin.tla` | The plugin bus ([docs/design/watch-plugins.md](../docs/design/watch-plugins.md)): supervised and attached plugins, registration and authentication, the event path with its cursor, tools and their list changes, calls in flight, messages and their cap, a drain, a crash, the orphan check, a teleport, an owner restart, and a resume request whose worktree comes back from its recorded head SHA |
 | `Give.tla` | One give of a child to another session (issue #600): the child's lock, the recipient's registry written before the giver's, the giver's `given` entry, the relay record renamed after it, the copy a lost answer leaves, and a freeing that runs alongside |
 | `PeerLink.tla` | Two links of one pair of running sessions (issue #686): the probe of the target's book, the token each link chooses, the far write, the caller's own write last, and two links that start at the pair's two ends at once |
+| `PeerAsk.tla` | A request to link with a session the caller does not hold (issue #836): the request in both books, the target's accept or decline, the answer that crosses a far machine's relay outbox, a lost request on the asker's side, and the window both sides count |
 | `Inactivity.tla` | The inactivity notice of a quiet child (issue #636): the notice's due time at doubling gaps, an idle child left silent, a notice that waits for another event past the batching point, the record's count across a crash, and a parent that never reads a held notice alone |
 | `StuckCall.tla` | The stuck notice for one tool call (issue #693): a call the harness's record shows open, its age from its own start, the one notice past the stuck threshold, the call id the record keeps, and a daemon that crashes between the record and the offer |
 | `QuietCall.tla` | A quiet stretch with a call open, or two calls in sequence, where the call's stuck notice and the inactivity steps meet (issue #693): the step the stuck event stands for, the record's two writes before the offer, and a restart between any two of them |
@@ -813,6 +814,18 @@ Two books, two links and the token each link would mint make up its state. Each 
 | `Heals` | Breaks in 63 states with `NoProbe` on | **Holds**, 58 states | **A pair whose far book was lost gets the caller's token back**, so the caller's own book, and every message it already sent, stays right. |
 
 `PeerLink.cfg` runs all three together from a pair with no link. Each `PeerLink-<Invariant>.cfg`, `PeerLinkLinked-KeepsToken.cfg` and `PeerLinkLost-Heals.cfg` runs one from the start it names, and the calibrations are `PeerLinkNewestWins-Agree.cfg`, `PeerLinkNoProbe-KeepsToken.cfg` and `PeerLinkNoProbe-Heals.cfg`. The spec leaves out the notice and the messages, which change no book; `test/integration/peer-link.test.ts` and `test/integration/peer-link-remote.test.ts` cover them.
+
+### A request to link, at PEERASK_COMMIT
+
+`PeerAsk.tla` came with the consent step of `agent_peer` (issue [#836](https://github.com/elecnix/bellwether/issues/836)). A call on a session the caller neither holds nor is held by writes a request into both peer books, the target's first, and tells the target once. The target's accept writes its own side with a token. On this machine the asker's side follows in the same call, and for a far asker the answer waits in the target machine's relay outbox until the asker's daemon collects it. A decline stands on both sides for one window, and the asker's book can lose its copy.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `TokenAfterConsent` | Breaks in 2 states, on `Ask`, with `NoConsent` on | **Holds**, 155 distinct states | **A token exists only after the target accepts.** The link that `agent_peer` made at once before the step would write it at the ask. |
+| `ConsentFirst` | Breaks in 3 states, on `Ask, Send`, with `NoConsent` on | **Holds**, 155 states | **A message from the asker reaches the target only after it accepts**, because the target's daemon checks the token its own book keeps. |
+| `QuietAfterDecline` | Breaks in 18 states, on `Ask, Decline, LoseAsk, Ask`, with `NoTargetGate` on | **Holds**, 155 states far and 61 near | **A target that declined reads no second request inside the window, even after the asker's book lost the decline**, because the target's side keeps the decline and refuses there. |
+
+`PeerAsk.cfg` runs the three with a far target and a book that can lose its request. Each `PeerAsk-<Invariant>.cfg` runs one, `PeerAskNear-QuietAfterDecline.cfg` runs the target on the asker's machine, and the calibrations are `PeerAskNoConsent-TokenAfterConsent.cfg`, `PeerAskNoConsent-ConsentFirst.cfg` and `PeerAskNoTargetGate-QuietAfterDecline.cfg`. The two crossing links of one pair stay in `PeerLink.tla`, which an accepted request then runs. `test/integration/peer-link.test.ts` and `test/integration/peer-link-remote.test.ts` cover the notices and the refusals.
 
 ### The schedule clock, at 0189130
 

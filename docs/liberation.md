@@ -77,6 +77,40 @@ The target is a pane, a herdr agent name, `machine:pane` for a saved herdr machi
 
 The link leaves each registry's children, each session's parent and every watch threshold as they were. Neither side's turns wake the other, and neither one's reports go to the other. Each side's peer book gains one entry, with the relation `peer`, the other side's address and one token for the pair. One notice tells the target's session who linked with it and the address to reply to. From then on `peer_send` carries messages both ways, and the other session gets each one as an event at its next turn.
 
+Your own child and your own parent link at once, since supervision already joins the two of you. A freed pair keeps its token, and the call returns its address. Any other target gets a request first.
+
+### Asking to link
+
+`search_agent` also finds sessions that another session holds, and sessions without a holder. Such a session never agreed to hear from the caller, so `agent_peer` on it writes a request in place of a link:
+
+```text
+agent_peer target=w1:p5 reason="you hold the deploy notes I need"
+```
+
+The target's peer book records the request with the caller's address, name and reason, and without a token. Bellwether puts one notice in the target's session, with the caller's name, its reason and the two calls that answer it. Until an answer comes, `peer_send` refuses the pair in both directions and says that the request waits.
+
+Either call below answers, with the caller's address:
+
+```text
+agent_peer target=claude-code-a1b2c3d4
+agent_peer target=claude-code-a1b2c3d4 decline=true
+```
+
+The first call accepts. Both sides have then asked for the link, so it forms as the section above describes, and the caller reads once that the target accepted. The second declines. The caller reads once that the target declined, with the time until which Bellwether refuses a new request.
+
+Bellwether limits how often a session asks:
+
+- A second request while one waits doesn't change either book, and the target doesn't read it.
+- Inside the window of a decline, Bellwether refuses a new request, and the target doesn't see it. The target's own book keeps the decline too, so Bellwether refuses a caller whose book lost it.
+- A request without an answer lapses after the window, and the caller may then ask once more.
+- One session keeps at most `PEER_ASKS_WAITING_MAX`, five, requests that wait for an answer.
+
+The window is `PEER_ASK_WINDOW_MS`, 24 hours, in `src/core/peers.ts`. No setting turns the request step off.
+
+A link that `agent_peer` made before the request step existed stays a link: `peer_send` crosses it both ways, and a call on that pair returns its address. A pair whose target lost its side heals on the next call without a request, because the caller's book still keeps the link.
+
+A request to a target on another machine crosses as `relay-peer`, and the daemon there writes the request in the target's book. That machine never dials back, so the target's answer waits in its relay outbox, with the pair's token when it accepts. The caller's daemon collects it, writes the caller's side and tells the caller. The caller's daemon keeps the relay link to that machine open while a request there waits. When a machine runs a Bellwether that predates the request step, its probe answer lacks the step's marker, and the call stops before the write, with the release that brings the step. [model/PeerAsk.tla](https://github.com/elecnix/bellwether/blob/main/model/PeerAsk.tla) checks that a token and a message exist only after the target accepts, and that a target that declined reads a request at most once per window.
+
 A session's address is the one its peer book already uses, or else its child id, or else its registry id. A session's own parent knows it by that child id, so a link doesn't add a name.
 
 ### Refusals

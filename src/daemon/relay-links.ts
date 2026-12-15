@@ -43,7 +43,7 @@ import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
 import type { DepartureAnswer, DepartureAsk, OwnedWorkflow } from '../core/workflow-departure.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
-import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
+import { askStanding, listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
 export interface RelayLinksOptions {
   /** Turns a child's herdr machine into its SSH target. Defaults to herdr's saved machines. */
@@ -743,7 +743,8 @@ export class RelayLinks {
     }
     if (typeof answer.address !== 'string' || typeof answer.token !== 'string' || typeof answer.name !== 'string') throw new Error(`machine ${host} answered the peer link with ${JSON.stringify(text.slice(0, 120))}`);
     const relation = answer.relation === 'peer' || answer.relation === 'freed-child' || answer.relation === 'former-parent' ? answer.relation : undefined;
-    return { address: answer.address, name: answer.name, kind: typeof answer.kind === 'string' ? answer.kind : 'agent', token: answer.token, already: answer.already === true, ...(relation ? { relation } : {}), ...(typeof answer.since === 'string' ? { since: answer.since } : {}) };
+    const asked = answer.asked && typeof answer.asked.at === 'string' ? { asked: { at: answer.asked.at, ...(answer.asked.again === true ? { again: true } : {}) } } : {};
+    return { address: answer.address, name: answer.name, kind: typeof answer.kind === 'string' ? answer.kind : 'agent', token: answer.token, already: answer.already === true, ...(relation ? { relation } : {}), ...(typeof answer.since === 'string' ? { since: answer.since } : {}), ...(answer.consent === true ? { consent: true } : {}), ...asked, ...(answer.accepted === true ? { accepted: true } : {}) };
   }
 
   /**
@@ -908,7 +909,10 @@ export class RelayLinks {
     const linked = new Map<string, { host: string; address: string }[]>();
     for (const book of listPeerBooks()) {
       const far = book.peers.filter((peer) => peer.relation === 'peer' && peer.host && peer.host !== LOCAL_HOST);
-      if (far.length) linked.set(book.address, far.map((peer) => ({ host: peer.host as string, address: peer.address })));
+      // A request to a session there waits for its answer in that machine's relay outbox, so it keeps the link too (issue #836).
+      const asking = (book.asks ?? []).filter((ask) => ask.direction === 'out' && ask.host && ask.host !== LOCAL_HOST && askStanding(ask) === 'waiting');
+      const hosts = [...far.map((peer) => ({ host: peer.host as string, address: peer.address })), ...asking.map((ask) => ({ host: ask.host as string, address: ask.address }))];
+      if (hosts.length) linked.set(book.address, hosts);
     }
     const parents = listParents();
     for (const parent of parents) {

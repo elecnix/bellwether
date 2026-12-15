@@ -5,7 +5,7 @@
 // join that says how the caller reaches each agent runs on fake sources.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gatherAgents, rankAgents, searchTokens, type AgentFacts, type SearchSources } from '../../src/core/agent-search.ts';
+import { describeSearch, gatherAgents, rankAgents, searchTokens, type AgentFacts, type SearchSources } from '../../src/core/agent-search.ts';
 import type { HerdrPane } from '../../src/core/herdr-client.ts';
 import type { KnowledgeEntry } from '../../src/core/knowledge.ts';
 import type { PeerBook } from '../../src/core/peers.ts';
@@ -190,4 +190,15 @@ test('a peer entry whose host names another machine does not match a pane here',
   const withFreed = { ...caller, freed } as unknown as ParentRecord;
   const { agents } = await gatherAgents({ hosts: ['local'], herdr: async () => ({ agents: [pane({ paneId: 'w1:p3', name: 'stranger', agent: 'claude' })], tabs: [], workspaces: [] }), parents: [withFreed], knowledge: [], caller: { record: withFreed, book } });
   assert.deepEqual(agents[0]?.reach, { via: 'none' });
+});
+
+test('the reach line for an agent the caller cannot message gives the agent_peer call that asks it to link (issue #836)', async () => {
+  const gathered = await gatherAgents(sources());
+  const text = describeSearch('stray theirs', rankAgents(gathered.agents, 'stray theirs'), gathered, 5);
+  assert.match(text, /reach: neither your child nor your peer; session other-orchestrator \(other\) holds it as its child\. agent_peer target=w1:p4 reason="\.\.\." asks it to link, and peer_send reaches it once it accepts/);
+  assert.match(text, /reach: neither your child nor your peer, and no session here holds it\. agent_peer target=w1:p5 reason="\.\.\." asks it to link, and peer_send reaches it once it accepts; agent_adopt takes it as your child with target w1:p5/);
+  assert.doesNotMatch(text, /so ask that session/);
+  const far = describeSearch('far', [{ agent: facts({ host: 'vandenberg', paneId: 'w1:p9', reach: { via: 'none' } }), score: 1, matched: ['name'] }], gathered, 5);
+  assert.match(far, /agent_peer target=w1:p9 machine=vandenberg reason="\.\.\."/);
+  assert.match(far, /agent_adopt takes it as your child with target w1:p9 and machine vandenberg/);
 });

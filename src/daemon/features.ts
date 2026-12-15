@@ -684,7 +684,7 @@ const BASE: readonly Feature[] = [
   // the request is named in the reply as one that gave no handles.
   ...brought('request', 6, '0.1.39', {
     'relay-search-handles': "A parent's search_agent asks the daemon on another machine for the signing handle each live session there starts its transcript with.",
-  }),
+  }, [841]),
   // A child that crosses machines takes its own child list with it (issue
   // #817). A daemon that predates the request answers unknown_type, and the
   // crossing of a child that has children is refused before anything moves.

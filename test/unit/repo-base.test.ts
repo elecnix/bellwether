@@ -71,7 +71,8 @@ test('a directory that is not in a repository is refused by name, and Bellwether
 
 test('a workflow start records the repository and its commit, and reads nothing when the folder is not one', () => {
   const { repo, base } = repository();
-  assert.deepEqual(repoBaseAt(repo), { repo, commit: base });
+  // git reports the worktree root with its links resolved, as macOS resolves /tmp to /private/tmp.
+  assert.deepEqual(repoBaseAt(repo), { repo: fs.realpathSync(repo), commit: base });
   assert.equal(repoBaseAt(fs.mkdtempSync(path.join(os.tmpdir(), 'bw-notrepo2-'))), undefined);
 });
 

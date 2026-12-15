@@ -114,7 +114,8 @@ test("a step with isolation worktree builds one from the workflow's base on its 
   const place = { call: 0, hash: 'b'.repeat(64), attempt: 1 };
   const first = await host.spawnStep(holder, { prompt: 'Work.', name: 'wt-step', cwd: scratch, harness: FAKE_KIND, isolation: 'worktree', place }, () => {});
   assert.equal(first.ownsWorktree, true, 'the workflow owns the worktree');
-  assert.ok(first.cwd?.startsWith(path.join(path.dirname(scratch), '.bellwether-worktrees')), `the worktree sits outside the repository and the home: ${first.cwd}`);
+  // The root sits beside the repository as git reports it, with links resolved, as macOS resolves /tmp to /private/tmp.
+  assert.ok(first.cwd?.startsWith(path.join(path.dirname(fs.realpathSync(scratch)), '.bellwether-worktrees')), `the worktree sits outside the repository and the home: ${first.cwd}`);
   assert.equal(execFileSync('git', ['-C', first.cwd as string, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), base);
   // A retry at the same place after a lost answer finds the same worktree and builds no second one.
   const again = await host.spawnStep(holder, { prompt: 'Work.', name: 'wt-step', cwd: scratch, harness: FAKE_KIND, isolation: 'worktree', place }, () => {});

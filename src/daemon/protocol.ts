@@ -998,6 +998,13 @@ export interface RelayDepthRequest {
   ceiling: number;
   by: string;
   reason?: string;
+  /**
+   * The refusal of a request the child forwarded for its own child (issue
+   * #843), which that machine records once by the request id. The ceiling is
+   * then the one the child has, so a daemon that ignores the field raises
+   * nothing. Only a daemon that forwards sends one such a request.
+   */
+  refusal?: string;
 }
 
 /**
@@ -1856,7 +1863,9 @@ function depthRequestOf(value: unknown): FarDepthRequest | undefined {
   const request = text(value['request']);
   const { levels, ceiling } = value;
   if (!request || typeof levels !== 'number' || typeof ceiling !== 'number') return undefined;
-  return { request, levels, ceiling, reason: text(value['reason']) };
+  const behalf = value['onBehalfOf'];
+  const onBehalfOf = isRecord(behalf) && text(behalf['name']) && typeof behalf['depth'] === 'number' ? { name: text(behalf['name']), depth: behalf['depth'], reason: text(behalf['reason']) } : undefined;
+  return { request, levels, ceiling, reason: text(value['reason']), ...(onBehalfOf ? { onBehalfOf } : {}) };
 }
 
 /** A threshold in milliseconds: a whole number above zero, else nothing. */
@@ -2495,7 +2504,8 @@ export function parseRequest(line: string): DaemonRequest {
       const ceiling = value['ceiling'];
       if (!id || !parentId || !childId || !requestId || !by || typeof ceiling !== 'number' || !Number.isInteger(ceiling) || ceiling < 1) throw new ProtocolError('invalid_relay_depth', 'a relay-depth request needs an id, a parentId, a childId, the grant\'s request id, who granted it and a whole ceiling of 1 or more');
       const reason = text(value['reason']);
-      return { type: 'relay-depth', id, parentId, childId, requestId, ceiling, by, ...(reason ? { reason } : {}) };
+      const refusal = text(value['refusal']);
+      return { type: 'relay-depth', id, parentId, childId, requestId, ceiling, by, ...(reason ? { reason } : {}), ...(refusal ? { refusal } : {}) };
     }
     case 'relay-departure': {
       const id = text(value['id']);

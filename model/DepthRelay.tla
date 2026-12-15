@@ -23,6 +23,19 @@
 \* ever records a grant the far machine does not hold, and whether every raise
 \* the far machine holds is recorded at the parent or still pending there, for
 \* as long as the parent holds the child.
+\*
+\* The child can have a child of its own on its machine, which asks for more
+\* depth than the child's ceiling allows (issue #843). The child's daemon marks
+\* that request forwarded and puts an upstream request in its relay outbox,
+\* where it waits until the parent's daemon takes it. The parent records it
+\* once by its request id. It grants it the way it grants any request, as F,
+\* or refuses it, and a refusal is saved on the child's record before it goes
+\* back over the link, like a grant. The child's daemon records either answer
+\* on its relay record. Then it settles the grandchild's request once, and
+\* only while that request is still forwarded, at the smaller of the ceiling
+\* asked for and the one the child now holds. A parent's daemon too old to
+\* take the forward never sees it: the child's outbox refuses it on that
+\* machine, by name, and the grandchild hears the refusal.
 EXTENDS Naturals, FiniteSets
 
 \* SendFirst: the parent sends the grant before it saves it as pending.
@@ -30,18 +43,26 @@ EXTENDS Naturals, FiniteSets
 \* HelloLowers: the session's hello writes its environment's ceiling over the record's.
 \* FreeOverwrites: the freeing writes the parent's recorded ceiling over the session's.
 \* RaiseUnfreed: a session raises its own ceiling while its parent still holds it.
-CONSTANTS SendFirst, NoMax, HelloLowers, FreeOverwrites, RaiseUnfreed
+\* SettleAgain: the child's daemon settles the grandchild's request without checking it is still forwarded.
+\* NoMin: the grandchild's grant takes the ceiling it asked for, not the smaller of that and the child's.
+\* ForgetRefusal: the parent drops its saved refusal as it sends it, not when the answer comes.
+CONSTANTS SendFirst, NoMax, HelloLowers, FreeOverwrites, RaiseUnfreed, SettleAgain, NoMin, ForgetRefusal
 
 \* Two grants with two ceilings, the second lower than the first, so a write out
 \* of order is a write that would lower. Env is the ceiling the child's spawn put
 \* in its environment.
-Requests == {1, 2}
+\* F is the parent's grant of the request the child forwards for its own child.
+F == 3
+Requests == {1, 2, F}
 Ceiling(r) == IF r = 1 THEN 4 ELSE 3
+\* The ceiling the grandchild asks for, above the parent's grant F.
+Wanted == 4
 Env == 2
 \* The ceiling a freed session raises itself to, above every grant.
 Own == 5
 
 Max2(x, y) == IF x > y THEN x ELSE y
+Min2(x, y) == IF x < y THEN x ELSE y
 MaxOf(S) == CHOOSE m \in S : \A s \in S : s <= m
 
 \* recorded: the ceiling the parent's child record holds.
@@ -53,9 +74,17 @@ MaxOf(S) == CHOOSE m \in S : \A s \in S : s <= m
 \* net: grants on the wire to the far machine. answers: answers on the wire back.
 \* peak: the highest ceiling the far record ever held.
 \* freed: the parent freed the child, which left its registry.
-VARIABLES recorded, pending, unsaved, started, far, applied, net, answers, peak, freed
+\* gState: the grandchild's request on the child's machine, from pending to forwarded to granted or refused.
+\* gCeil: the ceiling the grandchild's grant gives it. told: how many times the grandchild heard an answer.
+\* up: the upstream request waits in the child's relay outbox.
+\* atA: what the parent's daemon holds of the upstream request: none, needs (recorded, unanswered), granted or refused.
+\* refSaved: the refusal waits on the parent's child record. refNet, refAns: the refusal and its answer on the wire.
+\* farRefused: the child's relay record holds the refusal.
+VARIABLES recorded, pending, unsaved, started, far, applied, net, answers, peak, freed,
+  gState, gCeil, told, up, atA, refSaved, refNet, refAns, farRefused
 
-vars == <<recorded, pending, unsaved, started, far, applied, net, answers, peak, freed>>
+fwd == <<gState, gCeil, told, up, atA, refSaved, refNet, refAns, farRefused>>
+vars == <<recorded, pending, unsaved, started, far, applied, net, answers, peak, freed, fwd>>
 
 Init ==
   /\ recorded = Env
@@ -68,12 +97,23 @@ Init ==
   /\ answers = {}
   /\ peak = Env
   /\ freed = FALSE
+  /\ gState = "pending"
+  /\ gCeil = 0
+  /\ told = 0
+  /\ up = FALSE
+  /\ atA = "none"
+  /\ refSaved = FALSE
+  /\ refNet = FALSE
+  /\ refAns = FALSE
+  /\ farRefused = FALSE
 
 \* A parent grants: it saves the pending request first, or, with SendFirst, it sends first.
+\* It grants F only once the forwarded request reached it and it has not refused it.
 Grant(r) ==
   /\ ~freed
   /\ r \notin started
   /\ started' = started \cup {r}
+  /\ IF r = F THEN atA = "needs" /\ atA' = "granted" ELSE UNCHANGED atA
   /\ IF SendFirst
        THEN /\ net' = net \cup {r}
             /\ unsaved' = unsaved \cup {r}
@@ -81,6 +121,7 @@ Grant(r) ==
        ELSE /\ pending' = pending \cup {r}
             /\ UNCHANGED <<net, unsaved>>
   /\ UNCHANGED <<recorded, far, applied, answers, peak, freed>>
+  /\ UNCHANGED <<gState, gCeil, told, up, refSaved, refNet, refAns, farRefused>>
 
 \* A SendFirst parent saves what it already sent.
 Save(r) ==
@@ -88,12 +129,14 @@ Save(r) ==
   /\ pending' = pending \cup {r}
   /\ unsaved' = unsaved \ {r}
   /\ UNCHANGED <<recorded, started, far, applied, net, answers, peak, freed>>
+  /\ UNCHANGED fwd
 
 \* A pending request goes over the link, at the grant and again at each link that comes up.
 Send(r) ==
   /\ r \in pending
   /\ net' = net \cup {r}
   /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, answers, peak, freed>>
+  /\ UNCHANGED fwd
 
 \* The far machine writes the ceiling and answers. A request it already applied only answers.
 FarWrite(r) ==
@@ -105,6 +148,7 @@ FarWrite(r) ==
   /\ net' = net \ {r}
   /\ answers' = answers \cup {r}
   /\ UNCHANGED <<recorded, pending, unsaved, started, freed>>
+  /\ UNCHANGED fwd
 
 \* The answer settles the pending request and records the grant on the parent's record.
 Settle(r) ==
@@ -115,6 +159,7 @@ Settle(r) ==
             /\ pending' = pending \ {r}
        ELSE UNCHANGED <<recorded, pending>>
   /\ UNCHANGED <<unsaved, started, far, applied, net, peak, freed>>
+  /\ UNCHANGED fwd
 
 \* The child's session says hello to its own machine's daemon with its environment's ceiling.
 Hello ==
@@ -122,11 +167,16 @@ Hello ==
        /\ far' = next
        /\ peak' = Max2(peak, next)
   /\ UNCHANGED <<recorded, pending, unsaved, started, applied, net, answers, freed>>
+  /\ UNCHANGED fwd
 
 \* The link drops a message either way.
 Drop ==
-  \/ \E r \in net : net' = net \ {r} /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, answers, peak, freed>>
-  \/ \E r \in answers : answers' = answers \ {r} /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, net, peak, freed>>
+  \/ \E r \in net : net' = net \ {r} /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, answers, peak, freed>> /\ UNCHANGED fwd
+  \/ \E r \in answers : answers' = answers \ {r} /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, net, peak, freed>> /\ UNCHANGED fwd
+  \/ refNet /\ refNet' = FALSE /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, net, answers, peak, freed>>
+       /\ UNCHANGED <<gState, gCeil, told, up, atA, refSaved, refAns, farRefused>>
+  \/ refAns /\ refAns' = FALSE /\ UNCHANGED <<recorded, pending, unsaved, started, far, applied, net, answers, peak, freed>>
+       /\ UNCHANGED <<gState, gCeil, told, up, atA, refSaved, refNet, farRefused>>
 
 \* The parent's daemon stops: what it held only in memory is gone, and the records stay.
 ParentStops ==
@@ -134,6 +184,7 @@ ParentStops ==
   /\ unsaved' = {}
   /\ answers' = {}
   /\ UNCHANGED <<recorded, pending, started, far, applied, net, peak, freed>>
+  /\ UNCHANGED fwd
 
 \* The parent frees the child: the session's own record keeps the larger of its
 \* ceiling and the one the parent recorded, and the parent grants nothing more.
@@ -144,6 +195,7 @@ Free ==
        /\ far' = next
        /\ peak' = Max2(peak, next)
   /\ UNCHANGED <<recorded, pending, unsaved, started, applied, net, answers>>
+  /\ UNCHANGED fwd
 
 \* A freed session raises its own ceiling, keeping the larger.
 SelfRaise ==
@@ -151,10 +203,101 @@ SelfRaise ==
   /\ far' = Max2(far, Own)
   /\ peak' = Max2(peak, Max2(far, Own))
   /\ UNCHANGED <<recorded, pending, unsaved, started, applied, net, answers, freed>>
+  /\ UNCHANGED fwd
+
+base == <<recorded, pending, unsaved, started, far, applied, net, answers, peak, freed>>
+
+\* The grandchild's request passes the child's ceiling: the child's daemon puts
+\* the upstream request in its relay outbox and marks the grandchild's forwarded.
+Forward ==
+  /\ gState = "pending"
+  /\ ~freed
+  /\ gState' = "forwarded"
+  /\ up' = TRUE
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gCeil, told, atA, refSaved, refNet, refAns, farRefused>>
+
+\* The parent's daemon takes the upstream request, at each link while it waits,
+\* and records it once by its request id.
+Deliver ==
+  /\ up
+  /\ atA' = IF atA = "none" THEN "needs" ELSE atA
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, up, refSaved, refNet, refAns, farRefused>>
+
+\* The parent's daemon acknowledges it, and the outbox drops its copy.
+AckUp ==
+  /\ up
+  /\ atA # "none"
+  /\ up' = FALSE
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, atA, refSaved, refNet, refAns, farRefused>>
+
+\* A parent's daemon too old to take the forward: the child's outbox refuses it
+\* on its own machine, and its relay record holds the refusal.
+RefuseHere ==
+  /\ up
+  /\ atA = "none"
+  /\ up' = FALSE
+  /\ farRefused' = TRUE
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, atA, refSaved, refNet, refAns>>
+
+\* The parent refuses the forwarded request and saves the refusal before it sends it.
+Refuse ==
+  /\ atA = "needs"
+  /\ F \notin started
+  /\ atA' = "refused"
+  /\ refSaved' = TRUE
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, up, refNet, refAns, farRefused>>
+
+\* A saved refusal goes over the link, at the refusal and again at each link.
+SendRefusal ==
+  /\ refSaved
+  /\ refNet' = TRUE
+  /\ refSaved' = IF ForgetRefusal THEN FALSE ELSE refSaved
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, up, atA, refAns, farRefused>>
+
+\* The child's daemon records the refusal once by its request id and answers.
+FarRefuse ==
+  /\ refNet
+  /\ refNet' = FALSE
+  /\ farRefused' = TRUE
+  /\ refAns' = TRUE
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, up, atA, refSaved>>
+
+\* The answer drops the saved refusal.
+RefusalAnswered ==
+  /\ refAns
+  /\ refAns' = FALSE
+  /\ refSaved' = FALSE
+  /\ UNCHANGED base
+  /\ UNCHANGED <<gState, gCeil, told, up, atA, refNet, farRefused>>
+
+\* The child's daemon settles the grandchild's request from its relay record:
+\* granted once the parent's grant F is written there, refused once a refusal is.
+\* It settles only a request still forwarded, unless SettleAgain. told stops at 2,
+\* which is enough to break ForwardOnce and keeps the states finite.
+SettleForward ==
+  /\ IF SettleAgain THEN gState # "pending" /\ told < 2 ELSE gState = "forwarded"
+  /\ \/ /\ F \in applied
+        /\ gState' = "granted"
+        /\ gCeil' = IF NoMin THEN Wanted ELSE Min2(Wanted, far)
+     \/ /\ farRefused
+        /\ F \notin applied
+        /\ gState' = "refused"
+        /\ UNCHANGED gCeil
+  /\ told' = told + 1
+  /\ UNCHANGED base
+  /\ UNCHANGED <<up, atA, refSaved, refNet, refAns, farRefused>>
 
 Next ==
   \/ \E r \in Requests : Grant(r) \/ Save(r) \/ Send(r) \/ FarWrite(r) \/ Settle(r)
   \/ Hello \/ Drop \/ ParentStops \/ Free \/ SelfRaise
+  \/ Forward \/ Deliver \/ AckUp \/ RefuseHere \/ Refuse \/ SendRefusal \/ FarRefuse \/ RefusalAnswered \/ SettleForward
 
 Spec == Init /\ [][Next]_vars
 
@@ -166,5 +309,19 @@ GrantHolds == recorded <= far
 
 \* While the parent holds the child, every raise the far machine holds is recorded at the parent or still pending there, so it is never one the parent does not know of. A freed session's own raises are its own.
 PendingBeforeFarWrite == freed \/ far <= MaxOf({recorded, Env} \cup {Ceiling(r) : r \in pending})
+
+\* The grandchild hears an answer to its forwarded request once.
+ForwardOnce == told <= 1
+
+\* The grandchild's grant never passes the ceiling the child holds, so the top of the tree bounds it.
+ForwardWithinFar == gState = "granted" => gCeil <= far
+
+\* The grandchild's answer is the one the parent gave, or the refusal its own machine gave for an older parent.
+ForwardAgrees ==
+  /\ gState = "granted" => atA = "granted"
+  /\ gState = "refused" => atA \in {"none", "refused"}
+
+\* A refusal the parent gave stays saved until the child's machine holds it, so a lost one goes again.
+RefusalKept == (atA = "refused" /\ ~farRefused) => (refSaved \/ refNet)
 
 ====

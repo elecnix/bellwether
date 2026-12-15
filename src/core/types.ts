@@ -1064,6 +1064,12 @@ export interface DepthRequest {
   forwardedAs?: string;
   /** For a request made on a child's behalf: where that child's own request waits. */
   onBehalfOf?: { parentId: string; childId: string; requestId: string; name: string };
+  /**
+   * For a request a child on another machine forwarded for its own child
+   * there (issue #843): the machine, and the child it speaks for. That
+   * child's own request waits on that machine, so the answer crosses back.
+   */
+  forwardedFrom?: { host: string; name: string; depth: number };
   decidedAt?: string;
   decidedBy?: string;
   /** For a refusal, what the child was told. */
@@ -1084,6 +1090,12 @@ export interface FarDepthGrant {
   levels: number;
   by: string;
   reason?: string;
+  /**
+   * Set when the answer is a refusal of a request the child forwarded for its
+   * own child there (issue #843): the sentence that child reads. The ceiling
+   * is then the one the child already has, so it raises nothing there.
+   */
+  refusal?: string;
   savedAt: string;
 }
 
@@ -1095,6 +1107,12 @@ export interface FarDepthRequest {
   /** The ceiling asked for: the child's depth plus levels. */
   ceiling: number;
   reason: string;
+  /**
+   * Set when the child forwards a request from its own child there, which it
+   * cannot grant (issue #843): that child's name, depth and reason, for the
+   * report the parent reads.
+   */
+  onBehalfOf?: { name: string; depth: number; reason: string };
 }
 
 /**

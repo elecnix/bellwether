@@ -3,7 +3,10 @@
 // by the fake ssh, as in free-remote.test.ts. The caller's daemon runs in this
 // process, and the target's machine runs its own daemon, which the target's
 // session starts there. The link is written on both machines, the relay link
-// stays open for the pair alone, and peer_send crosses it both ways.
+// stays open for the pair alone, and peer_send crosses it both ways. A far
+// session the caller does not hold gets a request first, and its answer
+// waits in its machine's relay outbox until the caller's daemon collects it
+// (issue #836).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -180,12 +183,29 @@ async function until<T>(what: string, check: () => T | undefined | false, timeou
 
 const peerEvents = (party: Party): OutboxEntry[] => party.events.filter((entry) => entry.event === 'peer-message');
 
-test('a session links with a session on another machine, the link stays open for the pair, and peer_send crosses it both ways', async (t) => {
+test('a session asks a session on another machine, which accepts there, the link stays open for the pair, and peer_send crosses it both ways', async (t) => {
   const space = await room(t);
   const registriesBefore = JSON.stringify(listParents().map((record) => [record.id, record.children, record.childId]));
 
-  const reply = await space.caller.client.tool('agent_peer', { target: FAR_PANE, machine: 'child-box', reason: 'to share the far build log' });
-  assert.match(reply, new RegExp(`address ${FAR_ID} on machine child-box`));
+  const asked = await space.caller.client.tool('agent_peer', { target: FAR_PANE, machine: 'child-box', reason: 'to share the far build log' });
+  assert.match(asked, /Asked far-mate to link with you as a peer on machine child-box/);
+  assert.equal(readPeerBook(CALLER_ID)?.asks?.[0]?.host, 'child-box');
+  assert.equal(inHome(space.childHome, () => readPeerBook(FAR_ID)?.asks?.[0]?.registryId), CALLER_ID);
+  assert.equal(inHome(space.childHome, () => readPeerBook(FAR_ID)?.peers.length ?? 0), 0, 'the far side keeps no link before it accepts');
+  const request = await until('the far session to hear the request', () => peerEvents(space.far)[0]);
+  assert.match(request.text ?? '', /to share the far build log/);
+  assert.match(request.text ?? '', new RegExp(`agent_peer target=${CALLER_ID}`));
+  // The request keeps the relay link open, because the answer waits on that machine.
+  await until('the relay link to stay connected for the request', () => space.links.state('child-box')?.status === 'connected');
+
+  // The far session accepts: it cannot dial this machine, so its answer waits in its relay outbox for this daemon.
+  const accepted = await space.far.client.tool('agent_peer', { target: CALLER_ID });
+  assert.match(accepted, /Accepted .* link request/);
+  await until('the acceptance to cross the relay', () => readPeerBook(CALLER_ID)?.peers.find((entry) => entry.address === FAR_ID));
+  const told = await until('the caller to hear of the acceptance', () => peerEvents(space.caller)[0]);
+  assert.match(told.text ?? '', /^Answer m-\S+ from far-mate/);
+  assert.match(told.text ?? '', new RegExp(`far-mate accepted your link request at .*peer_send to ${FAR_ID}`));
+  assert.equal(readPeerBook(CALLER_ID)?.asks?.length ?? 0, 0, 'the answer settles the request here');
 
   const mine = readPeerBook(CALLER_ID)?.peers.find((entry) => entry.address === FAR_ID);
   const theirs = inHome(space.childHome, () => readPeerBook(FAR_ID)?.peers.find((entry) => entry.address === CALLER_ID));
@@ -198,10 +218,6 @@ test('a session links with a session on another machine, the link stays open for
   assert.equal(JSON.stringify(listParents().map((record) => [record.id, record.children, record.childId])), registriesBefore, 'no registry here changed');
   assert.equal(inHome(space.childHome, () => readParent(FAR_ID)?.children.length ?? 0), 0, 'the target holds no child it did not hold');
   assert.equal(inHome(space.childHome, () => readParent(FAR_ID)?.childId), undefined, 'the target gained no parent');
-
-  const told = await until('the far session to hear of the link', () => peerEvents(space.far)[0]);
-  assert.match(told.text ?? '', /to share the far build log/);
-  assert.match(told.text ?? '', new RegExp(`peer_send to ${CALLER_ID}`));
 
   // The link outlives the call: the pair alone keeps it open.
   await until('the relay link to stay connected', () => space.links.state('child-box')?.status === 'connected');
@@ -221,7 +237,23 @@ test('a session links with a session on another machine, the link stays open for
   assert.match(again, /already/);
   assert.equal(readPeerBook(CALLER_ID)?.peers.find((entry) => entry.address === FAR_ID)?.token, mine?.token);
   await delay(300);
-  assert.equal(peerEvents(space.far).filter((entry) => /linked with you/.test(entry.text ?? '')).length, 1, 'the far session heard of the link once');
+  assert.equal(peerEvents(space.far).filter((entry) => /asks to link with you|linked with you/.test(entry.text ?? '')).length, 1, 'the far session heard the request once, and nothing after it');
+});
+
+test('a far session declines there, the caller hears once, and a new request inside the window is refused without crossing', async (t) => {
+  const space = await room(t);
+  await space.caller.client.tool('agent_peer', { target: FAR_PANE, machine: 'child-box' });
+  await until('the far session to hear the request', () => peerEvents(space.far)[0]);
+  const declined = await space.far.client.tool('agent_peer', { target: CALLER_ID, decline: true });
+  assert.match(declined, /Declined .* link request/);
+  await until('the decline to cross the relay', () => readPeerBook(CALLER_ID)?.asks?.[0]?.state === 'declined');
+  const told = await until('the caller to hear the decline', () => peerEvents(space.caller)[0]);
+  assert.match(told.text ?? '', /far-mate declined your link request/);
+  assert.equal(readPeerBook(CALLER_ID)?.peers.length ?? 0, 0, 'nothing was linked here');
+  assert.equal(inHome(space.childHome, () => readPeerBook(FAR_ID)?.peers.length ?? 0), 0, 'nothing was linked there');
+  await assert.rejects(space.caller.client.tool('agent_peer', { target: FAR_PANE, machine: 'child-box' }), /declined your link request .*was not told/);
+  await delay(300);
+  assert.equal(peerEvents(space.far).length, 1, 'the far session heard the first request alone');
 });
 
 test('a far agent whose session never loaded Bellwether is refused there, and neither machine writes a book', async (t) => {
@@ -270,9 +302,10 @@ test('a far session that is a child there and a parent of its own child stays bo
   assert.match(there, new RegExp(`"id":"${holderId}".*"id":"${MIDDLE.childId}"`), 'harbour holds bosun before the link');
   assert.match(there, new RegExp(`"id":"${middleId}","childId":"${MIDDLE.childId}","children":\\[\\{"id":"${GRANDCHILD.id}"`), 'bosun holds cabin-boy before the link');
 
-  const reply = await space.caller.client.tool('agent_peer', { target: MIDDLE.pane, machine: 'child-box' });
-  assert.match(reply, new RegExp(`address ${MIDDLE.childId} on machine child-box`), 'a child there goes by its child id');
-  await until('bosun to hear of the link', () => peerEvents(middle)[0]);
+  assert.match(await space.caller.client.tool('agent_peer', { target: MIDDLE.pane, machine: 'child-box' }), /Asked bosun to link/);
+  await until('bosun to hear the request', () => peerEvents(middle)[0]);
+  assert.match(await middle.client.tool('agent_peer', { target: CALLER_ID }), /Accepted/);
+  await until('the acceptance to cross the relay', () => readPeerBook(CALLER_ID)?.peers.find((entry) => entry.address === MIDDLE.childId), 20_000);
   assert.equal(registries(), here, "no registry on the caller's machine changed");
   assert.equal(registries(space.childHome), there, 'no registry on child-box changed: harbour still holds bosun, and bosun still holds cabin-boy');
   assert.equal(inHome(space.childHome, () => readPeerBook(MIDDLE.childId)?.peers.find((entry) => entry.address === CALLER_ID)?.relation), 'peer');
@@ -314,4 +347,16 @@ test("a session links with its own child on another machine, which stays its chi
   await space.caller.client.tool('peer_send', { to: address, text: 'Noted, peer.' });
   await until('the child to get the peer message', () => peerEvents(kid).find((entry) => /Noted, peer\./.test(entry.text ?? '')));
   assert.equal(registries(), here, 'the messages changed no registry here');
+});
+
+test('a far child named by its pane and machine links at once, without a request (issue #836)', async (t) => {
+  const space = await room(t);
+  const kid = await farSession(t, space, KID.session, KID.pane);
+  await space.caller.client.tool('agent_adopt', { target: KID.pane, machine: 'child-box' });
+  await until('the far child to gain parent_report', () => kid.client.tools().some((tool) => tool.name === 'parent_report'));
+  const reply = await space.caller.client.tool('agent_peer', { target: KID.pane, machine: 'child-box' });
+  assert.match(reply, /^Linked with .* on machine child-box/);
+  assert.equal(readPeerBook(CALLER_ID)?.asks?.length ?? 0, 0, 'no request was written');
+  const told = await until('the child to hear of the link', () => peerEvents(kid)[0]);
+  assert.match(told.text ?? '', /linked with you as a peer/);
 });

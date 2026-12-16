@@ -362,6 +362,13 @@ export interface RestartStall {
 }
 
 /** What the parent is told about a child. */
+/**
+ * What a `peer-message` line carries when it is no message between peers: a
+ * request to link, or the answer to one (issue #836). Neither side is the
+ * other's peer yet, so its notice gives no address to reply to.
+ */
+export type PeerAbout = 'link-request' | 'link-answer';
+
 /** `peer-message` is no child's event: a message from a peer the session holds an address for (issue #262). */
 /** `mute` says a live child holds no connection that offers parent_report, so its silence is not a child with nothing to say (issue #552). */
 export type ChildEventKind = 'report' | 'idle' | 'blocked' | 'stuck' | 'inactive' | 'exited' | 'peer-message' | 'given' | 'resumed' | 'schedule' | 'mute' | 'workflow' | 'unreachable' | 'reachable';
@@ -699,6 +706,15 @@ export interface ChildRecord {
    * only by `src/core/incarnation.ts`.
    */
   readonly mute?: ChildMute;
+  /**
+   * Set when this run's Bellwether channel drops its messages: the adapter
+   * received two copies of the brief, the model read neither, and a typed
+   * copy started a turn (issue #837). A message to the child is then typed
+   * through the pane gate with `why` as its reason, never pushed into a
+   * channel that drops it. Every start clears it. Written only by
+   * `src/core/incarnation.ts`.
+   */
+  readonly deaf?: ChildDeaf;
   /**
    * The newest turn the parent heard about, by a report or an idle event, and
    * the pane that ran it. The watcher compares each finished turn against it
@@ -1048,6 +1064,12 @@ export interface DepthRequest {
   forwardedAs?: string;
   /** For a request made on a child's behalf: where that child's own request waits. */
   onBehalfOf?: { parentId: string; childId: string; requestId: string; name: string };
+  /**
+   * For a request a child on another machine forwarded for its own child
+   * there (issue #843): the machine, and the child it speaks for. That
+   * child's own request waits on that machine, so the answer crosses back.
+   */
+  forwardedFrom?: { host: string; name: string; depth: number };
   decidedAt?: string;
   decidedBy?: string;
   /** For a refusal, what the child was told. */
@@ -1068,6 +1090,12 @@ export interface FarDepthGrant {
   levels: number;
   by: string;
   reason?: string;
+  /**
+   * Set when the answer is a refusal of a request the child forwarded for its
+   * own child there (issue #843): the sentence that child reads. The ceiling
+   * is then the one the child already has, so it raises nothing there.
+   */
+  refusal?: string;
   savedAt: string;
 }
 
@@ -1079,6 +1107,12 @@ export interface FarDepthRequest {
   /** The ceiling asked for: the child's depth plus levels. */
   ceiling: number;
   reason: string;
+  /**
+   * Set when the child forwards a request from its own child there, which it
+   * cannot grant (issue #843): that child's name, depth and reason, for the
+   * report the parent reads.
+   */
+  onBehalfOf?: { name: string; depth: number; reason: string };
 }
 
 /**
@@ -1644,7 +1678,7 @@ export interface SpoolReport {
    * #262): the sender's address and name. The daemon that wrote the line
    * checked the pair's token first.
    */
-  peer?: { from: string; name: string; kind: string; id: string };
+  peer?: { from: string; name: string; kind: string; id: string; about?: PeerAbout };
   /**
    * Set on a line that carries no report but a verdict the child's own
    * machine reached about it (issue #693). The line keeps the receipt of the
@@ -1675,6 +1709,14 @@ export interface SpoolReport {
    * child cannot report (issue #552): what it saw, and what the child lost.
    */
   mute?: MuteNotice;
+}
+
+/** Why a live child's channel drops its messages, as its parent was told (issue #837). */
+export interface ChildDeaf {
+  /** When Bellwether found it. */
+  at: string;
+  /** What Bellwether saw, as a clause a reason can quote. */
+  why: string;
 }
 
 /** Why a live child cannot report, as its parent was told (issue #552). */

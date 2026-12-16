@@ -2,9 +2,60 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
+/**
+ * A process that a test runner started resolved its Bellwether home to the
+ * operator's own. The isolation preload gives each test file a home under a
+ * temporary root, so this happens only when a file runs without it, as a bare
+ * `node --test file.test.ts` does, or when a process a test started lost the
+ * home it was given. A workflow test run that way once wrote a holder record
+ * for its fake machine into the operator's registry, and the operator's daemon
+ * then dialled that machine for days (issue #850).
+ */
+export class OperatorHomeInTest extends Error {
+  readonly home: string;
+  constructor(home: string) {
+    super(
+      `a process started by a test runner resolved its Bellwether home to ${home}, the operator's own, and Bellwether refuses to read or write it there. ` +
+        'Run the test through npm run test:unit or npm run test:integration, or pass --import ./test/fixtures/isolation.ts to node, which gives each test file a home of its own.',
+    );
+    this.name = 'OperatorHomeInTest';
+    this.home = home;
+  }
+}
+
+/**
+ * Whether a test runner started this process or one of its ancestors. node
+ * --test sets NODE_TEST_CONTEXT in each file's process, and every process the
+ * file starts inherits it. A run in one process keeps --test in its execArgv,
+ * and a file run with plain node names a test file as its script.
+ */
+export function startedByTestRunner(env: NodeJS.ProcessEnv = process.env, execArgv: readonly string[] = process.execArgv, script: string | undefined = process.argv[1]): boolean {
+  if (env['NODE_TEST_CONTEXT']) return true;
+  if (execArgv.some((flag) => flag === '--test' || flag.startsWith('--test='))) return true;
+  return script !== undefined && /\.test\.[cm]?[jt]s$/.test(script);
+}
+
+/** The operator's own Bellwether home, from the password database, which no HOME can move. */
+function operatorHome(): string | undefined {
+  try {
+    return path.resolve(os.userInfo().homedir, '.bellwether');
+  } catch {
+    return undefined;
+  }
+}
+
+/** Under a test runner, the home where tests may write nothing, read once. */
+let refusedHome: string | undefined | null = null;
+
 /** Every Bellwether file lives under one directory, overridable for tests. */
 export function bellwetherHome(): string {
-  return process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  const home = process.env['BELLWETHER_HOME'] ?? path.join(os.homedir(), '.bellwether');
+  if (refusedHome === null) refusedHome = startedByTestRunner() ? operatorHome() : undefined;
+  if (refusedHome !== undefined) {
+    const resolved = path.resolve(home);
+    if (resolved === refusedHome || resolved.startsWith(`${refusedHome}${path.sep}`)) throw new OperatorHomeInTest(resolved);
+  }
+  return home;
 }
 
 /** The file that names the backend a home runs, beside the state it keeps. */

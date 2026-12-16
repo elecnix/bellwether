@@ -226,6 +226,8 @@ test('freeing moves the child out of its parent\'s registry, and both sides keep
   // The child hears it, in its session, with its former parent's address.
   const notice = await until('the freeing notice', () => kid(space, WRITER.id).messages.find((message) => /freed/.test(message.text)));
   assert.match(notice.text, new RegExp(`peer_send.*${space.parentId}`, 's'));
+  // It learns at once that its ceiling is its own to raise, not at its first refused spawn (issue #796).
+  assert.match(notice.text, /raise your own depth ceiling with agent_patch, depth \{\"levels\": n\} and no agent/);
   assert.deepEqual(typed(space.fake), [], 'nothing was typed into any pane');
   // The freed child's tools lose the parent's, now that it has none.
   await until('the tool list without parent_report', () => !kid(space, WRITER.id).client.tools().some((tool) => tool.name === 'parent_report'));
@@ -287,6 +289,7 @@ test('a freed child cannot learn its former siblings, and nobody can list anothe
   const ownList = await writer.tool('agent_list', {});
   assert.match(ownList, /^No children yet\. Start one with agent_spawn\./);
   assert.match(ownList, /freed agent/);
+  assert.match(ownList, /raise your own depth ceiling with agent_patch, depth \{\"levels\": n\} and no agent/);
   assert.doesNotMatch(ownList, new RegExp(`${SIBLING.id}|${SIBLING.name}`), 'it learns nothing of its former sibling');
   for (const to of [SIBLING.id, SIBLING.name]) {
     const refusal = await writer.tool('peer_send', { to, text: 'hi' }).then(
@@ -397,6 +400,7 @@ test('a child frees itself from its parent, and its former parent hears of it on
   // The child asks in the parent's own terms: its address, or its own child id, means "end this supervision".
   const reply = await writer.tool('agent_free', { child: space.parentId, reason: 'it has its own work now' });
   assert.match(reply, new RegExp(`You are free.*address ${WRITER.id}`, 's'));
+  assert.match(reply, /raise your own depth ceiling with agent_patch, depth \{\"levels\": n\} and no agent/);
   assert.match(reply, new RegExp(`peer_send to ${space.parentId}`));
   assert.match(reply, /former parent heard/);
 

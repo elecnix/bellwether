@@ -43,6 +43,7 @@
 //   closing          run       closingPane                              paneClosed, every start, runFailedToRestart
 //   restartInDoubt   run       answerLost                               doubtSettled, every start
 //   mute             run       muteFound                                muteEnded, every start
+//   deaf             run       deafFound                                every start
 //   exitedAt         end       runEnds, runAwaitsPane                   every start but runAwaitsPane, runContinues, runOpens
 //   exitCode         end       runEnds                                  every start, runContinues
 //   paneEnd          end       runEnds, tabClosed                       every start, runContinues
@@ -71,7 +72,7 @@
 // naming it.
 import type { GatewayReport } from './gateway.ts';
 import { LOCAL_HOST } from './machine.ts';
-import type { AgentStatus, ChildMute, ChildRecord, ChildSession, CrossingFailure, PaneEnd, RestartFailure, RestartInDoubt } from './types.ts';
+import type { AgentStatus, ChildDeaf, ChildMute, ChildRecord, ChildSession, CrossingFailure, PaneEnd, RestartFailure, RestartInDoubt } from './types.ts';
 
 export type Lifetime = 'start' | 'run' | 'end' | 'child';
 
@@ -122,6 +123,7 @@ export const LIFETIMES = {
   noAdapter: 'child',
   reportPending: 'run',
   mute: 'run',
+  deaf: 'run',
   turnNotified: 'child',
   turnBaseline: 'child',
   turnFailed: 'child',
@@ -464,6 +466,11 @@ export function reportPending(record: ChildRecord, pending: boolean): void {
 /** No connection of this run offers parent_report, and the parent was told (issue #552). */
 export function muteFound(record: ChildRecord, mute: ChildMute): void {
   writable(record).mute = mute;
+}
+
+/** This run's channel drops its messages (issue #837). A start clears it, because a new run loads its channel again. */
+export function deafFound(record: ChildRecord, deaf: ChildDeaf): void {
+  writable(record).deaf = deaf;
 }
 
 /** A connection of this run offers parent_report again. */

@@ -20,6 +20,7 @@
 // between the far daemon taking a request and the parent reading its answer.
 import fs from 'node:fs';
 import path from 'node:path';
+import { setMachineBinary } from '../../src/core/machine-config.ts';
 
 export interface FakeMachine {
   /** The Bellwether home on that machine. */
@@ -289,6 +290,15 @@ export function installFakeSsh(t: { after: (fn: () => void | Promise<void>) => v
   fs.writeFileSync(path.join(dir, 'herdr'), FAKE_HERDR_BRIDGE, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'machines.json'), JSON.stringify(machines));
   fs.mkdirSync(path.join(dir, 'claims'), { recursive: true });
+  // A detached daemon takes ssh from its login shell's PATH, never from the PATH
+  // it inherited (src/core/machine-binaries.ts). On macOS /etc/zprofile runs
+  // path_helper, which puts /usr/bin first, so a far daemon there would run the
+  // real ssh. Each machine's file names this ssh, as an operator pins one.
+  for (const machine of Object.values(machines)) {
+    const config = machine.env?.['BELLWETHER_CONFIG'] ?? path.join(machine.userHome, '.config', 'bellwether', 'config.json');
+    fs.mkdirSync(machine.home, { recursive: true });
+    setMachineBinary('ssh', path.join(dir, 'ssh'), { home: machine.home, env: { BELLWETHER_CONFIG: config } });
+  }
   let generation = 0;
   const plan = (steps: SshStep[]): void => {
     // A new generation, written to a side file and renamed into place, so a reader sees one whole plan or the other.

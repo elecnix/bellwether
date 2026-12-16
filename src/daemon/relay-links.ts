@@ -12,8 +12,9 @@
 // parent last held every report that waited there. `bellwether doctor` and
 // the daemon log both show it, and a parent's reads of a remote child's
 // transcript go over the same connection.
+import { parseHandles, type HandleAsk } from '../core/handle-ask.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
-import { RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { RELAY_DEPTH_FORWARD, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -43,7 +44,7 @@ import type { DroppedMirror, RelayFreeAsk } from '../core/free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from '../core/depth.ts';
 import type { DepartureAnswer, DepartureAsk, OwnedWorkflow } from '../core/workflow-departure.ts';
 import type { RelayPeerAnswer, RelayPeerAsk } from '../core/peer-link.ts';
-import { listPeerBooks, sessionAddresses } from '../core/peers.ts';
+import { askKept, listPeerBooks, sessionAddresses } from '../core/peers.ts';
 
 export interface RelayLinksOptions {
   /** Turns a child's herdr machine into its SSH target. Defaults to herdr's saved machines. */
@@ -105,7 +106,7 @@ export type RelayOutcome = {
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-answer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth' | 'relay-departure' | 'relay-gateways';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-answer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth' | 'relay-departure' | 'relay-gateways' | 'relay-search-handles';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -459,6 +460,18 @@ export class RelayLinks {
   }
 
   /**
+   * The signing handle each listed session's transcript on that machine starts
+   * with, for search_agent (issue #838). The connection opens for the question
+   * when none is open, and a daemon there that predates the request is refused
+   * by name.
+   */
+  async searchHandles(host: string, asks: HandleAsk[], timeoutMs: number): Promise<Record<string, string>> {
+    if (host === LOCAL_HOST) throw new Error('a session on this machine is read here');
+    if (!asks.length) return {};
+    return parseHandles(await this.ask(host, 'relay-search-handles', (id) => ({ type: 'relay-search-handles', id, asks }), timeoutMs), host);
+  }
+
+  /**
    * Ask the daemon on the pane's machine to record this parent's adoption of
    * the pane, over the open connection. That daemon answers who watches the
    * pane there, for its own parents and for parents on other machines, so the
@@ -743,7 +756,8 @@ export class RelayLinks {
     }
     if (typeof answer.address !== 'string' || typeof answer.token !== 'string' || typeof answer.name !== 'string') throw new Error(`machine ${host} answered the peer link with ${JSON.stringify(text.slice(0, 120))}`);
     const relation = answer.relation === 'peer' || answer.relation === 'freed-child' || answer.relation === 'former-parent' ? answer.relation : undefined;
-    return { address: answer.address, name: answer.name, kind: typeof answer.kind === 'string' ? answer.kind : 'agent', token: answer.token, already: answer.already === true, ...(relation ? { relation } : {}), ...(typeof answer.since === 'string' ? { since: answer.since } : {}) };
+    const asked = answer.asked && typeof answer.asked.at === 'string' ? { asked: { at: answer.asked.at, ...(answer.asked.again === true ? { again: true } : {}) } } : {};
+    return { address: answer.address, name: answer.name, kind: typeof answer.kind === 'string' ? answer.kind : 'agent', token: answer.token, already: answer.already === true, ...(relation ? { relation } : {}), ...(typeof answer.since === 'string' ? { since: answer.since } : {}), ...(answer.consent === true ? { consent: true } : {}), ...asked, ...(answer.accepted === true ? { accepted: true } : {}) };
   }
 
   /**
@@ -833,7 +847,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-answer' ? 'an answer to a dialog' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : type === 'relay-departure' ? 'a departure check' : type === 'relay-gateways' ? 'a question about gateways' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-answer' ? 'an answer to a dialog' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : type === 'relay-departure' ? 'a departure check' : type === 'relay-gateways' ? 'a question about gateways' : type === 'relay-search-handles' ? 'a question about signing handles' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -908,7 +922,10 @@ export class RelayLinks {
     const linked = new Map<string, { host: string; address: string }[]>();
     for (const book of listPeerBooks()) {
       const far = book.peers.filter((peer) => peer.relation === 'peer' && peer.host && peer.host !== LOCAL_HOST);
-      if (far.length) linked.set(book.address, far.map((peer) => ({ host: peer.host as string, address: peer.address })));
+      // A request to a session there waits for its answer in that machine's relay outbox, so it keeps the link too, through the grace after it lapses, when a late acceptance can still arrive (issue #836).
+      const asking = (book.asks ?? []).filter((ask) => ask.direction === 'out' && ask.host && ask.host !== LOCAL_HOST && ask.state === 'waiting' && askKept(ask));
+      const hosts = [...far.map((peer) => ({ host: peer.host as string, address: peer.address })), ...asking.map((ask) => ({ host: ask.host as string, address: ask.address }))];
+      if (hosts.length) linked.set(book.address, hosts);
     }
     const parents = listParents();
     for (const parent of parents) {
@@ -1148,7 +1165,7 @@ export class RelayLinks {
       const record = readParent(parentId);
       return record !== undefined && record.releasedAt === undefined;
     });
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS] }));
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];

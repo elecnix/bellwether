@@ -3,9 +3,11 @@
 // pane, the knowledge paragraph, the folder, the repository, the branch and
 // the machine. The ranking is pure, so a fixed fixture pins its order, and the
 // join that says how the caller reaches each agent runs on fake sources.
+import fs from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gatherAgents, rankAgents, searchTokens, type AgentFacts, type SearchSources } from '../../src/core/agent-search.ts';
+import { describeSearch, gatherAgents, rankAgents, searchTokens, type AgentFacts, type SearchSources } from '../../src/core/agent-search.ts';
 import type { HerdrPane } from '../../src/core/herdr-client.ts';
 import type { KnowledgeEntry } from '../../src/core/knowledge.ts';
 import type { PeerBook } from '../../src/core/peers.ts';
@@ -190,4 +192,65 @@ test('a peer entry whose host names another machine does not match a pane here',
   const withFreed = { ...caller, freed } as unknown as ParentRecord;
   const { agents } = await gatherAgents({ hosts: ['local'], herdr: async () => ({ agents: [pane({ paneId: 'w1:p3', name: 'stranger', agent: 'claude' })], tabs: [], workspaces: [] }), parents: [withFreed], knowledge: [], caller: { record: withFreed, book } });
   assert.deepEqual(agents[0]?.reach, { via: 'none' });
+});
+
+test('the reach line for an agent the caller cannot message gives the agent_peer call that asks it to link (issue #836)', async () => {
+  const gathered = await gatherAgents(sources());
+  const text = describeSearch('stray theirs', rankAgents(gathered.agents, 'stray theirs'), gathered, 5);
+  assert.match(text, /reach: neither your child nor your peer; session other-orchestrator \(other\) holds it as its child\. agent_peer target=w1:p4 reason="\.\.\." asks it to link, and peer_send reaches it once it accepts/);
+  assert.match(text, /reach: neither your child nor your peer, and no session here holds it\. agent_peer target=w1:p5 reason="\.\.\." asks it to link, and peer_send reaches it once it accepts; agent_adopt takes it as your child with target w1:p5/);
+  assert.doesNotMatch(text, /so ask that session/);
+  const far = describeSearch('far', [{ agent: facts({ host: 'vandenberg', paneId: 'w1:p9', reach: { via: 'none' } }), score: 1, matched: ['name'] }], gathered, 5);
+  assert.match(far, /agent_peer target=w1:p9 machine=vandenberg reason="\.\.\."/);
+  assert.match(far, /agent_adopt takes it as your child with target w1:p9 and machine vandenberg/);
+});
+
+// A whole handle is one term. A query word that no agent carries whole must
+// match every one of its parts in one agent, so the shared prefix of every
+// Claude Code handle does not match each agent that has one.
+test('a compound word no agent carries whole matches only an agent that holds every one of its parts', () => {
+  const agents = [
+    facts({ paneId: 'w1:p1', name: 'cc-example-heron-11' }),
+    facts({ paneId: 'w1:p2', name: 'cc-example-wren-12' }),
+    facts({ paneId: 'w1:p3', handle: 'cc-example-otter-13' }),
+  ];
+  assert.deepEqual(rankAgents(agents, 'cc-example-crane-73').map((hit) => hit.agent.paneId), [], 'no agent holds crane or 73');
+  assert.deepEqual(rankAgents(agents, 'cc-example-otter-13').map((hit) => hit.agent.paneId), ['w1:p3']);
+  assert.deepEqual(rankAgents(agents, 'example-wren').map((hit) => hit.agent.paneId), ['w1:p2'], 'a compound that every part matches still finds its agent');
+});
+
+// A session Bellwether never started has no record, so its handle comes from
+// its harness's transcript, found from the session herdr reports.
+test('a pane no record holds is found by the handle its transcript carries', async () => {
+  const configDir = process.env['CLAUDE_CONFIG_DIR'] as string;
+  const cwd = '/src/example-unrecorded';
+  const session = '7d1f0c3e-0000-4000-8000-00000000c0de';
+  const dir = path.join(configDir, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${session}.jsonl`), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'SessionStart hook additional context: Your agent handle is cc-example-crane-73.' } })}\n`);
+  const { agents } = await gatherAgents(sources({
+    hosts: ['local'],
+    herdr: async () => ({ agents: [pane({ paneId: 'w1:p8', agent: 'claude', agentSessionId: session, cwd }), pane({ paneId: 'w1:p9', name: 'cc-example-heron-11', agent: 'claude' })], tabs: [], workspaces: [] }),
+  }));
+  assert.equal(agents.find((agent) => agent.paneId === 'w1:p8')?.handle, 'cc-example-crane-73');
+  assert.deepEqual(rankAgents(agents, 'cc-example-crane-73').map((hit) => hit.agent.paneId), ['w1:p8']);
+});
+
+test('a far machine reads the handles of its own panes, and one that fails leaves the search standing', async () => {
+  const asked: { host: string; sessions: string[] }[] = [];
+  const gathered = await gatherAgents(sources({
+    hosts: ['local', 'vandenberg', 'hawthorne'],
+    herdr: async (host) => ({ agents: [pane({ paneId: 'w1:p1', agent: 'pi', agentSessionId: `${host}-session` })], tabs: [], workspaces: [] }),
+    handles: async (host, asks): Promise<Record<string, string>> => {
+      asked.push({ host, sessions: asks.map((ask) => ask.session) });
+      if (host === 'hawthorne') throw new Error('ssh: connect timed out');
+      return host === 'vandenberg' ? { 'vandenberg-session': 'pi-example-far-21' } : {};
+    },
+  }));
+  assert.deepEqual(asked.map((ask) => ask.host).sort(), ['hawthorne', 'local', 'vandenberg']);
+  assert.equal(gathered.agents.find((agent) => agent.host === 'vandenberg')?.handle, 'pi-example-far-21');
+  assert.deepEqual(gathered.silent, [], 'a machine whose herdr answered stays searched');
+  assert.equal(gathered.agents.length, 3);
+  assert.deepEqual(gathered.unsigned, [{ host: 'hawthorne', error: 'ssh: connect timed out' }]);
+  assert.match(describeSearch('pi', rankAgents(gathered.agents, 'pi'), gathered, 5), /Machine hawthorne gave no signing handles, so its agents that no record names were searched without one: ssh: connect timed out/);
 });

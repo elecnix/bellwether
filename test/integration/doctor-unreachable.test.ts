@@ -19,6 +19,7 @@ import { relayHostsPath } from '../../src/core/paths.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { startDaemon, type Daemon, type ParentService } from '../../src/daemon/server.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
+import { pickMachine } from '../../src/core/machine.ts';
 import { RelayOutbox } from '../../src/daemon/relay.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
@@ -297,4 +298,22 @@ test('an unknown --unreachable level is refused by name, before any check runs',
   const result = await doctor(w, ['--unreachable', 'sometimes']);
   assert.notEqual(result.status, 0, result.stdout);
   assert.match(result.stderr, /--unreachable/);
+});
+
+test('a relay to a machine herdr has no saved profile for warns, and names the record that keeps it and its file (issue #850)', async (t) => {
+  const w = world(t, 'off');
+  const herdr = await startFakeHerdr();
+  t.after(() => herdr.stop());
+  w.herdrSocket = herdr.socketPath;
+  nameMachineHerdr(t, { socket: herdr.socketPath });
+  // A record for a machine nobody saved, as a test run without its preload leaves in a real home.
+  parentHolds(w, 'c-ghost', 'ghost-box');
+  const saved = ['child-box', 'away-box', 'off-box'].map((label) => ({ id: label, label, target: label, session: 'default', enabled: true }));
+  const relayLinks = new RelayLinks({ resolve: async (label) => pickMachine(saved, label), initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, log: (line) => w.logs.push(line) });
+  await daemons(w, relayLinks);
+  await until(() => /has no saved machine ghost-box/.test(relayLinks.state('ghost-box')?.lastError ?? ''), 'the relay to ghost-box to record that herdr has no such machine');
+  const result = await doctor(w);
+  assert.match(result.stdout, /^ {2}warn {2}relay ghost-box: herdr on this machine has no saved machine ghost-box, so the relay cannot reach it/m, result.stdout);
+  assert.ok(result.stdout.includes(`child child-c-ghost (c-ghost) of ${PARENT_ID} (${path.join(w.parentHome, 'parents', `${PARENT_ID}.json`)})`), result.stdout);
+  assert.doesNotMatch(result.stdout, /^ {2}fail {2}relay ghost-box/m, 'a retry cannot fix it, so it is no failure line');
 });

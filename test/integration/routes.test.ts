@@ -224,6 +224,44 @@ test('a route may name its settings file instead of inline JSON, and a key both 
   assert.equal(again['hooks']?.Notification?.[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'));
 });
 
+test("a --settings in the caller's args merges into the child's own document, so Bellwether's hook and plugin switch stay on its line (issue #837)", async (t) => {
+  // The caller's copy of a launcher's settings, as a session hands one through args.
+  const callerFile = path.join(os.tmpdir(), `bw-caller-settings-${process.pid}.json`);
+  fs.writeFileSync(callerFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://router.example.test' }, permissions: { additionalDirectories: ['/example/caller-dir'] } }));
+  t.after(() => fs.rmSync(callerFile, { force: true }));
+  const r = await rig(t, 'routes-caller-settings', CREDENTIAL_ROUTER);
+  await r.tool('agent_spawn', { kind: 'claude', name: 'twin', cwd: '/work/repo', via: 'example-router', args: ['--settings', callerFile, '--effort', 'high'] });
+  const record = child(r, 'twin');
+  const started = pane(r, record.paneId);
+  const file = claudeSettingsPath(record.id);
+  const flags = (started.args ?? []).filter((arg) => arg === '--settings' || arg.startsWith('--settings='));
+  assert.deepEqual(flags, [`--settings=${file}`], `one --settings reaches Claude Code, and it is the child's own file: ${JSON.stringify(started.args)}`);
+  assert.ok(started.args?.includes('--effort') && started.args.includes('high'), 'the caller\'s other arguments stay on the line');
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, any>;
+  assert.equal(settings['hooks']?.Notification?.[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'), "Bellwether's dialog hook survives the caller's document");
+  assert.equal(settings['apiKeyHelper'], '/usr/local/bin/example-token', "and so does the route's credential");
+  assert.equal(settings['env']?.ANTHROPIC_BASE_URL, 'https://router.example.test', "the caller's document is in the same file");
+  assert.deepEqual(settings['permissions']?.additionalDirectories, [path.resolve(bellwetherHome()), '/example/caller-dir'], 'both read sets are kept');
+
+  // A bare spawn takes an inline document the same way.
+  await r.tool('agent_spawn', { kind: 'claude', name: 'inline', cwd: '/work/repo', via: 'none', args: ['--settings={"effortLevel":"high"}'] });
+  const bare = child(r, 'inline');
+  const bareFlags = (pane(r, bare.paneId).args ?? []).filter((arg) => arg === '--settings' || arg.startsWith('--settings='));
+  assert.deepEqual(bareFlags, [`--settings=${claudeSettingsPath(bare.id)}`]);
+  const inline = JSON.parse(fs.readFileSync(claudeSettingsPath(bare.id), 'utf8')) as Record<string, any>;
+  assert.equal(inline['effortLevel'], 'high');
+  assert.equal(inline['hooks']?.Notification?.[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'));
+});
+
+test("a --settings in the caller's args that names no readable JSON object stops the spawn before the record (issue #837)", async (t) => {
+  const r = await rig(t, 'routes-caller-settings-refused');
+  const missing = path.join(os.tmpdir(), `bw-caller-settings-missing-${process.pid}.json`);
+  await assert.rejects(r.tool('agent_spawn', { kind: 'claude', name: 'lost', cwd: '/work/repo', args: ['--settings', missing] }), /lost was not started: args hands claude --settings file .* which cannot be read: .*ENOENT/);
+  await assert.rejects(r.tool('agent_spawn', { kind: 'claude', name: 'listy', cwd: '/work/repo', args: ['--settings={"effortLevel":'] }), /listy was not started: args hands claude a --settings that is not JSON: /);
+  assert.equal(calls(r.fake, 'tab.create').length, 0, 'no tab opened');
+  assert.deepEqual(readParent(r.parentId)?.children, []);
+});
+
 test('a route that names --settings for a harness whose launch takes no settings document is refused by name', async (t) => {
   const r = await rig(t, 'routes-settings-refused', { routes: { 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { pi: ['--settings', '{"apiKeyHelper":"/x"}'] } } } });
   await assert.rejects(r.tool('agent_spawn', { kind: 'pi', name: 'piped', cwd: '/work/repo', via: 'example-router' }), /piped was not started: route example-router hands pi a --settings, and a pi child's launch takes no settings document to fold it into\. Drop it from harnessArgs for pi in .*routes\.json\./);

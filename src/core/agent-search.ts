@@ -15,6 +15,7 @@ import { LOCAL_HOST, hostOf, machineNames } from './machine.ts';
 import { sameSession } from './pane-fate.ts';
 import type { PeerBook, PeerEntry } from './peers.ts';
 import { slug } from './paths.ts';
+import { handlesHere, type HandleAsk } from './session-handles.ts';
 import { sessionIdentity } from './session-identity.ts';
 import type { ChildRecord, ChildSession, FreedChild, ParentRecord } from './types.ts';
 import { SEARCH_AGENT_TOOL } from './tool-names.ts';
@@ -137,17 +138,19 @@ function index(agent: AgentFacts): Indexed {
 }
 
 /**
- * The terms a query asks for. A word some agent carries whole, such as a
- * child id or a session id, is one term, so its parts do not match every
- * agent that shares one; any other word counts by its parts.
+ * The terms a query asks for, in groups. A word some agent carries whole,
+ * such as a child id, a session id or a signing handle, is one group of one
+ * term. Any other word is a group of its letter and digit runs, and an agent
+ * matches it only when it holds every one, so a handle no agent carries does
+ * not match each agent whose name shares its `cc` prefix.
  */
-function queryTerms(query: string, vocabulary: ReadonlySet<string>): string[] {
-  const terms = new Set<string>();
+function queryGroups(query: string, vocabulary: ReadonlySet<string>): string[][] {
+  const groups = new Map<string, string[]>();
   for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
-    if (vocabulary.has(word)) terms.add(word);
-    else for (const token of searchTokens(word)) terms.add(token);
+    const group = vocabulary.has(word) ? [word] : [...new Set(word.split(/[^a-z0-9]+/).filter(Boolean))];
+    if (group.length) groups.set(group.join('\0'), group);
   }
-  return [...terms];
+  return [...groups.values()];
 }
 
 /** The order for agents that score the same: this machine first, then by machine and pane, so a fixed set ranks one way. */
@@ -167,16 +170,15 @@ export function rankAgents(agents: readonly AgentFacts[], query: string): AgentH
   if (!query.trim()) throw new Error(SEARCH_AGENT_EMPTY);
   const docs = agents.map(index);
   const vocabulary = new Set(docs.flatMap((doc) => [...doc.terms]));
-  const terms = queryTerms(query, vocabulary);
+  const groups = queryGroups(query, vocabulary);
   const fields = Object.keys(SEARCH_FIELDS) as SearchField[];
   const average = Object.fromEntries(fields.map((field) => [field, docs.reduce((sum, doc) => sum + doc.fields[field].length, 0) / Math.max(docs.length, 1)])) as Record<SearchField, number>;
   const hits: AgentHit[] = [];
   for (const doc of docs) {
     let score = 0;
     const matched = new Set<SearchField>();
-    for (const term of terms) {
+    for (const term of groups.filter((group) => group.every((part) => doc.terms.has(part))).flat()) {
       const holders = docs.filter((other) => other.terms.has(term)).length;
-      if (!holders || !doc.terms.has(term)) continue;
       const idf = Math.log(1 + (docs.length - holders + 0.5) / (holders + 0.5));
       let weighted = 0;
       for (const field of fields) {
@@ -211,12 +213,20 @@ export interface SearchSources {
   knowledge: readonly KnowledgeEntry[];
   /** The calling session's record and its peer book. */
   caller: { record?: ParentRecord; book?: PeerBook };
+  /**
+   * The signing handle of each listed session no record names, read from its
+   * transcript on the machine that holds it, keyed by session. Absent, this
+   * machine reads its own and a far machine gives none.
+   */
+  handles?(host: string, asks: HandleAsk[]): Promise<Record<string, string>>;
 }
 
-/** The live agents a search found, and each machine that did not answer. */
+/** The live agents a search found, each machine that did not answer, and each that gave no signing handles. */
 export interface Gathered {
   agents: AgentFacts[];
   silent: { host: string; error: string }[];
+  /** A machine whose herdr answered and whose sessions' handles could not be read, so its agents that no record names have none (issue #838). */
+  unsigned?: { host: string; error: string }[];
 }
 
 function labels(list: readonly Record<string, unknown>[], idKey: string): Map<string, string> {
@@ -346,7 +356,40 @@ export async function gatherAgents(sources: SearchSources, options: { machine?: 
     const workspaces = labels(listing.value.workspaces, 'workspace_id');
     for (const pane of listing.value.agents) agents.push(factsOf(sources, host, pane, tabs, workspaces));
   });
-  return { agents, silent };
+  const { handles, unsigned } = await readHandles(sources, agents);
+  const signed = agents.map((agent) => (handles.has(agent) ? { ...agent, handle: handles.get(agent) as string } : agent));
+  return { agents: signed, silent, ...(unsigned.length ? { unsigned } : {}) };
+}
+
+/**
+ * Give each live agent with no handle the one its transcript starts with.
+ * Each machine reads its own transcripts in one call, and a machine that
+ * cannot leaves its agents without a handle, still found by everything else.
+ */
+async function readHandles(sources: SearchSources, agents: readonly AgentFacts[]): Promise<{ handles: Map<AgentFacts, string>; unsigned: { host: string; error: string }[] }> {
+  const handles = new Map<AgentFacts, string>();
+  const read = sources.handles ?? (async (host: string, asks: HandleAsk[]) => (host === LOCAL_HOST ? handlesHere(asks) : {}));
+  const unsigned = new Map<string, AgentFacts[]>();
+  for (const agent of agents) {
+    if (agent.handle || !agent.session) continue;
+    unsigned.set(agent.host, [...(unsigned.get(agent.host) ?? []), agent]);
+  }
+  const failed: { host: string; error: string }[] = [];
+  await Promise.all([...unsigned].map(async ([host, waiting]) => {
+    const asks = waiting.map((agent): HandleAsk => ({ session: agent.session as string, ...(agent.kind ? { kind: agent.kind } : {}), ...(agent.cwd ? { cwd: agent.cwd } : {}) }));
+    let found: Record<string, string>;
+    try {
+      found = await read(host, asks);
+    } catch (error) {
+      failed.push({ host, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    for (const agent of waiting) {
+      const handle = found[agent.session as string];
+      if (handle) handles.set(agent, handle);
+    }
+  }));
+  return { handles, unsigned: failed.sort((a, b) => a.host.localeCompare(b.host)) };
 }
 
 function reachLine(agent: AgentFacts): string {
@@ -358,10 +401,13 @@ function reachLine(agent: AgentFacts): string {
       return `reach: your child ${agent.reach.name} (${agent.reach.childId}); agent_send and agent_read take it`;
     case 'peer':
       return `reach: your peer ${agent.reach.name} at address ${agent.reach.address}; peer_send takes it`;
-    case 'none':
+    case 'none': {
+      // The call that asks the agent to link: it reads the caller's name and reason once, and peer_send reaches it once it accepts (issue #836).
+      const ask = `agent_peer target=${agent.paneId}${agent.host === LOCAL_HOST ? '' : ` machine=${agent.host}`} reason="..."`;
       return agent.reach.heldBy
-        ? `reach: neither your child nor your peer; session ${agent.reach.heldBy} holds it as its child, so ask that session`
-        : `reach: neither your child nor your peer, and no session here holds it; agent_adopt takes it with target ${agent.paneId}${machine}`;
+        ? `reach: neither your child nor your peer; session ${agent.reach.heldBy} holds it as its child. ${ask} asks it to link, and peer_send reaches it once it accepts`
+        : `reach: neither your child nor your peer, and no session here holds it. ${ask} asks it to link, and peer_send reaches it once it accepts; agent_adopt takes it as your child with target ${agent.paneId}${machine}`;
+    }
   }
 }
 
@@ -384,5 +430,6 @@ export function describeSearch(query: string, hits: readonly AgentHit[], gathere
     if (agent.knowledge?.text) lines.push(`   knowledge (${agent.knowledge.key}): ${agent.knowledge.text}`);
   });
   for (const { host, error } of gathered.silent) lines.push('', `Machine ${host} did not answer, so its agents are missing: ${error}`);
+  for (const { host, error } of gathered.unsigned ?? []) lines.push('', `Machine ${host} gave no signing handles, so its agents that no record names were searched without one: ${error}`);
   return lines.join('\n');
 }

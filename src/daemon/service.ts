@@ -2,6 +2,8 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
+import type { PeerAnswerOut } from '../core/peer-link.ts';
+import type { DepthUpstream } from '../core/depth.ts';
 import type { GatewayReport } from '../core/gateway.ts';
 import { childrenClient, ownPaneFields, ownPaneHerdr } from '../core/herdr-link.ts';
 import type { ActivityBook } from '../core/turn-clock.ts';
@@ -19,7 +21,7 @@ import { armParentTeleport, abandonParentCrossing, finishParentCrossing, movedNo
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { emptyParent, mutateParent, parentId, readParent, saveParent } from '../core/registry.ts';
 import { Watcher } from '../core/watcher.ts';
-import { resendDepthGrants, runBellwetherTool, type ToolContext, type WorkflowToolsPort } from '../integrations/tools.ts';
+import { resendDepthGrants, runBellwetherTool, settleForwardedDepth, type ToolContext, type WorkflowToolsPort } from '../integrations/tools.ts';
 import { grantedCeiling } from '../core/depth.ts';
 import type { ScheduleHooks } from '../integrations/cron-tools.ts';
 import { rosterDue, rosterOf, type RosterChild } from '../core/roster.ts';
@@ -55,6 +57,11 @@ export interface ParentService {
   teleport?(childId: string): void;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
+  /**
+   * Settle each depth request this session forwarded to its parent on another
+   * machine whose answer the relay record here holds now (issue #843).
+   */
+  depthAnswered?(): Promise<void>;
   /**
    * A connected adapter said hello from a pane and named its session, so a child
    * this session holds by adoption that waits there for that session may come
@@ -100,6 +107,8 @@ export interface ServiceDeps {
   sessionMessages?: (paneId: string) => boolean | undefined;
   /** The way to a child's adapter for a secret, on this machine or through the relay. */
   secretTransport?: SecretTransport;
+  /** Leave the answer to a link request from another machine in this machine's relay outbox (issue #836). */
+  peerAnswer?: (answer: PeerAnswerOut) => Promise<string>;
   /**
    * Drop a freed child from the watcher of the parent whose registry changed,
    * whoever asked for the freeing: a child that frees itself runs the call
@@ -133,6 +142,8 @@ export interface ServiceDeps {
    * them, so every service of one daemon gets the same book.
    */
   activity?: ActivityBook;
+  /** This machine's relay outbox, for a depth request this session forwards to its parent on another machine (issue #843). */
+  depthUpstream?: DepthUpstream;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -215,7 +226,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionGateway ? { sessionGateway: deps.sessionGateway } : {}), ...(deps.childGateway ? { childGateway: deps.childGateway } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
+  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.peerAnswer ? { peerAnswer: deps.peerAnswer } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionGateway ? { sessionGateway: deps.sessionGateway } : {}), ...(deps.childGateway ? { childGateway: deps.childGateway } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.depthUpstream ? { depthUpstream: deps.depthUpstream } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by
@@ -234,6 +245,8 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     watcher.relayUp(state.host);
     resend(state.host);
   }
+  // A depth request this session forwarded, whose answer reached this machine while no service ran for it (issue #843).
+  void settleForwardedDepth(context, { resend: true }).catch((error: Error) => deps.log?.(`depth: settling forwarded requests failed: ${error.message}`));
   // Finish a restart a daemon stopped part of the way through.
   armPendingRestarts(client, record, restart);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
@@ -305,6 +318,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     teleport: (childId) => {
       armTeleportFor(teleportDeps, record.id, childId, restart);
     },
+    depthAnswered: () => settleForwardedDepth(context),
     followPane,
     forget: (childId) => {
       watcher.forget(childId);

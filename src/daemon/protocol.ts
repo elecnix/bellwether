@@ -1,6 +1,7 @@
 // The daemon protocol: one request per line, JSON, on a local socket. The
 // version travels in every hello, so a client newer than a running daemon can
 // ask it to drain and start the new one.
+import { parseHandleAsks, type HandleAsk } from '../core/handle-ask.ts';
 import type { TreeRequest } from '../core/child-tree.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import type { HerdrLocation } from '../core/herdr-bin.ts';
@@ -273,6 +274,17 @@ export interface RelayGatewaysRequest {
   type: 'relay-gateways';
   id: string;
   childIds: string[];
+}
+
+/**
+ * From a parent's daemon on another machine: the signing handle each listed
+ * session's transcript here starts with, for search_agent (issue #838). The
+ * answer holds handles alone, never other transcript text.
+ */
+export interface RelaySearchHandlesRequest {
+  type: 'relay-search-handles';
+  id: string;
+  asks: HandleAsk[];
 }
 
 export interface HelloRequest {
@@ -694,6 +706,8 @@ export interface RelayPeerRequest {
   paneId: string;
   session: string;
   paneName?: string;
+  /** Set when the caller holds the target, or keeps a link with it, so the target's consent is not asked (issue #836). */
+  held?: boolean;
 }
 
 /**
@@ -984,6 +998,13 @@ export interface RelayDepthRequest {
   ceiling: number;
   by: string;
   reason?: string;
+  /**
+   * The refusal of a request the child forwarded for its own child (issue
+   * #843), which that machine records once by the request id. The ceiling is
+   * then the one the child has, so a daemon that ignores the field raises
+   * nothing. Only a daemon that forwards sends one such a request.
+   */
+  refusal?: string;
 }
 
 /**
@@ -1358,7 +1379,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1414,6 +1435,7 @@ export const REQUEST_TYPES = [
   'relay-depth',
   'relay-departure',
   'relay-gateways',
+  'relay-search-handles',
   'watch-remove',
   'cron',
   'relay-register',
@@ -1784,9 +1806,12 @@ export interface RelayReport {
    * Set on an entry that carries no report but a freed child's message to its
    * former parent (issue #262): the parent's address, the pair's token, and
    * the message id. The parent's daemon checks the token against the record
-   * it keeps for the child before the message reaches the session.
+   * it keeps for the child before the message reaches the session. With
+   * `answer`, it is a target's answer to a link request from a session on
+   * that daemon's machine (issue #836): the token on acceptance, when, and
+   * `askedAt`, the time of the request it answers, so only that request takes it.
    */
-  peer?: { to: string; token: string; id: string; name: string; kind: string };
+  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string; askedAt?: string };
   /**
    * Set on an entry that asks the daemon holding the child's record to free it,
    * at the child's own request. Added on protocol 5: a daemon on 4 or older
@@ -1838,7 +1863,9 @@ function depthRequestOf(value: unknown): FarDepthRequest | undefined {
   const request = text(value['request']);
   const { levels, ceiling } = value;
   if (!request || typeof levels !== 'number' || typeof ceiling !== 'number') return undefined;
-  return { request, levels, ceiling, reason: text(value['reason']) };
+  const behalf = value['onBehalfOf'];
+  const onBehalfOf = isRecord(behalf) && text(behalf['name']) && typeof behalf['depth'] === 'number' ? { name: text(behalf['name']), depth: behalf['depth'], reason: text(behalf['reason']) } : undefined;
+  return { request, levels, ceiling, reason: text(value['reason']), ...(onBehalfOf ? { onBehalfOf } : {}) };
 }
 
 /** A threshold in milliseconds: a whole number above zero, else nothing. */
@@ -1986,6 +2013,11 @@ export function parseRequest(line: string): DaemonRequest {
       const childIds = Array.isArray(value['childIds']) ? value['childIds'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
       if (!id) throw new ProtocolError('invalid_relay_gateways', 'a relay-gateways request needs an id');
       return { type: 'relay-gateways', id, childIds };
+    }
+    case 'relay-search-handles': {
+      const id = text(value['id']);
+      if (!id) throw new ProtocolError('invalid_relay_search_handles', 'a relay-search-handles request needs an id');
+      return { type: 'relay-search-handles', id, asks: parseHandleAsks(Array.isArray(value['asks']) ? value['asks'] : []) };
     }
     case 'receipt': {
       const receipts = Array.isArray(value['receipts']) ? value['receipts'].filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) : [];
@@ -2178,7 +2210,7 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !parentId || !by || !at || !paneId || !session) throw new ProtocolError('invalid_peer', 'a relay peer link needs an id, the caller\'s registry id and address, a time, and the pane and session of the target');
       const reason = text(value['reason']);
       const paneName = text(value['paneName']);
-      return { type: 'relay-peer', id, parentId, by, byName: text(value['byName']) || by, byKind: text(value['byKind']) || 'agent', ...(token ? { token } : {}), at, paneId, session, ...(reason ? { reason } : {}), ...(paneName ? { paneName } : {}) };
+      return { type: 'relay-peer', id, parentId, by, byName: text(value['byName']) || by, byKind: text(value['byKind']) || 'agent', ...(token ? { token } : {}), at, paneId, session, ...(reason ? { reason } : {}), ...(paneName ? { paneName } : {}), ...(value['held'] === true ? { held: true } : {}) };
     }
     case 'relay-give': {
       const id = text(value['id']);
@@ -2472,7 +2504,8 @@ export function parseRequest(line: string): DaemonRequest {
       const ceiling = value['ceiling'];
       if (!id || !parentId || !childId || !requestId || !by || typeof ceiling !== 'number' || !Number.isInteger(ceiling) || ceiling < 1) throw new ProtocolError('invalid_relay_depth', 'a relay-depth request needs an id, a parentId, a childId, the grant\'s request id, who granted it and a whole ceiling of 1 or more');
       const reason = text(value['reason']);
-      return { type: 'relay-depth', id, parentId, childId, requestId, ceiling, by, ...(reason ? { reason } : {}) };
+      const refusal = text(value['refusal']);
+      return { type: 'relay-depth', id, parentId, childId, requestId, ceiling, by, ...(reason ? { reason } : {}), ...(refusal ? { refusal } : {}) };
     }
     case 'relay-departure': {
       const id = text(value['id']);

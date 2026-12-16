@@ -56,6 +56,11 @@ const PR_FAR_JUDGE = 768;
 const PR_FAR_ENDS = 783;
 /** The pull request that has the daemon on a child's machine gate a parent's message before typing it (issue #828). */
 const PR_RELAY_PANE_GATE = 831;
+/** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
+const PR_DEPTH_FORWARD = 845;
+
+/** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
+const PR_PEER_CONSENT = 839;
 
 /** The pull request that let a session report the name its own harness gave it. */
 const PR_SESSION_NAME = 421;
@@ -676,6 +681,12 @@ const BASE: readonly Feature[] = [
     'gateway': "A session's adapter says which gateway its model requests go through now, as when pi changes model.",
     'relay-gateways': "A parent's agent_list asks the daemon on a child's machine which gateway each child there reports.",
   }, [815]),
+  // search_agent finds a session by its signing handle on every machine,
+  // whether or not a record names it (issue #838). A far daemon that predates
+  // the request is named in the reply as one that gave no handles.
+  ...brought('request', 6, '0.1.39', {
+    'relay-search-handles': "A parent's search_agent asks the daemon on another machine for the signing handle each live session there starts its transcript with.",
+  }, [841]),
   // A child that crosses machines takes its own child list with it (issue
   // #817). A daemon that predates the request answers unknown_type, and the
   // crossing of a child that has children is refused before anything moves.
@@ -728,9 +739,25 @@ const BASE: readonly Feature[] = [
   // machine's daemon, after the same pane gate as a local one (issue #828). A
   // daemon that predates the field never proves its pane is at rest, and the
   // parent types nothing in its place.
+  // agent_peer asks a session that the caller neither holds nor is held by,
+  // and links once that session accepts (issue #836). A daemon from before
+  // answers a probe without the consent marker and would link at once on the
+  // write, so the caller stops after the probe and names this release.
+  ...brought('argument', 6, '0.1.39', {
+    'agent_peer.decline': 'A session declines a link request another session made of it, and the asker hears once and may not ask again for 24 hours.',
+    'relay-peer.consent': "The daemon on a far target's machine records a link request there in place of a link, and the target's answer crosses back through that machine's relay outbox.",
+  }, [PR_PEER_CONSENT]),
   ...brought('argument', 6, '0.1.39', {
     'relay-message.expectIdle': "The daemon on a child's machine types a parent's message into the child's pane only when its own herdr reports the pane at rest, and answers a refusal instead of letting the parent type.",
   }, [PR_RELAY_PANE_GATE]),
+  // A far child forwards its own child's depth request past its ceiling to its
+  // parent on another machine (issue #843). A parent's daemon that predates the
+  // forward would take it as the far child's own request and never send a
+  // refusal back, so it does not list the feature in its relay-subscribe, and
+  // the far daemon refuses the forward by name instead of sending it.
+  ...brought('argument', 6, '0.1.39', {
+    'relay-report.depthForward': "A child on another machine forwards its own child's depth request past its ceiling, and the request waits in that machine's relay outbox for its parent's daemon. The answer, a grant or a refusal, crosses back and settles the request once.",
+  }, [PR_DEPTH_FORWARD]),
 ];
 
 /**

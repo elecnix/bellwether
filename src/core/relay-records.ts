@@ -81,7 +81,13 @@ export interface RelayRecord {
    * child's ceiling here is the largest of them and of the one its spawn gave
    * it, and a hello never lowers it.
    */
-  depthGrants?: { requestId: string; ceiling: number; at: string }[];
+  depthGrants?: { requestId: string; ceiling: number; at: string; by?: string }[];
+  /**
+   * Each refusal of a depth request this child forwarded for its own child
+   * here (issue #843), by request id, written once. The forwarded request on
+   * this machine settles from it.
+   */
+  depthRefusals?: { requestId: string; refusal: string; by: string; at: string }[];
   /**
    * Set once the child's parent freed it (issue #262). The record stays, for
    * the relay link that still carries the pair's messages, but its reports,
@@ -195,8 +201,8 @@ export interface ForwardEntry {
   free?: { reason?: string };
   /** Set on an entry that carries no report but the answer of a relay-retire, kept until the parent's daemon takes it (issue #242). */
   retireAnswer?: { requestId: string; answer: RelayRetireAnswer };
-  /** Set on an entry that carries no report but a freed child's message to its former parent (issue #262). */
-  peer?: { to: string; token: string; id: string; name: string; kind: string };
+  /** Set on an entry that carries no report but a freed child's message to its former parent (issue #262), or a target's answer to a link request (issue #836). */
+  peer?: { to: string; token: string; id: string; name: string; kind: string; answer?: 'accepted' | 'declined'; at?: string; askedAt?: string };
   /**
    * Set on an entry that asks the parent's daemon to record a secret request
    * from a child on this machine, whose record it holds (issue #209). Its
@@ -291,6 +297,8 @@ export interface RelayParentList {
   verdicts?: boolean;
   /** Whether it also takes the `blocked` and `exited` verdicts (issue #762). */
   ends?: boolean;
+  /** Whether it takes a depth request a child here forwards for its own child, and answers it (issue #843). */
+  depthForwards?: boolean;
 }
 
 export function readRelayParentList(parentId: string): RelayParentList | undefined {

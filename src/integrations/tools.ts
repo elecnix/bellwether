@@ -10,8 +10,8 @@ import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
-import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, type DepthIO } from '../core/depth.ts';
-import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
+import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, settleFarForwards, type DepthIO, type DepthUpstream } from '../core/depth.ts';
+import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
@@ -52,9 +52,9 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
-import { PEER_TOOL, linkPeer } from '../core/peer-link.ts';
-import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, heldDepthRefusal, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
+import { PEER_TOOL, linkPeer, type PeerAnswerOut } from '../core/peer-link.ts';
+import { FREED_DEPTH_RAISE, freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
 import { parseWorkspaces, releaseWorkspace, workspaceColumn, workspaceName } from '../core/workspace.ts';
@@ -76,6 +76,7 @@ import { KnowledgeRefused, checkKnowledgeShape } from '../core/knowledge-shape.t
 import { knowledgeTarget, resumeKnowledgeHere, resumeKnowledgeThere, type KnowledgeResumeRequest } from '../core/knowledge-resume.ts';
 import { cardOfSession, parentRelater } from '../core/knowledge-lineage.ts';
 import { knowledgeKey, knowledgeName, type KnowledgeEntry } from '../core/knowledge.ts';
+import { handlesHere, type HandleAsk } from '../core/session-handles.ts';
 import { SEARCH_AGENT_EMPTY, SEARCH_AGENT_TOOL, describeSearch, gatherAgents, rankAgents, type HerdrListing } from '../core/agent-search.ts';
 import { sameMachine } from '../core/machine-identity.ts';
 import { store } from '../core/store/index.ts';
@@ -104,6 +105,8 @@ export function daemonCallNames(): string[] {
 export interface ToolContext {
   /** The parent's own herdr. */
   client: HerdrClient;
+  /** This machine's relay outbox, for a depth request this session forwards to its parent on another machine (issue #843). */
+  depthUpstream?: DepthUpstream;
   /** The herdr for a host: `local`, or a saved herdr machine. */
   clientFor?: ClientFor;
   parentId: string;
@@ -174,6 +177,8 @@ export interface ToolContext {
   relayGive?: GiveHooks['relayGive'];
   /** Re-read what the relay links hold open, after a give changed which parent a machine serves. */
   syncLinks?: () => void;
+  /** Leave the answer to a link request from another machine in this machine's relay outbox (issue #836). */
+  peerAnswer?: (answer: PeerAnswerOut) => Promise<string>;
   /** The sessions this machine's daemon holds, so a give finds a child's registry by the pane its adapter said hello from. */
   hellos?: () => readonly string[];
   /**
@@ -196,15 +201,31 @@ const SEARCH_AGENT_LIMIT_MAX = 50;
 const SEARCH_HOST_MS = 8_000;
 
 /** One herdr server's agents, tabs and workspaces, for search_agent, under one deadline. */
-async function herdrListing(ctx: ToolContext, host: string): Promise<HerdrListing> {
+async function herdrListing(ctx: ToolContext, host: string, deadline: number): Promise<HerdrListing> {
   const client = await clientFor(ctx, host);
-  const signal = AbortSignal.timeout(SEARCH_HOST_MS);
+  const left = Math.max(deadline - Date.now(), 1);
+  const signal = AbortSignal.timeout(left);
   const [agents, tabs, workspaces] = await Promise.all([
     client.agentList(signal),
-    client.request('tab.list', {}, { signal, timeoutMs: SEARCH_HOST_MS }).then((result) => (result && typeof result === 'object' && Array.isArray((result as Record<string, unknown>)['tabs']) ? ((result as Record<string, unknown>)['tabs'] as Record<string, unknown>[]) : [])),
+    client.request('tab.list', {}, { signal, timeoutMs: left }).then((result) => (result && typeof result === 'object' && Array.isArray((result as Record<string, unknown>)['tabs']) ? ((result as Record<string, unknown>)['tabs'] as Record<string, unknown>[]) : [])),
     client.workspaceList(signal),
   ]);
   return { agents, tabs, workspaces };
+}
+
+/**
+ * The signing handles of the listed sessions on one machine, read from their
+ * transcripts there (issue #838). This machine reads its own. A saved
+ * machine's daemon answers `relay-search-handles` over the relay connection,
+ * within what is left of the one deadline the whole search shares, and one that cannot is named in the reply
+ * while its agents are still found by everything else.
+ */
+function searchHandles(ctx: ToolContext, host: string, asks: HandleAsk[], deadline: number): Promise<Record<string, string>> {
+  if (host === LOCAL_HOST) return Promise.resolve(handlesHere(asks));
+  if (!ctx.remote?.handles) return Promise.reject(new Error(`this session holds no relay connection to machine ${host}`));
+  const left = deadline - Date.now();
+  if (left <= 0) return Promise.reject(new Error(`the search's ${SEARCH_HOST_MS / 1000} s deadline passed before machine ${host} was asked`));
+  return ctx.remote.handles(host, asks, left);
 }
 
 const optionalString = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
@@ -349,9 +370,11 @@ function describeChild(child: ChildRecord, route: string, watcher: Watcher, rela
   const noAdapter = child.noAdapter && !child.exitedAt && heldByAdoption(child) ? ', no adapter' : '';
   // A live child that holds no connection offering parent_report cannot report, so its silence means nothing (issue #552).
   const mute = child.mute && !child.exitedAt ? `, cannot report since ${child.mute.at}` : '';
+  // A live child whose channel drops its messages takes them typed into its pane (issue #837).
+  const deaf = child.deaf && !child.exitedAt ? `, channel drops messages since ${child.deaf.at}, so messages are typed` : '';
   // A child whose last turn failed on its provider is not healthy, whatever herdr says it is doing (#401).
   const failing = child.turnFailed && !child.exitedAt ? `, last turn failed${child.turnFailed.auth ? ' (auth)' : ''}` : '';
-  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${mute}${restart}${retire}`;
+  const state = `${crossing ?? (child.exitedAt ? `exited${child.exitCode === undefined ? '' : ` (${child.exitCode})`}` : live)}${failing}${child.crossingFailed ? ', on neither machine since a crossing failed' : ''}${noAdapter}${mute}${deaf}${restart}${retire}`;
   // An exited child names what became of its last pane, in a column of its own at the end (issue #187).
   const ended = childPaneEnd(child, hostOf(child) === LOCAL_HOST ? view : undefined) ?? '-';
   // A name more than one record has carries a mark, because a call by that name reaches one of them (issue #473).
@@ -405,7 +428,7 @@ function freedSelfLine(book: PeerBook): string {
   const freed = book.freed;
   const parent = book.peers.find((peer) => peer.relation === 'former-parent');
   const how = freed?.askedBy === 'child' ? 'you asked to be freed from' : 'you were freed by';
-  return `You are a freed agent: ${how} ${freed?.byName ?? 'your former parent'} (${freed?.by ?? 'unknown'}) at ${freed?.at ?? 'an unknown time'}. You are a peer at address ${book.address}${parent ? `; reach it with peer_send to ${parent.address}` : ''}. No parent takes your reports, grants your depth or retires you.`;
+  return `You are a freed agent: ${how} ${freed?.byName ?? 'your former parent'} (${freed?.by ?? 'unknown'}) at ${freed?.at ?? 'an unknown time'}. You are a peer at address ${book.address}${parent ? `; reach it with peer_send to ${parent.address}` : ''}. No parent takes your reports, grants your depth or retires you. ${FREED_DEPTH_RAISE}`;
 }
 
 /** The last report of each child, with the path that sent it. */
@@ -504,11 +527,12 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         clientFor: (host) => clientFor(ctx, host),
         ...(remote?.peerLink ? { relayLink: (host: string, ask: Parameters<NonNullable<typeof remote.peerLink>>[1]) => (remote.peerLink as NonNullable<typeof remote.peerLink>)(host, ask) } : {}),
         ...(ctx.syncLinks ? { keepLinks: () => ctx.syncLinks?.() } : {}),
+        ...(ctx.peerAnswer ? { answerFar: ctx.peerAnswer } : {}),
         ...(ctx.log ? { log: ctx.log } : {}),
       },
       ctx.parentId,
       caller,
-      { target, ...(optionalString(args['machine']) ? { machine: optionalString(args['machine']) } : {}), ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}) },
+      { target, ...(optionalString(args['machine']) ? { machine: optionalString(args['machine']) } : {}), ...(optionalString(args['reason']) ? { reason: optionalString(args['reason']) } : {}), ...(args['decline'] === true ? { decline: true } : {}) },
     );
   }
 
@@ -889,7 +913,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // A machine list that fails leaves this machine to search, and the reply says so.
     let hostsError: string | undefined;
     const hosts = ctx.knownHosts ? await ctx.knownHosts().catch((error: unknown) => { hostsError = (error as Error).message; return [LOCAL_HOST]; }) : [LOCAL_HOST];
-    const gathered = await gatherAgents({ hosts, herdr: (host) => herdrListing(ctx, host), parents: listParents(), knowledge: store().knowledgeEntries(), caller: { ...(record ? { record } : {}), ...(ownBook ? { book: ownBook.book } : {}) } }, machine ? { machine } : {});
+    // One deadline for the whole search: every machine's listing and its handles, so one slow machine holds up nothing past it.
+    const deadline = Date.now() + SEARCH_HOST_MS;
+    const gathered = await gatherAgents({ hosts, herdr: (host) => herdrListing(ctx, host, deadline), parents: listParents(), knowledge: store().knowledgeEntries(), caller: { ...(record ? { record } : {}), ...(ownBook ? { book: ownBook.book } : {}) }, handles: (host, asks) => searchHandles(ctx, host, asks, deadline) }, machine ? { machine } : {});
     const text = describeSearch(query, rankAgents(gathered.agents, query), gathered, limit);
     return hostsError ? `${text}\n\nOnly this machine was searched, because herdr could not list the saved machines: ${hostsError}` : text;
   }
@@ -1404,7 +1430,7 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   // Every field is checked before any is written, and the refusals arrive together.
   const refusals: string[] = [];
   if (self) {
-    if (patch.depth && !freed) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && !freed) refusals.push(heldDepthRefusal(own, ownedPeerBook(sessionAddresses(record, caller.childId, ctx.parentId))?.book));
     if (patch.depth && freed && patch.depth.levels < 1) refusals.push(FREED_DEPTH_ZERO_REFUSAL);
     if (patch.watch !== undefined) refusals.push(SELF_WATCH_REFUSAL);
   } else if (child) {
@@ -1521,7 +1547,12 @@ async function handFarThresholds(ctx: ToolContext, before: ChildRecord, said: st
 /** What a depth grant needs from this session's context: the way to tell a child, and the relay to a far child's machine (issue #610). */
 function depthIO(ctx: ToolContext): DepthIO {
   const remote = ctx.remote;
-  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}) };
+  return { tell: (child, text) => tellChild(ctx, child, text), ...(remote?.depth ? { far: (host, ask) => (remote.depth as NonNullable<typeof remote.depth>)(host, ask) } : {}), ...(ctx.depthUpstream ? { upstream: ctx.depthUpstream } : {}) };
+}
+
+/** Settle each depth request this session forwarded to its parent on another machine, once that machine's answer is here (issue #843). */
+export function settleForwardedDepth(ctx: ToolContext, options: { resend?: boolean } = {}): Promise<void> {
+  return settleFarForwards(ctx.parentId, depthIO(ctx), options);
 }
 
 /** Send again each depth grant this session saved for a child on a machine whose relay link just came up (issue #610). */

@@ -92,9 +92,11 @@ A session that retires or stops can't start a workflow meanwhile. Its daemon hol
 
 Give `search_agent` keywords in `query`, and it returns the live agents that match, best first. It asks the herdr server on this machine and on every saved herdr machine for their agents, tabs and workspaces, so a caller never reads herdr's JSON. `machine` limits the search to one machine. `limit` sets how many results appear: 5 by default, at most 50.
 
-For each pane herdr lists, Bellwether adds what it knows about that pane. The child records on this machine supply its child ids and names. The knowledge entry for its session adds the agent's own paragraph, with its repository and branch. The session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
+For each pane herdr lists, Bellwether adds what it knows about that pane. On this machine, the child records supply its child ids and names. Its session's knowledge entry adds the agent's own paragraph, with its repository and branch. Each session's signing handle comes from the identity line its harness injects at the start of the transcript. The caller's peer book records whether the caller has the agent's address.
 
-Only Claude Code and pi inject that line. A missing or unreadable transcript, or one without the line, leaves the handle out; Bellwether never infers one from a name, a tab label or the environment.
+A session started by hand has no record, so Bellwether reads its handle from the transcript of the session herdr reports, on the machine that runs the session. Each saved machine's daemon sends back the handle alone over the relay connection. The reply ends by naming each machine that did not answer, and each whose daemon could not read handles. Those machines' agents still match on every other field.
+
+Only Claude Code and pi inject that line. Bellwether leaves the handle out when the transcript is missing, unreadable or lacks the line, and never infers one from a name, a tab label or the environment.
 
 The ranking is BM25 over these fields, with a weight for each:
 
@@ -108,17 +110,19 @@ The ranking is BM25 over these fields, with a weight for each:
 | machine | 1 | `local`, or the saved machine's label |
 | kind | 0.5 | the harness, and the terminal title |
 
-A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id or a session id, only that agent matches, and its parts do not also match other agents that share them. Equal scores sort this machine first, then by machine and pane.
+A name or an id says who an agent is, so it weighs more than a word in a paragraph, which only mentions things. Bellwether splits each value into its words and also adds each whole value as a further token. When a query word matches a whole value, such as a child id, a session id or a signing handle, only that agent matches, and its parts do not also match other agents that share them. Any query word with a dash, a dot or an underscore that matches no whole value matches only an agent that has every one of its parts, so an unmatched handle doesn't match every agent whose name shares its `cc` prefix. Equal scores sort this machine first, then by machine and pane.
 
-Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Each result then states how the caller can contact the agent:
+Each result lists the agent's name, harness, status, machine, pane, tab label, signing handle, score and the fields that matched. Its `reach:` line says how the caller can contact the agent:
 
 - `this is you`, for the calling session;
 - `your child`, with its child id, which `agent_send` and `agent_read` take;
 - `your peer`, with the address `peer_send` takes;
-- neither, naming the session whose registry holds it as a child, so the caller asks that session;
-- neither, with no session holding it, and the target `agent_adopt` takes.
+- neither, naming the session whose registry holds it as a child, with the `agent_peer` call that asks the agent to link. `peer_send` reaches the agent once it accepts;
+- neither, with no session holding it, with that same `agent_peer` call, and the target `agent_adopt` takes to make it the caller's child.
 
-`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. Bellwether names a machine that does not answer within 8 s at the end of the reply, and it keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
+[liberation.md](liberation.md#asking-to-link) gives the request, the answer and the limits on asking again.
+
+`search_agent` skips an agent that has exited, because no pane remains to message. `bellwether knowledge search` still finds its entry, and `agent_spawn` with `resume` set to the entry key brings it back, as [knowledge.md](knowledge.md#a-consultation-from-a-session) describes. The listing and the handle read of each machine share one 8 s deadline, so Bellwether names each machine that does not answer within it at the end of the reply and keeps searching the other machines. Knowledge entries live on this machine, so an agent on another machine matches by its paragraph only when this machine has its entry.
 
 ## Adopted sessions
 
@@ -186,11 +190,12 @@ A name that belongs to a peer rather than a child takes the message to that peer
 | `pi`, `omp` | in the session, through the Bellwether pi extension's `pi.sendMessage` |
 | `codex`, `cline`, `kilo`, `opencode` | typed into the pane through herdr's `agent.prompt`, because each loads Bellwether as an ordinary MCP server, and its MCP client takes no message from a server into the session |
 
-Even a `claude`, `pi` or `omp` child can receive a message in its pane. That happens in three cases:
+Even a `claude`, `pi` or `omp` child can receive a message in its pane. That happens in four cases:
 
 - The child is `blocked`. The dialog comes back in the reply, and no text goes into the pane.
 - No Bellwether session of the child holds a connection to this daemon.
 - The child is an adopted session whose adapter takes no message, and the reason names that adapter.
+- The child's Bellwether channel drops its messages. A start finds that when the adapter received two copies of the brief and the model left both unread, while a copy typed into the pane started a turn. The record keeps the finding until a restart starts a new run, and `agent_list` and `bellwether doctor` name it ([#837](https://github.com/elecnix/bellwether/issues/837)).
 
 A child on another machine takes the same paths. When no session there holds the message, the daemon on that machine types it into the child's pane after the gate below. The parent's daemon types nothing for that message. When that machine cannot gate, the message remains undelivered and the reply gives the machine. [remote-machines.md](remote-machines.md#messages-to-a-child-there) gives the cases.
 
@@ -281,9 +286,11 @@ A child that needs more depth calls `agent_request_depth` with the number of lev
 
 The child record stores each grant, recording the granter, the time, the number of levels and the reason. `agent_list` shows each child's depth and ceiling, along with its open requests and grants. Requests and grants both cross machines. From a child whose parent runs elsewhere, a request waits in its own machine's relay outbox, the way a report does, so the parent reads it as a report. Grants to a far child go over the relay link, saved on the parent's record before they leave. On the child's machine, its daemon keeps whichever is larger, the ceiling it stored or the one it gets. Only once that answer arrives does the parent's side record the grant. If it never comes back, the reply calls the grant pending, and the link sends it again each time it comes up, so the child hears of it once its machine holds it. A machine that runs a release before 0.1.36 can't take a grant, and the refusal says so by name.
 
+A forward crosses machines too (issue [#843](https://github.com/elecnix/bellwether/issues/843)). Say a child's own child asks for more than that child's ceiling, and the child's parent runs on another machine. The request then waits in the child's relay outbox, and the parent reads it as a `needs-input` report that identifies the child that asked. Its grant or refusal crosses back and settles the request on the child's machine once. A grant there never passes the child's current ceiling, so the depth-0 session's ceiling still bounds it. The parent saves a refusal before it sends it, as it saves a grant, so a lost one goes again when the link comes up. A parent machine that runs a release before 0.1.39 can't take a forward, and the child's own machine refuses it by name.
+
 ### A freed agent's ceiling
 
-A freed agent sets its own depth ceiling, because its former parent stops answering `agent_request_depth`. The freeing copies the ceiling from the child record onto the agent's own record, so the agent can still spawn as deep as before. To go deeper, the agent calls `agent_patch` on itself with `depth: {levels: n}`, and its ceiling becomes its depth plus `n`. The tree it left keeps its own ceiling, which the agent's raise ignores. Raises only go up, so one to a depth within the current ceiling leaves the record as it was. Bellwether refuses `levels: 0`, which answers an open request, and an agent's own record holds none. Each raise stays on the agent's own record, and `agent_patch` with no field shows the last one. Spawning past the ceiling fails with the call that raises it. Only freed agents raise their own. Bellwether refuses the raise to any session whose parent still holds it, and that session calls `agent_request_depth` instead, which puts the request in its parent's events as a `needs-input` report.
+A freed agent sets its own depth ceiling, because its former parent stops answering `agent_request_depth`. The freeing copies the ceiling from the child record onto the agent's own record, so the agent can still spawn as deep as before. To go deeper, the agent calls `agent_patch` with `depth: {"levels": n}`, or `depth: n` alone, and no `agent`, and its ceiling becomes its depth plus `n`. Its freeing notice gives that call, and so do its own `agent_list` and the description of `agent_patch`. The tree it left keeps its own ceiling, which the agent's raise ignores. Raises only go up, so one to a depth within the current ceiling leaves the record as it was. Bellwether refuses `levels: 0`, which answers an open request, and an agent's own record holds none. Each raise stays on the agent's own record, and `agent_patch` with no field shows the last one. Spawning past the ceiling fails with the call that raises it. Only freed agents raise their own. Bellwether refuses the raise to any session whose parent still holds it, and that session calls `agent_request_depth` instead, which puts the request in its parent's events as a `needs-input` report. That refusal gives the parent's name and registry id, and when it spawned or adopted the session. An adoption of a freed agent makes it a child again, while its peer book still records the old freeing, so the refusal also gives the time of that freeing (issue [#796](https://github.com/elecnix/bellwether/issues/796)).
 
 ## Patching an agent
 
@@ -291,7 +298,7 @@ A freed agent sets its own depth ceiling, because its former parent stops answer
 
 | Field | What it holds | `null` |
 | -- | -- | -- |
-| `depth` | a parent's answer to its child's depth request: `levels`, with `request` and `reason` when you need them. [Depth](#depth) gives the rule | refused, because a ceiling never comes down. `levels: 0` refuses an open request |
+| `depth` | a parent's answer to its child's depth request, or a freed agent's raise of its own ceiling: `levels`, with `request` and `reason` when you need them. A bare number is `levels` alone. [Depth](#depth) gives the rule | refused, because a ceiling never comes down. `levels: 0` refuses an open request |
 | `knowledge` | the four parts of the paragraph a reader finds later. [knowledge.md](knowledge.md#writing-the-paragraph) gives the rules | clears the paragraph and keeps the entry |
 | `watch` | `stuck_minutes` and `inactive_minutes`. [Watching a child closely](#watching-a-child-closely) gives what each means | restores both defaults. A threshold sent as `null` restores its own |
 

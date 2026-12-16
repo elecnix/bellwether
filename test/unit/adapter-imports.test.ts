@@ -46,6 +46,8 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/core/daemon-record.ts',
   'src/core/depth-env.ts',
   'src/core/harnesses/kinds.ts',
+  // The relay's handle question and answer for search_agent, which the protocol parses (issue #838). It loads nothing.
+  'src/core/handle-ask.ts',
   'src/core/has-agent.ts',
   'src/core/herdr-client.ts',
   // The machine file's reader, which a herdr lookup with no variable of its own reads (issue #504). It loads nothing of Bellwether's.

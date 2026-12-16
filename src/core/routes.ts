@@ -30,6 +30,7 @@ import { piAgentDir } from './pi-extension.ts';
 import type { RouteSettings } from './harnesses/types.ts';
 import { LOCAL_HOST } from './machine.ts';
 import type { ChildRoute } from './types.ts';
+import { splitSettingsArgs } from './caller-settings.ts';
 
 /** How a key file reaches a route's launcher. The file's path travels, never its contents. */
 export type RouteKey =
@@ -389,34 +390,7 @@ export function checkKeyFile(name: string, keyFile: string, verb = 'started'): v
  * #330). Arguments after `--` are positional and stay as they are.
  */
 export function routeSettingsArgs(config: RouteConfig, kind: string): { documents: string[]; args: string[] } {
-  const documents: string[] = [];
-  const args: string[] = [];
-  const said = config.harnessArgs?.[kind] ?? [];
-  for (let index = 0; index < said.length; index += 1) {
-    const arg = said[index] as string;
-    if (arg === '--') {
-      args.push(...said.slice(index));
-      break;
-    }
-    if (arg === '--settings') {
-      const value = said[index + 1];
-      // A config built in code can end on the flag, which readRoutes refuses;
-      // the flag then stays where it is rather than naming no document.
-      if (value === undefined) {
-        args.push(arg);
-        break;
-      }
-      index += 1;
-      documents.push(value);
-      continue;
-    }
-    if (arg.startsWith('--settings=')) {
-      documents.push(arg.slice('--settings='.length));
-      continue;
-    }
-    args.push(arg);
-  }
-  return { documents, args };
+  return splitSettingsArgs(config.harnessArgs?.[kind] ?? []);
 }
 
 /**

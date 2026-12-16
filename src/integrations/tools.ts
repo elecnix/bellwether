@@ -11,7 +11,7 @@ import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
 import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
 import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, settleFarForwards, type DepthIO, type DepthUpstream } from '../core/depth.ts';
-import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_DEPTH_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
+import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
 import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
@@ -52,9 +52,9 @@ import { teleportState } from '../core/teleport-plan.ts';
 import { requestParentTeleport } from '../core/parent-crossing.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { GIVE_TOOL, RETURN_TOOL, giveChild, relayGone, returnChild, type GiveHooks } from '../core/give.ts';
-import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
+import { FREE_TOOL, PEER_SEND_TOOL, freeNow, alreadyFree, childNamedLive, freeChild, freeSelfFromParent, freedEntry, freedNotice, heldDepthRefusal, ownRecordsOf, peerForSend, peerLaunchNotice, peerNotChild, peerSend, readoptFreed, type FreeHooks } from '../core/free.ts';
 import { PEER_TOOL, linkPeer, type PeerAnswerOut } from '../core/peer-link.ts';
-import { freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
+import { FREED_DEPTH_RAISE, freedRefusal, ownedPeerBook, peerBookHolding, sessionAddress, sessionAddresses, type PeerBook, type PeerEntry } from '../core/peers.ts';
 import { predates } from '../daemon/relay-links.ts';
 import { routeLabel, type FarRoute } from '../core/routes.ts';
 import { parseWorkspaces, releaseWorkspace, workspaceColumn, workspaceName } from '../core/workspace.ts';
@@ -428,7 +428,7 @@ function freedSelfLine(book: PeerBook): string {
   const freed = book.freed;
   const parent = book.peers.find((peer) => peer.relation === 'former-parent');
   const how = freed?.askedBy === 'child' ? 'you asked to be freed from' : 'you were freed by';
-  return `You are a freed agent: ${how} ${freed?.byName ?? 'your former parent'} (${freed?.by ?? 'unknown'}) at ${freed?.at ?? 'an unknown time'}. You are a peer at address ${book.address}${parent ? `; reach it with peer_send to ${parent.address}` : ''}. No parent takes your reports, grants your depth or retires you.`;
+  return `You are a freed agent: ${how} ${freed?.byName ?? 'your former parent'} (${freed?.by ?? 'unknown'}) at ${freed?.at ?? 'an unknown time'}. You are a peer at address ${book.address}${parent ? `; reach it with peer_send to ${parent.address}` : ''}. No parent takes your reports, grants your depth or retires you. ${FREED_DEPTH_RAISE}`;
 }
 
 /** The last report of each child, with the path that sent it. */
@@ -1430,7 +1430,7 @@ async function patchAgent(ctx: ToolContext, args: Record<string, unknown>, calle
   // Every field is checked before any is written, and the refusals arrive together.
   const refusals: string[] = [];
   if (self) {
-    if (patch.depth && !freed) refusals.push(SELF_DEPTH_REFUSAL);
+    if (patch.depth && !freed) refusals.push(heldDepthRefusal(own, ownedPeerBook(sessionAddresses(record, caller.childId, ctx.parentId))?.book));
     if (patch.depth && freed && patch.depth.levels < 1) refusals.push(FREED_DEPTH_ZERO_REFUSAL);
     if (patch.watch !== undefined) refusals.push(SELF_WATCH_REFUSAL);
   } else if (child) {

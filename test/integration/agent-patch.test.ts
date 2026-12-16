@@ -83,7 +83,7 @@ test('the tool is listed, served from its feature entry, and named by the spawn 
   assert.equal(feature?.version, '0.1.36');
   const schema = toolSchema('agent_patch') as { properties: Record<string, { type: unknown }>; additionalProperties: boolean };
   assert.equal(schema.additionalProperties, false);
-  assert.equal(schema.properties['depth']?.type, 'object', 'depth takes no null: a ceiling never comes down');
+  assert.deepEqual(schema.properties['depth']?.type, ['object', 'integer'], 'depth takes no null: a ceiling never comes down, and a bare number is its levels');
   assert.deepEqual(schema.properties['knowledge']?.type, ['object', 'null']);
   assert.deepEqual(schema.properties['watch']?.type, ['object', 'null']);
   assert.match(KNOWLEDGE_BRIEF_LINE, /agent_patch/);
@@ -101,7 +101,7 @@ test('a parent grants depth to its child through the depth field', async (t) => 
 
 test('a session that patches its own depth or watch is refused, with the field and the actor', async (t) => {
   const { a, b } = await tree(t);
-  await assert.rejects(patch(b, { depth: { levels: 1 } }), /^Error: Field depth, from this session about itself: refused\. A ceiling is a parent's grant to a child, and no session with a parent raises its own\. Ask with agent_request_depth.*Nothing changed\.$/s);
+  await assert.rejects(patch(b, { depth: { levels: 1 } }), /^Error: Field depth, from this session about itself: refused\. A ceiling is a parent's grant to a child, and no session with a parent raises its own\. This session has one: .* holds it as .*, and spawned it at .*\. Ask with agent_request_depth.*Nothing changed\.$/s);
   await assert.rejects(patch(b, { agent: 'reviewer', depth: { levels: 1 } }), /Field depth, from this session about itself: refused/, 'its own name patches the session itself');
   await assert.rejects(patch(b, { watch: { stuck_minutes: 1 } }), /^Error: Field watch, from this session about itself: refused\. The watcher reads the thresholds from your parent's record of you/);
   assert.equal(record(a, 'child-b').maxDepth, 2);

@@ -63,9 +63,6 @@ export function unknownFieldRefusal(field: string): string {
   return `${AGENT_PATCH_TOOL} patches depth, knowledge and watch. It has no field ${field}, and nothing changed.`;
 }
 
-/** (A): a session with a parent never raises its own ceiling. A freed one does (issue #796). */
-export const SELF_DEPTH_REFUSAL = `Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session with a parent raises its own. Ask with agent_request_depth, naming the work that needs the levels, and your parent answers with ${AGENT_PATCH_TOOL} on you. ${NOTHING}`;
-
 /** (A'): a freed session raises its own ceiling, and has no request for levels 0 to refuse (issue #796). */
 export const FREED_DEPTH_ZERO_REFUSAL = `Field depth, from this freed session about itself: refused. Levels 0 refuses an open request, and nobody asks a freed session for depth. Pass the levels you need, and the ceiling rises to your depth plus them. ${NOTHING}`;
 
@@ -99,9 +96,10 @@ export function readPatch(args: Record<string, unknown>): Patch {
     else patch.agent = agent.trim();
   }
   if ('depth' in args && args['depth'] !== undefined) {
-    const depth = args['depth'];
+    // A bare number is the levels alone, the shorthand a session reaches for first (issue #796).
+    const depth = typeof args['depth'] === 'number' ? { levels: args['depth'] } : args['depth'];
     if (depth === null) refusals.push(DEPTH_NULL_REFUSAL);
-    else if (!isObject(depth)) refusals.push(`Field depth takes an object with levels, and got ${JSON.stringify(depth)}. ${NOTHING}`);
+    else if (!isObject(depth)) refusals.push(`Field depth takes {"levels": n}, or the number n alone, and got ${JSON.stringify(depth)}. ${NOTHING}`);
     else {
       const extra = Object.keys(depth).filter((key) => !['levels', 'request', 'reason'].includes(key));
       if (extra.length) refusals.push(`Field depth takes levels, request and reason, and not ${extra.join(', ')}. ${NOTHING}`);

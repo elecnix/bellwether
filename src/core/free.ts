@@ -17,7 +17,7 @@
 // its record does the freeing.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { acquired, heldByAdoption, refusal as authorityRefusal } from './authority.ts';
+import { acquired, heldByAdoption, holdingOf, refusal as authorityRefusal } from './authority.ts';
 import { firstPlacement } from './placement.ts';
 import { firstTurn } from './turn.ts';
 import { withChildLock } from './child-lock.ts';
@@ -27,7 +27,7 @@ import { LOCAL_HOST, hostOf } from './machine.ts';
 import { isMoving } from './move-plan.ts';
 import { promptsDir } from './paths.ts';
 import { ceilingOf } from './depth.ts';
-import { addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unlinkPeer, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
+import { FREED_DEPTH_RAISE, addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unlinkPeer, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf } from './report.ts';
 import { childById, listParents, mutateParent, readParent } from './registry.ts';
 import { readRelayRecord, unheldAnswer } from './relay-records.ts';
@@ -285,6 +285,25 @@ export function freeingRefusal(where: { childId?: string; session?: string }, ac
   const freed = freeingOf(where);
   if (!freed) return undefined;
   return `${freed.name} was freed by ${freed.by} at ${freed.at}: it is no longer that session's child but a peer at address ${freed.address}, so ${act} is refused and this link carries only the pair's messages now. Reach it with peer_send to ${freed.address}.`;
+}
+
+/**
+ * The refusal a session gets for raising its own depth while a parent holds
+ * it, with that parent and how it got the session (issue #796). A session that
+ * a parent adopted back after a freeing still has the freeing on its own peer
+ * book, so without the holder named it reads itself as free and the refusal as
+ * a fault.
+ */
+export function heldDepthRefusal(held: { parent: ParentRecord; child: ChildRecord } | undefined, book: PeerBook | undefined): string {
+  const head = "Field depth, from this session about itself: refused. A ceiling is a parent's grant to a child, and no session with a parent raises its own.";
+  const ask = 'Ask with agent_request_depth, naming the work that needs the levels, and';
+  if (!held) return `${head} ${ask} your parent answers with agent_patch on you. Nothing changed.`;
+  const { parent, child } = held;
+  const name = ownName(parent);
+  const verb = holdingOf(child) === 'started' ? 'spawned' : 'adopted';
+  const freeing = book?.freed;
+  const after = freeing && freeing.at < child.startedAt ? `, after ${freeing.by === sessionAddress(parent) ? 'it' : freeing.byName} freed it at ${freeing.at}: the adoption made it a child again` : '';
+  return `${head} This session has one: ${name} (${parent.id}) holds it as ${child.name}, and ${verb} it at ${child.startedAt}${after}. ${ask} ${name} answers with agent_patch on you. Nothing changed.`;
 }
 
 /** A session's name as its freed child reads it. */
@@ -545,10 +564,11 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
   if (asked === 'child') {
     // The parent hears of it once, in its own spool, and then nothing more about the child.
     acceptPeerMessage(record.id, { from: child.id, name: child.name, kind: child.kind, id: `m-${crypto.randomBytes(4).toString('hex')}` }, `${child.name} freed itself from this session at ${at}${note}. It is a peer at address ${child.id}, and its turns no longer start yours. Reach it with peer_send to ${child.id}.`);
-    const notice = `You were freed at your own request at ${at}${note}: ${byName} recorded it. You are a peer at address ${child.id}. ${byName} no longer hears your turns, holds your briefs or takes your reports, and parent_report, agent_request_depth and request_retirement are gone from your tools. Reach ${byName} with peer_send to ${by}, and it reaches you the same way.`;
+    const notice = `You were freed at your own request at ${at}${note}: ${byName} recorded it. You are a peer at address ${child.id}. ${byName} no longer hears your turns, holds your briefs or takes your reports, and parent_report, agent_request_depth and request_retirement are gone from your tools. ${FREED_DEPTH_RAISE} Reach ${byName} with peer_send to ${by}, and it reaches you the same way.`;
     const lines = [
       `You are free: you left ${byName}'s registry and are now a peer at address ${child.id}.`,
       `${byName} no longer hears your turns, holds your briefs or takes your reports. parent_report, agent_request_depth and request_retirement are gone from your tools.`,
+      FREED_DEPTH_RAISE,
       `Reach ${byName} with peer_send to ${by}, and it reaches you the same way.`,
       'Your former parent heard once, and its events about you stop here. Freeing cannot be undone, and neither of you can free the other again.',
     ];
@@ -568,7 +588,7 @@ async function freeUnderLock(hooks: FreeHooks, parentId: string, childId: string
     `${child.name} is free: it left this session's registry and is now a peer at address ${child.id}. Its events no longer start your turns, its briefs went with it, and it reports to nobody.`,
     `Reach it with peer_send to ${child.id}. It reaches you at ${by}.`,
   ];
-  const notice = `You were freed by ${byName} at ${at}${note}. You are no longer its child: it no longer hears your turns, holds your briefs or takes your reports, and parent_report is gone from your tools. You are a peer at address ${child.id}. Reach ${byName} with peer_send to ${by}, and it reaches you the same way.`;
+  const notice = `You were freed by ${byName} at ${at}${note}. You are no longer its child: it no longer hears your turns, holds your briefs or takes your reports, and parent_report is gone from your tools. ${FREED_DEPTH_RAISE} You are a peer at address ${child.id}. Reach ${byName} with peer_send to ${by}, and it reaches you the same way.`;
   if (hooks.notice === false || options.exited) return lines.join('\n');
   try {
     const told = await peerSend(hooks, { address: by, registryId: record.id, name: byName }, child.id, notice, 'Bellwether, for your former parent');

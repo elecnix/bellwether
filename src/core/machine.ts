@@ -101,6 +101,23 @@ export function parseMachineList(text: string): MachineProfile[] {
   });
 }
 
+/** How pickMachine words a selector that no saved herdr machine answers to, which unsavedMachine reads back. */
+const UNSAVED_MACHINE = 'herdr has no saved machine';
+
+/**
+ * The machine a refusal from pickMachine names when this machine's herdr has
+ * no saved profile for it, or undefined for any other text. A relay link to
+ * such a machine retries until a record stops naming it, so doctor reads its
+ * error with this (issue #850).
+ */
+export function unsavedMachine(text: string): string | undefined {
+  const at = text.indexOf(`${UNSAVED_MACHINE} `);
+  if (at < 0) return undefined;
+  const rest = text.slice(at + UNSAVED_MACHINE.length + 1);
+  const end = rest.indexOf('. Saved machines: ');
+  return end > 0 ? rest.slice(0, end) : undefined;
+}
+
 /** Pick a profile the way herdr does: by id, or by a unique, case-sensitive label. */
 export function pickMachine(profiles: MachineProfile[], selector: string): MachineProfile {
   const byId = profiles.find((profile) => profile.id === selector);
@@ -108,7 +125,7 @@ export function pickMachine(profiles: MachineProfile[], selector: string): Machi
   const profile = byId ?? (byLabel.length === 1 ? byLabel[0] : undefined);
   if (!profile) {
     const known = profiles.map((entry) => entry.label).join(', ') || 'none';
-    throw new Error(byLabel.length > 1 ? `more than one saved herdr machine is labelled ${selector}; name it by id` : `herdr has no saved machine ${selector}. Saved machines: ${known}.`);
+    throw new Error(byLabel.length > 1 ? `more than one saved herdr machine is labelled ${selector}; name it by id` : `${UNSAVED_MACHINE} ${selector}. Saved machines: ${known}.`);
   }
   if (!profile.enabled) throw new Error(`the herdr machine ${selector} is disabled`);
   return profile;

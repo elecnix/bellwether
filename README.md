@@ -86,7 +86,14 @@ herdr reports each agent's state, and Bellwether turns those reports into events
 
 ## Documentation
 
-- [docs/tools.md](docs/tools.md): the tools a session gets, and the events a parent receives.
+- [docs/tools.md](docs/tools.md): the tools a session gets.
+- [docs/events.md](docs/events.md): the events a parent receives about its children.
+- [docs/messages.md](docs/messages.md): messages to a child and the brief.
+- [docs/adopted-sessions.md](docs/adopted-sessions.md): sessions Bellwether did not start, and how they report.
+- [docs/patching.md](docs/patching.md): patching an agent, and watching a child closely.
+- [docs/workflows.md](docs/workflows.md): scripts the daemon runs for a session.
+- [docs/depth.md](docs/depth.md): depth ceilings, and how they rise.
+- [docs/agent-tree.md](docs/agent-tree.md): the record tree above one agent.
 - [docs/recovery.md](docs/recovery.md): resuming, restarting and retiring a child, and handling a stuck or blocked one.
 - [docs/remote-machines.md](docs/remote-machines.md): children on another machine.
 - [docs/moving.md](docs/moving.md): moving a live child to another machine and back.

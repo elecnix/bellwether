@@ -12,6 +12,7 @@
 // claims a child id on the daemon socket, because the daemon still takes an
 // adapter's identity on trust.
 import crypto from 'node:crypto';
+import { REQUEST_DEPTH_TOOL } from './tool-names.ts';
 import { peerBookPath, peersDir } from './paths.ts';
 import { store } from './store/index.ts';
 import { LOCAL_HOST } from './machine.ts';
@@ -274,12 +275,20 @@ export function freedOf(childId: string | undefined): PeerBook | undefined {
   return book?.freed ? book : undefined;
 }
 
+/**
+ * How a freed session raises its own depth ceiling, which every text a freed
+ * session reads gives in the same words (issue #796): the freeing hands it the
+ * ceiling, and no parent remains to grant one.
+ */
+export const FREED_DEPTH_RAISE = 'Your depth ceiling is yours now: raise your own depth ceiling with agent_patch, depth {"levels": n} and no agent, and it becomes your depth plus n.';
+
 /** The refusal a freed agent gets for a call that only a child makes. */
 export function freedRefusal(tool: string, book: PeerBook): string {
   const freed = book.freed;
   const by = book.peers.find((peer) => peer.relation === 'former-parent');
   const reach = by ? ` Reach ${by.name} with peer_send to ${by.address}.` : '';
-  return `${tool} is not yours to call: ${book.name} was freed by ${freed?.byName ?? 'its parent'} at ${freed?.at ?? 'an unknown time'}, so no parent takes its reports, grants its depth or retires it.${reach}`;
+  const depth = tool === REQUEST_DEPTH_TOOL ? ` ${FREED_DEPTH_RAISE}` : '';
+  return `${tool} is not yours to call: ${book.name} was freed by ${freed?.byName ?? 'its parent'} at ${freed?.at ?? 'an unknown time'}, so no parent takes its reports, grants its depth or retires it.${depth}${reach}`;
 }
 
 /** The entry an owner's book keeps for an address, or for a name only one entry carries. */

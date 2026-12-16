@@ -219,3 +219,28 @@ test('adopting back ends the pair\'s peer link on both sides and keeps every oth
   assert.ok(readPeerBook(id)?.peers.some((entry) => entry.address === 'child-other'), 'every other peer link stays');
   await assert.rejects(space.tool('peer_send', { to: 'cookie', text: 'Still there?' }), /no address|cannot reach|does not hold|hold no/i);
 });
+
+test('a session adopted back after its freeing is told who holds it when it raises its own depth (issue #796)', async (t) => {
+  isolate(t, 'bellwether-readopt-');
+  const rig = await herdr(t);
+  const id = parent('readopt-depth');
+  upsertChild(id, worker());
+  liveCookie(rig.world);
+  const space = context(id, rig);
+  await freed(space);
+  await space.tool('agent_adopt', { target: PANE });
+  // The freeing stays on the child's own book after the adoption, which is how a session comes to think it is still free.
+  assert.ok(readPeerBook('child-cookie')?.freed, 'the book keeps the old freeing');
+
+  // The child's own session, as its adapter calls the daemon.
+  const own = saveParent(emptyParent('claude-code', SESSION, folder('repo'), { host: hostName(), depth: 1, childId: 'child-cookie' })).id;
+  const self = context(own, rig);
+  const refusal = await self.tool('agent_patch', { depth: { levels: 1 } }, { childId: 'child-cookie', paneId: PANE }).then(
+    () => assert.fail('a held session raised its own ceiling'),
+    (error: Error) => error.message,
+  );
+  assert.match(refusal, /^Field depth, from this session about itself: refused\. A ceiling is a parent's grant to a child/);
+  assert.match(refusal, new RegExp(`This session has one: claude-code session readopt-depth \\(${id}\\) holds it as cookie, and adopted it at \\S+, after it freed it at \\S+`));
+  assert.match(refusal, /Ask with agent_request_depth/);
+  assert.equal(children(id).find((entry) => entry.id === 'child-cookie')?.maxDepth, undefined, 'nothing changed');
+});

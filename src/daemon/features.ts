@@ -59,7 +59,7 @@ const PR_RELAY_PANE_GATE = 831;
 /** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
 const PR_DEPTH_FORWARD = 845;
 /** The pull request that has a restart nudge the session it brought back. */
-const PR_RESTART_NUDGE = 0;
+const PR_RESTART_NUDGE = 856;
 
 /** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
 const PR_PEER_CONSENT = 839;

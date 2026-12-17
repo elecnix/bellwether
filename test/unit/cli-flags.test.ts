@@ -4,7 +4,7 @@
 // input the tool call takes with the same array (issue #624).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { harnessArgs, parseArgs, spawnToolInput } from '../../src/cli/flags.ts';
+import { harnessArgs, parseArgs, restartToolInput, spawnToolInput } from '../../src/cli/flags.ts';
 
 test('a repeated --args accumulates in the order the caller gave it', () => {
   const { flags } = parseArgs(['spawn', '--name', 'probe', '--args', '-e', '--args', '/opt/ext.ts', '--args', '--no-approve']);
@@ -54,4 +54,16 @@ test('the input names the name the command was given, and the other spawn flags 
     workspace_label: undefined,
     args: undefined,
   });
+});
+
+test('restart passes the nudge by default, --no-nudge turns it off, and --nudge-text names its words', () => {
+  assert.deepEqual(restartToolInput(parseArgs(['restart', 'worker']).positional.slice(1), parseArgs(['restart', 'worker']).flags), { target: 'worker' });
+  // --no-nudge takes no value, so the word after it stays the target.
+  const off = parseArgs(['restart', '--no-nudge', 'worker']);
+  assert.deepEqual(restartToolInput(off.positional.slice(1), off.flags), { target: 'worker', nudge: false });
+  const worded = parseArgs(['restart', 'worker', '--nudge-text', 'Run the tests again.']);
+  assert.deepEqual(restartToolInput(worded.positional.slice(1), worded.flags), { target: 'worker', nudge_text: 'Run the tests again.' });
+  const channels = parseArgs(['restart', 'worker', '--add-channel', 'server:a,server:b', '--remove-channel', 'server:c']);
+  assert.deepEqual(restartToolInput(channels.positional.slice(1), channels.flags), { target: 'worker', add_channels: ['server:a', 'server:b'], remove_channels: ['server:c'] });
+  assert.throws(() => restartToolInput([], parseArgs(['restart']).flags), /restart needs a target/);
 });

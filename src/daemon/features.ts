@@ -58,6 +58,8 @@ const PR_FAR_ENDS = 783;
 const PR_RELAY_PANE_GATE = 831;
 /** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
 const PR_DEPTH_FORWARD = 845;
+/** The pull request that has a restart nudge the session it brought back. */
+const PR_RESTART_NUDGE = 0;
 
 /** The pull request that made agent_peer ask a session the caller does not hold before it links (issue #836). */
 const PR_PEER_CONSENT = 839;
@@ -755,6 +757,13 @@ const BASE: readonly Feature[] = [
   // forward would take it as the far child's own request and never send a
   // refusal back, so it does not list the feature in its relay-subscribe, and
   // the far daemon refuses the forward by name instead of sending it.
+  // A restart nudges the session it brought back (restart nudge). An older
+  // daemon ignores both arguments and sends no nudge, so a call that asks for
+  // one is refused by name; nudge false asks for what such a daemon does anyway.
+  ...brought('argument', 6, '0.1.41', {
+    'agent_restart.nudge=true': 'A restart sends the session it brought back "You were restarted. Please continue." once that session connects, so it carries on without a prompt, and the reply says whether the session took it.',
+    'agent_restart.nudge_text': 'A restart sends the session it brought back the words the caller names in place of the default nudge.',
+  }, [PR_RESTART_NUDGE]),
   ...brought('argument', 6, '0.1.39', {
     'relay-report.depthForward': "A child on another machine forwards its own child's depth request past its ceiling, and the request waits in that machine's relay outbox for its parent's daemon. The answer, a grant or a refusal, crosses back and settles the request once.",
   }, [PR_DEPTH_FORWARD]),
@@ -798,12 +807,13 @@ export function unservedSessionRestart(daemon: DaemonOffer, tool: string, args: 
  * The first argument of a call that the daemon would ignore or misread,
  * because it predates it, or undefined when the daemon serves every argument
  * passed. A feature named `tool.argument=value` covers one value of an
- * argument the daemon already knows, such as a harness kind.
+ * argument the daemon already knows, such as a harness kind, or one value of
+ * a boolean argument whose other value an older daemon already gives.
  */
 export function unservedArgument(daemon: DaemonOffer, tool: string, args: Record<string, unknown>): string | undefined {
   for (const [key, value] of Object.entries(args)) {
     if (value === undefined || value === null || value === '') continue;
-    const names = [`${tool}.${key}`, ...(typeof value === 'string' ? [`${tool}.${key}=${value.trim()}`] : [])];
+    const names = [`${tool}.${key}`, ...(typeof value === 'string' ? [`${tool}.${key}=${value.trim()}`] : typeof value === 'boolean' ? [`${tool}.${key}=${value}`] : [])];
     for (const name of names) {
       const feature = featureNamed(name);
       if (feature && !serves(daemon, feature)) return feature.name;

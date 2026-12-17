@@ -810,6 +810,14 @@ export interface ChildRecord {
    * with the request, so a daemon that stops mid-wait keeps it.
    */
   readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange };
+  /**
+   * The nudge a requested restart sends the session once it comes back: the
+   * words, or false when the caller turned the nudge off. Absent, the act
+   * sends the default sentence. It sits on the record with the request, so a
+   * daemon that arms the request again sends what the caller asked for.
+   * Written only by `src/core/requests.ts`.
+   */
+  readonly restartNudge?: string | false;
   /** When the daemon last restarted the child in a new tab, on the same session. */
   readonly restartedAt?: string;
   /** Set when a restart closed the child's pane and could not start it again (issue #185). A later restart or resume clears it. */
@@ -1393,6 +1401,8 @@ export interface ParentRecord {
    * that stops mid-wait arms it again. Written only by `src/core/requests.ts`.
    */
   readonly restartRoute?: ChildRecord['restartRoute'];
+  /** The nudge a requested restart of this session sends once it comes back, as a child's request keeps it. Written only by `src/core/requests.ts`. */
+  readonly restartNudge?: ChildRecord['restartNudge'];
   /**
    * The route this session last started on, or absent for a bare start. A
    * restart writes it, and a resume that names no route keeps it. Written only
@@ -1420,11 +1430,13 @@ export interface ParentRecord {
   /** What a restart added to or removed from this session's channels, and what the user's list gave it (issue #561). */
   channelPlan?: ChannelPlan;
   /**
-   * What the last restart changed about how this session starts, as the words
-   * its session reads once and never in its pane, and when that session read
-   * them. Written only by `src/core/restart.ts`.
+   * What the last restart changed about how this session starts, and the
+   * nudge it sends, as the words its session reads once and never in its pane,
+   * and when that session read them. `id` is the message id the hello pushes
+   * the notice under, which a restart that waits for the session to take its
+   * nudge names. Written only by `src/core/restart.ts`.
    */
-  restartNotice?: { at: string; text: string; toldAt?: string };
+  restartNotice?: { at: string; text: string; toldAt?: string; id?: string };
   /** When the session's last connection to the daemon closed, cleared by its next hello (issue #187). */
   disconnectedAt?: string;
   /**

@@ -7,7 +7,7 @@
 import { binariesLines } from './core/machine-binaries.ts';
 import { ownPaneFields, placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
-import { num, parseArgs, spawnToolInput, str, type Flags } from './cli/flags.ts';
+import { num, parseArgs, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
@@ -962,7 +962,7 @@ const HELP_REGISTRY: HelpLine[] = [
   { verb: 'move', text: '  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation' },
   { verb: 'teleport', text: '  teleport CHILD [--to MACHINE] [--cwd DIR] [--reason TEXT]  copy a child\'s session to another machine and resume it there, live or stopped, keeping its id' },
   { verb: 'free', text: '  free   CHILD [--reason TEXT]             make a child a peer: it stops reporting to you, and the two of you keep each other\'s address' },
-  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E]  restart a child or session with the channels its launch line names changed; E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>' },
+  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>' },
 ];
 
 function printHelp(verb?: string): void {
@@ -1194,11 +1194,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
       if (!child) throw new Error('stop needs a child');
       console.log(await daemon.tool('agent_stop', { child, force: flags['force'] === true }));
     } else if (command === 'restart') {
-      const target = positional[0];
-      if (!target) throw new Error('restart needs a target: a child name, id or pane, or a session id');
-      // One entry per word of the flag, and a comma-separated list is the same thing.
-      const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
-      console.log(await daemon.tool('agent_restart', { target, ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}), ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}) }));
+      console.log(await daemon.tool('agent_restart', restartToolInput(positional, flags)));
     } else {
       // Every verb the help lists has a branch above, so a word that reaches here was added to the table alone.
       throw new Error(`${command} has no handler in this release; \`bellwether help\` lists the ones it has`);

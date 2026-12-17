@@ -1072,6 +1072,7 @@ test('a pi session no registry holds restarts in its own pane, and this session 
   assert.match(text, /Restarted stray in pane w1:p9, keeping tab w1:t9, with `pi --session .*000000000001\.jsonl` on the same session\./);
   assert.match(text, /The pane was idle before the restart, so no turn was lost\./);
   assert.match(text, /Bellwether recorded nothing for it/);
+  assert.match(text, /\nNudge: none sent, because no Bellwether registry holds this session, so Bellwether has no connection to its adapter, and it never types into a pane it did not start\./, 'the reply says why the session was not nudged');
 
   const starts = harnessStarts(rig.fake);
   assert.equal(starts.length, 1);

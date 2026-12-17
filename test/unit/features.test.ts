@@ -97,3 +97,13 @@ test('kind "opencode" is refused by name on a daemon that predates the OpenCode 
   assert.equal(unservedArgument({ protocol: 4, features: FEATURES.map((feature) => feature.name) }, 'agent_spawn', { kind: 'opencode', name: 'oc' }), undefined);
   assert.match(missingFeatureMessage('agent_spawn.kind=opencode', before), /^`agent_spawn\.kind=opencode` needs Bellwether 0\.1\.5 \(protocol 4\); this daemon is an earlier build on protocol 4 \(Bellwether 0\.1\.5\)\./);
 });
+
+test('a restart that asks for a nudge an older daemon would not send is refused by name, and nudge false passes', () => {
+  // A daemon from before the nudge lists every other feature it reads.
+  const before = { protocol: 6, version: '0.1.40', features: FEATURES.filter((feature) => !feature.name.startsWith('agent_restart.nudge')).map((feature) => feature.name) };
+  assert.equal(unservedArgument(before, 'agent_restart', { target: 'worker', nudge_text: 'Carry on.' }), 'agent_restart.nudge_text');
+  assert.equal(unservedArgument(before, 'agent_restart', { target: 'worker', nudge: true }), 'agent_restart.nudge=true');
+  // An older daemon sends no nudge, which is what nudge false asks for.
+  assert.equal(unservedArgument(before, 'agent_restart', { target: 'worker', nudge: false }), undefined);
+  assert.equal(unservedArgument({ protocol: 6, features: FEATURES.map((feature) => feature.name) }, 'agent_restart', { target: 'worker', nudge: true, nudge_text: 'Carry on.' }), undefined);
+});

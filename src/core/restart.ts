@@ -42,12 +42,20 @@
 // daemon that predates the request answers unknown_type, and the parent
 // refuses by name and puts its record back as it was.
 //
+// A session that comes back reads a nudge, "You were restarted. Please
+// continue." by default, so it carries on rather than waiting at its prompt.
+// A child takes it through the path agent_send uses, once its new session has
+// connected, and a session that has not connected by then keeps it for its
+// hello. A parent session takes it in the notice its hello reads. The caller
+// turns it off or names other words, a self-restart keeps that choice on its
+// request, and the reply says whether the session took it.
+//
 // The mid-turn rule: never restart a pane that is mid-turn unless the target
 // is the caller. For another target the actor waits for herdr to report idle
 // or done, with a bounded timeout, and refuses when the wait runs out.
 import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
-import { acquired, heldByAdoption, requireAuthority } from './authority.ts';
+import { acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -89,7 +97,21 @@ import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelP
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { RESTART_TOOL } from './tool-names.ts';
+import { BRIEF_SESSION_WAIT_MS, adapterLabel, messageChild, type Inbox, type InboxAnswer } from './send.ts';
 export { RESTART_TOOL };
+
+/** What a restarted session reads once it comes back, unless the caller turns it off or names other words. */
+export const RESTART_NUDGE = 'You were restarted. Please continue.';
+
+/** Who a nudge comes from, as the session reads it. */
+const NUDGE_FROM = 'Bellwether';
+
+/**
+ * How long after a call arrives its reply must go. The daemon client gives a
+ * tool call 60 s, and the rest is for the reply's way back, so a nudge still
+ * waiting for its session goes on after the reply rather than holding it.
+ */
+export const REPLY_BY_MS = 55_000;
 
 
 /** A restart the daemon refuses, with the reason a person can act on. */
@@ -187,6 +209,19 @@ export interface RestartHooks {
   held?: () => number;
   /** Ask the daemon on a child's machine to restart it there, over the relay. Absent when this daemon holds no relay. */
   relay?: RelayRestart;
+  /** The daemon's door into a child's own session, which a restarted child's nudge goes through, as agent_send's message does. */
+  inbox?: Inbox;
+  /** The herdr of the machine a child runs on, for a nudge to a harness that has no session path. */
+  herdrFor?: (host: string, session?: string) => Promise<HerdrClient>;
+  /**
+   * Resolve with the session's answer once its hello pushes the restart notice
+   * with this message id, or with undefined when the signal ends the wait. The
+   * daemon supplies it; the wait starts before the harness does, so a hello
+   * that comes at once is not missed.
+   */
+  noticeTold?: (noticeId: string, signal: AbortSignal) => Promise<InboxAnswer | undefined>;
+  /** How long a nudge waits for a restarted session to connect. Defaults to the wait a start's brief has. Tests shorten it. */
+  sessionWaitMs?: number;
 }
 
 /** What a restart produced, for the reply and the log line. */
@@ -237,6 +272,8 @@ export interface RestartOutcome {
   channelNote?: string;
   /** The machine the child runs on, when it is another one. */
   host?: string;
+  /** What became of the nudge, in the words the reply gives after the nudge's text. Absent when the restart sent none. */
+  nudge?: string;
 }
 
 /** What a restart names: a child of a registry, a parent session, or a live agent no registry holds. */
@@ -308,7 +345,7 @@ async function agentAfterStart(client: HerdrClient, kind: string, paneId: string
   }
 }
 
-const RESTART_ARGS: ReadonlySet<string> = new Set(['target', 'child', 'wait_seconds', 'via', 'model', 'key_file', 'provider', 'reads', 'add_channels', 'remove_channels']);
+const RESTART_ARGS: ReadonlySet<string> = new Set(['target', 'child', 'wait_seconds', 'via', 'model', 'key_file', 'provider', 'reads', 'add_channels', 'remove_channels', 'nudge', 'nudge_text']);
 
 /**
  * What a call names. An argument that fails to name anything never means "this
@@ -571,6 +608,12 @@ export interface RestartOptions {
    * known (issue #561).
    */
   channels?: ChannelOutcome;
+  /** The words the session reads once it comes back. Absent, the restart sends no nudge. */
+  nudge?: string;
+  /** When the reply to the call that asked must go, in epoch ms. A nudge still waiting then goes on without it. Absent for a deferred act, which has no reply to give. */
+  replyBy?: number;
+  /** The message id a parent session's notice goes under, which the wait for its hello names. Set by restartParent. */
+  noticeId?: string;
 }
 
 /**
@@ -582,7 +625,56 @@ export interface RestartOptions {
 export async function restartChild(client: HerdrClient, parentId: string, childId: string, hooks: RestartHooks = {}, options: RestartOptions = {}): Promise<RestartOutcome> {
   const first = readParent(parentId)?.children.find((entry) => entry.id === childId);
   const label = first ? `${first.name} (child ${first.id})` : `child ${childId}`;
-  return withChildLock(childId, label, `restart of ${first?.name ?? childId}`, () => restartChildLocked(client, parentId, childId, hooks, options), undefined, undefined, { action: 'restarted' });
+  const outcome = await withChildLock(childId, label, `restart of ${first?.name ?? childId}`, () => restartChildLocked(client, parentId, childId, hooks, options), undefined, undefined, { action: 'restarted' });
+  // The nudge goes once the lock is free, so a wait for the new session to
+  // connect holds up no other act on the child.
+  if (options.nudge === undefined) return outcome;
+  return { ...outcome, nudge: await nudgeChild(client, parentId, childId, options.nudge, hooks, options.replyBy) };
+}
+
+/**
+ * Send a restarted child its nudge through the path agent_send uses: into its
+ * new session once that session has connected, kept for its hello when it has
+ * not connected by the end of the wait, and typed only for a harness that has
+ * no session path, after the pane gate. It never throws: the restart is done
+ * whatever becomes of the nudge, and the words say what did.
+ */
+async function nudgeChild(client: HerdrClient, parentId: string, childId: string, text: string, hooks: RestartHooks, replyBy: number | undefined): Promise<string> {
+  const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
+  if (!child) return `none sent, because child ${childId} is gone from the registry of ${parentId}.`;
+  const refused = refusal(child, 'message');
+  if (refused) return `none sent: ${refused}`;
+  if (!hooks.inbox) return `none sent, because this call holds no daemon connection to ${child.name}'s session, and Bellwether types a nudge into no pane without one.`;
+  const host = hostOf(child);
+  let herdr: HerdrClient | undefined = host === LOCAL_HOST ? client : undefined;
+  if (hooks.herdrFor) {
+    try {
+      herdr = await hooks.herdrFor(host, child.paneHerdr);
+    } catch (error) {
+      return `none sent, because Bellwether cannot reach herdr on machine ${host}: ${(error as Error).message}`;
+    }
+  }
+  if (!herdr) return `none sent, because this call holds no herdr client for machine ${host}.`;
+  const id = `m-${crypto.randomBytes(4).toString('hex')}`;
+  const sent = messageChild({ herdr, parentId, from: NUDGE_FROM, child, text, inbox: hooks.inbox, id, awaitSession: true, hold: true, expectIdle: true }).then(
+    (outcome) => outcome.text,
+    (error: unknown) => `not delivered: ${(error as Error).message}`,
+  );
+  if (replyBy === undefined) return sent;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, replyBy - Date.now()));
+  });
+  try {
+    const said = await Promise.race([sent, late]);
+    if (said !== undefined) return said;
+  } finally {
+    clearTimeout(timer);
+  }
+  // The push goes on after the reply: the session takes it when it connects,
+  // and a session that never does is offered it at its next hello.
+  void sent.then((said) => hooks.log?.(`restart of ${child.name}: nudge ${id}: ${said}`));
+  return `${child.name}'s new session had not taken message ${id} when this reply had to go. Bellwether goes on waiting for the session to connect and then pushes it, or keeps it for the session's next hello; nothing was typed into its pane, and agent_list shows when its model reads it.`;
 }
 
 async function restartChildLocked(client: HerdrClient, parentId: string, childId: string, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
@@ -1868,7 +1960,42 @@ function sessionAsChild(record: ParentRecord): { parent: ParentRecord; child: Ch
  * no pane is left for the person to close.
  */
 export async function restartParent(client: HerdrClient, parentId: string, hooks: RestartHooks = {}, options: RestartOptions = {}): Promise<RestartOutcome> {
-  return withChildLock(`parent:${parentId}`, `session ${parentId}`, `restart of ${parentId}`, () => restartParentLocked(client, parentId, hooks, options), undefined, undefined, { action: 'restarted' });
+  // The nudge rides on the notice the session's hello reads, under an id the
+  // wait names. The wait starts before the harness does, so a hello that
+  // comes at once still settles it.
+  const noticeId = options.nudge === undefined ? undefined : `rt_${crypto.randomBytes(4).toString('hex')}`;
+  const watching = new AbortController();
+  const told = noticeId ? hooks.noticeTold?.(noticeId, watching.signal) : undefined;
+  try {
+    const outcome = await withChildLock(`parent:${parentId}`, `session ${parentId}`, `restart of ${parentId}`, () => restartParentLocked(client, parentId, hooks, noticeId ? { ...options, noticeId } : options), undefined, undefined, { action: 'restarted' });
+    // A session that is itself a child was nudged as that child.
+    if (!noticeId || outcome.target !== 'parent') return outcome;
+    return { ...outcome, nudge: await noticeNudge(told, noticeId, hooks, options.replyBy) };
+  } finally {
+    watching.abort();
+  }
+}
+
+/** What became of a parent session's nudge, from the answer its hello gave or the wait that ran out. */
+async function noticeNudge(told: Promise<InboxAnswer | undefined> | undefined, noticeId: string, hooks: RestartHooks, replyBy: number | undefined): Promise<string> {
+  const kept = 'the nudge waits on its record, and its adapter puts it in the session at its next hello. Nothing was typed into its pane.';
+  if (!told) return `this call cannot watch for the session's hello, so ${kept}`;
+  const ms = Math.max(0, Math.min(hooks.sessionWaitMs ?? BRIEF_SESSION_WAIT_MS, replyBy === undefined ? Number.POSITIVE_INFINITY : replyBy - Date.now()));
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  const answer = await Promise.race([told, late]).finally(() => clearTimeout(timer));
+  if (!answer) return `no adapter of the session took it within ${secondsWords(ms)}, so ${kept}`;
+  if (!answer.delivered) return `the session's adapter refused it at its hello, because ${answer.reason.replace(/[.\s]+$/, '')}. Nothing was typed into its pane.`;
+  if (answer.unanswered) return `pushed at the session's hello as message ${noticeId}, but ${answer.unanswered.replace(/[.\s]+$/, '')}; nothing was typed into its pane.`;
+  return `delivered at the session's hello as message ${noticeId}, through its ${adapterLabel(answer.via)}; nothing was typed into its pane.`;
+}
+
+/** A wait in seconds, as a reply gives it. */
+function secondsWords(ms: number): string {
+  const seconds = ms / 1000;
+  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`;
 }
 
 async function restartParentLocked(client: HerdrClient, parentId: string, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
@@ -1953,7 +2080,11 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // Every channel the new line names, decided before the pane closes (issue #561).
   const launched = parentChannels(record, change);
   const args = parentArgs(record, launch, plan.resume, launched);
-  const notice = options.consult ? undefined : launchNotice(record, launch);
+  // What the launch changed, and the nudge after it, in one message, so the
+  // session takes one turn on both.
+  const changed = options.consult ? undefined : launchNotice(record, launch);
+  const nudged = options.consult ? undefined : options.nudge;
+  const notice = [changed, nudged].filter(Boolean).join('\n\n') || undefined;
   const reopen = `${plan.kind} ${args.join(' ')}`;
   const bringBack = `\`bellwether resume ${record.id}\`, or by hand with \`${reopen}\` in ${record.cwd}`;
   // A session whose folder this machine does not have is not started anywhere:
@@ -2059,7 +2190,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     if (notice) {
       const at = new Date().toISOString();
       mutateParent(record.id, (parentRecord) => {
-        parentRecord.restartNotice = { at, text: notice };
+        parentRecord.restartNotice = { at, text: notice, ...(nudged && options.noticeId ? { id: options.noticeId } : {}) };
       });
     }
     // The channel flag always asks its question, and the new pane is the daemon's own to answer.
@@ -2119,7 +2250,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   hooks.log?.(`restart session ${record.id}: ${inPlace ? `kept pane ${oldPane}` : `${oldPane ? `closed ${oldPane}, ` : ''}opened ${newPane}`} on ${plan.sessionValue}, ${!agent.named ? 'herdr has named no session for the new pane yet' : matched ? 'the session matched' : 'herdr reported another session'}`);
   logRestart({ outcome: 'restarted', target: 'parent', parent: record.id, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: plan.session, ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
   const landed = opened?.workspaceId ?? workspaceNow;
-  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(notice ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
+  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(changed ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /**
@@ -2362,7 +2493,9 @@ function unmanagedReply(outcome: UnmanagedRestart, waitTimeoutMs: number): strin
  * either acts and answers with the new identity or, for the caller itself,
  * records the request, arms the deferred act and answers first.
  */
-export async function runAgentRestart(client: HerdrClient, ownParentId: string, caller: CallerIdentity, hooks: RestartHooks, target?: string, waitSeconds?: number, change?: RouteChange, childOnly = false): Promise<string> {
+export async function runAgentRestart(client: HerdrClient, ownParentId: string, caller: CallerIdentity, hooks: RestartHooks, target?: string, waitSeconds?: number, change?: RouteChange, childOnly = false, nudge: string | false = RESTART_NUDGE): Promise<string> {
+  const replyBy = Date.now() + REPLY_BY_MS;
+  const nudging: Pick<RestartOptions, 'nudge' | 'replyBy'> = nudge === false ? {} : { nudge, replyBy };
   const changing = change && Object.values(change).some((value) => value !== undefined);
   // A child registered on another machine belongs to its parent's daemon.
   if (!target && caller.childId && readRelayRecord(caller.childId) && !childOfCaller(caller)) {
@@ -2371,26 +2504,59 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
   const resolved = await resolveRestartTarget(client, ownParentId, caller, target, changing, childOnly);
   const waitTimeoutMs = waitFor(waitSeconds, hooks);
   if (resolved.kind === 'child') {
-    if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined);
-    const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}) });
+    if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined, nudge);
+    const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}), ...nudging });
     const where = outcome.samePane ? `kept ${paneWords(outcome)} and started ${outcome.kind} there` : `closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (resolved.kind === 'parent') {
     // A session restarts itself under a change as a child does: the request is
     // checked and recorded now, and the act runs once its turn ends.
-    if (resolved.self) return deferParentRestart(client, resolved.parent, caller, hooks, changing ? change : undefined);
-    const outcome = await restartParent(client, resolved.parent.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}) });
+    if (resolved.self) return deferParentRestart(client, resolved.parent, caller, hooks, changing ? change : undefined, nudge);
+    const outcome = await restartParent(client, resolved.parent.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}), ...nudging });
     const where = outcome.samePane ? `kept ${paneWords(outcome)}` : `${outcome.oldPane ? `closed pane ${outcome.oldPane}, ` : ''}started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
     const started = outcome.samePane ? ` and started ${outcome.kind} there` : '';
-    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (changing) throw new RestartRefused(`via, model, key_file, provider, reads, add_channels and remove_channels change how a session starts, and pane ${resolved.pane.paneId} holds no session a Bellwether registry names. Drop them, or name a child or a parent session.`);
   const pane = resolved.pane;
   const outcome = await restartUnmanagedPane(client, pane, hooks, waitTimeoutMs);
-  return `${unmanagedReply(outcome, waitTimeoutMs)}\nherdr link: ${herdrLink('pane', outcome.paneId)}`;
+  // No registry holds the session, so no adapter connection is known for it, and a pane Bellwether did not start takes no keys from it.
+  const untold = nudge === false ? '' : '\nNudge: none sent, because no Bellwether registry holds this session, so Bellwether has no connection to its adapter, and it never types into a pane it did not start.';
+  return `${unmanagedReply(outcome, waitTimeoutMs)}${untold}\nherdr link: ${herdrLink('pane', outcome.paneId)}`;
+}
+
+/**
+ * The nudge a call asks for, from its `nudge` and `nudge_text`: the words the
+ * session reads, or false for none. A call that turns the nudge off and names
+ * its words, or names empty words, is refused before anything closes.
+ */
+export function checkNudge(nudge: unknown, text: unknown): string | false {
+  if (nudge !== undefined && typeof nudge !== 'boolean') throw new RestartRefused('nudge takes true or false, so nothing was restarted: true, the default, sends the session a nudge once it comes back, and false sends none.');
+  if (text !== undefined && typeof text !== 'string') throw new RestartRefused('nudge_text takes the words the session reads once it comes back, as a string, so nothing was restarted.');
+  if (nudge === false && text !== undefined) throw new RestartRefused('nudge_text names the words of a nudge, and nudge false sends none, so nothing was restarted. Drop one of the two.');
+  if (typeof text === 'string' && !text.trim()) throw new RestartRefused(`nudge_text is empty, so nothing was restarted. Name the words the session reads, leave it out for "${RESTART_NUDGE}", or pass nudge false to send none.`);
+  if (nudge === false) return false;
+  return typeof text === 'string' ? text.trim() : RESTART_NUDGE;
+}
+
+/** The reply's line for the nudge, or nothing when the caller turned it off. */
+function nudgeLine(nudge: string | false, outcome: Pick<RestartOutcome, 'nudge'>): string {
+  if (nudge === false) return '';
+  return `\nNudge "${nudge}": ${outcome.nudge ?? 'none sent, because the restart gave no answer about it.'}`;
+}
+
+/** What a self-restart's reply says about the nudge the act will send. */
+function nudgePromise(nudge: string | false): string {
+  return nudge === false ? '' : ` Once the new session connects, Bellwether sends it "${nudge}" in its own session, so it carries on without waiting for a message.`;
+}
+
+/** The nudge a request on the record asks the act to send: its words, the default for a request that names none, or nothing. */
+function requestedNudge(holder: { restartNudge?: string | false }): Pick<RestartOptions, 'nudge'> {
+  if (holder.restartNudge === false) return {};
+  return { nudge: holder.restartNudge ?? RESTART_NUDGE };
 }
 
 /** The bound a deferred self-restart waits under, in words. */
@@ -2456,7 +2622,7 @@ function boundFor(paneId: string, hooks: RestartHooks, now = Date.now()): { pane
 /** Why a request found taken by an act whose daemon is gone ends (step 4 of docs/design-matrix.md). */
 const ACT_LOST_REASON = 'the daemon that ran the restart stopped before the act answered, so its outcome is the record as the act left it: agent_list shows whether the child runs. Call agent_restart again if it does not.';
 
-async function deferChildRestart(client: HerdrClient, ownParentId: string, parent: ParentRecord, childNow: ChildRecord, caller: CallerIdentity, hooks: RestartHooks, change?: RouteChange): Promise<string> {
+async function deferChildRestart(client: HerdrClient, ownParentId: string, parent: ParentRecord, childNow: ChildRecord, caller: CallerIdentity, hooks: RestartHooks, change: RouteChange | undefined, nudge: string | false): Promise<string> {
   const child = readParent(parent.id)?.children.find((entry) => entry.id === childNow.id) ?? childNow;
   if (child.restartRequestedAt && child.restartWait) return restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { held: hooks.held?.(), messages: messagesSince(child, child.restartRequestedAt), working: workingChildren(ownParentId) });
   // A request with no wait on its record has nothing that would ever end it (issue #220): a new call replaces it.
@@ -2477,17 +2643,17 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   const now = Date.now();
   let recorded = false;
   updateChild(parent.id, child.id, (entry) => {
-    recorded = restartRequested(entry, new Date(now).toISOString(), boundFor(paneId, hooks, now), change);
+    recorded = restartRequested(entry, new Date(now).toISOString(), boundFor(paneId, hooks, now), change, nudge);
   });
   if (!recorded) throw new RestartRefused(`${child.name} (child ${child.id}) has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.`);
   hooks.hold?.(true);
   hooks.defer(`child:${child.id}`, () => deferredChildRestart(client, ownParentId, parent.id, child.id, paneId, child.tabId, hooks));
   const moved = routeMove(child.route, launch);
   const channels = channelOutcome(launched, child.kind);
-  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon restarts it on the same session with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue. It keeps pane ${paneId} when the harness can leave it cleanly, and opens a new tab when it cannot.${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
+  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon restarts it on the same session with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue. It keeps pane ${paneId} when the harness can leave it cleanly, and opens a new tab when it cannot.${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
 }
 
-function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: CallerIdentity, hooks: RestartHooks, change?: RouteChange): string {
+function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: CallerIdentity, hooks: RestartHooks, change: RouteChange | undefined, nudge: string | false): string {
   if (record.restartRequestedAt && record.restartWait) return restartWaitText('This session', record.restartRequestedAt, record.restartWait, { held: hooks.held?.(), working: workingChildren(record.id) });
   const orphan = record.restartRequestedAt;
   if (!hooks.defer) throw new RestartRefused('This daemon cannot defer a restart, so it cannot restart the session that asked.');
@@ -2505,13 +2671,13 @@ function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: C
   const now = Date.now();
   let recorded = false;
   mutateParent(record.id, (parentRecord) => {
-    recorded = restartRequested(parentRecord, new Date(now).toISOString(), boundFor(paneId, hooks, now), Object.keys(requested).length ? requested : undefined);
+    recorded = restartRequested(parentRecord, new Date(now).toISOString(), boundFor(paneId, hooks, now), Object.keys(requested).length ? requested : undefined, nudge);
   });
   if (!recorded) throw new RestartRefused('This session has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.');
   hooks.hold?.(true);
   hooks.defer(`parent:${record.id}`, () => deferredParentRestart(client, record.id, paneId, hooks));
   const what = requested.via !== undefined || requested.model !== undefined ? `${launchWords(launch)} ` : '';
-  return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}Until then Bellwether holds the events bound for this session, which the new session receives. If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
+  return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
 }
 
 /** Keep the status herdr reports for the waiting pane on the record, for a second call and doctor. */
@@ -2547,7 +2713,9 @@ async function deferredChildRestart(client: HerdrClient, sessionParentId: string
     // The wait stays on the record until the act ends, so a request is never
     // left pending with nothing that would end it (issue #220).
     try {
-      await restartChild(client, parentId, childId, hooks);
+      // The nudge the request asked for, read before the act takes the request off the record.
+      const outcome = await restartChild(client, parentId, childId, hooks, requestedNudge(current));
+      if (outcome.nudge) hooks.log?.(`deferred restart of ${childId}: nudge: ${outcome.nudge}`);
     } catch (error) {
       const message = (error as Error).message;
       hooks.log?.(`deferred restart of ${childId} failed: ${message}`);
@@ -2593,7 +2761,8 @@ async function deferredParentRestart(client: HerdrClient, parentId: string, pane
     const waiting = readParent(parentId);
     if (!waiting?.restartRequestedAt) return;
     try {
-      await restartParent(client, parentId, hooks, { ...(waiting.restartRoute ? { change: waiting.restartRoute } : {}) });
+      const outcome = await restartParent(client, parentId, hooks, { ...(waiting.restartRoute ? { change: waiting.restartRoute } : {}), ...requestedNudge(waiting) });
+      if (outcome.nudge) hooks.log?.(`deferred restart of session ${parentId}: nudge: ${outcome.nudge}`);
     } catch (error) {
       const message = (error as Error).message;
       hooks.log?.(`deferred restart of session ${parentId} failed: ${message}`);

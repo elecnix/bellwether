@@ -29,6 +29,7 @@ import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from '
 import { ensureWorktree } from './core/repo-base.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
+import { channelMissingLines } from './core/channel-missing.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
 import { retirementInFlight } from './core/retire.ts';
 import { teleportLines } from './core/teleport.ts';
@@ -533,6 +534,13 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
     const here = hostName();
     const gone = goneSessionLines(listParents(), view, { connected, now: Date.now(), isLocal: (record) => sameMachine(record, here) });
     for (const line of gone) console.log(`  ${line}`);
+  }
+  // A session that runs in its pane without its Bellwether channel, which a restart saw or its transcript records (issue #860). Only a daemon that lists its sessions says which are connected.
+  if (listed) {
+    const here = hostName();
+    const deafSessions = channelMissingLines(listParents(), view, { connected, isLocal: (record) => sameMachine(record, here) });
+    for (const line of deafSessions) console.log(`  ${line}`);
+    failures += deafSessions.length;
   }
   failures += await checkMoves(socket, unreachable, warned, savedMachines);
   // Where each session's children live, when that is not where a reader would look first (issue #504). The

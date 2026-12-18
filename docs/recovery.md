@@ -137,6 +137,19 @@ The reply ends with a `Nudge` line that says whether the session took it, in the
 
 A pane outside every registry doesn't get a nudge. Bellwether has no connection to its adapter there, and it never types into a pane it did not start. The reply says so.
 
+### A restart and Claude Code's plugin failure cache
+
+When a plugin MCP server fails to connect, Claude Code records the failure for the whole machine, and for 15 minutes every Claude Code process that starts skips that server ([#860](https://github.com/elecnix/bellwether/issues/860)). A session that skipped Bellwether's plugin at its start never connects it later. It works on without a channel, and the daemon keeps every event and message for it until an adapter of the session says hello.
+
+A headless `claude -p` run is the usual cause: one that starts with a `PATH` lacking `node` or `bun` fails every plugin server it loads, and the failure holds for every other session on the machine. So a restart of a Claude Code session reads Claude Code's MCP logs before it quits the harness. Claude Code logs every try of a server in a file of its own, under `~/Library/Caches/claude-cli-nodejs` on macOS and `~/.cache/claude-cli-nodejs` on Linux, and a failed try records `Connection failed` with its error, such as `Executable not found in $PATH`. When a plugin channel the new launch loads failed to connect within the last 15 minutes:
+
+- a session that restarts itself waits until 15 minutes after that failure, then quits and starts. Its harness keeps working through the wait.
+- Bellwether refuses a restart that a caller waits on, such as `agent_restart` on another session or `bellwether restart`, before any key. The refusal gives the server, the failure, its log and the time to try again.
+
+After the start, the restart waits for the session's Bellwether adapter to say hello. Without a hello, it reads the session's transcript, where Claude Code lists each server it failed. When a session that restarted itself lost Bellwether's server to a cached failure, Bellwether starts it once more after that window. Any other cause, or a second miss, goes on the session's record as `channelMissing`, and the reply gives the server and Claude Code's error.
+
+`bellwether doctor` prints a `fail  channel:` line for each session left that way, with the time Claude Code tries the server again. `bellwether restart` then restores its channel and its kept events.
+
 ## A session that herdr moved
 
 herdr reports a session's pane by session id, and the record keeps what herdr reports. That is not the pane an adapter names when it says hello: the adapter reads its pane from the environment herdr set when the harness started, so a session herdr moved goes on naming the pane it left.

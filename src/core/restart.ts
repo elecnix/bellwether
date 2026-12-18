@@ -89,11 +89,13 @@ import { learnLaunch } from './knowledge-lineage.ts';
 import { peerBookHolding, sessionAddresses } from './peers.ts';
 import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfAnyArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
-import { sessionFrom } from './transcript.ts';
+import { claudeTranscriptPath, sessionFrom } from './transcript.ts';
+import { readAppended } from './transcript-cursor.ts';
+import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type PluginFailure } from './plugin-cache.ts';
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript } from './harnesses/index.ts';
 import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
-import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
+import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { RESTART_TOOL } from './tool-names.ts';
@@ -222,6 +224,15 @@ export interface RestartHooks {
   noticeTold?: (noticeId: string, signal: AbortSignal) => Promise<InboxAnswer | undefined>;
   /** How long a nudge waits for a restarted session to connect. Defaults to the wait a start's brief has. Tests shorten it. */
   sessionWaitMs?: number;
+  /**
+   * Resolve true once an adapter of this parent session says hello, or false
+   * once the signal ends the wait. The daemon supplies it, and a restart
+   * starts the wait before the harness does, so a hello that comes at once
+   * still counts (issue #860).
+   */
+  sessionHello?: (parentId: string, signal: AbortSignal) => Promise<boolean>;
+  /** Where Claude Code keeps its per-server MCP logs. Tests point it at a scratch directory. */
+  mcpLogRoot?: string;
 }
 
 /** What a restart produced, for the reply and the log line. */
@@ -274,6 +285,10 @@ export interface RestartOutcome {
   host?: string;
   /** What became of the nudge, in the words the reply gives after the nudge's text. Absent when the restart sent none. */
   nudge?: string;
+  /** The wait for Claude Code's cached failure of a plugin channel to end, when the restart waited one out (issue #860). */
+  pluginWait?: { server: string; failedAt: string; waitedMs: number };
+  /** Whether the session's Bellwether adapter said hello after the start. Absent when the restart could not watch for it. */
+  channel?: { connected: true; retried?: string } | { connected: false; missing: ChannelMissing };
 }
 
 /** What a restart names: a child of a registry, a parent session, or a live agent no registry holds. */
@@ -614,6 +629,14 @@ export interface RestartOptions {
   replyBy?: number;
   /** The message id a parent session's notice goes under, which the wait for its hello names. Set by restartParent. */
   noticeId?: string;
+  /**
+   * Wait out Claude Code's cached failure of a plugin channel the launch
+   * loads, for a deferred act that no caller waits on. Without it, an open
+   * window refuses the restart before anything closes (issue #860).
+   */
+  waitForPlugins?: boolean;
+  /** Set on the one start again after Claude Code skipped Bellwether's server for a cached failure: when that window ends, and what the first start saw. */
+  channelRetry?: { notBefore: number; firstPane: string; error: string };
 }
 
 /**
@@ -1951,6 +1974,94 @@ function sessionAsChild(record: ParentRecord): { parent: ParentRecord; child: Ch
 }
 
 
+/** The name Claude Code gives Bellwether's own plugin server. */
+const BELLWETHER_PLUGIN_SERVER = 'plugin:bellwether:bellwether';
+
+/** The margin past the end of Claude Code's window before a start, so no clock difference puts the start inside it. */
+const PLUGIN_CLEAR_MARGIN_MS = 2_000;
+
+/** Whether a launch loads Bellwether's own plugin channel, the one whose hello a restart waits for. */
+function loadsBellwetherPlugin(channels: readonly string[]): boolean {
+  return channels.some((entry) => entry.startsWith('plugin:bellwether@'));
+}
+
+/** Why Claude Code would skip a plugin server at a start now, in the words a reply and a log give. */
+function pluginFailureWords(failure: PluginFailure): string {
+  return `Claude Code skips ${failure.server} at a start until ${failure.clearAt}, because a try of it failed at ${failure.failedAt} (${failure.error.replace(/[.\s]+$/, '')}, logged in ${failure.file})`;
+}
+
+/** Resolve after `ms`, or reject once the signal ends the wait. */
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('aborted'));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    const stop = (): void => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/** The promise's value, or undefined once `ms` passes first. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Wait until Claude Code tries every plugin channel a launch loads, when some
+ * process on this machine failed one of them within the last 15 minutes. A
+ * start inside that window skips the server, and the session never connects
+ * it (issue #860). A deferred act waits, and a call whose caller waits on the
+ * reply is refused before anything closes, with the time to try again.
+ */
+async function waitOutPluginCache(sessionId: string, channels: readonly string[], hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome['pluginWait']> {
+  // Only a Claude Code launch names `plugin:` entries, so another harness finds no server here.
+  const now = Date.now();
+  const failure = pluginCacheWindow(channels, now, hooks.mcpLogRoot ? { root: hooks.mcpLogRoot } : {});
+  const notBefore = options.channelRetry?.notBefore ?? 0;
+  const until = Math.max(failure ? Date.parse(failure.clearAt) : 0, notBefore);
+  if (until <= now) return undefined;
+  const why = failure && Date.parse(failure.clearAt) >= notBefore
+    ? pluginFailureWords(failure)
+    : `Claude Code skipped ${BELLWETHER_PLUGIN_SERVER} at the start in pane ${options.channelRetry?.firstPane} (${options.channelRetry?.error.replace(/[.\s]+$/, '')}), and that cached failure holds until ${new Date(notBefore).toISOString()}`;
+  if (!options.waitForPlugins) {
+    throw new RestartRefused(`session ${sessionId} was not restarted, and nothing was closed: ${why}. A start before then brings the session back without that channel. Restart it after ${new Date(until).toISOString()}, or have the session restart itself, which waits for that time.`);
+  }
+  hooks.log?.(`restart of session ${sessionId} waits until ${new Date(until).toISOString()}: ${why}`);
+  const ms = until - now + PLUGIN_CLEAR_MARGIN_MS;
+  // A request on the record waits with this bound now, so doctor's request line reads the wait rather than a bound the turn's wait already spent.
+  mutateParent(sessionId, (parentRecord) => {
+    const paneId = parentRecord.restartWait?.paneId ?? parentRecord.paneId;
+    if (parentRecord.restartRequestedAt && paneId) restartArmed(parentRecord, { paneId, until: new Date(now + ms + RESTART_DEFER_MS).toISOString() });
+  });
+  try {
+    await pause(ms, hooks.signal);
+  } catch {
+    throw new RestartRefused(`the restart of session ${sessionId} stopped while it waited for Claude Code's cached plugin failure to end, and nothing was closed: ${why}.`);
+  }
+  const server = failure && Date.parse(failure.clearAt) >= notBefore ? failure.server : BELLWETHER_PLUGIN_SERVER;
+  const failedAt = failure && Date.parse(failure.clearAt) >= notBefore ? failure.failedAt : new Date(notBefore - PLUGIN_FAILURE_WINDOW_MS).toISOString();
+  return { server, failedAt, waitedMs: ms };
+}
+
+/** What a restart reply adds about Claude Code's plugin cache and the session's Bellwether channel (issue #860). */
+export function channelWords(outcome: Pick<RestartOutcome, 'pluginWait' | 'channel'>): string {
+  const waited = outcome.pluginWait ? `\nThe restart first waited ${secondsWords(outcome.pluginWait.waitedMs)}, because Claude Code skips ${outcome.pluginWait.server} at a start for 15 minutes after the try that failed at ${outcome.pluginWait.failedAt}.` : '';
+  if (!outcome.channel) return waited;
+  if (outcome.channel.connected) return `${waited}${outcome.channel.retried ? `\n${outcome.channel.retried}` : ''}`;
+  const missing = outcome.channel.missing;
+  const again = missing.clearAt ? ` Restart it again after ${missing.clearAt}, when Claude Code tries that server again.` : ' Restart it again once the cause is gone.';
+  return `${waited}\nThe session came back without its Bellwether channel: ${missing.server}: ${missing.error.replace(/[.\s]+$/, '')}. Bellwether keeps every event and message for it until an adapter of the session says hello, and bellwether doctor names it.${again}`;
+}
+
 /**
  * Restart a parent session in place: close the pane its record names, then
  * start the same harness on the same session in a new tab. The daemon keeps
@@ -2058,6 +2169,11 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // label names the tab and the name goes to the agent. A person may rename a
   // tab to anything, and a restart must never fail on that (2026-12-07).
   const agentName = agentNameFor(live?.name, label, fallbackSessionLabel(record));
+  // Claude Code skips a plugin server at a start for 15 minutes after any
+  // process on this machine failed it, and a session that skipped
+  // Bellwether's never hears from it. The wait comes before the wait for a
+  // turn end, so the turn it waits for is the last one before the quit (issue #860).
+  const pluginWait = await waitOutPluginCache(record.id, parentChannels(record, options.change ?? {}).channels, hooks, options);
   let waitedMs: number | undefined;
   if (options.wait && live) {
     const wait = await waitForTurnEnd(client, label, { paneId: live.paneId, tabId: live.tabId }, { timeoutMs: options.waitTimeoutMs ?? hooks.waitTimeoutMs ?? RESTART_WAIT_MS, signal: hooks.signal });
@@ -2182,6 +2298,14 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     }
   }
 
+  // The wait for the new session's hello starts before its harness, so a hello
+  // that comes at once still counts, and the transcript is read from where it
+  // stands now, so only what this start wrote can name a skipped server (issue #860).
+  const helloWatch = new AbortController();
+  const hello = hooks.sessionHello && loadsBellwetherPlugin(launched.channels) ? hooks.sessionHello(record.id, helloWatch.signal) : undefined;
+  const transcriptFile = hello && record.cwd ? claudeTranscriptPath(plan.session, record.cwd) : undefined;
+  const transcriptBefore = transcriptFile ? readAppended(transcriptFile, undefined, { tail: 0 })?.cursor : undefined;
+
   // The harness starts only now, so one process holds the session at a time.
   let startup: StartupWatch | undefined;
   try {
@@ -2208,6 +2332,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     }
   } catch (error) {
     startup?.close();
+    helloWatch.abort();
     if (opened) await undoChildTab(client, opened);
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
@@ -2246,11 +2371,45 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     else delete parentRecord.channelPlan;
     restartAnswered(parentRecord, at);
     delete parentRecord.restartFailed;
+    delete parentRecord.channelMissing;
   });
   hooks.log?.(`restart session ${record.id}: ${inPlace ? `kept pane ${oldPane}` : `${oldPane ? `closed ${oldPane}, ` : ''}opened ${newPane}`} on ${plan.sessionValue}, ${!agent.named ? 'herdr has named no session for the new pane yet' : matched ? 'the session matched' : 'herdr reported another session'}`);
   logRestart({ outcome: 'restarted', target: 'parent', parent: record.id, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: plan.session, ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
+  let channel: RestartOutcome['channel'];
+  if (hello) {
+    const waitMs = hooks.sessionWaitMs ?? BRIEF_SESSION_WAIT_MS;
+    const said = await within(hello, waitMs);
+    helloWatch.abort();
+    if (said) {
+      channel = { connected: true, ...(options.channelRetry ? { retried: `Claude Code skipped Bellwether's server at the first start, in pane ${options.channelRetry.firstPane} (${options.channelRetry.error.replace(/[.\s]+$/, '')}), so Bellwether waited for that cached failure to end and started the session again, and its adapter said hello.` } : {}) };
+    } else {
+      const lines = transcriptFile ? (readAppended(transcriptFile, transcriptBefore)?.lines ?? []) : [];
+      const skipped = skippedServers(lines).find((server) => server.name.startsWith('plugin:bellwether:'));
+      const clearAt = skipped?.cached ? Date.parse(skipped.at ?? at) + PLUGIN_FAILURE_WINDOW_MS : undefined;
+      if (skipped && clearAt !== undefined) logRestart({ outcome: 'channel-skipped', target: 'parent', parent: record.id, newPane, session: plan.session, error: skipped.error });
+      // A deferred act starts the session once more after the window, and
+      // only once, so a cause that outlives it ends on the record instead.
+      if (skipped && clearAt !== undefined && options.waitForPlugins && !options.channelRetry) {
+        hooks.log?.(`restart of session ${record.id}: Claude Code skipped ${skipped.name} in pane ${newPane} (${skipped.error}), so the restart starts the session again after ${new Date(clearAt).toISOString()}`);
+        return restartParentLocked(client, parentId, act, { ...options, wait: true, paneGone: false, channelRetry: { notBefore: clearAt, firstPane: newPane, error: skipped.error } });
+      }
+      const missing: ChannelMissing = {
+        at: new Date().toISOString(),
+        pane: newPane,
+        server: skipped?.name ?? BELLWETHER_PLUGIN_SERVER,
+        error: skipped ? `Claude Code lists it as failed: ${skipped.error}` : `no Bellwether adapter of the session said hello within ${secondsWords(waitMs)}, and its transcript lists no failed Bellwether server`,
+        ...(clearAt !== undefined ? { clearAt: new Date(clearAt).toISOString() } : {}),
+      };
+      mutateParent(record.id, (parentRecord) => {
+        parentRecord.channelMissing = missing;
+      });
+      hooks.log?.(`restart of session ${record.id}: the session came back in pane ${newPane} without its Bellwether channel: ${missing.server}: ${missing.error}`);
+      logRestart({ outcome: 'channel-missing', target: 'parent', parent: record.id, newPane, session: plan.session, server: missing.server, error: missing.error, ...(missing.clearAt ? { clearAt: missing.clearAt } : {}) });
+      channel = { connected: false, missing };
+    }
+  }
   const landed = opened?.workspaceId ?? workspaceNow;
-  return { target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(changed ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
+  return { ...(pluginWait ? { pluginWait } : {}), ...(channel ? { channel } : {}), target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(changed ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /**
@@ -2518,7 +2677,7 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     const where = outcome.samePane ? `kept ${paneWords(outcome)}` : `${outcome.oldPane ? `closed pane ${outcome.oldPane}, ` : ''}started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
     const started = outcome.samePane ? ` and started ${outcome.kind} there` : '';
-    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${channelWords(outcome)}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (changing) throw new RestartRefused(`via, model, key_file, provider, reads, add_channels and remove_channels change how a session starts, and pane ${resolved.pane.paneId} holds no session a Bellwether registry names. Drop them, or name a child or a parent session.`);
   const pane = resolved.pane;
@@ -2761,8 +2920,10 @@ async function deferredParentRestart(client: HerdrClient, parentId: string, pane
     const waiting = readParent(parentId);
     if (!waiting?.restartRequestedAt) return;
     try {
-      const outcome = await restartParent(client, parentId, hooks, { ...(waiting.restartRoute ? { change: waiting.restartRoute } : {}), ...requestedNudge(waiting) });
+      const outcome = await restartParent(client, parentId, hooks, { ...(waiting.restartRoute ? { change: waiting.restartRoute } : {}), ...requestedNudge(waiting), waitForPlugins: true });
       if (outcome.nudge) hooks.log?.(`deferred restart of session ${parentId}: nudge: ${outcome.nudge}`);
+      const said = channelWords(outcome).trim();
+      if (said) hooks.log?.(`deferred restart of session ${parentId}: ${said.replace(/\n/g, ' ')}`);
     } catch (error) {
       const message = (error as Error).message;
       hooks.log?.(`deferred restart of session ${parentId} failed: ${message}`);

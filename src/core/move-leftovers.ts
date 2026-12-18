@@ -11,6 +11,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { adoptedCloseNote } from './adopted-pane.ts';
 import { locateTranscript } from './harnesses/index.ts';
 import { bellwetherHome } from './paths.ts';
 import { realRetireOps, workChecks, type RetireOps } from './retire.ts';
@@ -358,17 +359,25 @@ export async function findLeftBehind(request: LeftBehindRequest, ops: RetireOps 
   return Array.isArray(jobs) ? { jobs, worktrees } : { jobs: [], jobsUnknown: jobs.unknown, worktrees };
 }
 
-/** One line per thing the move would leave behind on `source`, for a refusal or a reply. */
-export function leftBehindLines(childName: string, source: string, left: LeftBehind | undefined, bellwetherVersion?: string): string[] {
+/**
+ * One line per thing the move would leave behind on `source`, for a refusal
+ * or a reply. `adopted` names the pane of a child Bellwether adopted, which
+ * the crossing closes alone: each line then says that the close ends what it
+ * finds in the pane's tree, and how the rest of the pane's tab fares
+ * (issue #858).
+ */
+export function leftBehindLines(childName: string, source: string, left: LeftBehind | undefined, bellwetherVersion?: string, adopted?: { paneId: string; stayed?: number }): string[] {
+  const closes = adopted ? ` Closing pane ${adopted.paneId}, which Bellwether did not open, ends what runs beside the harness with it too. ${adoptedCloseNote(adopted.paneId, adopted.stayed)}` : '';
   if (!left) {
-    return [`Bellwether on ${source}${bellwetherVersion ? ` (${bellwetherVersion})` : ''} predates the check for work a move leaves behind, so it cannot say whether ${childName} runs background jobs or holds unpushed work there. Update Bellwether on ${source}, or pass accept_loss to move ${childName} anyway.`];
+    return [`Bellwether on ${source}${bellwetherVersion ? ` (${bellwetherVersion})` : ''} predates the check for work a move leaves behind, so it cannot say whether ${childName} runs background jobs or holds unpushed work there. Update Bellwether on ${source}, or pass accept_loss to move ${childName} anyway.${closes}`];
   }
   const lines: string[] = [];
   if (left.jobs.length) {
     const named = left.jobs.map((job) => `process ${job.pid} (\`${job.command}\`)`).join(', ');
-    lines.push(`${childName} runs ${left.jobs.length === 1 ? 'a background job' : `${left.jobs.length} background jobs`} on ${source}: ${named}. A move closes the session there, which ends ${left.jobs.length === 1 ? 'that job' : 'those jobs'}, and the session on the other machine would wait for a result that never comes. Let a job finish, or stop it, before the move. A watch such as \`gh monitor\` never finishes on its own: stop it, and arm it again from the other machine after the move. Or pass accept_loss to move anyway.`);
+    const one = left.jobs.length === 1;
+    lines.push(`${childName} runs ${one ? 'a background job' : `${left.jobs.length} background jobs`} on ${source}: ${named}. A move closes the session there, which ends ${one ? 'that job' : 'those jobs'}, and the session on the other machine would wait for a result that never comes. Let a job finish, or stop it, before the move. A watch such as \`gh monitor\` never finishes on its own: stop it, and arm it again from the other machine after the move. Or pass accept_loss to move anyway.${adopted ? ` Closing pane ${adopted.paneId}, which Bellwether did not open, ends ${one ? 'that process' : 'those processes'} with it too. ${adoptedCloseNote(adopted.paneId, adopted.stayed)}` : ''}`);
   }
-  if (left.jobsUnknown) lines.push(`Bellwether cannot tell whether ${childName} runs background jobs on ${source}: ${left.jobsUnknown}. Pass accept_loss to move it anyway.`);
+  if (left.jobsUnknown) lines.push(`Bellwether cannot tell whether ${childName} runs background jobs on ${source}: ${left.jobsUnknown}. Pass accept_loss to move it anyway.${closes}`);
   for (const entry of left.worktrees) {
     lines.push(`${childName} worked in the worktree ${entry.worktree}${entry.branch ? ` on branch ${entry.branch}` : ''} on ${source}, where ${entry.risks.join('; ')}. A move carries the session and not the worktree, so that work would stay on ${source}. Commit the changes, apply or drop the stash, and push the branch before the move, or pass accept_loss to move anyway.`);
   }

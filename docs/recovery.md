@@ -123,6 +123,33 @@ The daemon refuses a restart when:
 
 By default the wait lasts 30 seconds, and `wait_seconds` raises it. It stays under 45 seconds so the call still answers inside the client's own timeout. One lock per target spans the wait and the restart, so two callers produce one restart. That second caller gets a refusal that reports the process that holds the lock.
 
+### The nudge after a restart
+
+A session that comes back reads `You were restarted. Please continue.` in its own session. It carries on with its work and does not wait at its prompt for a message.
+
+A child receives this nudge the way `agent_send` delivers a message: through the new session's channel or extension, once that adapter connects. Bellwether never types it into the pane. A child whose new session has not connected by the end of the wait keeps the nudge on its record, and its next connection takes it.
+
+A harness with no session path, such as Codex, gets the nudge typed into its pane, after the same checks `agent_send` makes. A parent session takes the nudge in the notice its next connection reads, after any line about a launch the restart changed. So one message covers both.
+
+Pass `nudge: false` to restart a session without a nudge. Pass `nudge_text` to give it other words, such as the next step it should take. From a shell, `bellwether restart TARGET --no-nudge` and `--nudge-text TEXT` do the same.
+
+The reply ends with a `Nudge` line that says whether the session took it, in the words `agent_send` uses. A session that restarts itself gets its reply before the act runs, so that reply says the nudge will follow. The request keeps the choice on its record, so a daemon that arms the request again sends what the caller asked for.
+
+A pane outside every registry doesn't get a nudge. Bellwether has no connection to its adapter there, and it never types into a pane it did not start. The reply says so.
+
+### A restart and Claude Code's plugin failure cache
+
+When a plugin MCP server fails to connect, Claude Code records the failure for the whole machine, and for 15 minutes every Claude Code process that starts skips that server ([#860](https://github.com/elecnix/bellwether/issues/860)). A session that skipped Bellwether's plugin at its start never connects it later. It works on without a channel, and the daemon keeps every event and message for it until an adapter of the session says hello.
+
+A headless `claude -p` run is the usual cause: one that starts with a `PATH` lacking `node` or `bun` fails every plugin server it loads, and the failure holds for every other session on the machine. So a restart of a Claude Code session reads Claude Code's MCP logs before it quits the harness. Claude Code logs every try of a server in a file of its own, under `~/Library/Caches/claude-cli-nodejs` on macOS and `~/.cache/claude-cli-nodejs` on Linux, and a failed try records `Connection failed` with its error, such as `Executable not found in $PATH`. When a plugin channel the new launch loads failed to connect within the last 15 minutes:
+
+- a session that restarts itself waits until 15 minutes after that failure, then quits and starts. Its harness keeps working through the wait.
+- Bellwether refuses a restart that a caller waits on, such as `agent_restart` on another session or `bellwether restart`, before any key. The refusal gives the server, the failure, its log and the time to try again.
+
+After the start, the restart waits for the session's Bellwether adapter to say hello. Without a hello, it reads the session's transcript, where Claude Code lists each server it failed. When a session that restarted itself lost Bellwether's server to a cached failure, Bellwether starts it once more after that window. Any other cause, or a second miss, goes on the session's record as `channelMissing`, and the reply gives the server and Claude Code's error.
+
+`bellwether doctor` prints a `fail  channel:` line for each session left that way, with the time Claude Code tries the server again. `bellwether restart` then restores its channel and its kept events.
+
 ## A session that herdr moved
 
 herdr reports a session's pane by session id, and the record keeps what herdr reports. That is not the pane an adapter names when it says hello: the adapter reads its pane from the environment herdr set when the harness started, so a session herdr moved goes on naming the pane it left.
@@ -225,7 +252,7 @@ The removal runs `git worktree remove` without `--force`, so git itself refuses 
 
 Bellwether leaves a child it holds by adoption, a detached HEAD and any main worktree in place. A worktree on another machine goes through the daemon there, on the parent's request, after the same checks on that machine, as [Retiring a child there](remote-machines.md#retiring-a-child-there) describes. That section also covers the worktree a moved child left on the parent's machine. A worktree counts as main when its git directory is the repository itself, when git lists it first, when it has the default branch checked out, or when its name is `main` or `master`.
 
-An adopted child that a resume brought back runs in a harness Bellwether started, so retirement treats it as a started child ([Adopted sessions](tools.md#adopted-sessions)).
+An adopted child that a resume brought back runs in a harness Bellwether started, so retirement treats it as a started child ([Adopted sessions](adopted-sessions.md)).
 
 `agent_stop` waits up to 10 seconds for the cleanup, and its reply ends with one line about the worktree:
 

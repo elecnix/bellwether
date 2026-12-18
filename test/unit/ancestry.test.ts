@@ -154,7 +154,7 @@ test('an open child no running service watches is neither alive nor dead', () =>
 
 /**
  * The contract: another program reads these names. Renaming one, or adding
- * one without documenting it in docs/tools.md, fails here first.
+ * one without documenting it in docs/agent-tree.md, fails here first.
  */
 test('the JSON fields are the documented contract', () => {
   const answer: AncestryAnswer = ancestry('claude:claude-leaf-session', threeLevels({ exitedAt: T2 }), live);

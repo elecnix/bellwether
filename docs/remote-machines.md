@@ -133,7 +133,7 @@ An adopted child on that machine can call `parent_report` when its session loade
 
 The adapter in the session already has a connection open to the daemon there. That daemon gives the adapter `parent_report` once the claim arrives. It then keeps each report from that session under the adoption's child id in its relay outbox. A message from `agent_send` crosses to that session over the relay when its adapter takes messages, and that machine runs Bellwether 0.1.8 or later.
 
-The parent's daemon collects it over the same connection as a report from a spawned child. A session that didn't load a Bellwether adapter can't report, and the `agent_adopt` reply says which kind of session the parent adopted. [tools.md](tools.md#adopted-sessions) covers both kinds, on this machine and on another.
+The parent's daemon collects it over the same connection as a report from a spawned child. A session that didn't load a Bellwether adapter can't report, and the `agent_adopt` reply says which kind of session the parent adopted. [Adopted sessions](adopted-sessions.md) covers both kinds, on this machine and on another.
 
 When the child's pane closes, the watcher runs `bellwether relay-cleanup` there, which removes the adoption.
 
@@ -238,7 +238,7 @@ Each answer starts with `Not this machine's child` and the parent's id, then giv
 - Waiting, when no connection from the parent's daemon is open: the child keeps running where it is. The request stays on disk under `teleportRequest` on the child's relay record, and `bellwether doctor` on that machine prints a `warn` line until the parent's daemon collects it.
 - An older Bellwether on the parent's machine takes the request as a `needs-input` report, and nothing moves. The answer tells the child to ask its parent.
 
-Its own machine refuses an adopted child's request, and nothing crosses.
+An adopted child asks for its own teleport like any child. The checks on its source pane run on that machine when the crossing fires ([teleporting.md](teleporting.md#an-adopted-child)).
 
 ## Connection state
 

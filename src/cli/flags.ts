@@ -7,6 +7,9 @@ export interface Flags {
   [key: string]: string | number | boolean | string[] | undefined;
 }
 
+/** The flags that take no value, whatever word follows them. */
+const NO_VALUE = new Set(['json', 'no-nudge']);
+
 export function parseArgs(argv: string[]): { positional: string[]; flags: Flags } {
   const positional: string[] = [];
   const flags: Flags = {};
@@ -28,8 +31,9 @@ export function parseArgs(argv: string[]): { positional: string[]; flags: Flags 
       index += 1;
       continue;
     }
-    // --json takes no value, so the word after it stays positional, as in `ancestry --json claude:<id>`.
-    if (next === undefined || next.startsWith('--') || key === 'json') {
+    // --json and --no-nudge take no value, so the word after either stays
+    // positional, as in `ancestry --json claude:<id>` and `restart --no-nudge worker`.
+    if (next === undefined || next.startsWith('--') || NO_VALUE.has(key)) {
       flags[key] = true;
       continue;
     }
@@ -93,5 +97,26 @@ export function spawnToolInput(flags: Flags): Record<string, unknown> {
     workspace: str(flags, 'workspace'),
     workspace_label: str(flags, 'workspace-label'),
     args: harnessArgs(flags),
+  };
+}
+
+/**
+ * The tool call `bellwether restart` makes, from the words after the verb and
+ * its flags. The nudge is the tool's default, so the call names it only to
+ * turn it off with `--no-nudge` or to give other words with `--nudge-text`.
+ */
+export function restartToolInput(positional: string[], flags: Flags): Record<string, unknown> {
+  const target = positional[0];
+  if (!target) throw new Error('restart needs a target: a child name, id or pane, or a session id');
+  // One entry per word of the flag, and a comma-separated list is the same thing.
+  const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+  const text = flags['nudge-text'];
+  if (text === true) throw new Error('--nudge-text needs the words the restarted session reads');
+  return {
+    target,
+    ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}),
+    ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}),
+    ...(flags['no-nudge'] === true ? { nudge: false } : {}),
+    ...(typeof text === 'string' ? { nudge_text: text } : {}),
   };
 }

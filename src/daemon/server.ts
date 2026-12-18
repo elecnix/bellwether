@@ -662,6 +662,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const settle of waiting ?? []) settle(at);
   };
   const arrivals = new Map<string, Set<() => void>>();
+  // A restart waits on these for the session it brought back to take the notice that carries its nudge.
+  const noticeWaits = new Map<string, (answer: InboxAnswer) => void>();
+  // A restart waits for its session's hello, keyed by the parent record (issue #860).
+  const helloWaits = new Map<string, Set<() => void>>();
 
   /**
    * The child a connected session is: the child id its start gave it, or,
@@ -1583,11 +1587,78 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const record = readParent(parentId);
     const text = record ? restartNoticeFor(record) : undefined;
     if (!text || !socket.writable) return;
-    const message = { id: `rt_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text, at: new Date().toISOString() };
+    const id = record?.restartNotice?.id ?? `rt_${crypto.randomBytes(4).toString('hex')}`;
+    const message = { id, from: 'Bellwether', text, at: new Date().toISOString() };
+    // A restart that waits for this session to take its nudge hears the
+    // adapter's answer, as agent_send hears a child's.
+    const waiting = noticeWaits.get(id);
+    if (waiting) {
+      const timer = setTimeout(() => {
+        inboxWaits.delete(id);
+        waiting({ delivered: true, via: 'session', unanswered: `its session had not answered within ${Math.round(messageAckMs / 100) / 10} s` });
+      }, messageAckMs);
+      timer.unref?.();
+      inboxWaits.set(id, {
+        socket,
+        settle: (answer) => {
+          clearTimeout(timer);
+          inboxWaits.delete(id);
+          waiting(answer);
+        },
+      });
+    }
     socket.write(formatReply({ type: 'message', message }));
     restartNoticeTold(parentId);
-    log(`told session ${parentId} what its restart changed`);
+    log(`told session ${parentId} what its restart changed${record?.restartNotice?.id ? ', with its nudge' : ''}`);
   };
+
+  /**
+   * Wait for a restarted session's hello to push the notice with this id, and
+   * resolve with the adapter's answer, or with undefined once the signal ends
+   * the wait. A restart starts the wait before the harness, so a hello that
+   * comes at once is not missed.
+   */
+  const noticeTold = (noticeId: string, signal: AbortSignal): Promise<InboxAnswer | undefined> =>
+    new Promise<InboxAnswer | undefined>((resolve) => {
+      if (signal.aborted) return resolve(undefined);
+      const ended = (): void => {
+        noticeWaits.delete(noticeId);
+        resolve(undefined);
+      };
+      noticeWaits.set(noticeId, (answer) => {
+        noticeWaits.delete(noticeId);
+        signal.removeEventListener('abort', ended);
+        resolve(answer);
+      });
+      signal.addEventListener('abort', ended, { once: true });
+    });
+
+  /**
+   * Resolve true once an adapter of this parent session says hello, or false
+   * once the signal ends the wait. A restart starts the wait before the
+   * harness, so a hello that comes at once still counts (issue #860).
+   */
+  const sessionHello = (parentId: string, signal: AbortSignal): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const waits = helloWaits.get(parentId) ?? new Set<() => void>();
+      helloWaits.set(parentId, waits);
+      const forget = (): void => {
+        waits.delete(said);
+        if (!waits.size) helloWaits.delete(parentId);
+      };
+      const said = (): void => {
+        forget();
+        signal.removeEventListener('abort', ended);
+        resolve(true);
+      };
+      const ended = (): void => {
+        forget();
+        resolve(false);
+      };
+      waits.add(said);
+      signal.addEventListener('abort', ended, { once: true });
+    });
 
   const serviceFor = (parent: ParentHello): Session => {
     const id = parentIdOf(parent);
@@ -1628,6 +1699,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      noticeTold,
+      sessionWaitMs,
+      sessionHello,
       // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
       peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at, askedAt: answer.peer.askedAt }, answer.text, answer.toName),
       sessionGateway: paneGateway,
@@ -2006,7 +2080,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (typeof args['child'] === 'string' && args['child'].trim()) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
-    if (record.adopted) return `${record.name} is an adopted child: Bellwether did not start it, so a teleport of it would close a pane it did not open, and the session cannot ask for that on its own behalf. Its parent can teleport it with close_adopted. Nothing was recorded.`;
+    // An adopted session asks for its own teleport as any child does. Its
+    // parent's daemon closes the pane Bellwether did not open only behind the
+    // checks in adopted-pane.ts, or stalls the request with the reason
+    // (issue #858).
     const field = (name: string): string | undefined => (typeof args[name] === 'string' && (args[name] as string).trim() ? (args[name] as string).trim() : undefined);
     const machine = field('machine');
     const cwd = field('cwd');
@@ -3338,6 +3415,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const set = subscribers.get(session.parentId) ?? new Set<net.Socket>();
         set.add(socket);
         subscribers.set(session.parentId, set);
+        // Only a harness's adapter offers the session tools; a shell's `bellwether` command says hello too, and offers none.
+        if (request.parent.accepts?.includes('tools')) for (const said of [...(helloWaits.get(session.parentId) ?? [])]) said();
         const tools = sessionTools(request.parent);
         attached.set(socket, { parentId: session.parentId, parent: request.parent, client: request.client, ...(request.build ? { build: request.build } : {}), protocol: request.protocol, connectedAt: new Date(now()).toISOString(), tools: JSON.stringify(tools) });
         // The session that just said hello is part of the topology an observer sees (issue #332).

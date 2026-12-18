@@ -28,7 +28,7 @@ import { rosterDue, rosterOf, type RosterChild } from '../core/roster.ts';
 import type { CallerIdentity, OutboxEntry } from '../core/types.ts';
 import type { ParentHello } from './protocol.ts';
 import type { RelayLinks } from './relay-links.ts';
-import type { Inbox } from '../core/send.ts';
+import type { Inbox, InboxAnswer } from '../core/send.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
 import type { HolderCheck } from '../core/dead-holder.ts';
 import type { RelayRetireAsk } from '../core/retire.ts';
@@ -144,6 +144,12 @@ export interface ServiceDeps {
   activity?: ActivityBook;
   /** This machine's relay outbox, for a depth request this session forwards to its parent on another machine (issue #843). */
   depthUpstream?: DepthUpstream;
+  /** Wait for a restarted session's hello to push the notice that carries its nudge, and hear the session's answer. */
+  noticeTold?: (noticeId: string, signal: AbortSignal) => Promise<InboxAnswer | undefined>;
+  /** How long the daemon waits for a just-started session to connect, which a restart's nudge waits as well. */
+  sessionWaitMs?: number;
+  /** Wait for an adapter of a restarted session to say hello, which tells a restart the session's channel came back (issue #860). */
+  sessionHello?: (parentId: string, signal: AbortSignal) => Promise<boolean>;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -209,6 +215,12 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   const restartJobs = new Map<string, Promise<void>>();
   const restart: RestartHooks = {
     signal: restartStop.signal,
+    // A restarted session's nudge goes the way agent_send's message does, so an act armed again after a daemon stopped sends it too.
+    ...(deps.inbox ? { inbox: deps.inbox } : {}),
+    herdrFor: clientFor,
+    ...(deps.noticeTold ? { noticeTold: deps.noticeTold } : {}),
+    ...(deps.sessionWaitMs !== undefined ? { sessionWaitMs: deps.sessionWaitMs } : {}),
+    ...(deps.sessionHello ? { sessionHello: deps.sessionHello } : {}),
     reset: (childId) => watcher.reset(childId),
     hold: (held) => {
       if (holding === held) return;

@@ -4,7 +4,7 @@
 // already holds: the registry, the sessions connected to it, and the parents
 // whose children it watches. It keeps no state of its own.
 //
-// The answer is a published interface (docs/tools.md, "The agent tree"). A
+// The answer is a published interface (docs/agent-tree.md, "The agent tree"). A
 // field keeps its name and meaning; a change that would break a reader bumps
 // ANCESTRY_SCHEMA. test/unit/ancestry.test.ts fails on a renamed field.
 import path from 'node:path';

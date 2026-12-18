@@ -303,6 +303,7 @@ export function machineName(host: string): string {
  *   place       the child is already there
  *   state       it is working, blocked or not running
  *   inflight    another move holds it
+ *   pane        a pane Bellwether adopted, which the carry would close, holds more than the harness (issue #609)
  *   route       the destination does not define the route it runs on
  *   session     there is no session to carry, or no directory to carry it to
  *   probe       a machine or the harness on it could not be read
@@ -314,7 +315,7 @@ export function machineName(host: string): string {
  *   watches     watches the child owns on the source
  *   workflows   workflows the child owns, which stay on their owner's machine
  */
-export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'children', 'watches', 'workflows'] as const;
+export const PREFLIGHT_ORDER = ['harness', 'authority', 'place', 'state', 'inflight', 'pane', 'route', 'session', 'probe', 'version', 'cwd', 'model', 'inbound', 'left-behind', 'children', 'watches', 'workflows'] as const;
 
 /** Which fact a refusal is about. Its place in PREFLIGHT_ORDER decides where the refusal appears. */
 export type PreflightCheck = (typeof PREFLIGHT_ORDER)[number];

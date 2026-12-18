@@ -23,6 +23,7 @@ import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { harnessStarts } from '../fixtures/fake-herdr.ts';
+import { CLAUDE_DRAFT, CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { claudeHere, dir, harness, twoMachines, type TwoMachines } from '../fixtures/two-machines.ts';
 
 const CALLER = { childId: 'child-worker', paneId: 'w1:p3' };
@@ -168,16 +169,51 @@ test('a self-teleport refused when it would run moves nothing, and the refusal g
   assert.equal(fs.existsSync(missing), false);
 });
 
-test('a parent with no pane of its own, or an adopted child, cannot teleport itself, and nothing is recorded', async (t) => {
+test('a parent with no pane of its own cannot teleport itself, and nothing is recorded', async (t) => {
   const { w, ctx, jobs, boxCwd } = await room(t);
   // A session that is not a child of anyone is a parent, and a parent's crossing needs the pane whose turn it waits for (issue #383).
   const paneless = saveParent(emptyParent('claude-code', 'sess-paneless', boxCwd)).id;
   await assert.rejects(runBellwetherTool({ ...ctx, parentId: paneless }, 'agent_teleport', { machine: 'box', cwd: boxCwd }, {}), /is in no herdr pane/);
-  const adopted = readParent(w.parentId)!;
-  saveParent({ ...adopted, children: adopted.children.map((child) => ({ ...child, origin: 'adopt' as const })) });
-  await assert.rejects(runBellwetherTool(ctx, 'agent_teleport', { machine: 'box', cwd: boxCwd }, CALLER), /worker is an adopted child/);
   assert.equal(jobs.length, 0);
   assert.equal(record(w)?.teleportRequest, undefined);
+});
+
+/** This room's child, held as adopted on this machine (issue #858). */
+function adoptChild(w: TwoMachines): void {
+  const adopted = readParent(w.parentId)!;
+  saveParent({ ...adopted, children: adopted.children.map((child) => ({ ...child, origin: 'adopt' as const })) });
+}
+
+test('an adopted child teleports itself by default once its turn ends, and its pane closes alone (issue #858)', async (t) => {
+  const { w, ctx, jobs, pushes, boxCwd } = await room(t);
+  adoptChild(w);
+  w.here.world.panes.get('w1:p3')!.screen = CLAUDE_EMPTY;
+  await runBellwetherTool(ctx, 'agent_teleport', { machine: 'box', cwd: boxCwd }, CALLER);
+  await endTurn(w);
+  await jobs[0];
+
+  const after = record(w);
+  assert.equal(after?.host, 'box', JSON.stringify({ stalled: after?.teleportStalled, request: after?.teleportRequest }));
+  assert.equal(after?.origin, 'adopt', 'the record keeps how the child came');
+  assert.equal(w.here.world.panes.has('w1:p3'), false, 'the pane Bellwether did not open was closed');
+  assert.equal(pushes.length, 1);
+  assert.match(pushes[0] ?? '', /at your own request/);
+});
+
+test("an adopted child with unsent text stalls on its source pane when its turn ends, and the reason points at its parent's call (issue #858)", async (t) => {
+  const { w, ctx, jobs, boxCwd } = await room(t);
+  adoptChild(w);
+  w.here.world.panes.get('w1:p3')!.screen = CLAUDE_DRAFT;
+  await runBellwetherTool(ctx, 'agent_teleport', { machine: 'box', cwd: boxCwd }, CALLER);
+  await endTurn(w);
+  await jobs[0];
+
+  const after = record(w);
+  assert.equal(after?.host, LOCAL_HOST);
+  assert.equal(after?.teleportRequest, undefined);
+  assert.ok(w.here.world.panes.has('w1:p3'), 'the pane stays open');
+  assert.match(after?.teleportStalled?.reason ?? '', /input box in pane w1:p3 on this machine holds text nobody sent/);
+  assert.match(after?.teleportStalled?.reason ?? '', /ask your parent to pass close_adopted: true with agent_teleport/);
 });
 
 test('a self-teleport whose daemon stopped during the wait is armed again from the record when the session reconnects, and then runs', async (t) => {

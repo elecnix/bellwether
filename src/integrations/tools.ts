@@ -37,7 +37,7 @@ import { sessionOf } from '../core/machine-config.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
-import { RESTART_DEFER_MS, RESTART_TOOL, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
+import { RESTART_DEFER_MS, RESTART_TOOL, checkNudge, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
 import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -631,10 +631,15 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // Routed by the caller's identity and the records this daemon holds.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
     const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}) };
+    // Checked before the target is read, so a contradiction closes nothing.
+    const nudge = checkNudge(args['nudge'], args['nudge_text']);
     const named = restartNamed(args);
     const remote = ctx.remote;
     const relay = remote?.restart ? (host: string, ask: Parameters<NonNullable<typeof remote.restart>>[1]) => (remote.restart as NonNullable<typeof remote.restart>)(host, ask) : undefined;
-    return runAgentRestart(ctx.client, ctx.parentId, caller, { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}) }, named.target, typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change, named.childOnly);
+    // The nudge goes through the door agent_send's message takes, into the child's own session, and to the herdr of the machine it runs on.
+    const inbox = ctx.restart?.inbox ?? ctx.inbox;
+    const hooks: RestartHooks = { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}), ...(inbox ? { inbox } : {}), herdrFor: ctx.restart?.herdrFor ?? ((host, session) => clientFor(ctx, host, session)) };
+    return runAgentRestart(ctx.client, ctx.parentId, caller, hooks, named.target, typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change, named.childOnly, nudge);
   }
 
   // Without child the call moves the caller, so an argument that fails to name a child never means that (issue #816).
@@ -1045,10 +1050,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       if (state === 'live' && (known.lastStatus === 'working' || known.lastStatus === 'blocked')) {
         return await deferChildTeleport(crossing, ctx.parentId, known, request, { ...(ctx.restart ?? {}) });
       }
-      const closedOwnersPane = request.closeAdopted === true && heldByAdoption(known);
       const result = await teleportChild({ ...crossing, registerRemote: registrar(ctx, record), resolveRemoteRoute: routeThere(ctx), cleanupRemote: remoteCleanup(ctx), by: record.id, requester: 'parent' }, ctx.parentId, { child: target, ...request });
-      return teleportReply(result).join('\n')
-        + (closedOwnersPane ? `\nPane ${known.paneId}, which Bellwether did not open, was closed on the machine ${result.child.name} left, as close_adopted asked.` : '');
+      return teleportReply(result).join('\n');
     } finally {
       // The child's old pane and its classifier state belong to the machine it left, or to the start that failed.
       if (known) ctx.watcher.reset(known.id);

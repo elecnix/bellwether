@@ -34,8 +34,8 @@ Standings label the rows, and the acts a parent requests label the columns. A "y
 | Standing | message | restart | resume | move | teleport | retire | free | give | watch |
 |---|---|---|---|---|---|---|---|---|---|
 | started | yes | yes | yes | yes | yes | yes | yes | yes | yes |
-| adopted | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | yes (11) | no (10) |
-| claimed | yes | yes (1) | yes | no (2) | no (3) | no (4) | yes (5) | yes (11) | no (10) |
+| adopted | yes | yes (1) | yes | no (2) | yes (3) | no (4) | yes (5) | yes (11) | no (10) |
+| claimed | yes | yes (1) | yes | no (2) | yes (3) | no (4) | yes (5) | yes (11) | no (10) |
 | stale | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row | as its holding row |
 | unconfirmed | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) | no (6) |
 | contested | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) | no (7) |
@@ -48,7 +48,7 @@ The reasons:
 
 2. A move closes the pane it leaves, and Bellwether closes only panes it started.
 
-3. The parent's record and the daemon that runs the pane can disagree, and a teleport would carry that disagreement to the destination ([#219](https://github.com/elecnix/bellwether/issues/219)).
+3. A teleport of an adopted or claimed child closes only its source pane, after the copy at the destination passes verification and the checks in `src/core/adopted-pane.ts` pass ([#858](https://github.com/elecnix/bellwether/issues/858)). Those checks require the pane to run the child's session and the harness to be its foreground program. They also refuse an input box with unsent text, and a pane whose tree holds another process beside the harness and its servers. Each refusal specifies the check it failed, and a flag lifts only what the teleport's own reply quotes.
 
 4. Bellwether never removes the worktree of a child it did not start.
 

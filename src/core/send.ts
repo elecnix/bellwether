@@ -166,6 +166,14 @@ export interface MessageInput {
   /** Wait for a just-started child's session to connect, as a brief does, for a message that is not a brief. */
   awaitSession?: boolean;
   /**
+   * With `awaitSession`: keep the message for the session's next hello when it
+   * has not connected by the end of the wait, rather than typing it, as a
+   * brief does (issue #459). A restart's nudge asks for this, because a pane
+   * still drawing its startup screen takes keystrokes for a banner. A harness
+   * with no session path still takes the typed path.
+   */
+  hold?: boolean;
+  /**
    * Type the message into the pane instead of pushing it to the session's
    * channel. A start whose channel copies went unread uses this as its last
    * resort: Claude Code gates channel notifications on a feature flag read at
@@ -234,6 +242,11 @@ const VIA_LABEL: Record<string, string> = {
   'pi-message': 'Bellwether pi extension',
 };
 
+/** The adapter a session's acknowledgement names, in the words a reply uses. */
+export function adapterLabel(via: string | undefined): string {
+  return VIA_LABEL[via ?? ''] ?? (via || 'adapter');
+}
+
 /** Send a parent's message to a live child, by its session where it can, and record the path. */
 export async function messageChild(input: MessageInput): Promise<MessageOutcome> {
   const { child, parentId, text } = input;
@@ -259,7 +272,7 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
     // to keep the message for the session when it has not connected yet
     // (issue #459).
     const pushed = input.inbox(parentId, child, { id, from: input.from, text, at }, {
-      ...(input.brief || input.awaitSession ? { awaitSession: true, ...(input.brief || input.typing === false ? { hold: true } : {}) } : {}),
+      ...(input.brief || input.awaitSession ? { awaitSession: true, ...(input.brief || input.typing === false || input.hold ? { hold: true } : {}) } : {}),
       ...(input.expectIdle ? { expectIdle: true } : {}),
     }).catch((error: unknown): InboxAnswer => ({ delivered: false, reason: (error as Error).message }));
     let answer: InboxAnswer;
@@ -306,7 +319,7 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
           text: `Pushed to ${child.name}'s session as message ${id}, but ${answer.unanswered}, so nothing was typed into its pane: a session that takes it late would hold two copies. agent_list shows when its model has read it, and a session that reconnects is offered it again.`,
         };
       }
-      const label = VIA_LABEL[answer.via] ?? (answer.via || 'adapter');
+      const label = adapterLabel(answer.via);
       return {
         message,
         text: `Delivered to ${child.name}'s session as message ${id}, through its ${label}; nothing was typed into its pane.${answer.note ? ` ${answer.note}` : ''} An idle ${child.name} starts a turn on it, and a busy one takes it after the tool calls in flight, before its next model call. agent_list shows when its model has read it, and if ${child.name} exits first, the exit event says it never did.`,

@@ -104,7 +104,7 @@ When the pair came from that session, the refusal gives the session's own route.
 
 Only the pair Bellwether chose meets this refusal: the one inherited from the session, or pi's saved default. When the caller names both `provider` and `model`, it has made a decision, and the child starts bare. If a turn then fails on the key, the parent hears it as a failed turn.
 
-Instead of an idle child that looks well, the parent hears of the failure. The `idle` event names the error, and `agent_list` shows `last turn failed` ([tools.md](tools.md#a-turn-that-failed)).
+Instead of an idle child that looks well, the parent hears of the failure. The `idle` event names the error, and `agent_list` shows `last turn failed` ([events.md](events.md#a-turn-that-failed)).
 
 ## Launching a bare child
 

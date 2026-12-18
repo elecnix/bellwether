@@ -6,6 +6,7 @@
 // case counts each push. herdr records every agent.prompt, so a case knows
 // whether the brief was typed, and the child record says which path carried it.
 import { messageRead } from '../../src/core/delivery.ts';
+import { RESTART_NUDGE } from '../../src/core/restart.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -340,7 +341,7 @@ test('a resume whose session connects late holds the brief for it, and the sessi
   assert.equal(resumed?.briefs?.at(-1)?.delivery?.path, 'session');
 });
 
-test('a restart of a child whose brief its model read delivers nothing again, and types nothing', async (t) => {
+test('a restart of a child whose brief its model read offers it the restart nudge and never the brief again, and types nothing', async (t) => {
   const space = await room(t);
   const pushes: { id: string; text: string; replay: boolean; at: number }[] = [];
   space.world.onStart = (pane) => {
@@ -362,7 +363,8 @@ test('a restart of a child whose brief its model read delivers nothing again, an
   await until('the restarted pane', () => childNamed(space, 'writer')?.paneId !== child.paneId && childNamed(space, 'writer')?.paneId);
   // Give the new session time to connect and be offered anything it missed.
   await new Promise((resolve) => setTimeout(resolve, 500));
-  assert.deepEqual(pushes, [], 'the restarted session is not offered the brief its model already read');
+  // The nudge is the one message the new session reads; the brief its model already read never goes again.
+  assert.deepEqual(pushes.map((push) => push.text), [RESTART_NUDGE], 'the restarted session is offered the nudge and not the brief its model already read');
   assert.deepEqual(space.fake.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing typed into either pane');
 });
 

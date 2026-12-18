@@ -60,6 +60,7 @@
 //   restartWait           waiting,      restartRequested, restartArmed,    restartAnswered, restartStalled,
 //                         acted         restartTaken, waitStatusSeen        restartFailedEnds, restartDisarmed
 //   restartRoute          waiting       restartRequested                   restartTaken, restartAnswered, restartStalled
+//   restartNudge          waiting       restartRequested                   restartTaken, restartAnswered, restartStalled
 //   restartStalled        stalled       restartStalled                     restartRequested
 //   restartedAt           answered      restartAnswered                    never
 //   teleportRequest       waiting,      teleportRequested, teleportArmed,  teleportAnswered, teleportStalled,
@@ -177,6 +178,7 @@ export interface RestartHolder {
   readonly restartStalled?: RestartStall;
   readonly restartedAt?: string;
   readonly restartRoute?: ChildRecord['restartRoute'];
+  readonly restartNudge?: ChildRecord['restartNudge'];
   readonly restartFailed?: ChildRecord['restartFailed'];
   readonly restartInDoubt?: ChildRecord['restartInDoubt'];
 }
@@ -215,8 +217,12 @@ export interface Bound {
   until: string;
 }
 
-/** A session asked to be restarted once its turn ends. */
-export function restartRequested(holder: RestartHolder, at: string, bound: Bound, route?: ChildRecord['restartRoute']): boolean {
+/**
+ * A session asked to be restarted once its turn ends. The nudge the caller
+ * chose goes on the record in the same write, so whichever daemon acts on the
+ * request sends what the caller asked for; absent, the act sends the default.
+ */
+export function restartRequested(holder: RestartHolder, at: string, bound: Bound, route?: ChildRecord['restartRoute'], nudge?: ChildRecord['restartNudge']): boolean {
   return move(restartPhase(holder), 'request', () => {
     const entry = writable(holder);
     entry.restartRequestedAt = at;
@@ -224,6 +230,8 @@ export function restartRequested(holder: RestartHolder, at: string, bound: Bound
     delete entry.restartStalled;
     if (route) entry.restartRoute = route;
     else delete entry.restartRoute;
+    if (nudge === undefined) delete entry.restartNudge;
+    else entry.restartNudge = nudge;
   });
 }
 
@@ -256,6 +264,7 @@ export function restartTaken(holder: RestartHolder, paneId: string, now = Date.n
     entry.restartWait = { ...(holder.restartWait ?? {}), paneId: holder.restartWait?.paneId ?? paneId, until: iso(now + ACT_BOUND_MS), acting: iso(now) };
     delete entry.restartRequestedAt;
     delete entry.restartRoute;
+    delete entry.restartNudge;
   });
 }
 
@@ -267,6 +276,7 @@ export function restartAnswered(holder: RestartHolder, at: string): boolean {
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
+    delete entry.restartNudge;
   });
 }
 
@@ -280,6 +290,7 @@ export function restartStalled(holder: RestartHolder, reason: string, at = new D
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
+    delete entry.restartNudge;
   });
 }
 
@@ -290,6 +301,7 @@ export function restartFailedEnds(holder: RestartHolder): boolean {
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
+    delete entry.restartNudge;
   });
 }
 
@@ -321,6 +333,8 @@ export interface TeleportAsk {
   cwd?: string;
   reason?: string;
   acceptLoss?: boolean;
+  /** Lift the unsent-text refusal on the source pane of an adopted child (issue #858), as `restartNudge` rides a restart request. */
+  closeAdopted?: boolean;
   /** Who asked, and the harness it asked to resume as (issue #398). Absent reads as the child's own ask. */
   by?: 'self' | 'parent';
   kind?: string;
@@ -332,7 +346,7 @@ export interface TeleportAsk {
 export function teleportRequested(child: TeleportHolder, ask: TeleportAsk, bound: Bound): boolean {
   return move(teleportPhase(child), 'request', () => {
     const entry = writable(child);
-    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.modelMap ? { modelMap: ask.modelMap } : {}), wait: { until: bound.until, paneId: bound.paneId } };
+    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.closeAdopted ? { closeAdopted: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.modelMap ? { modelMap: ask.modelMap } : {}), wait: { until: bound.until, paneId: bound.paneId } };
     delete entry.teleportStalled;
   });
 }
@@ -751,4 +765,4 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
 }
 
 /** The fields this module owns, which the ownership gate reads: on a child record, a parent record and a relay record. */
-export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'depthFarGrants'] as const;
+export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'depthFarGrants'] as const;

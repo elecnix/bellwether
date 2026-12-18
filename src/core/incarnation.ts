@@ -149,6 +149,7 @@ export const LIFETIMES = {
   inactiveKind: 'child',
   restartRequestedAt: 'child',
   restartRoute: 'child',
+  restartNudge: 'child',
   restartedAt: 'child',
   restartFailed: 'end',
   restartWait: 'child',

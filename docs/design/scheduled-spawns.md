@@ -173,7 +173,7 @@ When the issue list holds no untriaged issue, call request_retirement.
 
 The message includes the due time, the send time and the job's `tickText`. It also repeats the retire condition, so an agent that compacted its context still has it. A catch-up tick after downtime adds one line saying how many due times it covers.
 
-**At most one unread tick.** The job saves the id of its latest tick message in `unreadTick`. Before it sends, a tick reads that message's word from the delivery record, as `agent_list` shows it (`docs/tools.md`, "What happened to a message").
+**At most one unread tick.** The job saves the id of its latest tick message in `unreadTick`. Before it sends, a tick reads that message's word from the delivery record, as `agent_list` shows it (`docs/messages.md`, "What happened to a message").
 
 When the word is `sending`, `held`, `pushed`, `in doubt` or `typed`, the earlier tick is still unread by the model. The new tick isn't sent. Instead, the job counts it in `coalesced`, and the next tick that sends says how many ticks it stands for. When the word is `read` or `undelivered`, the tick sends.
 

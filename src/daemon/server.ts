@@ -662,6 +662,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const settle of waiting ?? []) settle(at);
   };
   const arrivals = new Map<string, Set<() => void>>();
+  // A restart waits on these for the session it brought back to take the notice that carries its nudge.
+  const noticeWaits = new Map<string, (answer: InboxAnswer) => void>();
 
   /**
    * The child a connected session is: the child id its start gave it, or,
@@ -1583,11 +1585,51 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const record = readParent(parentId);
     const text = record ? restartNoticeFor(record) : undefined;
     if (!text || !socket.writable) return;
-    const message = { id: `rt_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text, at: new Date().toISOString() };
+    const id = record?.restartNotice?.id ?? `rt_${crypto.randomBytes(4).toString('hex')}`;
+    const message = { id, from: 'Bellwether', text, at: new Date().toISOString() };
+    // A restart that waits for this session to take its nudge hears the
+    // adapter's answer, as agent_send hears a child's.
+    const waiting = noticeWaits.get(id);
+    if (waiting) {
+      const timer = setTimeout(() => {
+        inboxWaits.delete(id);
+        waiting({ delivered: true, via: 'session', unanswered: `its session had not answered within ${Math.round(messageAckMs / 100) / 10} s` });
+      }, messageAckMs);
+      timer.unref?.();
+      inboxWaits.set(id, {
+        socket,
+        settle: (answer) => {
+          clearTimeout(timer);
+          inboxWaits.delete(id);
+          waiting(answer);
+        },
+      });
+    }
     socket.write(formatReply({ type: 'message', message }));
     restartNoticeTold(parentId);
-    log(`told session ${parentId} what its restart changed`);
+    log(`told session ${parentId} what its restart changed${record?.restartNotice?.id ? ', with its nudge' : ''}`);
   };
+
+  /**
+   * Wait for a restarted session's hello to push the notice with this id, and
+   * resolve with the adapter's answer, or with undefined once the signal ends
+   * the wait. A restart starts the wait before the harness, so a hello that
+   * comes at once is not missed.
+   */
+  const noticeTold = (noticeId: string, signal: AbortSignal): Promise<InboxAnswer | undefined> =>
+    new Promise<InboxAnswer | undefined>((resolve) => {
+      if (signal.aborted) return resolve(undefined);
+      const ended = (): void => {
+        noticeWaits.delete(noticeId);
+        resolve(undefined);
+      };
+      noticeWaits.set(noticeId, (answer) => {
+        noticeWaits.delete(noticeId);
+        signal.removeEventListener('abort', ended);
+        resolve(answer);
+      });
+      signal.addEventListener('abort', ended, { once: true });
+    });
 
   const serviceFor = (parent: ParentHello): Session => {
     const id = parentIdOf(parent);
@@ -1628,6 +1670,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      noticeTold,
+      sessionWaitMs,
       // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
       peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at, askedAt: answer.peer.askedAt }, answer.text, answer.toName),
       sessionGateway: paneGateway,

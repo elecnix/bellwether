@@ -123,6 +123,20 @@ The daemon refuses a restart when:
 
 By default the wait lasts 30 seconds, and `wait_seconds` raises it. It stays under 45 seconds so the call still answers inside the client's own timeout. One lock per target spans the wait and the restart, so two callers produce one restart. That second caller gets a refusal that reports the process that holds the lock.
 
+### The nudge after a restart
+
+A session that comes back reads `You were restarted. Please continue.` in its own session. It carries on with its work and does not wait at its prompt for a message.
+
+A child receives this nudge the way `agent_send` delivers a message: through the new session's channel or extension, once that adapter connects. Bellwether never types it into the pane. A child whose new session has not connected by the end of the wait keeps the nudge on its record, and its next connection takes it.
+
+A harness with no session path, such as Codex, gets the nudge typed into its pane, after the same checks `agent_send` makes. A parent session takes the nudge in the notice its next connection reads, after any line about a launch the restart changed. So one message covers both.
+
+Pass `nudge: false` to restart a session without a nudge. Pass `nudge_text` to give it other words, such as the next step it should take. From a shell, `bellwether restart TARGET --no-nudge` and `--nudge-text TEXT` do the same.
+
+The reply ends with a `Nudge` line that says whether the session took it, in the words `agent_send` uses. A session that restarts itself gets its reply before the act runs, so that reply says the nudge will follow. The request keeps the choice on its record, so a daemon that arms the request again sends what the caller asked for.
+
+A pane outside every registry doesn't get a nudge. Bellwether has no connection to its adapter there, and it never types into a pane it did not start. The reply says so.
+
 ## A session that herdr moved
 
 herdr reports a session's pane by session id, and the record keeps what herdr reports. That is not the pane an adapter names when it says hello: the adapter reads its pane from the environment herdr set when the harness started, so a session herdr moved goes on naming the pane it left.

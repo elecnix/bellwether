@@ -238,7 +238,7 @@ Each answer starts with `Not this machine's child` and the parent's id, then giv
 - Waiting, when no connection from the parent's daemon is open: the child keeps running where it is. The request stays on disk under `teleportRequest` on the child's relay record, and `bellwether doctor` on that machine prints a `warn` line until the parent's daemon collects it.
 - An older Bellwether on the parent's machine takes the request as a `needs-input` report, and nothing moves. The answer tells the child to ask its parent.
 
-Its own machine refuses an adopted child's request, and nothing crosses.
+An adopted child asks for its own teleport like any child. The checks on its source pane run on that machine when the crossing fires ([teleporting.md](teleporting.md#an-adopted-child)).
 
 ## Connection state
 

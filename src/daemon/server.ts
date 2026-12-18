@@ -2050,7 +2050,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (typeof args['child'] === 'string' && args['child'].trim()) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.retiredAt) return undefined;
-    if (record.adopted) return `${record.name} is an adopted child: Bellwether did not start it, so a teleport of it would close a pane it did not open, and the session cannot ask for that on its own behalf. Its parent can teleport it with close_adopted. Nothing was recorded.`;
+    // An adopted session asks for its own teleport as any child does. Its
+    // parent's daemon closes the pane Bellwether did not open only behind the
+    // checks in adopted-pane.ts, or stalls the request with the reason
+    // (issue #858).
     const field = (name: string): string | undefined => (typeof args[name] === 'string' && (args[name] as string).trim() ? (args[name] as string).trim() : undefined);
     const machine = field('machine');
     const cwd = field('cwd');

@@ -1,8 +1,10 @@
 // Tier 1: the decisions agent_teleport makes, as pure functions (issue #226).
 // The four refusals are the contract: a destination directory that does not
 // exist, a destination harness older than the one that wrote the session, a
-// destination with no inbound path for the notice, and an adopted child. Each
-// has its own case, so a later change cannot drop one silently. The notice is
+// destination with no inbound path for the notice. The adopted child's
+// teleport is permitted and its pane checks live in src/core/adopted-pane.ts
+// (issue #858). Each has its own case, so a later change cannot drop one
+// silently. The notice is
 // tested here too, because what it says is what the teleported agent knows.
 import { authorityFor } from '../../src/core/authority.ts';
 import assert from 'node:assert/strict';
@@ -75,13 +77,12 @@ test('contract 3: a destination with no inbound path for the notice is refused, 
   assert.equal(teleportRefusals(ready({ inbound: 'no adapter', targetHarness: { path: '/bin/claude', version: '2.1.1' } })).length, 2);
 });
 
-test('contract 4: an adopted child is refused by name until the caller accepts closing the pane Bellwether did not open', () => {
+test('contract 4: an adopted child is permitted by its authority, and its pane checks belong to the carry, so no flag clears them here (issue #858)', () => {
   const adopted = { id: 'c-adopted', name: 'worker', paneId: 'w1:p2', host: LOCAL_HOST, origin: 'adopt' as const };
-  const reasons = teleportRefusals(ready(authorityFor(adopted, 'teleport', 'hawthorne')));
-  assert.equal(reasons.length, 1, reasons.join('\n'));
-  assert.match(reasons[0] ?? '', /worker is an adopted child/);
-  assert.match(reasons[0] ?? '', /close_adopted: true/);
-  assert.deepEqual(teleportRefusals(ready(authorityFor(adopted, 'teleport', 'hawthorne', true))), [], 'the explicit request clears it');
+  const claimed = { id: 'c-claimed', name: 'worker', paneId: 'w9:p2', host: 'hawthorne', origin: 'adopt' as const };
+  assert.deepEqual(teleportRefusals(ready(authorityFor(adopted, 'teleport', 'hawthorne'))), [], 'an adopted child crosses by default');
+  assert.deepEqual(teleportRefusals(ready(authorityFor(claimed, 'teleport', 'hawthorne'))), [], 'a claimed child crosses by default');
+  assert.equal(teleportRefusals(ready(authorityFor(adopted, 'move', 'hawthorne'))).length, 1, 'agent_move still refuses an adopted child');
 });
 
 test('the refusals agent_move makes still apply: the same machine, no session, a harness change and a route the destination lacks', () => {

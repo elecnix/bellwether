@@ -28,6 +28,7 @@ Bellwether checks every condition below before it changes anything on either mac
 
 A move takes no `model_map`: to run a pi child on another pair at the destination, [teleport](teleporting.md#the-model-a-pi-child-runs-on) it with the table instead.
 
+- an adopted child, because a move closes the pane it leaves before it verifies the copy. [agent_teleport](teleporting.md#an-adopted-child) takes an adopted child across and closes its pane alone behind checks ([#858](https://github.com/elecnix/bellwether/issues/858)).
 - a different harness on the target, such as `kind: pi` for a claude child, because a session belongs to the harness that wrote it
 - a harness that is missing on the target, or one with no reported version
 - a harness that is present and cannot run its own program, so the probe failed. The refusal gives the program it could not run and the `PATH` that needs it. It says that Bellwether never read the harness version, so it compared no session, and the failure reads as a failed probe rather than an incompatible session.

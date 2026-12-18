@@ -194,7 +194,7 @@ test("with no parent daemon connected, the child is told the request waits, doct
   assert.equal(inHome(w.childHome, () => readRelayRecord('c-wait'))?.teleportRequest, undefined);
 });
 
-test("a teleport the parent's daemon refuses comes back as the answer, writes nothing, and an adopted child is refused on its own machine", async (t) => {
+test("a teleport the parent's daemon refuses comes back as the answer and writes nothing, and an adopted child's request reaches its parent", async (t) => {
   const w = world(t);
   // The parent's record has no session for it: nothing to resume at the destination.
   parentHolds('c-nosession');
@@ -212,8 +212,14 @@ test("a teleport the parent's daemon refuses comes back as the answer, writes no
   assert.deepEqual(armed, []);
   await until(() => inHome(w.childHome, () => listForwards()).length === 0, 'the refusal to clear the child machine');
 
+  // An adopted session asks for its own teleport as any child does (issue #858). The parent's daemon records it and hands it to the parent's service, which meets the checks on that child's source pane.
   inHome(w.childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'c-adopted', name: 'child-c-adopted', kind: 'claude', parentId: PARENT_ID, paneId: 'w2:p9', adopted: true, registeredAt: new Date().toISOString() }));
+  parentHolds('c-adopted', { session: { kind: 'id', value: 'sess-adopted' }, origin: 'adopt' });
   const adopted = await childSession(w, 'c-adopted');
-  assert.match(await adopted.tool('agent_teleport', { machine: 'local' }), /child-c-adopted is an adopted child/);
-  assert.deepEqual(inHome(w.childHome, () => listForwards()), [], 'nothing crossed for an adopted child');
+  const adoptedAnswer = await adopted.tool('agent_teleport', { machine: 'local', cwd: '/work/x' });
+  assert.match(adoptedAnswer, /^Not this machine's child/, adoptedAnswer);
+  assert.match(adoptedAnswer, new RegExp(`The daemon of parent ${PARENT_ID}, which holds your record, took the request`), adoptedAnswer);
+  assert.equal(childOf('c-adopted')?.teleportRequest?.machine, 'local');
+  assert.deepEqual(armed, ['c-adopted'], "the parent's service starts the wait as for any child");
+  await until(() => inHome(w.childHome, () => listForwards()).length === 0, 'the adopted child machine to drop its copy');
 });

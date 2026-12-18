@@ -20,7 +20,8 @@
 //      and append the outcome to the policy's log.
 import { handTree, treeRefusals, type TreeDeps } from './child-tree.ts';
 import { noticeTaken, withMessagesOf } from './delivery.ts';
-import { authorityFor } from './authority.ts';
+import { authorityFor, heldByAdoption } from './authority.ts';
+import { paneDraftRefusal, paneForegroundRefusal, paneSessionRefusal, type ClosedPane, type PaneAgents, type PaneBox } from './adopted-pane.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,10 +33,11 @@ import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import type { EndpointFor, MoveEndpoint } from './move-endpoint.ts';
 import { leftBehindLines } from './move-leftovers.ts';
-import { isMoving, modelFacts, pickTarget, refusalText, rewriteForTarget, rollbackPlan, sha256, watchesLeftBehind, workflowsLeftBehind, type MovableHarness, type MoveStage, type PreflightRefusal } from './move-plan.ts';
+import { isMoving, kindOfHarness, modelFacts, pickTarget, refusalText, rewriteForTarget, rollbackPlan, sha256, watchesLeftBehind, workflowsLeftBehind, type MovableHarness, type MoveStage, type PreflightRefusal } from './move-plan.ts';
 import { labelOf, modelPreflight, type ModelChange } from './model-map.ts';
 import { childById, listParents, readParent, updateChild, upsertChild } from './registry.ts';
 import { holdsSession, resumeChild, sessionOf, type HarnessSession, type NoticeOutcome } from './resume.ts';
+import type { HerdrClient } from './herdr-client.ts';
 import type { Inbox } from './send.ts';
 import type { ImportResult, ProbeResult, SessionBundle, WrittenFile } from './session-state.ts';
 import { harnessOf, herdrLink, type RegisterRemote } from './spawn.ts';
@@ -73,8 +75,10 @@ export interface CarryRequest {
   /** Why the child crosses, for the log. */
   reason?: string;
   /**
-   * Close the source pane of an adopted child, which Bellwether did not open,
-   * because the caller asked for the crossing knowing that (issue #219).
+   * Lift the unsent-text refusal on the source pane of a child Bellwether
+   * adopted (issues #219, #609, #858). Left out, the draft refusal stands;
+   * `true` lifts that one refusal alone, and the reply quotes the draft the
+   * close discarded. Every other refusal about that pane stands either way.
    */
   closeAdopted?: boolean;
   /**
@@ -176,6 +180,8 @@ export interface CarryResult {
   /** The model change the carry made at the destination, when the pair it ran on was not offered there. */
   model?: ModelChange;
   notice?: NoticeOutcome;
+  /** The pane of a child Bellwether adopted that the carry closed on the source, and what the caller's flags lifted (issue #858). */
+  closedPane?: ClosedPane;
   link: string;
 }
 
@@ -252,6 +258,25 @@ export function verifyCopy(sent: PreparedFile[], written: ImportResult, target: 
 function sameBundle(a: SessionBundle, b: SessionBundle): boolean {
   if (a.files.length !== b.files.length) return false;
   return a.files.every((file, index) => file.rel === b.files[index]?.rel && file.data === b.files[index]?.data);
+}
+
+/**
+ * The input box of a pane, read from its screen (issue #858). Bellwether never
+ * types into a box that shows text, so the refusal names the pane and leaves
+ * its owner to clear it.
+ */
+async function readInputBox(client: HerdrClient, paneId: string): Promise<{ box?: PaneBox; unknown?: string }> {
+  try {
+    // TODO(api): herdr reports a pane's agent and its status, but not the text
+    // somebody typed into the harness's input box and never sent. A
+    // `pane.input_box` field, or an agent status that says `drafting`, would
+    // retire this read (issue #858).
+    const screen = await client.paneRead({ paneId, source: 'visible', lines: 40 });
+    if (!screen.box) return { unknown: 'the screen shows no input box' };
+    return screen.box.state === 'DRAFT' ? { box: { state: 'DRAFT', text: screen.box.text } } : { box: { state: screen.box.state } };
+  } catch (error) {
+    return { unknown: (error as Error).message };
+  }
 }
 
 async function probeOrRefuse(endpoint: ReturnType<EndpointFor>, request: Parameters<ReturnType<EndpointFor>['probe']>[0]): Promise<ProbeResult | string> {
@@ -353,7 +378,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       // does not cut one (issue #398). The crossing itself reads the status again.
       status: request.deferTurn ? 'idle' : child.lastStatus,
       state,
-      ...authorityFor(child, policy.verb, target, request.closeAdopted),
+      ...authorityFor(child, policy.verb, target),
       source,
       target,
       moveInFlight,
@@ -378,13 +403,18 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     const sourceEnd = deps.endpointFor(source);
     const targetEnd = deps.endpointFor(target);
     // The source tells the harness from a background job by the pane's shell and foreground process, which herdr there knows.
-    const pane = state === 'live'
-      ? await deps
-          .clientFor(source)
-          .then((client) => client.request('pane.process_info', { pane_id: child.paneId }))
-          .then(processInfoOf)
-          .catch(() => undefined)
-      : undefined;
+    const liveClient = state === 'live' ? await deps.clientFor(source).catch(() => undefined) : undefined;
+    let processReply: unknown;
+    let processError: string | undefined;
+    if (liveClient && child.paneId) {
+      try {
+        processReply = await liveClient.request('pane.process_info', { pane_id: child.paneId });
+      } catch (error) {
+        processError = (error as Error).message;
+      }
+    }
+    const pane = processInfoOf(processReply);
+    const foregroundArgv = foregroundArgvOf(processReply);
     // A worktree another live child stands in is that child's work, not this one's.
     const others = listParents().flatMap((parent) => parent.children.filter((other) => other.id !== child.id && !other.exitedAt && hostOf(other) === source && other.cwd).map((other) => other.cwd as string));
     const leftBehindRequest = { childId: child.id, harness, session: resumable.value, ...(child.cwd ? { cwd: child.cwd } : {}), ...(pane ? { pane } : {}), others };
@@ -419,8 +449,62 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       ...(exportError ? { exportError } : {}),
     };
     const refusals = policy.refuse(facts);
+    // A pane Bellwether adopted is the person's, in a tab their adoption
+    // recorded whole: the crossing copies and verifies the session first, then
+    // closes the pane alone, and only when the pane still runs this child's
+    // session with the harness in the foreground and holds no unsent text
+    // (issue #858). Only unsent text is refused over by close_adopted; the
+    // other checks stand for every caller.
+    const holdsPane = heldByAdoption(child) && state === 'live';
+    let adoptedPane: { paneId: string; stayed?: number } | undefined;
+    let drafted: string | undefined;
+    let draftUnknown: string | undefined;
+    if (holdsPane && child.paneId) {
+      const listed = liveClient ? await liveClient.paneList().catch(() => undefined) : undefined;
+      // The tab is the one the adoption recorded, or the one herdr lists the pane in when the record names none.
+      const tabId = child.tabId ?? listed?.find((pane) => pane.paneId === child.paneId)?.tabId;
+      const stayed = listed === undefined ? undefined : listed.filter((pane) => tabId !== undefined && pane.tabId === tabId && pane.paneId !== child.paneId).length;
+      adoptedPane = { paneId: child.paneId, ...(stayed === undefined ? {} : { stayed }) };
+      const shared = { childName: child.name, paneId: child.paneId, source, ...(stayed === undefined ? {} : { stayed }) };
+      let agents: PaneAgents;
+      if (!liveClient) agents = { error: 'Bellwether holds no connection to its herdr', holds: false };
+      else {
+        try {
+          const list = await liveClient.agentList();
+          const inPane = list.find((entry) => entry.paneId === child.paneId);
+          agents = inPane ? { inPane: true, ...(inPane.agentSessionId === undefined ? {} : { reported: inPane.agentSessionId }), holds: holdsSession(inPane, resumable) } : { inPane: false, holds: false };
+        } catch (error) {
+          agents = { error: (error as Error).message, holds: false };
+        }
+      }
+      const sessionWhy = paneSessionRefusal({ ...shared, session: resumable.value, agents });
+      if (sessionWhy) refusals.push({ check: 'pane', text: sessionWhy });
+      let routed = false;
+      if (foregroundArgv.length) {
+        if (source === LOCAL_HOST) {
+          try {
+            routed = routeOfAnyArgv(foregroundArgv, routesFor(undefined)) !== undefined;
+          } catch {
+            routed = false;
+          }
+        } else {
+          routed = await deps.endpointFor(source).probe({ harnesses: [], routeArgv: foregroundArgv }).then((probe) => probe.route !== undefined).catch(() => false);
+        }
+      }
+      const foregroundWhy = paneForegroundRefusal({ ...shared, ...(pane ? { info: pane } : {}), ...(processError ? { why: processError } : {}), argv: foregroundArgv, binary: kindOfHarness(harness), routed });
+      if (foregroundWhy) refusals.push({ check: 'pane', text: foregroundWhy });
+      const read = liveClient ? await readInputBox(liveClient, child.paneId) : { unknown: 'Bellwether holds no connection to its herdr' };
+      const box: PaneBox = read.box ? read.box : { state: 'unknown', why: read.unknown ?? 'herdr returned no reading of the pane' };
+      const draftWhy = paneDraftRefusal({ ...shared, box, ...(by === 'self' ? { by: 'self' } : {}) });
+      if (draftWhy) {
+        if (request.closeAdopted === true) {
+          if (box.state === 'DRAFT') drafted = box.text;
+          else if (box.state === 'unknown') draftUnknown = box.why;
+        } else refusals.push({ check: 'pane', text: draftWhy });
+      }
+    }
     // A session crosses, and its processes and worktrees do not (issue #224).
-    const leftBehind = leftBehindLines(child.name, where(source), sourceInfo?.leftBehind, sourceInfo?.bellwether);
+    const leftBehind = leftBehindLines(child.name, where(source), sourceInfo?.leftBehind, sourceInfo?.bellwether, adoptedPane);
     if (!request.acceptLoss) refusals.push(...leftBehind.map((text) => ({ check: 'left-behind' as const, text })));
     // A watch runs where its owner runs, and this crossing does not carry one (docs/design/watch-plugins.md).
     const watches = watchesLeftBehind(child.name, where(source), sourceInfo?.watches ?? []);
@@ -471,6 +555,8 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       bytes = result.bytes;
     };
     const settle = { childId: child.id, files: () => [...written.values()] };
+    // The processes accept_loss lets the closing of an adopted child's pane end, named in the reply (issue #858).
+    const liftedProcesses = holdsPane && request.acceptLoss && sourceInfo?.leftBehind ? sourceInfo.leftBehind.jobs.map((job) => `process ${job.pid} (\`${job.command}\`)`) : [];
     const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}), ...(child.route ? { route: child.route } : {}) });
 
     // The mark keeps a resume, a restart and the watcher off the child while it
@@ -512,7 +598,10 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       if (state === 'live') {
         let closeError: Error | undefined;
         try {
-          if (child.tabId) await sourceClient.tabClose(child.tabId);
+          // A tab Bellwether did not open is the person's too: the crossing
+          // closes the adopted child's pane alone, by pane.close, and never its
+          // tab, whose other panes stay (issue #858).
+          if (child.tabId && !heldByAdoption(child)) await sourceClient.tabClose(child.tabId);
           else await sourceClient.paneClose(child.paneId);
         } catch (error) {
           closeError = error as Error;
@@ -647,6 +736,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       leftBehind: request.acceptLoss ? leftBehind : [],
       ...(modelChange ? { model: modelChange } : {}),
       ...(notice ? { notice } : {}),
+      ...(adoptedPane ? { closedPane: { ...adoptedPane, ...(drafted === undefined ? {} : { draft: drafted }), ...(draftUnknown === undefined ? {} : { draftUnknown }), ...(liftedProcesses.length ? { processes: liftedProcesses } : {}) } } : {}),
       link: herdrLink('pane', saved.paneId),
     };
   }, undefined, undefined, { action: verb === 'move' ? 'moved' : 'teleported' });

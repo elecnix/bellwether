@@ -43,6 +43,20 @@ test('a program the harness started long after its servers, such as a watch an e
   ]);
 });
 
+test('on an adopted pane the left-behind refusal keeps its text and says the close ends the process and spares the rest of the tab (issue #858)', () => {
+  const left = { jobs: [{ pid: 7, command: 'gh monitor 42' }], worktrees: [] };
+  const alone = leftBehindLines('worker', 'this machine', left, undefined, { paneId: 'w1:p3', stayed: 0 });
+  assert.equal(alone.length, 1);
+  assert.match(alone[0] ?? '', /worker runs a background job on this machine: process 7 \(`gh monitor 42`\)\./);
+  assert.match(alone[0] ?? '', /Or pass accept_loss to move anyway\. Closing pane w1:p3, which Bellwether did not open, ends that process with it too\. A teleport closes pane w1:p3, which Bellwether did not open, and not the tab its adoption recorded; that tab holds no other pane, so it closes with its last pane\./);
+  const sharing = leftBehindLines('worker', 'machine box', left, undefined, { paneId: 'w9:p3', stayed: 2 });
+  assert.match(sharing[0] ?? '', /ends that process with it too\. A teleport closes pane w9:p3, which Bellwether did not open, and not the tab its adoption recorded: the other 2 panes of that tab stay open\./);
+  const unknown = leftBehindLines('worker', 'machine box', { jobs: [], jobsUnknown: 'this machine offers neither /proc nor ps', worktrees: [] }, undefined, { paneId: 'w9:p3', stayed: 1 });
+  assert.match(unknown[0] ?? '', /Pass accept_loss to move it anyway\. Closing pane w9:p3, which Bellwether did not open, ends what runs beside the harness with it too\. A teleport closes pane w9:p3, which Bellwether did not open, and not the tab its adoption recorded: the other 1 pane of that tab stays open\./);
+  assert.match(leftBehindLines('worker', 'machine box', undefined, '0.1.9', { paneId: 'w9:p3', stayed: 1 })[0] ?? '', /predates the check .* Closing pane w9:p3, which Bellwether did not open, ends what runs beside the harness with it too\./);
+  assert.deepEqual(leftBehindLines('worker', 'this machine', { jobs: [], worktrees: [] }, undefined, { paneId: 'w1:p3', stayed: 0 }), [], 'nothing left behind means nothing to say');
+});
+
 test("ps's elapsed time reads in seconds", () => {
   assert.equal(elapsedSeconds('05:09'), 309);
   assert.equal(elapsedSeconds('02:05:09'), 7_509);

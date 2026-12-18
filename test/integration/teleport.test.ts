@@ -17,14 +17,15 @@ import { promptPath } from '../../src/core/paths.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { readParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import type { Inbox } from '../../src/core/send.ts';
-import { TeleportFailedError, TeleportRefusedError, teleportChild, teleportLogPath, type TeleportDeps } from '../../src/core/teleport.ts';
+import { TeleportFailedError, TeleportRefusedError, teleportChild, teleportLogPath, teleportReply, type TeleportDeps } from '../../src/core/teleport.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { harnessStart, harnessStarts } from '../fixtures/fake-herdr.ts';
-import { brokenPi, childRecord, claudeHere, dir, harness, twoMachines, type Machine, type TwoMachines } from '../fixtures/two-machines.ts';
+import { brokenPi, childRecord, claudeHere, dir, harness, TRANSCRIPT, twoMachines, type Machine, type TwoMachines } from '../fixtures/two-machines.ts';
+import { CLAUDE_DRAFT, CLAUDE_EMPTY, TYPED } from '../fixtures/ghost-screens.ts';
 import { piSessionDirName } from '../../src/core/move-plan.ts';
 
 interface Push {
@@ -318,38 +319,267 @@ test('contract 3: a destination with no inbound path for the notice is refused b
   untouched(w);
 });
 
-test('contract 4: an adopted child is refused until the caller accepts closing the pane Bellwether did not open', async (t) => {
-  const w = await twoMachines(t);
-  harness(w.here, { claude: '2.1.300' });
-  harness(w.box, { claude: '2.1.332' });
-  claudeHere(w, dir(w.here.user, 'src', 'repo'), { extra: { origin: 'adopt' } });
-  const failure = await teleportChild(deps(w, fakeSession(w, true).inbox), w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'repo') }).catch((error: unknown) => error);
-  assert.ok(failure instanceof TeleportRefusedError, String(failure));
-  assert.match(failure.message, /worker is an adopted child/);
-  assert.match(failure.message, /close_adopted: true/);
-  untouched(w);
-});
+/** This case's carry deps, with the source's left-behind probe reporting the background jobs given, as a pane tree with another process yields (issue #858). */
+function withJobs(d: TeleportDeps, jobs: { pid: number; command: string }[]): TeleportDeps {
+  const inner = d.endpointFor;
+  return {
+    ...d,
+    endpointFor: (host) => {
+      const end = inner(host);
+      if (host !== LOCAL_HOST) return end;
+      return {
+        ...end,
+        probe: async (request) => {
+          const result = await end.probe(request);
+          return result.leftBehind ? { ...result, leftBehind: { ...result.leftBehind, jobs } } : result;
+        },
+      };
+    },
+  };
+}
 
-test('an adopted child teleports when the caller accepts closing the pane Bellwether did not open', async (t) => {
+/** Give an adopted child's fake pane a clear input box, which the draft check reads (issue #858). */
+function clearBox(w: TwoMachines, paneId = 'w1:p3'): void {
+  w.here.world.panes.get(paneId)!.screen = CLAUDE_EMPTY;
+}
+
+/** An extra pane of the person's in the tab the adopted child runs in. */
+function siblingPane(w: TwoMachines, paneId = 'w1:p5', tabId = 'w1:t3'): void {
+  w.here.world.add({ pane_id: paneId, tab_id: tabId, foreground: 'shell' });
+}
+
+/** The source pane was never closed: no pane.close or tab.close reached herdr, and the pane still runs. */
+function paneUntouched(w: TwoMachines, paneId = 'w1:p3'): void {
+  assert.ok(w.here.world.panes.has(paneId), 'the source pane still runs');
+  assert.equal(w.here.herdr.requests.filter((request) => request.method === 'pane.close' || request.method === 'tab.close').length, 0, 'nothing was closed');
+  assert.equal(record(w)?.host, LOCAL_HOST);
+  assert.equal(record(w)?.teleports, undefined);
+}
+
+/** A Claude Code child of the parent that runs on box with its transcript there, adopted on that machine (issue #858). */
+function claudeOnBox(w: TwoMachines, cwd: string, session = 'sess-1', screen = CLAUDE_EMPTY): string {
+  const file = path.join(w.box.claude, 'projects', claudeProjectDir(fs.realpathSync(cwd)), `${session}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, TRANSCRIPT);
+  w.box.world.add({ pane_id: 'w9:p3', tab_id: 'w9:t3', agent: 'claude', name: 'worker', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: session }, screen });
+  upsertChild(w.parentId, childRecord({ paneId: 'w9:p3', tabId: 'w9:t3', host: 'box', cwd, session: { kind: 'id', value: session }, transcript: file, origin: 'adopt' }));
+  return file;
+}
+
+test('contract 4: an adopted child alone in its pane teleports without the flag, its pane closes alone, and a second pane in the same tab stays (issue #858)', async (t) => {
   const w = await twoMachines(t);
   harness(w.here, { claude: '2.1.300' });
   harness(w.box, { claude: '2.1.332' });
   const hereCwd = dir(w.here.user, 'src', 'repo');
   const boxCwd = dir(w.box.user, 'repo');
   claudeHere(w, hereCwd, { extra: { origin: 'adopt' } });
+  clearBox(w);
+  siblingPane(w);
   const session = fakeSession(w, true);
 
-  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd, closeAdopted: true });
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd });
 
   assert.equal(result.state, 'live');
+  assert.deepEqual(result.closedPane, { paneId: 'w1:p3', stayed: 1 });
   const moved = record(w);
   assert.equal(moved?.origin, 'adopt', 'the record keeps how the child came');
   assert.equal(moved?.host, 'box');
   assert.equal(moved?.exitedAt, undefined);
-  assert.equal(w.here.world.panes.has('w1:p3'), false, 'the pane it was adopted in is closed, as the caller asked');
+  assert.equal(w.here.world.panes.has('w1:p3'), false, 'the pane it was adopted in is closed');
+  assert.ok(w.here.world.panes.has('w1:p5'), 'the other pane of its tab stays open');
+  assert.equal(w.here.herdr.requests.filter((request) => request.method === 'tab.close').length, 0, 'the tab its adoption recorded is never closed');
+  assert.deepEqual(w.here.herdr.requests.filter((request) => request.method === 'pane.close').map((request) => request.params['pane_id']), ['w1:p3']);
   assert.equal(harnessStarts(w.box.herdr).length, 1, 'the session starts at the destination');
   assert.equal(session.pushes.length, 1, 'and the notice reaches it there');
-  assert.equal(moved?.teleports?.at(-1)?.state, 'live');
+  assert.match(teleportReply(result).join('\n'), /Pane w1:p3, which Bellwether did not open, was closed on the machine worker left, and 1 other pane of its tab stayed open\./);
+});
+
+test('an adopted child alone in its tab closes that tab with its last pane, and the reply says so (issue #858)', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  claudeHere(w, dir(w.here.user, 'src', 'repo'), { extra: { origin: 'adopt' } });
+  clearBox(w);
+  const session = fakeSession(w, true);
+
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'repo') });
+
+  assert.deepEqual(result.closedPane, { paneId: 'w1:p3', stayed: 0 });
+  assert.match(teleportReply(result).join('\n'), /Pane w1:p3, which Bellwether did not open, was closed on the machine worker left, and no other pane of its tab stayed open\./);
+});
+
+test('an adopted child with no transcript is refused by name, and so is a missing destination directory, with its pane open (issue #858)', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { origin: 'adopt', session: undefined, transcript: undefined } });
+  const session = fakeSession(w, true);
+
+  const noSession = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'repo') }).catch((error: unknown) => error);
+  assert.ok(noSession instanceof TeleportRefusedError, String(noSession));
+  assert.match(noSession.message, /worker has no recorded session, so there is no conversation to carry across/);
+  paneUntouched(w);
+  assert.equal(fs.existsSync(path.join(w.box.claude, 'projects')), false, 'nothing was copied');
+
+  // With its transcript, the same child meets the missing destination directory and is refused the same way.
+  claudeHere(w, hereCwd, { extra: { origin: 'adopt' } });
+  clearBox(w);
+  const missing = path.join(w.box.user, 'nowhere');
+  const noDir = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: missing }).catch((error: unknown) => error);
+  assert.ok(noDir instanceof TeleportRefusedError, String(noDir));
+  assert.match(noDir.message, /nowhere does not exist on machine box, and Bellwether does not create it/);
+  paneUntouched(w);
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test('an adopted child whose pane reports another session, or runs a foreground that is not the harness, is refused with its pane open (issue #858)', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  claudeHere(w, dir(w.here.user, 'src', 'repo'), { extra: { origin: 'adopt' } });
+  clearBox(w);
+  const boxCwd = dir(w.box.user, 'repo');
+  const session = fakeSession(w, true);
+  const pane = w.here.world.panes.get('w1:p3')!;
+
+  pane.agent_session = { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-other' };
+  const otherSession = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(otherSession instanceof TeleportRefusedError, String(otherSession));
+  assert.match(otherSession.message, /herdr on this machine reports session sess-other in pane w1:p3, where worker's record names session sess-1\./);
+  assert.match(otherSession.message, /A teleport closes pane w1:p3, which Bellwether did not open, and not the tab its adoption recorded; that tab holds no other pane, so it closes with its last pane\./);
+  paneUntouched(w);
+  assert.equal(fs.existsSync(path.join(w.box.claude, 'projects')), false, 'nothing was copied');
+  pane.agent_session = { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-1' };
+
+  pane.foreground = 'shell';
+  const atPrompt = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(atPrompt instanceof TeleportRefusedError, String(atPrompt));
+  assert.match(atPrompt.message, /worker's pane w1:p3 on this machine shows a shell in the foreground at its prompt, not the harness/);
+  assert.match(atPrompt.message, /Closing that pane would end the other program and could leave the harness alive, while the copy starts on the destination beside a live original\./);
+  paneUntouched(w);
+
+  pane.foreground = 'program';
+  pane.processArgv = ['tmux', 'attach-session', '-t', 'work'];
+  const inside = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(inside instanceof TeleportRefusedError, String(inside));
+  assert.match(inside.message, /runs `tmux attach-session -t work` in its foreground, which is neither the claude harness binary nor a launcher from the routes file/);
+  pane.processArgv = undefined;
+
+  // close_adopted does not lift any of these: they belong to the teleport itself.
+  const forced = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd, closeAdopted: true });
+  assert.equal(forced.child.host, 'box', 'the harness in the foreground teleports as before once it is the harness again');
+});
+
+test('a loose process in an adopted pane refuses with the pane open, and accept_loss closes the pane and names the process in the reply (issue #858)', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { origin: 'adopt' } });
+  clearBox(w);
+  siblingPane(w);
+  const boxCwd = dir(w.box.user, 'repo');
+  const session = fakeSession(w, true);
+  const carry = withJobs(deps(w, session.inbox), [{ pid: 230, command: 'npm test' }]);
+
+  const refused = await teleportChild(carry, w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.match(refused.message, /worker runs a background job on this machine: process 230 \(`npm test`\)\./);
+  assert.match(refused.message, /Or pass accept_loss to move anyway\. Closing pane w1:p3, which Bellwether did not open, ends that process with it too\. A teleport closes pane w1:p3, which Bellwether did not open, and not the tab its adoption recorded: the other 1 pane of that tab stays open\./);
+  paneUntouched(w);
+
+  const result = await teleportChild(carry, w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd, acceptLoss: true });
+  assert.equal(result.child.host, 'box');
+  assert.deepEqual(result.closedPane, { paneId: 'w1:p3', stayed: 1, processes: ['process 230 (`npm test`)'] });
+  assert.equal(w.here.world.panes.has('w1:p3'), false);
+  assert.ok(w.here.world.panes.has('w1:p5'), 'the other pane of its tab stays open');
+  assert.match(teleportReply(result).join('\n'), /Pane w1:p3, which Bellwether did not open, was closed on the machine worker left as accept_loss asked, which ended process 230 \(`npm test`\) in the pane's tree, and 1 other pane of its tab stayed open\./);
+});
+
+test('unsent text in an adopted pane refuses, and close_adopted: true closes the pane and quotes the draft it discarded (issue #858)', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { origin: 'adopt' } });
+  const pane = w.here.world.panes.get('w1:p3')!;
+  pane.screen = CLAUDE_DRAFT;
+  pane.draft = TYPED;
+  const boxCwd = dir(w.box.user, 'repo');
+  const session = fakeSession(w, true);
+
+  const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.match(refused.message, /worker's input box in pane w1:p3 on this machine holds text nobody sent, and closing the pane would throw it away\./);
+  assert.match(refused.message, /Bellwether never types into a box that shows text: its owner sends or clears that text in the pane on that machine, or you pass close_adopted: true to close the pane anyway\./);
+  assert.match(refused.message, /that tab holds no other pane, so it closes with its last pane\.$/);
+  paneUntouched(w);
+  assert.equal(pane.screen, CLAUDE_DRAFT, 'the text is still in the box');
+
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd, closeAdopted: true });
+  assert.equal(result.child.host, 'box');
+  assert.deepEqual(result.closedPane, { paneId: 'w1:p3', stayed: 0, draft: TYPED });
+  assert.equal(w.here.world.panes.has('w1:p3'), false);
+  assert.match(teleportReply(result).join('\n'), new RegExp(`Pane w1:p3, which Bellwether did not open, was closed on the machine worker left as close_adopted asked, which discarded the unsent draft in its input box \\("${TYPED}"\\), and no other pane of its tab stayed open\\.`));
+});
+
+test('a destination start that fails puts an adopted child back on the source, in a new tab under the same child id (issue #858)', async (t) => {
+  const refuse = (_world: unknown, request: Parameters<typeof harnessStart>[0]) => (harnessStart(request) !== undefined ? { error: { code: 'agent_start_failed', message: 'claude would not start' } } : undefined);
+  const w = await twoMachines(t, { box: refuse });
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { origin: 'adopt' } });
+  clearBox(w);
+  const session = fakeSession(w, true);
+
+  const failure = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'repo') }).catch((error: unknown) => error);
+  assert.ok(failure instanceof TeleportFailedError, String(failure));
+  assert.match(failure.message, /rolled it back: worker runs again on this machine in pane w1:p\d+/);
+  const back = record(w);
+  assert.equal(back?.id, 'child-worker', 'the child keeps its id');
+  assert.equal(back?.host, LOCAL_HOST);
+  assert.equal(back?.cwd, hereCwd);
+  assert.equal(back?.exitedAt, undefined);
+  assert.equal(back?.session?.value, 'sess-1', 'it resumes from its session on the source');
+  assert.ok(back?.launchedAt, 'it runs in a tab Bellwether opened now, so it is held as started');
+  assert.ok(w.here.world.panes.get(back?.paneId ?? '')?.agent, 'the child runs in a new pane on the source');
+  assert.equal(back?.teleports, undefined, 'a teleport that did not happen is not on the record');
+  assert.equal(session.pushes.length, 0, 'an agent that never left is not told it was teleported');
+  assert.equal(teleportLog()[0]?.['outcome'], 'rolled-back');
+});
+
+test('a claimed child on another machine teleports by default, and meets the same pane checks there (issue #858)', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  const boxCwd = dir(w.box.user, 'src', 'repo');
+  const hereDest = dir(w.here.user, 'src', 'moved');
+  claudeOnBox(w, boxCwd, 'sess-1', CLAUDE_DRAFT);
+  const session = fakeSession(w, true);
+
+  // Unsent text on the far pane refuses, read on that machine.
+  const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'local', cwd: hereDest }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.match(refused.message, /worker's input box in pane w9:p3 on machine box holds text nobody sent/);
+  assert.ok(w.box.world.panes.has('w9:p3'), 'the far pane stays open');
+  assert.equal(w.box.herdr.requests.filter((request) => request.method === 'pane.close' || request.method === 'tab.close').length, 0, 'nothing was closed on box');
+
+  // With the flag the checks pass and the far pane closes alone, while the tab stays.
+  w.box.world.add({ pane_id: 'w9:p5', tab_id: 'w9:t3', foreground: 'shell' });
+  w.box.world.panes.get('w9:p3')!.screen = CLAUDE_EMPTY;
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'local', cwd: hereDest });
+  const moved = record(w);
+  assert.equal(moved?.host, LOCAL_HOST);
+  assert.equal(moved?.origin, 'adopt', 'the record keeps how the child came');
+  assert.equal(moved?.cwd, hereDest);
+  assert.deepEqual(result.closedPane, { paneId: 'w9:p3', stayed: 1 });
+  assert.equal(w.box.world.panes.has('w9:p3'), false, 'the far pane is closed');
+  assert.ok(w.box.world.panes.has('w9:p5'), 'the other pane of its tab stays open');
+  assert.equal(w.box.herdr.requests.filter((request) => request.method === 'tab.close').length, 0);
+  assert.equal(session.pushes.length, 1);
+  assert.match(teleportReply(result).join('\n'), /Pane w9:p3, which Bellwether did not open, was closed on the machine worker left, and 1 other pane of its tab stayed open\./);
 });
 
 test('agent_teleport through the tool list replies first with whether the child was told, then with what crossed and what stayed', async (t) => {
@@ -519,22 +749,23 @@ test('every preflight refusal arrives in one answer, in a fixed order, so a pers
   const w = await twoMachines(t);
   harness(w.here, { pi: '1.6.1', models: [FRONTIER] });
   harness(w.box, { pi: '1.6.1', models: [FLASH] });
-  // An adopted child this parent may not teleport (authority), a directory that
+  // Unsent text in the source pane of an adopted child (pane), a directory that
   // does not exist at the destination (cwd), and a pair it does not offer
   // (model): three different repairs, once.
   piHere(w, dir(w.here.user, 'Source', 'repo', 'main'), FRONTIER, { extra: { origin: 'adopt' } });
+  w.here.world.panes.get('w1:p4')!.screen = CLAUDE_DRAFT;
   const session = fakeSession(w, true);
   const missing = path.join(w.box.user, 'nowhere');
 
   const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: missing }).catch((error: unknown) => error);
   assert.ok(refused instanceof TeleportRefusedError, String(refused));
   assert.deepEqual(refused.reasons.length, 3, refused.message);
-  assert.match(refused.reasons[0] ?? '', /is an adopted child/);
+  assert.match(refused.reasons[0] ?? '', /input box in pane w1:p4 on this machine holds text nobody sent/);
   assert.match(refused.reasons[1] ?? '', /nowhere does not exist on machine box/);
   assert.match(refused.reasons[2] ?? '', /does not offer/);
   // The message keeps that order, so a reader fixes them top to bottom.
   const lines = refused.message.split('\n').filter((line) => line.startsWith('- '));
-  assert.deepEqual(lines.map((line) => (/adopted/.test(line) ? 'authority' : /nowhere/.test(line) ? 'cwd' : 'model')), ['authority', 'cwd', 'model']);
+  assert.deepEqual(lines.map((line) => (/input box/.test(line) ? 'pane' : /nowhere/.test(line) ? 'cwd' : 'model')), ['pane', 'cwd', 'model']);
   assert.equal(fs.existsSync(missing), false);
   assert.equal(harnessStarts(w.box.herdr).length, 0);
 });

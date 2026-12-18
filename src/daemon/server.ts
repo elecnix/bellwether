@@ -664,6 +664,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const arrivals = new Map<string, Set<() => void>>();
   // A restart waits on these for the session it brought back to take the notice that carries its nudge.
   const noticeWaits = new Map<string, (answer: InboxAnswer) => void>();
+  // A restart waits for its session's hello, keyed by the parent record (issue #860).
+  const helloWaits = new Map<string, Set<() => void>>();
 
   /**
    * The child a connected session is: the child id its start gave it, or,
@@ -1631,6 +1633,33 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       signal.addEventListener('abort', ended, { once: true });
     });
 
+  /**
+   * Resolve true once an adapter of this parent session says hello, or false
+   * once the signal ends the wait. A restart starts the wait before the
+   * harness, so a hello that comes at once still counts (issue #860).
+   */
+  const sessionHello = (parentId: string, signal: AbortSignal): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const waits = helloWaits.get(parentId) ?? new Set<() => void>();
+      helloWaits.set(parentId, waits);
+      const forget = (): void => {
+        waits.delete(said);
+        if (!waits.size) helloWaits.delete(parentId);
+      };
+      const said = (): void => {
+        forget();
+        signal.removeEventListener('abort', ended);
+        resolve(true);
+      };
+      const ended = (): void => {
+        forget();
+        resolve(false);
+      };
+      waits.add(said);
+      signal.addEventListener('abort', ended, { once: true });
+    });
+
   const serviceFor = (parent: ParentHello): Session => {
     const id = parentIdOf(parent);
     const existing = services.get(id);
@@ -1672,6 +1701,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       sessionMessages,
       noticeTold,
       sessionWaitMs,
+      sessionHello,
       // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
       peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at, askedAt: answer.peer.askedAt }, answer.text, answer.toName),
       sessionGateway: paneGateway,
@@ -3385,6 +3415,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const set = subscribers.get(session.parentId) ?? new Set<net.Socket>();
         set.add(socket);
         subscribers.set(session.parentId, set);
+        // Only a harness's adapter offers the session tools; a shell's `bellwether` command says hello too, and offers none.
+        if (request.parent.accepts?.includes('tools')) for (const said of [...(helloWaits.get(session.parentId) ?? [])]) said();
         const tools = sessionTools(request.parent);
         attached.set(socket, { parentId: session.parentId, parent: request.parent, client: request.client, ...(request.build ? { build: request.build } : {}), protocol: request.protocol, connectedAt: new Date(now()).toISOString(), tools: JSON.stringify(tools) });
         // The session that just said hello is part of the topology an observer sees (issue #332).

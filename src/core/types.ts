@@ -317,6 +317,19 @@ export interface CrossingFailure {
   told?: boolean;
 }
 
+/** A session a restart brought back without its Bellwether channel (issue #860). */
+export interface ChannelMissing {
+  at: string;
+  /** The pane the restart started the session in. */
+  pane: string;
+  /** The server Claude Code lists as failed, or Bellwether's plugin server when the transcript lists none. */
+  server: string;
+  /** Why, from Claude Code's transcript, or the wait that ran out. */
+  error: string;
+  /** When Claude Code would try that server again at a start, for a skip its failure cache caused. */
+  clearAt?: string;
+}
+
 export interface RestartFailure {
   at: string;
   /** The pane the session last ran in. */
@@ -1392,6 +1405,12 @@ export interface ParentRecord {
   readonly restartedAt?: string;
   /** Set when a restart closed this session's pane and could not start it again (issue #185). The session's return clears it. */
   restartFailed?: RestartFailure;
+  /**
+   * Set when a restart started this session and its Bellwether adapter never
+   * said hello, with what Claude Code's transcript gave as the cause (issue
+   * #860). The next restart that brings the adapter back clears it.
+   */
+  channelMissing?: ChannelMissing;
   /** What a pending self-restart waits for, while `restartRequestedAt` is set (issue #188). */
   readonly restartWait?: RestartWait;
   /** Why the last self-restart gave up without acting, until the next request (issue #188). */

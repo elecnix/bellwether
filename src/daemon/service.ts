@@ -148,6 +148,8 @@ export interface ServiceDeps {
   noticeTold?: (noticeId: string, signal: AbortSignal) => Promise<InboxAnswer | undefined>;
   /** How long the daemon waits for a just-started session to connect, which a restart's nudge waits as well. */
   sessionWaitMs?: number;
+  /** Wait for an adapter of a restarted session to say hello, which tells a restart the session's channel came back (issue #860). */
+  sessionHello?: (parentId: string, signal: AbortSignal) => Promise<boolean>;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -218,6 +220,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     herdrFor: clientFor,
     ...(deps.noticeTold ? { noticeTold: deps.noticeTold } : {}),
     ...(deps.sessionWaitMs !== undefined ? { sessionWaitMs: deps.sessionWaitMs } : {}),
+    ...(deps.sessionHello ? { sessionHello: deps.sessionHello } : {}),
     reset: (childId) => watcher.reset(childId),
     hold: (held) => {
       if (holding === held) return;

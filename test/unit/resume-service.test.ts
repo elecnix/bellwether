@@ -10,9 +10,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { parentId } from '../../src/core/paths.ts';
+import { sameMachine } from '../../src/core/machine-identity.ts';
+import { hostName } from '../../src/core/spawn.ts';
 import { store } from '../../src/core/store/index.ts';
-import type { ChildRecord } from '../../src/core/types.ts';
+import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from '../../src/daemon/resume-service.ts';
 import type { WatchService } from '../../src/daemon/watch-service.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
@@ -151,6 +154,9 @@ test('a child whose retired parent freed its children, or one a parent freed, ha
 // the lineage and the parent hear about it.
 
 const person = { by: 'person' as const };
+
+/** This machine as the inbox names it: the hostname up to its first dot. */
+const here = hostName().split('.')[0] as string;
 
 /** A service whose two resumes are stand-ins that record whom they acted for, with herdr's panes given. */
 function landing(panes: { agentSessionId: string }[] = []): { service: ResumeService; children: string[]; sessions: string[]; delivered: WatchEvent[] } {
@@ -310,4 +316,163 @@ test('a parent that retires while the worktree comes back hands the child to its
   assert.equal((await service.request({ key: `late-${t}`, to: `child:x-late-${t}`, text: 'x' }, trusted)).outcome, 'resumed');
   assert.ok(retired, 'the retirement ran during the rebuild');
   assert.deepEqual(actedFor, [`${adopter}:x-late-${t}`], 'the adopter acts, not the parent that retired meanwhile');
+});
+
+// Issue #861: a session target finds a child record too, and a person's
+// request for a session no record names finds it by its transcript.
+
+/** Where a transcript's fixture root goes, under the preload's root. */
+function fixtureRoot(name: string): string {
+  return fs.mkdtempSync(path.join(ISOLATION_ROOT, `resume-${name}-`));
+}
+
+/** A Claude Code transcript for a session that ran in `folder`, in a config root of its own. */
+function claudeTranscript(session: string, folder: string, root = fixtureRoot('claude')): string {
+  const file = path.join(root, 'projects', '-home-op-repo', `${session}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'user', cwd: folder, sessionId: session })}\n`);
+  return root;
+}
+
+/** A pi session file for a session that ran in `folder`, in an agent directory of its own. */
+function piTranscript(session: string, folder: string, root = fixtureRoot('pi')): string {
+  const file = path.join(root, 'sessions', 'test-group', `1700000000000_${session}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'session', version: 3, id: session, cwd: folder })}\n`);
+  return root;
+}
+
+async function withEnv<T>(values: Record<string, string>, run: () => Promise<T> | T): Promise<T> {
+  const before = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
+test('a session target finds a child record by its harness session once the session\'s own record is gone: live, archived and freed (issue #861)', async () => {
+  const t = tag();
+  const grand = saveParent(emptyParent('pi', `grand-lost-${t}`, os.tmpdir(), {})).id;
+  // Each session's own record never had a child, so the prune removed it an hour after its last change.
+  const session = `sess-lost-${t}`;
+  upsertChild(grand, child(`c-lost-${t}`, { kind: 'claude', harness: 'claude-code', session: { kind: 'id', value: session } }));
+  const { service, children, sessions } = landing();
+  assert.equal((await service.request({ key: `k-lost-live-${t}`, to: `session:${parentId('claude-code', session)}`, text: 'x', ...person }, trusted)).outcome, 'resumed');
+  assert.deepEqual(children, [`${grand}:c-lost-${t}`], 'the live child, under the parent that holds it');
+  assert.deepEqual(sessions, []);
+
+  const archivedParent = saveParent(emptyParent('pi', `arch-parent-${t}`, os.tmpdir(), {})).id;
+  const archivedSession = `sess-arch-${t}`;
+  store().archiveChild(archivedParent, child(`c-arch-${t}`, { kind: 'claude', harness: 'claude-code', session: { kind: 'id', value: archivedSession } }), { unreadBrief: false });
+  assert.equal((await service.request({ key: `k-lost-arch-${t}`, to: `session:${parentId('claude-code', archivedSession)}`, text: 'x', ...person }, trusted)).outcome, 'resumed');
+  assert.deepEqual(children.slice(1), [`${archivedParent}:c-arch-${t}`], 'the archived child');
+
+  const freer = saveParent({ ...emptyParent('pi', `freer-lost-${t}`, os.tmpdir(), {}), freed: [{ id: `c-freed-${t}`, name: 'loose', kind: 'pi', harness: 'pi', host: LOCAL_HOST, cwd: os.tmpdir(), startedAt: 'now', paneId: 'w1:p7', freedAt: 'now', freedBy: 'someone', session: { kind: 'path', value: `/sessions/${t}.jsonl` } }] } as never).id;
+  const freedId = parentId('pi', `/sessions/${t}.jsonl`);
+  assert.equal((await service.request({ key: `k-lost-freed-${t}`, to: `session:${freedId}`, text: 'x', ...person }, trusted)).outcome, 'resumed');
+  assert.equal(children.length, 2, 'a freed child has no parent to act for it');
+  assert.equal(sessions.length, 1, 'its own record comes back, made from what the freed entry kept');
+  assert.equal(sessions[0], freedId);
+  assert.equal(readParent(freer)?.freed?.length, 1);
+});
+
+test('a session target two child records answer to is refused with both named (issue #861)', async () => {
+  const t = tag();
+  const session = `sess-twin-lost-${t}`;
+  const one = saveParent(emptyParent('pi', `twin-holder-a-${t}`, os.tmpdir(), {})).id;
+  const two = saveParent(emptyParent('pi', `twin-holder-b-${t}`, os.tmpdir(), {})).id;
+  upsertChild(one, child(`c-twin-a-${t}`, { harness: 'claude-code', session: { kind: 'id', value: session } }));
+  upsertChild(two, child(`c-twin-b-${t}`, { harness: 'claude-code', session: { kind: 'id', value: session } }));
+  const { service, children, sessions } = landing();
+  const answer = await service.request({ key: `k-twin-lost-${t}`, to: `session:${parentId('claude-code', session)}`, text: 'x', ...person }, trusted);
+  assert.match((answer as { reason: string }).reason, new RegExp(`^no such agent: session:${parentId('claude-code', session)} matches child c-twin-a-${t} of ${one} and child c-twin-b-${t} of ${two}`));
+  assert.deepEqual(children, []);
+  assert.deepEqual(sessions, []);
+});
+
+test('a person\'s request for a session no record names reads the folder from its transcript and starts it as a root (issue #861)', async () => {
+  const t = tag();
+  const folder = fs.mkdtempSync(path.join(ISOLATION_ROOT, `resume-folder-${t}`));
+  const session = `00000000-test-0000-4000-8000-test${t.slice(0, 8)}`;
+  const root = claudeTranscript(session, folder);
+  const { service, children, sessions, delivered } = landing();
+  await withEnv({ CLAUDE_CONFIG_DIR: root }, async () => {
+    assert.equal((await service.request({ key: `k-none-${t}`, to: `session:${parentId('claude-code', session)}`, text: '', card: 'card-861', host: here, ...person }, trusted)).outcome, 'resumed');
+  });
+  assert.deepEqual(children, [], 'no parent holds it');
+  assert.deepEqual(sessions, [parentId('claude-code', session)], 'its own record brings it back');
+  const record = readParent(sessions[0] as string) as ParentRecord;
+  assert.equal(record.harness, 'claude-code');
+  assert.equal(record.session, session);
+  assert.equal(record.cwd, folder, 'the folder its transcript names');
+  assert.equal(record.depth, 0);
+  assert.deepEqual(record.children, []);
+  assert.equal(sameMachine(record), true, 'the record is this machine\'s');
+  assert.deepEqual(delivered, [], 'the resume passes no text of its own');
+  const stage = newestStage('claude', session);
+  assert.equal(stage?.['kind'], 'resumed');
+  assert.equal(stage?.['address'], 'root');
+  assert.equal(stage?.['card'], 'card-861');
+
+  const piSession = `00000000-test-0000-4000-8000-pi${'00000000'.slice(0, 8)}`.slice(0, 36);
+  const piRoot = piTranscript(piSession, folder);
+  await withEnv({ PI_CODING_AGENT_DIR: piRoot }, async () => {
+    assert.equal((await service.request({ key: `k-none-pi-${t}`, to: `session:${parentId('pi', piSession)}`, text: '', host: hostName(), ...person }, trusted)).outcome, 'resumed');
+  });
+  assert.deepEqual(sessions.slice(1), [parentId('pi', piSession)]);
+  assert.equal(readParent(parentId('pi', piSession))?.cwd, folder);
+});
+
+test('the transcript fallback is refused: for another asker, for a request that carries text, and for a transcript whose folder this machine lacks (issue #861)', async () => {
+  const t = tag();
+  const folder = fs.mkdtempSync(path.join(ISOLATION_ROOT, `resume-folder-${t}`));
+  const session = `00000000-test-0000-4000-8000-${t}`;
+  const elsewhere = path.join(ISOLATION_ROOT, `elsewhere-${t}`);
+  const root = claudeTranscript(session, folder);
+  const other = claudeTranscript(`00000000-test-0000-4000-8001-${t}`, elsewhere);
+  const { service, children, sessions } = landing();
+  const to = `session:${parentId('claude-code', session)}`;
+  const parents = listParents().length;
+  await withEnv({ CLAUDE_CONFIG_DIR: root }, async () => {
+    assert.match(((await service.request({ key: `k-watch-${t}`, to, text: '', card: 'card-861' }, trusted)) as { reason: string }).reason, new RegExp(`^no such agent: nothing on this machine answers to ${to}`));
+    assert.match(((await service.request({ key: `k-text-${t}`, to, text: 'Run this first.', card: 'card-861', host: here, ...person }, trusted)) as { reason: string }).reason, /^not allowed: .*carries no text/);
+  });
+  await withEnv({ CLAUDE_CONFIG_DIR: other }, async () => {
+    assert.match(((await service.request({ key: `k-elsewhere-${t}`, to: `session:${parentId('claude-code', `00000000-test-0000-4000-8001-${t}`)}`, text: '', host: here, ...person }, trusted)) as { reason: string }).reason, /^no such agent: .*elsewhere-.*which this machine does not have/);
+  });
+  assert.deepEqual(children, []);
+  assert.deepEqual(sessions, []);
+  assert.equal(listParents().length, parents, 'a refusal writes no record');
+});
+
+test('a session that already runs is refused as a duplicate on the transcript fallback too, and starts no second copy (issue #861)', async () => {
+  const t = tag();
+  const folder = fs.mkdtempSync(path.join(ISOLATION_ROOT, `resume-folder-${t}`));
+  const session = `00000000-test-0000-4000-8000-${t}`;
+  const root = claudeTranscript(session, folder);
+  const { service, children, sessions } = landing([{ agentSessionId: session }]);
+  const answer = await withEnv({ CLAUDE_CONFIG_DIR: root }, () => service.request({ key: `k-running-${t}`, to: `session:${parentId('claude-code', session)}`, text: '', host: here, ...person }, trusted));
+  assert.match((answer as { reason: string }).reason, /^already live: /);
+  assert.deepEqual(children, []);
+  assert.deepEqual(sessions, []);
+});
+
+test('a start the request names for another machine keeps no such agent even when the transcript sits on this machine (issue #861)', async () => {
+  const t = tag();
+  const folder = fs.mkdtempSync(path.join(ISOLATION_ROOT, `resume-folder-${t}`));
+  const session = `00000000-test-0000-4000-8000-${t}`;
+  const root = claudeTranscript(session, folder);
+  const { service, children, sessions } = landing();
+  const to = `session:${parentId('claude-code', session)}`;
+  await withEnv({ CLAUDE_CONFIG_DIR: root }, async () => {
+    for (const host of [`example-other-machine-${t}`, undefined]) {
+      const answer = await service.request({ key: `k-other-host-${host ?? 'none'}-${t}`, to, text: '', ...(host ? { host } : {}), ...person }, trusted);
+      assert.match((answer as { reason: string }).reason, new RegExp(`^no such agent: nothing on this machine answers to ${to}`));
+    }
+  });
+  assert.deepEqual(children, []);
+  assert.deepEqual(sessions, []);
 });

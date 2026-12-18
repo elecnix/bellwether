@@ -1050,10 +1050,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       if (state === 'live' && (known.lastStatus === 'working' || known.lastStatus === 'blocked')) {
         return await deferChildTeleport(crossing, ctx.parentId, known, request, { ...(ctx.restart ?? {}) });
       }
-      const closedOwnersPane = request.closeAdopted === true && heldByAdoption(known);
       const result = await teleportChild({ ...crossing, registerRemote: registrar(ctx, record), resolveRemoteRoute: routeThere(ctx), cleanupRemote: remoteCleanup(ctx), by: record.id, requester: 'parent' }, ctx.parentId, { child: target, ...request });
-      return teleportReply(result).join('\n')
-        + (closedOwnersPane ? `\nPane ${known.paneId}, which Bellwether did not open, was closed on the machine ${result.child.name} left, as close_adopted asked.` : '');
+      return teleportReply(result).join('\n');
     } finally {
       // The child's old pane and its classifier state belong to the machine it left, or to the start that failed.
       if (known) ctx.watcher.reset(known.id);

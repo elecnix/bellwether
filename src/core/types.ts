@@ -267,6 +267,8 @@ export interface TeleportRequestRecord {
   readonly reason?: string;
   /** Cross though the session would leave a job or an uncommitted worktree behind, which the reply names. */
   readonly acceptLoss?: boolean;
+  /** Lift the unsent-text refusal on the source pane of an adopted child, where the caller passed close_adopted: true (issue #858). It lasts the wait, so the crossing that fires lifts only that check. */
+  readonly closeAdopted?: boolean;
   /**
    * Who asked: the child itself (`self`), or its parent (`parent`, issue #398).
    * The child's own service arms a `self` request, and the parent's a `parent`

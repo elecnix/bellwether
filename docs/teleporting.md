@@ -69,7 +69,7 @@ A crossing cuts a turn short, so a child that works cannot move straight away. I
 
 **The child's own call, which leaves out `child`.** It names `machine` and `cwd`, and its reply says where the child goes. Its daemon waits for the turn in which the child asked, then teleports the child as its parent would. The notice says the child asked: `at your own request`. On the record, `self` is the request's `by`. If the daemon stops during the wait, the child's own session arms the request again when it reconnects.
 
-**The parent's call, which names `child`, on one that is working or blocked.** It answers first. The daemon runs the preflight before it writes the record, so the reply refuses a missing destination directory, a harness that is too old and an adopted child. The daemon of the parent's machine then waits, wherever the child runs. When herdr reports the turn over, that daemon runs the whole preflight again and carries the child. The record keeps `parent` as the request's `by`, and the notice says `at your parent's request`. If the daemon stops during the wait, the parent's service arms the request again when the child reconnects, and the new wait gets a full bound.
+**The parent's call, which names `child`, on one that is working or blocked.** It answers first. The daemon runs the preflight before it writes the record, so the reply refuses a missing destination directory, a harness that is too old and unsent text in an adopted child's input box. The daemon of the parent's machine then waits, wherever the child runs. A `close_adopted: true` the call passes stays on the request while it waits, so the crossing that runs later still lifts the unsent-text refusal (issue [#858](https://github.com/elecnix/bellwether/issues/858)). When herdr reports the turn over, that daemon runs the whole preflight again and carries the child. The record keeps `parent` as the request's `by`, and the notice says `at your parent's request`. If the daemon stops during the wait, the parent's service arms the request again when the child reconnects, and the new wait gets a full bound.
 
 Both waits give up at the 5 minutes a self-restart waits under. No one knows how long the turn has left.
 
@@ -95,16 +95,31 @@ The resumed session reads the notice as its first input, after Bellwether answer
 
 When the session receives the notice but its model never starts a turn on it, the child keeps running at the destination, because the session is intact and stopping it would lose more than it saves. The reply's first line says the child wasn't told. Bellwether keeps the reason under `notice.undelivered`, logs `teleported-untold` in `teleport.log`, and the daemon offers the notice again when the child's session next connects. It never types the notice.
 
+## An adopted child
+
+Bellwether adopted this child in a pane the person opened, and the adoption recorded that pane's whole tab. A teleport takes the session to the destination like any child's, then closes that pane alone, by `pane.close`, after it has copied and verified the session at the destination. It never closes the tab, and it leaves the person's other panes alone. The reply says which pane closed and how many panes of its tab remained open.
+
+Before that close, Bellwether checks the source pane. Each check refuses by name while the pane remains open and the child is unchanged:
+
+- the pane still runs this child's session, as herdr's agent list reports it. herdr reuses pane ids, so a record can point at a pane that runs another session now.
+- the harness is the pane's foreground program. A shell at its prompt, or a command line that is neither the harness binary nor a launcher from the routes file, such as a terminal multiplexer, means the close ends that program and can leave the harness alive beside the copy at the destination.
+- the input box doesn't hold unsent text. The refusal quotes the pane and leaves the text to its owner, because Bellwether never types into a box that shows text. `close_adopted: true` lifts this one refusal, and the reply quotes what the close discarded.
+- nothing else runs in the pane's tree beside the harness and its servers, which [moving.md](moving.md#work-left-behind) describes. The refusal specifies each process and says that the close ends it. `accept_loss` lifts this refusal, and the reply specifies each process that the close ended. The reply and every refusal about the pane say whether the close ends the tab or only its pane.
+
+A missing transcript or a failed destination preflight refuses the teleport for every child, and no flag lifts it. When the destination cannot start the child, Bellwether starts it again on the source, in a new tab under the same child id.
+
+An adopted session that asks for its own teleport meets the same checks. It cannot pass a flag, so unsent text in its box stalls that teleport, and the refusal points at the parent's call.
+
 ## What it refuses
 
 Bellwether checks every condition below before it changes anything on either machine, and runs the same checks again when a deferred teleport fires. Each refusal says what failed, and every reason arrives in one reply.
 
-The reply orders them by kind. Authority over the child comes first, then the place it runs and its route. The session, the machines and the harness version follow, then the directory, the model and the notice. Work left behind comes last. One list means one repair. Where Bellwether cannot move the harness at all, no further fact has meaning, and that refusal arrives by itself.
+The reply orders them by kind. Authority over the child comes first, then the place it runs, the pane it leaves and its route. The session, the machines and the harness version follow, then the directory, the model and the notice. Work left behind comes last. One list means one repair. Where Bellwether cannot move the harness at all, no further fact has meaning, and that refusal arrives by itself.
 
 - a destination directory that doesn't exist. Bellwether doesn't create it.
 - a destination harness older than the one that wrote the session, as `agent_move` refuses it
 - a destination with no inbound path for the notice, such as a machine whose Bellwether predates `relay-message`. Bellwether refuses to teleport a child it cannot notify. This refusal is separate from the one for an older harness, because the repair differs.
-- an adopted child. Its parent's record and the daemon that watches its pane can disagree about it ([#219](https://github.com/elecnix/bellwether/issues/219)), and a teleport would carry that disagreement along.
+- the source pane of an adopted child that fails the checks above, each with its own repair (see [An adopted child](#an-adopted-child))
 - a pi pair the destination doesn't offer, with no `model_map` naming another. The refusal lists every pair the destination offers and points at `model_map`.
 - a second teleport while one waits on the same child
 - every other refusal of `agent_move` (see [moving.md](moving.md)), including a move to the same machine, a missing recorded session and a route that the destination's own routes file does not define

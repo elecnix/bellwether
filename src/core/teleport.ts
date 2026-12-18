@@ -7,11 +7,13 @@
 // program the agent needs. Bellwether never copies a worktree.
 //
 // The steps are carry.ts's, which agent_move shares. A teleport's own policy
-// accepts a stopped child, refuses a destination it cannot tell the child at
-// and an adopted child, hands the child its notice, and records the teleport
-// on the child and in teleport.log. A notice the model does not take leaves
+// accepts a stopped child, refuses a destination it cannot tell the child at,
+// closes the source pane of an adopted child alone behind the checks in
+// adopted-pane.ts, hands the child its notice, and records the teleport on
+// the child and in teleport.log. A notice the model does not take leaves
 // the agent running at the destination, says so, and keeps the notice for
 // the session's next hello.
+import { closedPaneLine, type ClosedPane } from './adopted-pane.ts';
 import { noticeOf, noticeState, noticeTaken } from './delivery.ts';
 import { authorityFor } from './authority.ts';
 import path from 'node:path';
@@ -61,6 +63,8 @@ export interface TeleportResult {
   notice: TeleportNoticeRecord;
   /** What stayed on the source because the caller accepted the loss, one line each. */
   leftBehind: string[];
+  /** The pane of a child Bellwether adopted that the crossing closed on the source, and what its flags lifted (issue #858). */
+  closedPane?: ClosedPane;
   link: string;
 }
 
@@ -140,7 +144,7 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     record.teleports = [...(record.teleports ?? []), entry];
   });
   const child = saved ?? { ...result.child, teleports: [...(result.child.teleports ?? []), entry] };
-  return { child, state: result.state, from: { host: result.from.host, cwd: result.from.cwd }, to: { host: result.to.host, cwd: result.to.cwd }, sessionFile: result.sessionFile, bytes: result.bytes, ...(result.model ? { model: result.model } : {}), notice: told, leftBehind: result.leftBehind, link: result.link };
+  return { child, state: result.state, from: { host: result.from.host, cwd: result.from.cwd }, to: { host: result.to.host, cwd: result.to.cwd }, sessionFile: result.sessionFile, bytes: result.bytes, ...(result.model ? { model: result.model } : {}), notice: told, leftBehind: result.leftBehind, ...(result.closedPane ? { closedPane: result.closedPane } : {}), link: result.link };
 }
 
 /** The reply to agent_teleport. Its first line says whether the child was told, because a child that was not told needs the caller's attention. */
@@ -154,6 +158,7 @@ export function teleportReply(result: TeleportResult): string[] {
     lead,
     ...(result.model ? [`${name} left its session running on ${result.model.from}, and it runs there on ${result.model.to}, the pair the caller mapped it to because ${where(result.to.host)} does not offer ${result.model.from}. The change is on the child's record and in teleport.log.`] : []),
     ...(result.state === 'stopped' ? [`${name} was stopped on ${where(result.from.host)}, which agent_move refuses, and it runs now.`] : []),
+    ...(result.closedPane ? [closedPaneLine(name, result.closedPane)] : []),
     `Its session crossed as ${result.bytes} bytes and was verified at ${result.sessionFile}, in ${result.to.cwd}. The worktree, the shell jobs and any file outside the session stayed on ${where(result.from.host)}.`,
     ...(result.leftBehind.length ? ['Left behind, as accept_loss allowed:', ...result.leftBehind.map((line) => `- ${line}`)] : []),
     `herdr link: ${result.link}`,
@@ -200,6 +205,8 @@ export interface SelfTeleportRequest {
  */
 export interface ParentTeleportRequest extends SelfTeleportRequest {
   acceptLoss?: boolean;
+  /** Lift the unsent-text refusal on the source pane of an adopted child, as `agent_teleport` takes `close_adopted: true` (issue #858). */
+  closeAdopted?: boolean;
   /** The pi pair the child runs on at the destination, when the pair its session uses is not offered there. */
   modelMap?: Record<string, string>;
 }
@@ -302,6 +309,7 @@ interface Preflight {
   machine: string;
   cwd?: string;
   acceptLoss?: boolean;
+  closeAdopted?: boolean;
 }
 
 /**
@@ -314,11 +322,11 @@ async function teleportPreflight(deps: SelfTeleportDeps, parentId: string, child
   const cwd = request.cwd?.trim() || child.cwd || undefined;
   let checked: CarryPreflight | undefined;
   const policy = teleportPolicyPrimed(deps);
-  await carryChild(deps, parentId, { child: child.id, machine, ...(cwd ? { cwd } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.modelMap ? { modelMap: request.modelMap } : {}), acceptLoss: true, preflightOnly: true, deferTurn: true }, policy, (found) => {
+  await carryChild(deps, parentId, { child: child.id, machine, ...(cwd ? { cwd } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.modelMap ? { modelMap: request.modelMap } : {}), ...(request.closeAdopted ? { closeAdopted: true } : {}), acceptLoss: true, preflightOnly: true, deferTurn: true }, policy, (found) => {
     checked = found;
   });
   if (!checked) throw new TeleportRefusedError(child.name, machine, ['the preflight ended without checking the destination, so Bellwether did not record the request']);
-  return { machine, ...(cwd ? { cwd } : {}), ...(request.acceptLoss ? { acceptLoss: true } : {}) };
+  return { machine, ...(cwd ? { cwd } : {}), ...(request.acceptLoss ? { acceptLoss: true } : {}), ...(request.closeAdopted ? { closeAdopted: true } : {}) };
 }
 
 /** The destination a request names, or undefined so that `pickTarget` settles it. The saved machines are read only for a request that names none. */
@@ -359,7 +367,7 @@ export function armTeleportFor(deps: SelfTeleportDeps, parentId: string, childId
   updateChild(parentId, childId, (entry) => {
     teleportArmed(entry, { paneId: child.paneId, until: new Date(Date.now() + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() });
   });
-  const request: ParentTeleportRequest = { ...(asked.reason ? { reason: asked.reason } : {}), acceptLoss: asked.acceptLoss === true, ...(asked.kind ? { kind: asked.kind } : {}), ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.machine ? { machine: asked.machine } : {}) };
+  const request: ParentTeleportRequest = { ...(asked.reason ? { reason: asked.reason } : {}), acceptLoss: asked.acceptLoss === true, ...(asked.closeAdopted ? { closeAdopted: true } : {}), ...(asked.kind ? { kind: asked.kind } : {}), ...(asked.cwd ? { cwd: asked.cwd } : {}), ...(asked.machine ? { machine: asked.machine } : {}) };
   hooks.defer?.(`teleport:${childId}`, () => deferredTeleport({ ...deps, requester: by }, parentId, childId, request, hooks));
   return true;
 }
@@ -381,7 +389,7 @@ async function recordTeleportRequest(deps: Pick<SelfTeleportDeps, 'knownHosts' |
   let recorded = false;
   const now = Date.now();
   updateChild(parentId, child.id, (entry) => {
-    recorded = teleportRequested(entry, { at: new Date(now).toISOString(), machine: target, ...(cwd ? { cwd } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(request.modelMap ? { modelMap: request.modelMap } : {}), by: options.by }, { until: new Date(now + options.timeoutMs).toISOString(), paneId: child.paneId });
+    recorded = teleportRequested(entry, { at: new Date(now).toISOString(), machine: target, ...(cwd ? { cwd } : {}), ...(request.reason ? { reason: request.reason } : {}), ...(request.closeAdopted ? { closeAdopted: true } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(request.modelMap ? { modelMap: request.modelMap } : {}), by: options.by }, { until: new Date(now + options.timeoutMs).toISOString(), paneId: child.paneId });
   });
   const pending = readParent(parentId)?.children.find((entry) => entry.id === child.id)?.teleportRequest;
   if (!recorded) throw new TeleportRefusedError(child.name, target, [`a teleport to machine ${machineLabel(pending?.machine ?? target)} asked at ${pending?.at ?? 'an earlier time'} is already under way${pending?.wait ? `, and it waits until ${pending.wait.until}` : ''}, so this request was not recorded`]);
@@ -497,11 +505,12 @@ async function deferredTeleport(deps: SelfTeleportDeps, parentId: string, childI
     const registerRemote = registerFor?.(parentId);
     // The crossing answers the request on the record it ends, so this only reads
     // what it wrote: the entry the child now holds, and how its notice landed.
-    const result = await teleportChild({ ...rest, ...(registerRemote ? { registerRemote } : {}), by: madeItself ? 'self' : parentId, requester: madeItself ? 'self' : 'parent' }, parentId, { child: childId, machine: askedNow.machine, ...(askedNow.cwd ? { cwd: askedNow.cwd } : {}), ...(askedNow.reason ? { reason: askedNow.reason } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(askedNow.acceptLoss ? { acceptLoss: true } : {}), ...(askedNow.modelMap ? { modelMap: askedNow.modelMap } : {}) });
+    const result = await teleportChild({ ...rest, ...(registerRemote ? { registerRemote } : {}), by: madeItself ? 'self' : parentId, requester: madeItself ? 'self' : 'parent' }, parentId, { child: childId, machine: askedNow.machine, ...(askedNow.cwd ? { cwd: askedNow.cwd } : {}), ...(askedNow.reason ? { reason: askedNow.reason } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(askedNow.acceptLoss ? { acceptLoss: true } : {}), ...(askedNow.closeAdopted ? { closeAdopted: true } : {}), ...(askedNow.modelMap ? { modelMap: askedNow.modelMap } : {}) });
     if (!madeItself) {
+      const paneNote = result.closedPane ? ` ${closedPaneLine(result.child.name, result.closedPane)}` : '';
       const ran = result.notice.takenAt
-        ? `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended: ${teleportReply(result)[0]}`
-        : `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended, and Bellwether did not see it take the notice that it was teleported: ${(result.notice.undelivered ?? 'no reason was recorded').replace(/\.$/, '')}. The notice is never typed, and its session is offered it when it next connects.`;
+        ? `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended: ${teleportReply(result)[0]}${paneNote}`
+        : `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended, and Bellwether did not see it take the notice that it was teleported: ${(result.notice.undelivered ?? 'no reason was recorded').replace(/\.$/, '')}. The notice is never typed, and its session is offered it when it next connects.${paneNote}`;
       updateChild(parentId, childId, (entry) => {
         teleportTells(entry, ran, new Date().toISOString(), askedNow.at);
       });

@@ -333,6 +333,8 @@ export interface TeleportAsk {
   cwd?: string;
   reason?: string;
   acceptLoss?: boolean;
+  /** Lift the unsent-text refusal on the source pane of an adopted child (issue #858), as `restartNudge` rides a restart request. */
+  closeAdopted?: boolean;
   /** Who asked, and the harness it asked to resume as (issue #398). Absent reads as the child's own ask. */
   by?: 'self' | 'parent';
   kind?: string;
@@ -344,7 +346,7 @@ export interface TeleportAsk {
 export function teleportRequested(child: TeleportHolder, ask: TeleportAsk, bound: Bound): boolean {
   return move(teleportPhase(child), 'request', () => {
     const entry = writable(child);
-    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.modelMap ? { modelMap: ask.modelMap } : {}), wait: { until: bound.until, paneId: bound.paneId } };
+    entry.teleportRequest = { at: ask.at, machine: ask.machine, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.reason ? { reason: ask.reason } : {}), ...(ask.acceptLoss ? { acceptLoss: true } : {}), ...(ask.closeAdopted ? { closeAdopted: true } : {}), ...(ask.by ? { by: ask.by } : {}), ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.modelMap ? { modelMap: ask.modelMap } : {}), wait: { until: bound.until, paneId: bound.paneId } };
     delete entry.teleportStalled;
   });
 }

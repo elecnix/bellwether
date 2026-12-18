@@ -50,6 +50,12 @@ export interface FakePane {
    */
   foreground?: 'program' | 'shell';
   /**
+   * The argv of the pane's foreground program, when a case needs one that is
+   * not the harness its agent names, such as a terminal multiplexer (issue
+   * #858).
+   */
+  processArgv?: string[];
+  /**
    * What the pane shows once its harness leaves: the shell it ran in, nothing
    * at all (its own shell was the harness), or a program that took the
    * foreground from that shell.
@@ -428,7 +434,13 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           // route its record no longer names.
           const foreground = pane.launcher
             ? [{ argv: [...(pane.assignments ?? []), ...pane.launcher, pane.agent ?? 'claude', ...(pane.args ?? [])] }]
-            : [];
+            : pane.processArgv
+              ? [{ argv: pane.processArgv }]
+              : shell
+                ? [{ argv: ['/bin/bash'] }]
+                : pane.agent
+                  ? [{ argv: [pane.agent, ...(pane.args ?? [])] }]
+                  : [];
           return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: shell ? 900_000 : 900_001, foreground_processes: foreground } };
         }
         case 'agent.send_keys': {

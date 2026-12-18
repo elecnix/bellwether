@@ -1,9 +1,11 @@
 // The decisions a teleport makes, as pure functions of what it found, so each
 // refusal can be tested on its own (issue #226). A teleport carries a session
 // the way agent_move does, so it keeps every refusal move-plan.ts names but
-// one: a stopped agent crosses too. It adds three of its own, each a
-// different repair: a destination directory Bellwether will not create, a
-// destination with no inbound path for the notice, and an adopted child.
+// one: a stopped agent crosses too. It adds two of its own, each a different
+// repair: a destination directory Bellwether will not create, and a
+// destination with no inbound path for the notice. An adopted child crosses
+// too: src/core/adopted-pane.ts holds the checks its source pane meets before
+// the carry closes that pane (issue #858).
 import type { ChildRoute } from './types.ts';
 import type { ChildRecord } from './types.ts';
 import { movePreflight, refusalText, withTeleportRefusals, type PreflightRefusal, type RefusalInput } from './move-plan.ts';
@@ -73,7 +75,8 @@ export interface TeleportRefusalInput extends Omit<RefusalInput, 'exited'> {
   /** Why this parent may not carry the child, from src/core/authority.ts's decision table (issue #279). */
   authority?: string;
   /** Why the destination has no way to put the notice into the agent's session, when it has none. */
-  inbound?: string;}
+  inbound?: string;
+}
 
 /** A child is stopped when its record says it exited, or names no pane to close. */
 export function teleportState(child: Pick<ChildRecord, 'paneId' | 'exitedAt'>): TeleportState {

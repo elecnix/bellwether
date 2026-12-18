@@ -27,6 +27,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { harnessStarts } from '../fixtures/fake-herdr.ts';
 import { piSessionDirName } from '../../src/core/move-plan.ts';
+import { CLAUDE_DRAFT } from '../fixtures/ghost-screens.ts';
 import { claudeHere, dir, harness, inHome, twoMachines, type TwoMachines } from '../fixtures/two-machines.ts';
 
 /** This file's own child id, so a process from a test file running beside it never carries it (issue #405). */
@@ -364,4 +365,34 @@ test('a deferred teleport of a pi child carries the model map, so the turn it wa
   assert.deepEqual([args[args.indexOf('--provider') + 1], args[args.indexOf('--model') + 1]], ['example-hosted', 'deepseek-v4.1-flash']);
   assert.equal(room.pushes.length, 1);
   assert.match(room.pushes[0] ?? '', /it runs here on example-hosted\/deepseek-v4\.1-flash/);
+});
+
+test('a working adopted child refuses unsent text at preflight, and close_adopted: true rides the wait and closes the pane alone when the turn ends (issue #858)', async (t) => {
+  const { w, ctx, jobs, pushes, boxCwd } = await room(t);
+  const adopted = readParent(w.parentId)!;
+  saveParent({ ...adopted, children: adopted.children.map((child) => ({ ...child, origin: 'adopt' as const })) });
+  const pane = w.here.world.panes.get('w1:p3')!;
+  pane.screen = CLAUDE_DRAFT;
+
+  // Without the flag the preflight refuses the draft in the reply, and nothing is recorded.
+  await assert.rejects(runBellwetherTool(ctx, 'agent_teleport', { child: 'worker', machine: 'box', cwd: boxCwd }), /input box in pane w1:p3 on this machine holds text nobody sent/);
+  assert.equal(jobs.length, 0);
+  assert.equal(record(w)?.teleportRequest, undefined);
+
+  // With it, the request keeps the flag while it waits, and the crossing that fires lifts only the draft refusal.
+  const reply = await runBellwetherTool(ctx, 'agent_teleport', { child: 'worker', machine: 'box', cwd: boxCwd, close_adopted: true });
+  assert.match(reply, /once its turn ends/);
+  assert.equal(record(w)?.teleportRequest?.closeAdopted, true);
+  await endTurn(w);
+  await jobs[0];
+
+  const moved = record(w);
+  assert.equal(moved?.host, 'box', JSON.stringify({ stalled: moved?.teleportStalled, request: moved?.teleportRequest }));
+  assert.equal(moved?.origin, 'adopt');
+  assert.equal(moved?.teleportRequest, undefined);
+  assert.equal(moved?.teleportStalled, undefined);
+  assert.equal(w.here.world.panes.has('w1:p3'), false, 'the pane Bellwether did not open was closed');
+  assert.equal(pushes.length, 1);
+  assert.match(moved?.teleportTell?.text ?? '', /ran once its turn ended: worker teleported/);
+  assert.match(moved?.teleportTell?.text ?? '', /Pane w1:p3, which Bellwether did not open, was closed on the machine worker left as close_adopted asked, which discarded the unsent draft in its input box \("please hold the example release"\), and no other pane of its tab stayed open\./);
 });
